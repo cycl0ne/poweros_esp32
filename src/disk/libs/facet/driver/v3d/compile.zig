@@ -1062,6 +1062,14 @@ pub const Tag = enum {
     /// NIR's b32csel (nir_to_vir.c:1740-1745; since 1.153). One float, or
     /// one bool where the two are bools (since 1.157).
     select,
+    /// `a` times 1.0 less `from[0]`, and `b` times `from[0]`, the three of
+    /// the step's kind: NIR's flrp, which vtn makes of GLSL.std.450's FMix
+    /// (vtn_glsl450.c:177). It is one instruction through v3d's loop of
+    /// passes, whose rules read it (`Order.lerpRule`), and is lowered after
+    /// that loop (`Order.lowerFlrp`; vir.c:2077-2085), so the back end
+    /// never meets one. Since 1.288: until then the walk lowered FMix as
+    /// it read it.
+    lerp,
     /// 1.0 where `a` is less than `b` and 0.0 where not: NIR's slt, which
     /// GLSL.std.450's Step is made of (nir_to_vir.c:1710-1723; since
     /// 1.153). `b` may be one float, read for each of `a`'s.
@@ -2862,7 +2870,7 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
         // Nor does any compute beyond a sum and a product, nor a
         // derivative (since 1.267).
         .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => return Error.Body,
-        .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
+        .select, .lerp, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
         // Nor branches.
         .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
         else => {},
@@ -8509,9 +8517,11 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 ///   1.175); (('fadd', a, a), ('fmul', a, 2.0)) (:274); of `a` and an
 ///   fadd of `a` read once, the other plus `a` times 2.0 (:275; since
 ///   1.175); an fmul by a zero, a zero (:277-278), by 1.0 the other
-///   operand (:292) and by -1.0 its fneg (:296); an fsub as the fadd of an
-///   fneg it is lowered to (:2401), and an fadd of an fneg that fsub, as
-///   the late rules make it (:3868). A vector a rule takes some floats of
+///   operand (:292) and by -1.0 its fneg (:296); an fmul of an fneg the
+///   fneg of the fmul, where something but an fsat reads it (:2409; since
+///   1.288); an fsub as the fadd of an fneg it is lowered to (:2401), and
+///   an fadd of an fneg that fsub, as the late rules make it (:3868). A
+///   vector a rule takes some floats of
 ///   and not the rest is taken a float at a time (`Order.split`), as
 ///   nir_lower_alu_to_scalar has left it.
 /// - (('inot', ('feq(is_used_once)', a, b)), ('fneu', a, b)) and the
@@ -8537,15 +8547,23 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 ///   constants and the bools of bool constants are
 ///   nir_opt_constant_folding's, as is a terminate_if of one
 ///   (`Order.fold`).
+/// - Of a flrp, which v3d lowers after its loop (`Order.lerpRule`,
+///   `Order.lowerFlrp`; since 1.288): by 0.0, -0.0 or 1.0, of one value
+///   twice, from 0.0 or -0.0 and to 0.0, of a sum or a product of `a`,
+///   of two sums or two products sharing an operand, by a b2f, and of a
+///   NaN (:317-325, :493-497, :519, :521, :3558-3561); the bcsel of two
+///   flrps alike in two of their three (:3483-3488, `Order.lerpsHoisted`);
+///   and, late, (1.0 - c) + bc of 1.0 + c(b - 1.0) (:4168,
+///   `Order.lerpLate`).
 ///
 /// Not ported: the bcsels made an fmin or fmax, an fabs or an fsqrt, or a
 /// float itself, which want floats proven numbers or not zero (:823-838,
 /// :974-977, :1910-1913, :2510); the inot of an flt or fge made the
 /// opposite, which wants the same (:745-746); the iands and iors of
 /// comparisons sharing a float (:1157-1190) and of iands and iors
-/// (:1796-1797 and others); the bcsels of two of one operation hoisted
-/// (:3483-3496); and an iand or an ior of a bool and its inot (:1727,
-/// :1731).
+/// (:1796-1797 and others); the bcsels of two of one operation but a
+/// flrp hoisted (:3490-3496), and late of two fadds (:4170-4174); and an
+/// iand or an ior of a bool and its inot (:1727, :1731).
 /// Of integers: an iadd of two products or shifts sharing an operand
 /// (:248-249), a shift of three iadds (:732-733), a product of a shift
 /// (:597), the products of a negation and of products reassociated
@@ -8571,6 +8589,9 @@ fn algebraic(work: *Work) Error!void {
         const folded = try list.fold(work);
         if (!scalarized and !merged and !rewrote and !folded and !flattened) break;
     }
+    // nir_lower_flrp, once, after v3d_optimize_nir (vir.c:2077-2085;
+    // since 1.288).
+    try list.lowerFlrp(work);
     // v3d's late loop (vir.c:2087-2100): nir_opt_algebraic_late, then
     // nir_opt_constant_folding, nir_opt_dce and nir_opt_cse, until a round
     // of the late rules changes nothing (since 1.276). nir_opt_copy_prop
@@ -8744,6 +8765,13 @@ const Order = struct {
                 progress = true;
                 continue;
             }
+            // A flrp of constants (since 1.288).
+            if (each.tag == .lerp) {
+                const constant = try foldedLerp(work, each) orelse continue;
+                _ = list.replaced(work, at, list.link(work, at, constant));
+                progress = true;
+                continue;
+            }
             if (each.tag == .discard) {
                 if (isTruth(work, each.a, false)) {
                     list.removed[at] = true;
@@ -8798,6 +8826,8 @@ const Order = struct {
                 .add, .sub, .mul, .min, .max, .set_less => .{ .a = each.a, .b = each.b },
                 .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => .{ .a = each.a, .b = null },
                 .integer => .{ .a = each.a, .b = if (@as(Integer, @enumFromInt(each.at)).unary()) null else each.b },
+                // A flrp's three are of its kind (since 1.288).
+                .lerp => .{ .a = each.a, .b = null },
                 else => continue,
             };
             if (each.kind.parts() == 1 or work.steps[operands.a].kind != each.kind) continue;
@@ -8811,7 +8841,9 @@ const Order = struct {
                 work.exact_now = false;
                 work.exact_negation_now = false;
             }
-            const vector = (if (each.tag == .integer)
+            const vector = (if (each.tag == .lerp)
+                try lerpChannelsOf(work, each)
+            else if (each.tag == .integer)
                 try channelsOf(work, Integer, @enumFromInt(each.at), operands.a, operands.b)
             else
                 try channelsOf(work, Tag, each.tag, operands.a, operands.b)) orelse continue;
@@ -9131,6 +9163,18 @@ const Order = struct {
         }
     }
 
+    /// Whether anything but an fsat reads `at`: is_used_by_non_fsat
+    /// (nir_search_helpers.h:93-110), a store not being an ALU
+    /// instruction (since 1.288).
+    fn usedByNonSat(list: *const Order, work: *const Work, at: u16) bool {
+        if (std.mem.count(u16, &work.stored, &.{at}) != 0) return true;
+        for (work.steps[0..work.step_count], 0..) |user, k| {
+            if (!list.present(@intCast(k)) or user.tag == .sat) continue;
+            for (readsOf(user)) |field| if (field == at) return true;
+        }
+        return false;
+    }
+
     /// How many times the steps still in the program, and the colours
     /// stored, read `at`: what is_used_once counts.
     fn usesOf(list: *const Order, work: *const Work, at: u16) u32 {
@@ -9295,9 +9339,11 @@ const Order = struct {
                         return try list.rebuilt(work, at, selectOf(both, n.b, yes));
                     }
                 }
+                if (try list.lerpsHoisted(work, at)) |left| return left;
             },
             .compare => if (try list.truthCompareRule(work, at)) |left| return left,
             .negate, .abs, .add, .sub, .mul, .recip => if (try list.floatRule(work, at)) |left| return left,
+            .lerp => if (try list.lerpRule(work, at)) |left| return left,
             else => {},
         }
         return null;
@@ -9373,6 +9419,7 @@ const Order = struct {
     /// was before 1.276 (`floatRule`).
     fn lateRule(list: *Order, work: *Work, at: u16) Error!?u16 {
         const each = work.steps[at];
+        if (each.tag == .add or each.tag == .sub) return list.lerpLate(work, at);
         if (each.tag != .logic) return null;
         const which: Logic = @enumFromInt(each.at);
         if (which == .inot) return null;
@@ -9424,6 +9471,380 @@ const Order = struct {
             if (user.tag == .begin_if and user.a == at and list.present(@intCast(k))) return true;
         }
         return false;
+    }
+
+    /// The rules of a flrp (since 1.288), in the order nir_opt_algebraic
+    /// tries them:
+    /// - (('flrp(nnan,nsz)', a, b, 0.0), ('fcanonicalize', a)), and the
+    ///   same of -0.0 (:317-318); of 1.0, `b` (:319).
+    /// - (('~flrp', a, a, b), ('fcanonicalize', a)) (:320).
+    /// - (('flrp(nnan,nsz)', 0.0, a, b), ('fmul', a, b)), and the same of
+    ///   -0.0 (:321-322).
+    /// - (('~flrp', a, ('fadd(is_used_once)', a, b), c), ('fadd', ('fmul',
+    ///   b, c), a)) (:325).
+    /// - (('~flrp@32', a, b, ('b2f', 'c@1')), ('bcsel', c, b, a)) (:493).
+    /// - :325 again of an fadd read more than once (:495).
+    /// - (('~flrp@32', ('fadd(is_used_once)', a, b), ('fadd(is_used_once)',
+    ///   a, c), d), ('fadd', ('flrp', b, c, d), a)) (:496).
+    /// - (('~flrp@32', a, ('fmul(is_used_once)', a, b), c), ('fmul',
+    ///   ('flrp', 1.0, b, c), a)) (:497).
+    /// - :496 of two fmuls, ('fmul', ('flrp', b, c, d), a) (:519).
+    /// - (('~flrp', a, 0.0, c), ('fadd', ('fmul', ('fneg', a), c), a))
+    ///   (:521): of 0.0 alone, as nir_search tells -0.0 apart
+    ///   (nir_search.c:280-288).
+    /// - A NaN constant any of the three, NaN (:3558-3561).
+    /// The `@32` rules are `lower_flrp32`'s (:491-497), which v3dv sets
+    /// (v3dv_pipeline.c:195-196). The fcanonicalize is taken out
+    /// (:161-163), as `floatRule` has it. An fsub is the fadd of its fneg,
+    /// which a variable matches; an fadd is matched either way about, in
+    /// nir_search's order (nir_search.c:358-381). A vector some of whose
+    /// floats a rule of a constant, of `a` twice or of a b2f takes is
+    /// taken a float at a time (`splitLerp`), as `split` takes an fadd's;
+    /// the rules of two operations take a vector whole, as
+    /// `factored`'s does.
+    fn lerpRule(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const x = each.a;
+        const y = each.b;
+        const t = each.from[0];
+        if (allConstant(work, t, isSignedZero)) return list.replaced(work, at, x);
+        if (allConstant(work, t, isFloatOne)) return list.replaced(work, at, y);
+        if (!each.exact and sameValue(work, x, y)) return list.replaced(work, at, x);
+        if (allConstant(work, x, isSignedZero)) return try list.rebuilt(work, at, .{ .tag = .mul, .kind = each.kind, .a = y, .b = t });
+        if (!each.exact) {
+            if (try list.lerpOfSum(work, at, true)) |left| return left;
+            if (each.kind == .f32x1 and isB2f(work, t)) return try list.rebuilt(work, at, selectOf(work.steps[t].a, y, x));
+            if (try list.lerpOfSum(work, at, false)) |left| return left;
+            if (try list.lerpOfTwo(work, at, .add)) |left| return left;
+            if (try list.lerpOfProduct(work, at)) |left| return left;
+            if (try list.lerpOfTwo(work, at, .mul)) |left| return left;
+            if (allConstant(work, y, isPositiveZero)) {
+                const turned = try list.before(work, at, .{ .tag = .negate, .kind = each.kind, .a = x });
+                const product = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = turned, .b = t });
+                return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = product, .b = x });
+            }
+        }
+        for ([3]u16{ x, y, t }) |of| {
+            if (allConstant(work, of, isNanWord)) return list.replaced(work, at, try list.splatBefore(work, at, each.kind, nan_word));
+        }
+        return list.splitLerp(work, at);
+    }
+
+    /// :325 (`once`) or :495 of the flrp `at`: its `b` an fadd or fsub,
+    /// neither exact, of which one is its `a`.
+    fn lerpOfSum(list: *Order, work: *Work, at: u16, once: bool) Error!?u16 {
+        const each = work.steps[at];
+        const sum = work.steps[each.b];
+        const addends = addendsOf(work, each.b) orelse return null;
+        if (sum.exact or (once and list.usesOf(work, each.b) != 1)) return null;
+        for (0..2) |comb| {
+            const a = addends[comb];
+            const b = addends[1 - comb];
+            if (!isAddend(work, a, each.a)) continue;
+            if (work.steps[b.at].kind != each.kind) return null;
+            const other = try list.addendStepBefore(work, at, b, each.b);
+            const product = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = other, .b = each.from[0] });
+            return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = product, .b = each.a });
+        }
+        return null;
+    }
+
+    /// :496 (`op` .add) or :519 (.mul) of the flrp `at`: its `a` and `b`
+    /// two fadds or fsubs, or two fmuls, none exact and each read once,
+    /// sharing one operand, which is taken out of the flrp.
+    fn lerpOfTwo(list: *Order, work: *Work, at: u16, comptime op: Tag) Error!?u16 {
+        const each = work.steps[at];
+        const xs = operandsOf(work, each.a, op) orelse return null;
+        const ys = operandsOf(work, each.b, op) orelse return null;
+        if (work.steps[each.a].exact or work.steps[each.b].exact) return null;
+        if (list.usesOf(work, each.a) != 1 or list.usesOf(work, each.b) != 1) return null;
+        for (0..4) |comb| {
+            const shared = xs[comb & 1];
+            const b = xs[1 - (comb & 1)];
+            const c = ys[1 - (comb >> 1)];
+            if (!sameAddend(work, shared, ys[comb >> 1])) continue;
+            for ([3]Addend{ shared, b, c }) |of| if (work.steps[of.at].kind != each.kind) return null;
+            const b_at = try list.addendStepBefore(work, at, b, each.a);
+            const c_at = try list.addendStepBefore(work, at, c, each.b);
+            const inner = try list.before(work, at, lerpStep(each.kind, b_at, c_at, each.from[0]));
+            const a_at = try list.addendStepBefore(work, at, shared, each.a);
+            return try list.rebuilt(work, at, .{ .tag = op, .kind = each.kind, .a = inner, .b = a_at });
+        }
+        return null;
+    }
+
+    /// :497 of the flrp `at`: its `b` an fmul read once, not exact, one of
+    /// whose factors is its `a`.
+    fn lerpOfProduct(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const product = work.steps[each.b];
+        if (product.tag != .mul or product.exact or list.usesOf(work, each.b) != 1) return null;
+        for ([2][2]u16{ .{ product.a, product.b }, .{ product.b, product.a } }) |pair| {
+            if (!sameValue(work, pair[0], each.a)) continue;
+            if (work.steps[pair[1]].kind != each.kind) return null;
+            const unit = try list.splatBefore(work, at, each.kind, @bitCast(@as(f32, 1)));
+            const inner = try list.before(work, at, lerpStep(each.kind, unit, pair[1], each.from[0]));
+            return try list.rebuilt(work, at, .{ .tag = .mul, .kind = each.kind, .a = inner, .b = each.a });
+        }
+        return null;
+    }
+
+    /// An addend as a step, put before `at`: an fsub's second the fneg it
+    /// is, as exact as that fsub's (`exact_negation`); what the rule builds
+    /// after it is as exact as before.
+    fn addendStepBefore(list: *Order, work: *Work, at: u16, of: Addend, sum: u16) Error!u16 {
+        if (!of.turned) return of.at;
+        const kept = work.exact_now;
+        defer work.exact_now = kept;
+        work.exact_now = work.steps[sum].exact_negation;
+        return list.addendBefore(work, at, of);
+    }
+
+    /// A vector flrp some of whose floats a rule of `lerpRule` takes and
+    /// not the whole: nir_lower_alu_to_scalar has made it a flrp a float
+    /// (`split`; since 1.288).
+    fn splitLerp(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        if (each.kind == .f32x1) return null;
+        const parts = each.kind.parts();
+        const folds = for (0..parts) |k| {
+            if (lerpFolds(work, each, @intCast(k))) break true;
+        } else false;
+        if (!folds) return null;
+        var made = Step{ .tag = .construct, .kind = each.kind };
+        for (0..parts) |k| {
+            const x = try list.floatBefore(work, at, operandPart(work, each.a, @intCast(k)));
+            const y = try list.floatBefore(work, at, operandPart(work, each.b, @intCast(k)));
+            const t = try list.floatBefore(work, at, operandPart(work, each.from[0], @intCast(k)));
+            made.from[k] = try list.before(work, at, lerpStep(.f32x1, x, y, t));
+            made.part[k] = 0;
+        }
+        return try list.rebuilt(work, at, made);
+    }
+
+    /// The bcsel of two flrps alike in two of their three, the flrp of
+    /// the bcsel of the third, where one of the two is read once
+    /// (:3483-3488; since 1.288): neither rule is inexact, so an exact
+    /// flrp is taken too and the flrp built is exact where either was
+    /// (nir_search.c:335, :423). The two alike in the first two first,
+    /// then in the first and the third, then in the last two. A bcsel is
+    /// a float (`selectOf`), and so are the flrps it reads.
+    fn lerpsHoisted(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const y = work.steps[each.b];
+        const n = work.steps[each.from[0]];
+        if (y.tag != .lerp or n.tag != .lerp) return null;
+        if (list.usesOf(work, each.b) != 1 and list.usesOf(work, each.from[0]) != 1) return null;
+        work.exact_now = work.exact_now or y.exact or n.exact;
+        if (sameValue(work, y.a, n.a) and sameValue(work, y.b, n.b)) {
+            const inner = try list.before(work, at, selectOf(each.a, y.from[0], n.from[0]));
+            return try list.rebuilt(work, at, lerpStep(.f32x1, y.a, y.b, inner));
+        }
+        if (sameValue(work, y.a, n.a) and sameValue(work, y.from[0], n.from[0])) {
+            const inner = try list.before(work, at, selectOf(each.a, y.b, n.b));
+            return try list.rebuilt(work, at, lerpStep(.f32x1, y.a, inner, y.from[0]));
+        }
+        if (sameValue(work, y.b, n.b) and sameValue(work, y.from[0], n.from[0])) {
+            const inner = try list.before(work, at, selectOf(each.a, y.a, n.a));
+            return try list.rebuilt(work, at, lerpStep(.f32x1, inner, y.b, y.from[0]));
+        }
+        return null;
+    }
+
+    /// (('~fadd@32', 1.0, ('fmul(is_used_once)', c, ('fadd', b, -1.0))),
+    /// ('fadd', ('fadd', 1.0, ('fneg', c)), ('fmul', b, c)),
+    /// 'options->lower_flrp32') (:4168), late, of the fadd or fsub `at`
+    /// (since 1.288): an fsub of a constant is the fadd of the constant's
+    /// fneg, which nir_opt_constant_folding has made a constant. The fadd
+    /// of 1.0 and the fneg is the fsub nir_opt_algebraic_late makes of it
+    /// in its next round (:3868).
+    fn lerpLate(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const outer = addendsOf(work, at) orelse return null;
+        if (each.exact) return null;
+        for (0..8) |comb| {
+            const unit_addend = outer[comb & 1];
+            const product_addend = outer[1 - (comb & 1)];
+            if (!addendIs(work, unit_addend, 1.0) or product_addend.turned) continue;
+            const product = work.steps[product_addend.at];
+            if (product.tag != .mul or product.exact or list.usesOf(work, product_addend.at) != 1) continue;
+            const factors = [2]u16{ product.a, product.b };
+            const c = factors[(comb >> 1) & 1];
+            const sum_at = factors[1 - ((comb >> 1) & 1)];
+            const inner = addendsOf(work, sum_at) orelse continue;
+            if (work.steps[sum_at].exact) continue;
+            const b = inner[(comb >> 2) & 1];
+            if (!addendIs(work, inner[1 - ((comb >> 2) & 1)], -1.0)) continue;
+            if (work.steps[c].kind != each.kind or work.steps[b.at].kind != each.kind) continue;
+            const unit = try list.splatBefore(work, at, each.kind, @bitCast(@as(f32, 1)));
+            const less = try list.before(work, at, .{ .tag = .sub, .kind = each.kind, .a = unit, .b = c });
+            const b_at = try list.addendStepBefore(work, at, b, sum_at);
+            const times = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = b_at, .b = c });
+            return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = less, .b = times });
+        }
+        return null;
+    }
+
+    /// nir_lower_flrp after v3d's loop of passes (vir.c:2077-2085;
+    /// since 1.288), every flrp being 32 bits and v3dv setting
+    /// `lower_flrp32` (v3dv_pipeline.c:195-196): `always_precise` false,
+    /// and no FMA, which nir_lower_flrp asks of nir_prefers_fmad
+    /// (nir_lower_flrp.c:335; nir.h:7774-7779), v3dv having none to
+    /// offer. Each flrp in the program's order, each float of it as
+    /// convert_flrp_instruction chooses (`lerpLowering`), built where the
+    /// flrp is, as exact as it (:338), what is constant folded as the
+    /// builder folds it (`constant_fold_alu`, :560). nir_lower_flrp takes
+    /// the flrps out once all are lowered (:610-611): until then each one
+    /// lowered is still among the uses get_similar_flrp_stats counts, and
+    /// what read it reads what it was lowered to (:171-177). Here they
+    /// stay, read by nothing, until nir_opt_dce takes them out in the
+    /// late loop.
+    fn lowerFlrp(list: *Order, work: *Work) Error!void {
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at) or work.steps[at].tag != .lerp) continue;
+            try list.lowerLerp(work, at);
+        }
+    }
+
+    /// The flrp `at` lowered. A vector is lowered whole where each float
+    /// is lowered the same way, each of the three is constant in every
+    /// float or in none, which folds the vector's operations as the
+    /// builder folds each float's, and no two floats share an operation
+    /// (`sharedAcross`); else float by float, the vec of them in its
+    /// place, as Mesa's flrp is one a float (preprocess_nir,
+    /// v3dv_pipeline.c:404), and the late loop's nir_opt_cse makes what two
+    /// floats share one.
+    fn lowerLerp(list: *Order, work: *Work, at: u16) Error!void {
+        const each = work.steps[at];
+        const parts = each.kind.parts();
+        var how: [4]Lowering = undefined;
+        for (0..parts) |k| how[k] = list.lerpLowering(work, at, @intCast(k));
+        const alike = for (how[1..parts]) |other| {
+            if (other != how[0]) break false;
+        } else true;
+        const whole = parts == 1 or (alike and constantOrNot(work, each.a) and constantOrNot(work, each.b) and constantOrNot(work, each.from[0]) and !sharedAcross(work, each, how[0]));
+        work.exact_now = each.exact;
+        work.exact_negation_now = each.exact;
+        defer {
+            work.exact_now = false;
+            work.exact_negation_now = false;
+        }
+        const lowered = if (whole) try list.lerpLowered(work, at, how[0], each.a, each.b, each.from[0]) else floats: {
+            var made = Step{ .tag = .construct, .kind = each.kind };
+            for (0..parts) |k| {
+                const x = try list.floatBefore(work, at, operandPart(work, each.a, @intCast(k)));
+                const y = try list.floatBefore(work, at, operandPart(work, each.b, @intCast(k)));
+                const t = try list.floatBefore(work, at, operandPart(work, each.from[0], @intCast(k)));
+                made.from[k] = try list.lerpLowered(work, at, how[k], x, y, t);
+                made.part[k] = 0;
+            }
+            break :floats try list.before(work, at, made);
+        };
+        replaceUses(work, at, lowered);
+    }
+
+    /// How convert_flrp_instruction lowers the float `k` of the flrp `at`
+    /// where there is no FMA (nir_lower_flrp.c:383-555), the first that
+    /// holds:
+    /// - exact: x(1 - t) + yt (:383-390);
+    /// - x and y constants whose exponents are no more than 11 apart:
+    ///   x + t(y - x), y - x folded
+    ///   (sources_are_constants_with_similar_magnitudes, :211-271; :402-405);
+    /// - x 1.0: (1.0 + -t) + yt, and x -1.0: (-1.0 + t) + yt (:418-429),
+    ///   as replace_with_expanded_ffma_and_add builds them, b*c + (a ± c)
+    ///   (:146, :154-166), where the comment of the choice says (yt ± t)
+    ///   + x (:408-414);
+    /// - y 1.0 or -1.0: x(1 - t) + yt (:450-454);
+    /// - another flrp of the same t and x, or of the same t and y: x(1 -
+    ///   t) + yt (get_similar_flrp_stats, :293-326; :513-517);
+    /// - t constant: x(1 - t) + yt (:533-536);
+    /// - else x + t(y - x) (:542).
+    fn lerpLowering(list: *const Order, work: *const Work, at: u16, k: u8) Lowering {
+        const each = work.steps[at];
+        if (each.exact) return .strict;
+        const x = floatBits(work, operandPart(work, each.a, k));
+        const y = floatBits(work, operandPart(work, each.b, k));
+        if (x != null and y != null and @abs(frexpExponent(x.?) - frexpExponent(y.?)) <= 23 / 2) return .fast;
+        if (x) |word| {
+            if (word == @as(u32, @bitCast(@as(f32, 1)))) return .less_t;
+            if (word == @as(u32, @bitCast(@as(f32, -1)))) return .plus_t;
+        }
+        if (y) |word| if (word == @as(u32, @bitCast(@as(f32, 1))) or word == @as(u32, @bitCast(@as(f32, -1)))) return .strict;
+        if (list.similarLerp(work, at, k)) return .strict;
+        if (floatBits(work, operandPart(work, each.from[0], k)) != null) return .strict;
+        return .fast;
+    }
+
+    /// get_similar_flrp_stats's two counts, src0_and_src2 and
+    /// src1_and_src2, not both 0 (nir_lower_flrp.c:293-326): another flrp
+    /// in the program, or another float of this one, of the same t as the
+    /// float `k` of `at`, and of the same x or the same y. One already
+    /// lowered is among them, as it is still among the uses of its t.
+    fn similarLerp(list: *const Order, work: *const Work, at: u16, k: u8) bool {
+        const each = work.steps[at];
+        const x = operandPart(work, each.a, k);
+        const y = operandPart(work, each.b, k);
+        const t = operandPart(work, each.from[0], k);
+        var other = list.first;
+        while (other != none) : (other = list.next[other]) {
+            if (!list.present(other) or work.steps[other].tag != .lerp) continue;
+            const that = work.steps[other];
+            for (0..that.kind.parts()) |j| {
+                if (other == at and j == k) continue;
+                if (!oneFloat(work, operandPart(work, that.from[0], @intCast(j)), t)) continue;
+                if (oneFloat(work, operandPart(work, that.a, @intCast(j)), x)) return true;
+                if (oneFloat(work, operandPart(work, that.b, @intCast(j)), y)) return true;
+            }
+        }
+        return false;
+    }
+
+    /// The flrp of `x`, `y` and `t`, which are of one kind, lowered `how`,
+    /// put before `at`: replace_with_strict (nir_lower_flrp.c:96-118),
+    /// replace_with_fast (:120-145) or replace_with_expanded_ffma_and_add
+    /// (:151-178), each instruction in the order it builds them.
+    fn lerpLowered(list: *Order, work: *Work, at: u16, how: Lowering, x: u16, y: u16, t: u16) Error!u16 {
+        switch (how) {
+            .strict => {
+                const unit = try list.splatBefore(work, at, work.steps[t].kind, @bitCast(@as(f32, 1)));
+                const one_less = try list.lessBefore(work, at, unit, t);
+                const first = try list.foldBefore(work, at, .mul, x, one_less);
+                const second = try list.foldBefore(work, at, .mul, y, t);
+                return list.foldBefore(work, at, .add, first, second);
+            },
+            .fast => {
+                const apart = try list.lessBefore(work, at, y, x);
+                const product = try list.foldBefore(work, at, .mul, t, apart);
+                return list.foldBefore(work, at, .add, x, product);
+            },
+            .less_t, .plus_t => {
+                const product = try list.foldBefore(work, at, .mul, y, t);
+                const inner = if (how == .less_t) try list.lessBefore(work, at, x, t) else try list.foldBefore(work, at, .add, x, t);
+                return list.foldBefore(work, at, .add, inner, product);
+            },
+        }
+    }
+
+    /// nir_fadd(p, nir_fneg(q)) as nir_lower_flrp's builder makes it: the
+    /// fneg of a constant folded, and the fadd of it an fadd; else the
+    /// fsub nir_opt_algebraic_late makes of the two (:3868), its fneg as
+    /// exact as the flrp.
+    fn lessBefore(list: *Order, work: *Work, at: u16, p: u16, q: u16) Error!u16 {
+        if (try foldedOf(work, .negate, q, null)) |negated| {
+            _ = list.link(work, at, negated);
+            return list.foldBefore(work, at, .add, p, negated);
+        }
+        return list.before(work, at, .{ .tag = .sub, .kind = work.steps[p].kind, .a = p, .b = q });
+    }
+
+    /// `tag` of `a` and `b`, put before `at`: the constant
+    /// nir_opt_constant_folding makes of it where both are constants, as
+    /// the builder folds what it builds (nir_builder.c's
+    /// `constant_fold_alu`).
+    fn foldBefore(list: *Order, work: *Work, at: u16, tag: Tag, a: u16, b: u16) Error!u16 {
+        if (try foldedOf(work, tag, a, b)) |constant| return list.link(work, at, constant);
+        return list.before(work, at, .{ .tag = tag, .kind = work.steps[a].kind, .a = a, .b = b });
     }
 
     /// The identities of float arithmetic (since 1.174): `at`, an fneg,
@@ -9520,6 +9941,17 @@ const Order = struct {
                 for (pairs) |pair| if (allConstant(work, pair[1], isFloatOne) and work.steps[pair[0]].kind == each.kind) return list.replaced(work, at, pair[0]);
                 // (('fmul', a, -1.0), ('fneg', a)) (:296).
                 for (pairs) |pair| if (allConstant(work, pair[1], isFloatMinusOne) and work.steps[pair[0]].kind == each.kind) return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = pair[0] });
+                // (('fmul(is_used_by_non_fsat)', ('fneg', a), b), ('fneg',
+                // ('fmul', a, b))) (:2409; since 1.288): the fneg taken
+                // out of the product, where something but an fsat reads
+                // it, exact where the fmul or the fneg was.
+                if (list.usedByNonSat(work, at)) for (pairs) |pair| {
+                    const inner = try list.negatedBefore(work, at, pair[0]) orelse continue;
+                    if (work.steps[inner].kind != each.kind) continue;
+                    work.exact_now = work.exact_now or work.steps[negationOf(work, pair[0])].exact;
+                    const product = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = inner, .b = pair[1] });
+                    return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = product });
+                };
             },
             else => return null,
         }
@@ -10144,7 +10576,8 @@ fn floatFolds(work: *const Work, each: Step, k: u8) bool {
     return switch (each.tag) {
         .add => isZeroBits(left) or isZeroBits(right) or sameFloats(a, b) or work.steps[a.step].tag == .negate or work.steps[b.step].tag == .negate,
         .sub => isZeroBits(left) or isZeroBits(right) or sameFloats(a, b) or work.steps[b.step].tag == .negate,
-        .mul => isFactorBits(left) or isFactorBits(right),
+        // And an fneg either side (:2409; since 1.288).
+        .mul => isFactorBits(left) or isFactorBits(right) or work.steps[a.step].tag == .negate or work.steps[b.step].tag == .negate,
         else => false,
     };
 }
@@ -10384,7 +10817,7 @@ fn readsOf(each: Step) [4]?u16 {
             if (each.kind.parts() > 2) each.from[2] else null,
             if (each.kind.parts() > 3) each.from[3] else null,
         },
-        .select => .{ each.a, each.b, each.from[0], null },
+        .select, .lerp => .{ each.a, each.b, each.from[0], null },
         .logic => .{ each.a, if (each.at != @intFromEnum(Logic.inot)) each.b else null, null, null },
         .integer => .{ each.a, if (!@as(Integer, @enumFromInt(each.at)).unary()) each.b else null, null, null },
         .component, .discard, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .output, .round_to_int, .ubo_indirect, .ssbo_indirect, .scratch_indirect, .ddx, .ddy => .{ each.a, null, null, null },
@@ -10442,7 +10875,7 @@ fn renameReads(each: *Step, renamed: *const [most_steps]u16) void {
         .construct => for (each.from[0..each.kind.parts()]) |*of| {
             of.* = renamed[of.*];
         },
-        .select => {
+        .select, .lerp => {
             each.a = renamed[each.a];
             each.b = renamed[each.b];
             each.from[0] = renamed[each.from[0]];
@@ -10487,7 +10920,7 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
             .construct => for (user.from[0..user.kind.parts()]) |*of| {
                 if (of.* == from) of.* = to;
             },
-            .select => {
+            .select, .lerp => {
                 if (user.a == from) user.a = to;
                 if (user.b == from) user.b = to;
                 if (user.from[0] == from) user.from[0] = to;
@@ -10616,6 +11049,9 @@ fn carriesExact(tag: Tag) bool {
     return switch (tag) {
         .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round => true,
         .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less => true,
+        // A flrp's, which its lowering gives each instruction it builds
+        // (nir_lower_flrp.c:338; since 1.288).
+        .lerp => true,
         else => false,
     };
 }
@@ -13337,7 +13773,7 @@ fn glslCall(work: *Work, instruction: u32, kind: Kind, arguments: []const u32) E
             const less = try binary(work, .add, try binary(work, .mul, try unary(work, .negate, two), t), three);
             break :smooth binary(work, .mul, t, try binary(work, .mul, t, less));
         },
-        .f_mix => mix(work, x[0], x[1], x[2]),
+        .f_mix => lerpOf(work, x[0], x[1], x[2]),
         // fsqrt(fdot(v, v)) (nir_fast_length, nir_builtin_builder.c:63-66),
         // its square root lowered as Sqrt's.
         .length => lengthOf(work, x[0]),
@@ -13792,39 +14228,198 @@ fn double(value: f64) f32 {
     return @floatCast(value);
 }
 
-/// flrp(x, y, t) as nir_lower_flrp lowers it where there is no FMA and
-/// precision is not demanded (vir.c:2084-2085): x(1 - t) + yt where t is a
-/// constant, its 1 - t folded, and x + t(y - x) otherwise
-/// (convert_flrp_instruction, nir_lower_flrp.c:495-551,
-/// replace_with_strict and replace_with_fast, :96-145). Left out is the
-/// choice it makes for a flrp sharing its x or its y and its t with
-/// another (get_similar_flrp_stats), which shares work and changes no
-/// sum's terms but their order.
-///
-/// An exact flrp is lowered x(1 - t) + yt whatever its t, the fadd of
-/// 1.0 and the fneg of t an fsub (nir_lower_flrp.c:383-390,
-/// replace_with_strict :96-118; since 1.287).
-fn mix(work: *Work, x: u16, y: u16, t: u16) Error!u16 {
-    const of_t = work.steps[t];
-    if (of_t.tag != .constant and work.exact_now) {
-        const one_less = try binary(work, .sub, try immediateOf(work, 1.0, of_t.kind), t);
-        const first = try binary(work, .mul, x, one_less);
-        const second = try binary(work, .mul, y, t);
-        return binary(work, .add, first, second);
-    }
-    if (of_t.tag != .constant) {
-        const product = try binary(work, .mul, t, try binary(work, .sub, y, x));
-        return binary(work, .add, x, product);
-    }
-    const parts = of_t.kind.parts();
+/// GLSL.std.450's FMix: the flrp of `x`, `y` and `t` vtn makes of it
+/// (vtn_glsl450.c:177), exact where the instruction is NoContraction
+/// (`put`). `Order.lowerFlrp` lowers it after v3d's loop of passes, as
+/// nir_lower_flrp does (vir.c:2077-2085; since 1.288). Until then the walk
+/// lowered it here, so the rules of the loop read the lowered form and
+/// none of a flrp's (docs/facet-vulkan10.md, 1.288).
+fn lerpOf(work: *Work, x: u16, y: u16, t: u16) Error!u16 {
+    return put(work, lerpStep(work.steps[x].kind, x, y, t));
+}
+
+fn lerpStep(kind: Kind, x: u16, y: u16, t: u16) Step {
+    var made = Step{ .tag = .lerp, .kind = kind, .a = x, .b = y };
+    made.from[0] = t;
+    return made;
+}
+
+/// flrp's constant expression, `src0 * (1 - src2) + src1 * src2`
+/// (nir_opcodes.py:1236), each operation rounded to a float, as
+/// nir_opt_constant_folding works it out.
+fn lerpFolded(x: f32, y: f32, t: f32) f32 {
+    return x * (1 - t) + y * t;
+}
+
+/// How nir_lower_flrp lowers a flrp's float (`Order.lerpLowering`):
+/// replace_with_strict's x(1 - t) + yt, replace_with_fast's x + t(y - x),
+/// and replace_with_expanded_ffma_and_add's (x + -t) + yt of an x of 1.0
+/// and (x + t) + yt of -1.0 (nir_lower_flrp.c:96-178; since 1.288).
+const Lowering = enum { strict, fast, less_t, plus_t };
+
+/// The float `k` of a flrp of three constants, as
+/// nir_opt_constant_folding works it out (since 1.288).
+fn lerpConstant(work: *const Work, each: Step, k: u8) ?f32 {
+    const x = floatBits(work, operandPart(work, each.a, k)) orelse return null;
+    const y = floatBits(work, operandPart(work, each.b, k)) orelse return null;
+    const t = floatBits(work, operandPart(work, each.from[0], k)) orelse return null;
+    return lerpFolded(@bitCast(x), @bitCast(y), @bitCast(t));
+}
+
+/// A flrp all of whose floats are of constants, the constant
+/// nir_opt_constant_folding makes of it (`Order.fold`; since 1.288).
+fn foldedLerp(work: *Work, each: Step) Error!?u16 {
+    const parts = each.kind.parts();
+    var values: [4]f32 = undefined;
+    for (0..parts) |k| values[k] = lerpConstant(work, each, @intCast(k)) orelse return null;
     if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
-    const at = work.pool_count;
-    for (0..parts) |k| work.pool[at + k] = 1.0 + -work.pool[of_t.at + k];
+    const out = work.pool_count;
+    for (0..parts) |k| work.pool[out + k] = values[k];
     work.pool_count += parts;
-    const one_less = try put(work, .{ .tag = .constant, .kind = of_t.kind, .at = at });
-    const first = try binary(work, .mul, x, one_less);
-    const second = try binary(work, .mul, y, t);
-    return binary(work, .add, first, second);
+    return try put(work, .{ .tag = .constant, .kind = each.kind, .at = out });
+}
+
+/// `channelsOf` of a vector flrp: a flrp of each float, the constant of
+/// those of three constants, where some floats are and some are not
+/// (`Order.scalarize`; since 1.288).
+fn lerpChannelsOf(work: *Work, each: Step) Error!?u16 {
+    const parts = each.kind.parts();
+    if (parts == 1) return null;
+    var folding: usize = 0;
+    for (0..parts) |k| {
+        if (lerpConstant(work, each, @intCast(k)) != null) folding += 1;
+    }
+    if (folding == 0 or folding == parts) return null;
+    var floats: [4]u16 = undefined;
+    for (0..parts) |k| {
+        if (lerpConstant(work, each, @intCast(k))) |value| {
+            floats[k] = try wordConstant(work, @bitCast(value));
+            continue;
+        }
+        const x = try floatOf(work, operandPart(work, each.a, @intCast(k)));
+        const y = try floatOf(work, operandPart(work, each.b, @intCast(k)));
+        const t = try floatOf(work, operandPart(work, each.from[0], @intCast(k)));
+        floats[k] = try put(work, lerpStep(.f32x1, x, y, t));
+    }
+    return try vectorOf(work, floats[0..parts]);
+}
+
+/// Whether a rule of `Order.lerpRule` that reads constants, `a` twice or
+/// a b2f takes the float `k` of the flrp `each` (`Order.splitLerp`; since
+/// 1.288).
+fn lerpFolds(work: *const Work, each: Step, k: u8) bool {
+    const x = operandPart(work, each.a, k);
+    const y = operandPart(work, each.b, k);
+    const t = operandPart(work, each.from[0], k);
+    const x_bits = floatBits(work, x);
+    const y_bits = floatBits(work, y);
+    const t_bits = floatBits(work, t);
+    for ([3]?u32{ x_bits, y_bits, t_bits }) |bits| if (bits) |word| if (isNanWord(word)) return true;
+    if (t_bits) |word| if (isSignedZero(word) or isFloatOne(word)) return true;
+    if (x_bits) |word| if (isSignedZero(word)) return true;
+    if (each.exact) return false;
+    if (oneFloat(work, x, y) or y_bits == 0) return true;
+    const turned = work.steps[t.step];
+    return turned.tag == .integer and turned.at == @intFromEnum(Integer.b2f32);
+}
+
+/// Whether `at` is a b2f, which the bcsel of 1.0 and 0.0 is made
+/// (`Order.boolFloatRule`).
+fn isB2f(work: *const Work, at: u16) bool {
+    const each = work.steps[at];
+    return each.tag == .integer and each.at == @intFromEnum(Integer.b2f32);
+}
+
+/// Whether two floats of the flrp `each`, lowered `how`, would compute an
+/// operation of the same operands, which a vector lowered whole computes
+/// twice and nir_opt_cse makes one of Mesa's flrps a float (since 1.288):
+/// 1 - t, x - t or x + t of one t not constant; x(1 - t) of one x and
+/// t; yt of one y and t; y - x of one x and y.
+fn sharedAcross(work: *const Work, each: Step, how: Lowering) bool {
+    const parts = each.kind.parts();
+    for (0..parts) |j| for (j + 1..parts) |k| {
+        const same_x = oneFloat(work, operandPart(work, each.a, @intCast(j)), operandPart(work, each.a, @intCast(k)));
+        const same_y = oneFloat(work, operandPart(work, each.b, @intCast(j)), operandPart(work, each.b, @intCast(k)));
+        const t = operandPart(work, each.from[0], @intCast(j));
+        const same_t = oneFloat(work, t, operandPart(work, each.from[0], @intCast(k)));
+        const t_varies = floatBits(work, t) == null;
+        if (switch (how) {
+            .strict => same_t and (t_varies or same_x or same_y),
+            .less_t, .plus_t => same_t and (t_varies or same_y),
+            .fast => same_x and same_y,
+        }) return true;
+    };
+    return false;
+}
+
+/// Whether every float of `at` is a constant, or none is.
+fn constantOrNot(work: *const Work, at: u16) bool {
+    const parts = work.steps[at].kind.parts();
+    var constants: usize = 0;
+    for (0..parts) |k| {
+        if (floatBits(work, partOf(work, at, @intCast(k))) != null) constants += 1;
+    }
+    return constants == 0 or constants == parts;
+}
+
+/// The two operands of an fadd or fsub (`op` .add) or of an fmul (.mul).
+fn operandsOf(work: *const Work, at: u16, comptime op: Tag) ?[2]Addend {
+    if (op == .add) return addendsOf(work, at);
+    const each = work.steps[at];
+    if (each.tag != .mul) return null;
+    return .{ .{ .at = each.a }, .{ .at = each.b } };
+}
+
+/// Whether the addend `of` is the value `at`: the same, or an fsub's fneg
+/// that `at`, an fneg of the same, is (nir_opt_cse has made two fnegs of
+/// one value one).
+fn isAddend(work: *const Work, of: Addend, at: u16) bool {
+    if (!of.turned) return sameValue(work, of.at, at);
+    return sameNegated(work, .{ .at = at }, of.at);
+}
+
+/// Whether two addends are one value.
+fn sameAddend(work: *const Work, p: Addend, q: Addend) bool {
+    if (p.turned == q.turned) return sameValue(work, p.at, q.at);
+    return if (p.turned) isAddend(work, p, q.at) else isAddend(work, q, p.at);
+}
+
+/// Whether an addend is the constant `value` in each float: an fsub's
+/// second the constant `-value`.
+fn addendIs(work: *const Work, of: Addend, value: f32) bool {
+    const want: u32 = @bitCast(if (of.turned) -value else value);
+    for (0..work.steps[of.at].kind.parts()) |k| {
+        if (floatBits(work, partOf(work, of.at, @intCast(k))) != want) return false;
+    }
+    return true;
+}
+
+fn isPositiveZero(word: u32) bool {
+    return word == 0;
+}
+
+/// A NaN, which Mesa's is_nan finds of a constant (nir_search_helpers.h).
+fn isNanWord(word: u32) bool {
+    return word & 0x7F80_0000 == 0x7F80_0000 and word & 0x007F_FFFF != 0;
+}
+
+/// nir_opt_algebraic's NAN (math.nan, nir_opt_algebraic.py:40) as a 32-bit
+/// constant: C's NAN made a float.
+const nan_word: u32 = 0x7FC0_0000;
+
+/// The exponent frexpf gives a float (glibc's s_frexpf.c): of x, e where
+/// x is f times 2 to the e and f is from 0.5 to 1; 0 of a zero, an
+/// infinity and a NaN.
+fn frexpExponent(word: u32) i32 {
+    const biased: i32 = @intCast((word >> 23) & 0xFF);
+    const mantissa = word & 0x7F_FFFF;
+    if (biased == 0xFF) return 0;
+    if (biased == 0) {
+        if (mantissa == 0) return 0;
+        const top: i32 = 31 - @as(i32, @clz(mantissa));
+        return top - 148;
+    }
+    return biased - 126;
 }
 
 /// fsqrt(fdot(v, v)) lowered: frcp(frsq(d)). A float alone is its own
@@ -16433,7 +17028,7 @@ fn settle(work: *Work) Error!void {
             .sample_compared, .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
             .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
             .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => return Error.Body,
-            .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
+            .select, .lerp, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
             // A vertex program's: `compile` reads a fragment program alone.
             .output, .viewport, .system, .round_to_int => return Error.Stage,
             // A float of its own, read where it is first wanted rather
@@ -23446,13 +24041,16 @@ test "a cube's constant gradient keeps its zeros' selections, the fsub of a zero
     // dPdx (0.01, 0, 0) and dPdy (0, 0.01, 0): each float of dQdx and
     // dQdy a bcsel of the constants, and a zero less tmp times its z the
     // fadd of the zero and the fneg (nir_opt_algebraic.py:2401), the zero
-    // taken out (:236) and the fneg v3d's XOR of the sign bit
-    // (nir_to_vir.c:1412-1419; since 1.184).
+    // taken out (:236; since 1.184). The fneg is taken out of the
+    // product by rcp_Q_z and of the fdot's product of it by itself
+    // (:2409), and the two fnegs are one another's (:230), so no XOR of
+    // the sign bit is left (since 1.288; until then one was, as :2409 had
+    // no port).
     var work: Work = .{};
     const code = try throughMesa(&work, &reference.glslc_grad_cube_constant);
     try testing.expectEqual(@as(usize, 1), countOf(code, "log "));
     try testing.expectEqual(@as(usize, 1), countOf(code, "mov tmuscm, "));
-    try testing.expectEqual(@as(usize, 1), countOf(code, "xor "));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "xor "));
 }
 
 test "a gradient is refused on an implicit level's sample and on a fetch" {
@@ -27891,7 +28489,11 @@ test "through Mesa's back end, the matrix arithmetic SPIR-V has: transposes, pro
     // a, b and c read on from one unifa write at 0, two floats for
     // nothing between columns; pad at 112 for the outer product reads on
     // as well, and pad.x after it writes unifa again. The -0 is the
-    // negation's, an XOR of the sign (ntq_emit_alu's fneg).
+    // negation's, an XOR of the sign (ntq_emit_alu's fneg). The product
+    // of each fneg of -m.a's four floats is the fneg of the product
+    // (nir_opt_algebraic.py:2409), so each float of right is the fsub of
+    // the two fnegs' products, the first still an fneg (:3868): two XORs
+    // and two fsubs more, where there were four XORs (since 1.288).
     try testing.expectEqualSlices(Word, &.{
         .{ .ubo = .{ .set = 0, .binding = 0, .offset = 0 } },
         .{ .float = -0.0 },
@@ -27900,8 +28502,9 @@ test "through Mesa's back end, the matrix arithmetic SPIR-V has: transposes, pro
     try testing.expectEqual(@as(usize, 2), countOf(code, "ldunifrf.unifa"));
     try testing.expectEqual(@as(usize, 33), countOf(code, "ldunifa"));
     try testing.expectEqual(@as(usize, 29), countOf(code, "fmul"));
-    try testing.expectEqual(@as(usize, 25), countOf(code, "fadd"));
-    try testing.expectEqual(@as(usize, 4), countOf(code, "fsub"));
+    try testing.expectEqual(@as(usize, 23), countOf(code, "fadd"));
+    try testing.expectEqual(@as(usize, 6), countOf(code, "fsub"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "xor "));
     try testing.expectEqual(@as(usize, 51), code.words.len);
 }
 
@@ -34230,4 +34833,457 @@ test "NoContraction takes no literal, on an id and on a member, whose is ignored
     try testing.expect(work.no_contraction.isSet(5) and !work.no_contraction.isSet(6));
     for ([_]spirv.Op{ .f_add, .f_sub, .f_mul, .f_div, .f_negate, .dot, .vector_times_scalar, .matrix_times_vector, .ext_inst, .f_ord_less_than, .dpdx }) |op| try testing.expect(readsNoContraction(op));
     for ([_]spirv.Op{ .load, .store, .select, .phi, .composite_construct, .composite_extract, .vector_shuffle, .image_sample_implicit_lod, .bitcast, .copy_object }) |op| try testing.expect(!readsNoContraction(op));
+}
+
+/// How many fsubs the program has of a constant less something: the fsub
+/// nir_opt_algebraic_late makes of the fadd of 1.0 and an fneg (since
+/// 1.288).
+fn subsFromConstant(work: *const Work) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == .sub and floatBits(work, partOf(work, each.a, 0)) != null) count += 1;
+    }
+    return count;
+}
+
+/// How many fnegs the program has of something but a product (since
+/// 1.288).
+fn negationsNotOfProducts(work: *const Work) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == .negate and work.program()[each.a].tag != .mul) count += 1;
+    }
+    return count;
+}
+
+/// How many bcsels the program has of two floats of varyings (since
+/// 1.288).
+fn selectsOfVaryings(work: *const Work) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag != .select) continue;
+        const arms = [2]Step{ work.program()[each.b], work.program()[each.from[0]] };
+        if (arms[0].tag == .component and arms[1].tag == .component) count += 1;
+    }
+    return count;
+}
+
+/// How many steps of `tag` the program has that are exact, and of a sub
+/// whose fneg is (since 1.288).
+fn exactStepsOf(work: *const Work, tag: Tag) [2]usize {
+    var count: [2]usize = .{ 0, 0 };
+    for (work.program()) |each| {
+        if (each.tag != tag) continue;
+        if (each.exact) count[0] += 1;
+        if (each.exact_negation) count[1] += 1;
+    }
+    return count;
+}
+
+/// How many steps of `tag` the program has of more than one float (since
+/// 1.288).
+fn vectorStepsOf(work: *const Work, tag: Tag) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == tag and each.kind.parts() > 1) count += 1;
+    }
+    return count;
+}
+
+/// GLSL's mix(x, y, a), x(1 - a) + ya (GLSLangSpec 8.3; since 1.288).
+fn mixOf(x: f32, y: f32, a: f32) f32 {
+    return x * (1 - a) + y * a;
+}
+
+test "a mix is a flrp through v3d's loop of passes, lowered after it: by a constant half, x * 0.5 + y * 0.5, which no rule factors; to 1.0 and to -1.0, x(1 - t) + yt with the products by 1.0 and -1.0 kept (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_half);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .lerp));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_unit_y);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+}
+
+test "nir_lower_flrp lowers two flrps of one x and t, or of one y and t, x(1 - t) + yt, and what they share is computed once; a flrp of a t no other has, x + t(y - x); and a vector's floats so too (since 1.288)" {
+    var work: Work = .{};
+    // Two x(1 - t) + yt, 1 - t and x(1 - t) one; two x + t(y - x).
+    _ = try throughMesa(&work, &reference.glslc_flrp_shared_x);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    // Two x(1 - t) + zt, 1 - t and zt one.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_shared_y);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+    // A vec2 from one float twice and one to one float twice, each by
+    // one float: each float x(1 - t) + yt, as its twin shares its t and
+    // its x or its y, lowered a float at a time, so 1 - t and xt, or zu,
+    // once: two fsubs, six fmuls and four fadds, as many instructions,
+    // where the vectors lowered whole would be four, eight and four.
+    work = .{};
+    const code = try throughMesa(&work, &reference.glslc_flrp_splat);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    // The eight varyings' fmuls and fadds besides.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "fsub"));
+    try testing.expectEqual(@as(usize, 14), countOf(code, "fmul"));
+    try testing.expectEqual(@as(usize, 12), countOf(code, "fadd"));
+}
+
+test "nir_lower_flrp lowers a flrp from 1.0 (1.0 + -t) + yt and from -1.0 (-1.0 + t) + yt, and one of constants whose exponents are no more than 11 apart x + t(y - x), y - x folded (since 1.288)" {
+    var work: Work = .{};
+    // 1.0 - z, y times z and their sum; -1.0 + w, x times w and theirs.
+    _ = try throughMesa(&work, &reference.glslc_flrp_unit);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .add));
+    // From 1.0 to 2.0 and to 2048.0: x + t(y - x), a product and a sum
+    // each; to 4096.0, 12 apart, (yt + -t) + 1.0, which has the fsub.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_magnitudes);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .add));
+}
+
+test "the rules of a flrp in v3d's loop: by 0.0 or -0.0 x, by 1.0 y, of z to z z, from 0.0 or -0.0 yt; to 0.0 x less xt, and to -0.0 none of them (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_ends);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+    for ([_]Tag{ .add, .sub, .negate, .lerp }) |tag| try testing.expectEqual(@as(usize, 0), stepsOf(&work, tag));
+    // x; yw; x less xz, :521's fneg taken out of the product (:2409) and
+    // the fadd of it the fsub (:3868); and to -0.0 lowered after the loop,
+    // its -0.0 less y the fsub of the constant.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_zeros);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .negate));
+}
+
+test "the rules of a flrp of a sum or a product: :325 before :493, :495 of a sum read twice, :496 and :519 of two sharing an operand, and :497 (since 1.288)" {
+    var work: Work = .{};
+    // y times the b2f plus x, no bcsel.
+    _ = try throughMesa(&work, &reference.glslc_flrp_sum_bool);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&work, .b2f32));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .select));
+    // yz + x and yw + x, the sum unread; and wx less z.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_sum_twice);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 0), subsFromConstant(&work));
+    // flrp(y, z, t) + x, flrp(y, z, t) * x and flrp(x, z, t) less y,
+    // each flrp x + t(y - x).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_shared_operand);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    // flrp(1.0, y, t) * x twice: yt, 1.0 - t, their sum, and times x.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_product);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+}
+
+test "a flrp by a b2f is a bcsel, one of a NaN a NaN, a vector's flrp a float at a time where a rule takes a float, and one of constants folded in the loop (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_bool);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    for ([_]Tag{ .add, .sub, .mul }) |tag| try testing.expectEqual(@as(usize, 0), stepsOf(&work, tag));
+    // A vec2's by a vec2 of bools, a float at a time.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_bools);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+    for ([_]Tag{ .add, .sub, .mul }) |tag| try testing.expectEqual(@as(usize, 0), stepsOf(&work, tag));
+    // The NaNs folded; by the infinity x(1 - t) + yt, 1.0 less the
+    // infinity folded, two fmuls and an fadd; and the vec2's second
+    // float x + t(y - x).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_nan);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+    // x, and the second float x + t(y - x).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_split);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    // The two flrps of constants 1.0 in the loop, and the products by
+    // them taken out (:292): the second float's x + t(y - x) times w
+    // alone, two fmuls beside the four varyings'.
+    work = .{};
+    const constants = try throughMesa(&work, &reference.glslc_flrp_constants);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 6), countOf(constants, "fmul"));
+}
+
+test "a bcsel of two flrps alike in two of their three is the flrp of the bcsel of the third (:3483-3488), and 1.0 + z(y - 1.0) is (1.0 - z) + yz late (:4168; since 1.288)" {
+    var work: Work = .{};
+    // Three flrps, of the bcsel of w.x and w.y and of that of w.z and
+    // w.w, which two share; the bcsel of two read again kept; the two
+    // with one read again the flrps of the bcsels of v.z and v.w and of
+    // v.w and v.y. g and h, of one t and y, x(1 - t) + yt, 1 - t and yt
+    // computed once; the seven others x + t(y - x), m's and n's y - x
+    // one.
+    _ = try throughMesa(&work, &reference.glslc_flrp_hoisted);
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 4), selectsOfVaryings(&work));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 13), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    // 1.0 - z, 1.0 - x and 1.0 - y; x less 2.0 kept.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_late);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 3), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+}
+
+test "nir_opt_peephole_select counts a flrp's float as one instruction: an arm of three vec4 mixes, their sum and product, is flattened (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_arms);
+    try testing.expectEqual(@as(u32, 0), work.kept_count);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .select));
+    // mix(v, w, v.x) and mix(v, w, v.z) share w - v.
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+}
+
+test "the fneg of an fmul's operand is taken out of the product where something but an fsat reads it (nir_opt_algebraic.py:2409), a vector's float by float (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_negated_products);
+    // -x * y under the fsat keeps its fneg of x; x - zw and w.x less the
+    // product of w.z and z are fsubs.
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .negate));
+    try testing.expectEqual(@as(usize, 1), negationsNotOfProducts(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sat));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+}
+
+test "a vec2 flrp one of whose floats a rule of v3d's loop takes is a flrp a float (nir_lower_alu_to_scalar, v3dv_pipeline.c:404), and its other floats lowered with the program's other flrps (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_floats);
+    // The first floats: w.x; w.z times z; z less zx; x; the bcsel of
+    // w.x and x. The second floats' flrps: two of one x and t, x(1 - t) +
+    // yt, 1 - t and xt computed once; the rest x + t(y - x), three of one
+    // x and y sharing y - x; and the first float of the last 3.0 + z(w.x
+    // - 3.0), w.x less 3.0 an fadd of -3.0.
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+}
+
+test "a flrp decorated NoContraction no rule of v3d's loop takes, and nir_lower_flrp lowers x(1 - t) + yt; a rule's operation decorated keeps the rule from it; and the flrp of a bcsel of two flrps one of them exact is exact (since 1.288)" {
+    // Every flrp lowered x(1 - t) + yt: six 1 - t, a b2f's among them.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.assembled_flrp_precise);
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 6), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 20), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 17), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&work, .b2f32));
+    // What nir_lower_flrp builds is as exact as the flrp
+    // (nir_lower_flrp.c:338), each fsub's fneg too: no rule of the V3D's
+    // reads it after, but a device that fuses an fmul and an fadd would.
+    // The five sums that make the colour are not decorated.
+    try testing.expectEqual([2]usize{ 20, 0 }, exactStepsOf(&work, .mul));
+    try testing.expectEqual([2]usize{ 7, 7 }, exactStepsOf(&work, .sub));
+    try testing.expectEqual([2]usize{ 12, 0 }, exactStepsOf(&work, .add));
+    // The fsub and the fmul of 1.0 + z(y - 1.0) undecorated, its fadd
+    // decorated: :4168 is `~`, so no.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0xC0));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 6), subsFromConstant(&work));
+    // None decorated: each rule's, and 1.0 - z, which the flrp from 1.0
+    // and the late rule share.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FFFF));
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+    // The mixes undecorated, what they are of decorated: the `~` of a
+    // rule is its every operation's (nir_algebraic.py:379, :416-423; nir_search.c:332), so
+    // only the rules that match the flrp alone; then with the first sum
+    // undecorated, :325 too.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FF00));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 0), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 14), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .select));
+    // Either sum of the second, either product of the fifth, or the fsub
+    // or the fmul of 1.0 + z(y - 1.0) decorated alone keeps its rule
+    // from it; the first product of the fourth alone undecorated, :497.
+    inline for (.{ 0x3FF02, 0x3FF04, 0x3FF10, 0x3FF20, 0x3FF40, 0x3FF80 }) |mask| {
+        work = .{};
+        _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, mask));
+        try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+        try testing.expectEqual(@as(usize, 0), subsFromConstant(&work));
+        try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, 14), stepsOf(&work, .add));
+    }
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FF08));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FF01));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 13), stepsOf(&work, .add));
+    // The two mixes of the bcsel undecorated, the flrp of it x + t(y -
+    // x); either of them decorated, x(1 - t) + yt (nir_search.c:417-423).
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x30000));
+    try testing.expectEqual(@as(usize, 19), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 5), subsFromConstant(&work));
+    inline for (.{ 0x10000, 0x20000 }) |mask| {
+        work = .{};
+        _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, mask));
+        try testing.expectEqual(@as(usize, 20), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, 6), subsFromConstant(&work));
+    }
+}
+
+test "the fneg of a stored product's operand is taken out of it, as the store is no fsat (nir_opt_algebraic.py:2409; since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_negated_stored);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .negate));
+    try testing.expectEqual(@as(usize, 0), negationsNotOfProducts(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+}
+
+test "what each lowering of a flrp, each rule of one and the bcsel of two, a vec2's a float at a time and the folded come to, worked out on the host (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_values);
+    for ([_][4]f32{ .{ 0.3, 0.85, 0.61, 0.123 }, .{ 0.7, 0.2, 0.35, 0.9 }, .{ 0.15, 0.45, 0.8, 0.66 }, .{ 0.95, 0.05, 0.4, 0.3 } }) |color| {
+        const x = color[0];
+        const y = color[1];
+        const z = color[2];
+        const w = color[3];
+        const c = x > 0.5;
+        const lowered = mixOf(x, y, z) + mixOf(y, w, x) + mixOf(y, z, x) + mixOf(1, w, y) + mixOf(-1, z, w);
+        const ruled = mixOf(x, w, 0.25) + mixOf(z, 1, w) + mixOf(x, x + w, y) + mixOf(x + y, z + x, w) + mixOf(x - y, z - y, x);
+        const more = mixOf(y * x, x * w, z) + mixOf(z, w * z, x) + mixOf(w, 0, z) + mixOf(0, y, w) + (1 + z * (y - 1));
+        const p = if (c) mixOf(z, y, w) else mixOf(z, y, x);
+        const q = if (c) mixOf(w, y, z) else mixOf(w, x, z);
+        const r = if (c) mixOf(y, x, w) else mixOf(z, x, w);
+        const s = p + q + r + mixOf(1, y, w) + mixOf(x, z, x) + (-x * y + z) + mixOf(0.25, 0.75, 0.625) + mixOf(0.25, 0.75, 0.375) + mixOf(x, w, y) + mixOf(y, w, if (c) 1 else 0);
+        const found = evaluatedOf(&work, work.stored[0], color, 0);
+        for ([4]f32{ lowered, ruled, more, s }, 0..) |expected, k| try testing.expectApproxEqAbs(expected, found[k], 1e-5);
+    }
+}
+
+test "FacetBoth's shipped mix compiles, and what it comes to worked out on the host as its cores' half does (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_shipped_mix);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .lerp));
+    for ([_][4]f32{ .{ 0.3, 0.85, 0.61, 0.123 }, .{ 0.7, 0.2, 0.35, 0.9 }, .{ 0.5, 0.45, 0.8, 1.0 }, .{ 0.95, 0.05, 0.4, 0.3 } }) |c| {
+        const high = c[0] > 0.5;
+        const lowered = mixOf(c[0], c[1], c[2]) + mixOf(c[1], c[3], c[0]) + mixOf(c[1], c[2], c[0]) + mixOf(1, c[3], c[1]) + mixOf(-1, c[2], c[3]);
+        const alike = mixOf(c[0], c[0] + c[3], c[1]) + mixOf(c[0] + c[1], c[2] + c[0], c[3]) + mixOf(c[1] * c[0], c[0] * c[3], c[2]) + mixOf(c[2], c[3] * c[2], c[0]);
+        const ends = mixOf(c[3], 0, c[2]) + mixOf(0, c[1], c[3]) + (1 + c[2] * (c[1] - 1)) + mixOf(c[1], c[3], if (high) 1 else 0) * (c[0] - 0.5);
+        const chosen = (if (high) mixOf(c[2], c[1], c[0]) else mixOf(c[2], c[1], 1 - c[0])) + mixOf(1, c[1], c[3]) + mixOf(c[0], c[2], c[0]);
+        const expected = [4]f32{ (lowered + 1) * 0.125, alike * 0.125, (ends + 0.5) * 0.2, chosen * 0.25 };
+        const found = evaluatedOf(&work, work.stored[0], c, 0);
+        for (expected, found) |want, got| try testing.expectApproxEqAbs(want, got, 1e-5);
+    }
+}
+
+test "a mix to a sum of x read again by a bool made a float is :495's, as nir_opt_algebraic reaches the flrp first; :4168 wants its product read once and 1.0; and frexpf's exponents of denormals (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_more);
+    // The sum, y times the b2f plus x, the sum times w and theirs; p, 1.0
+    // + p, p times w.x and theirs; the denormals' x + t(y - x), y - x
+    // folded, and x(1 - t) + yt; 2.0 + w(z - 1.0) as it is.
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&work, .b2f32));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 8), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .add));
+}
+
+test "a vec2 flrp whose two floats, lowered, would share an instruction is lowered a float at a time, and nir_opt_cse makes what they share one; one partly constant too; one neither whole (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.assembled_flrp_vectors);
+    // g alone whole: 1 - t, x(1 - t), yt and their sum, each a vec2.
+    try testing.expectEqual(@as(usize, 1), vectorStepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), vectorStepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), vectorStepsOf(&work, .add));
+    // a's 1 - v.z once, b's v.w * 0.75 once, c's v.y * 0.75 once, d's
+    // 1 - v.w once (and k's), e's v.x * 0.5 and its sum once, f's v.w -
+    // w.y once; k's w.z * 0.25 b's.
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 4), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 24), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 35), stepsOf(&work, .add));
+}
+
+test "what each rule of a flrp asks of what it matches: a sum read once (:325) on the flrp's second visit, two sums each read once (:496), shared second in both, a product read once (:497), 1.0 and an fmul (:4168); a NaN y; an exact fneg kept by :496 not cancelled; an exact fneg's product exact, and one an fsat alone reads kept (:2409; since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_once);
+    // a: bcsel(c, s, x), s once, and s times w.x; flrp(x, z, t) less w
+    // plus w. b: flrp(p, w + y, t) and flrp(r, q, t), the four sums, p
+    // and q each times another, and the two twins, x + t(y - x) each,
+    // none sharing a t and an x or a y. c: flrp(y, w, t) + x and flrp(z,
+    // m, t), m and m times w.x. d: x - 1.0, its product, 1.0 less that,
+    // less the product of the fneg's, and the fsat of the product of
+    // -y. The NaN folded.
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+    try testing.expectEqual(@as(usize, 11), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 15), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 25), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sat));
+    try testing.expectEqual(@as(usize, 1), negationsNotOfProducts(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .negate));
+    try testing.expectEqual([2]usize{ 1, 0 }, exactStepsOf(&work, .mul));
+}
+
+test "frexpf's exponents of a denormal and of a normal float decide x + t(y - x) at 11 apart and not at 12, and a vec2 flrp whose floats choose apart is lowered a float at a time (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_tiny);
+    // 2^-137 to 2^-126, to 2^-131, and 2^-136 to 2^-130 x + t(y - x), y
+    // - x folded; 2^-136 to 2^-124 x(1 - t) + yt. The vec2's first float
+    // and the mix of its x and t x(1 - t) + yt, sharing 1 - t and x(1 -
+    // t); its second x + t(y - x).
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    for ([_]Tag{ .sub, .mul, .add }) |tag| try testing.expectEqual(@as(usize, 0), vectorStepsOf(&work, tag));
 }

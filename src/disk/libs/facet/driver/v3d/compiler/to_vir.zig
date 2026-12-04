@@ -1061,6 +1061,10 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
             const cond = try boolToCond(e, each.a);
             try storeDef(e, at, 0, try c.mul(.mov, .{try c.sel(cond, yes, no)}));
         },
+        // A flrp is lowered after the loop of passes
+        // (`compile.Order.lowerFlrp`), as v3d lowers every one before
+        // nir_to_vir (vir.c:2077-2085; since 1.288).
+        .lerp => unreachable,
         // nir_intrinsic_terminate_if (nir_to_vir.c:3833), outside of any
         // control flow: the pixel's mask cleared where the condition
         // holds.

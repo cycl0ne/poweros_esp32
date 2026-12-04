@@ -4820,6 +4820,66 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - Exactness of comparisons and conversions, which no rule here reads.
 - **A correction to 1.285:** Mesa's tree does call nir_propagate_invariant, in vk_nir.c:347 on v3dv's path. 1.289 ports it.
 
+**Done in 1.288: GLSL's mix kept a flrp through v3d's loop of passes** (*V3D-only*: the V3D's compiler). vtn makes GLSL.std.450's FMix a flrp (vtn_glsl450.c:177). v3dv sets lower_flrp32 (v3dv_pipeline.c:196), and v3d lowers it with nir_lower_flrp only after v3d_optimize_nir (vir.c:2077-2085), before its late loop. So the loop's rules of a flrp take it, and the late ones what it is lowered to. Until 1.287 the walk lowered it, so no rule of a flrp ever ran and nir_lower_flrp's choices were not made. In compile.zig a flrp is a step of its own, `Tag.lerp`, which `to_vir` never sees.
+- **The loop's rules of a flrp** (`Order.lerpRule`), in nir_opt_algebraic's order:
+  - by 0.0, -0.0 or 1.0, of one value twice, and from 0.0 or -0.0 (nir_opt_algebraic.py:317-322);
+  - of a sum of x, read once (:325) and not (:495), and by a b2f (:493) between them;
+  - of two sums or two products sharing an operand (:496, :519), and of a product of x (:497);
+  - to 0.0 (:521), and of a NaN (:3558-3561).
+  - nir_opt_algebraic visits the last instruction first (nir_search.c:880-890), so it reaches a flrp before its t, bcsel(c, 1.0, 0.0), is a b2f (:2080): a mix by `float(c)` to a sum of x is :495's, and :493 takes one only on its second visit.
+  - The bcsel of two flrps alike in two of their three is the flrp of the bcsel of the third (:3483-3488, `Order.lerpsHoisted`), exact where either was (nir_search.c:423).
+  - Late, 1.0 + c(b - 1.0) is (1.0 - c) + bc (:4168, `Order.lerpLate`).
+- **nir_lower_flrp, in full** (`Order.lowerFlrp`), for a device without ffma: have_ffma is false (nir_lower_flrp.c:335; nir.h:7774-7779), always_precise false (vir.c:2084-2085). convert_flrp_instruction chooses, a float at a time (:329-551):
+  - exact: x(1 - t) + yt (replace_with_strict, :96-118, :383-390);
+  - x and y constants no more than 11 apart by frexpf's exponents (sources_are_constants_with_similar_magnitudes, :211-271): x + t(y - x) (replace_with_fast, :120-145), y - x folded;
+  - x 1.0: (1.0 - t) + yt, and x -1.0: (-1.0 + t) + yt (replace_with_expanded_ffma_and_add, :146-178). The comment of the choice says (yt ± t) + x (:408-414); the code builds b*c + (a ± c), and that is what is ported;
+  - y 1.0 or -1.0: x(1 - t) + yt;
+  - another flrp of the same t and the same x or y (get_similar_flrp_stats, :294-326): x(1 - t) + yt, which then share 1 - t and a product;
+  - t constant: x(1 - t) + yt; else x + t(y - x).
+  - The builder folds constants (constant_fold_alu, :560). The flrps are taken out only once all are lowered (:610-611), so the counts of the last see the first.
+- **Vectors.** nir_lower_alu_to_scalar has made each of Mesa's a flrp a float (v3dv_pipeline.c:404); facet keeps a vector step.
+  - The rules of constants, of `a` twice and of a b2f take a vector a float at a time (`Order.splitLerp`), as `split` takes an fadd's. The rules of two operations take a vector whole, as `factored` does.
+  - A vector is lowered whole where each float makes one choice, no operand is partly constant and no two floats would share an instruction (`sharedAcross`); else a float at a time, and nir_opt_cse makes what two share one, as in Mesa.
+  - A vector flrp some of whose floats are of constants is split, those folded in the loop (`lerpChannelsOf`), as nir_opt_constant_folding folds Mesa's scalar ones.
+- **:2409, ported.** (('fmul(is_used_by_non_fsat)', ('fneg', a), b), ('fneg', ('fmul', a, b))), which :521's x + (-x)t needs to come to Mesa's x - xt. Two older tests change with it: the cube gradient's fneg is an fsub now (no xor), and the matrix test has two fsubs where it had two fadds, and two xors where it had four.
+- **Fixed:** 1.287's left-out, a mix's flrp lowered at the walk, before nir_opt_cse could give it another's exactness.
+- **The references,** 31, each through spirv-val, fragment programs at -O, or -O0 where spirv-opt would fold what the test needs (x + 0.0, a mix of constants):
+  - glslc_flrp_half, _unit, _unit_y, _magnitudes and _tiny: each way of lowering, by a constant half, from and to 1.0 and -1.0, and of constants 11 and 12 apart by frexpf's exponents, normal and denormal;
+  - glslc_flrp_shared_x, _shared_y and _splat: flrps of one t and x or y, scalar and in vec2s;
+  - glslc_flrp_ends, _zeros, _sum_bool, _sum_twice, _shared_operand, _product, _bool, _bools, _nan, _split, _constants and _floats: each rule of the loop, scalar and a float of a vec2 at a time;
+  - glslc_flrp_hoisted, _late and _arms: the bcsel hoists, :4168, and an arm of mixes nir_opt_peephole_select flattens, a flrp's float one instruction;
+  - glslc_flrp_more and _once: what each rule asks of what it matches (read once, which operand, an exact fneg it keeps), and nir_opt_algebraic's order of visits;
+  - assembled_flrp_precise and assembled_flrp_vectors: mixes decorated NoContraction by hand, which glslang does not do to an FMix, scalar and vec2;
+  - glslc_negated_products and _stored: :2409 under an fsat, an fadd and a store;
+  - glslc_flrp_values: of one varying, each lowering and rule, whose four sums a test works out on the host;
+  - glslc_shipped_mix: FacetBoth's case.
+- **The host tests,** 18 new in the V3D's module, and two older ones changed by :2409 (the cube gradient, the matrix). They count steps after the loops, of a vector or a float, fsubs of a constant, bcsels of varyings, exact steps, and the QPU's instructions where steps cannot tell; two work out values on the host, for four colours each.
+- **FacetBoth 1.134:** "shipped mix: each way of lowering a flrp and each rule of one", glslc's own output at -O over "as it is"'s triangles, against `mixesOf`. Its selections are continuous where the colour's red crosses a half, so the two halves agree at that edge.
+- **Mutations,** 129, all the V3D's, each failing a test:
+  - each rule of a flrp taken out, asking one condition fewer (read once, exact, which operand, which constant), or building its other way about;
+  - each choice of nir_lower_flrp taken out or made another, get_similar_flrp_stats not asking t, x, y, presence or another float, frexpf's exponents a power off, each way of lowering with its operands swapped, the builder not folding;
+  - the vector lowered whole or a float at a time against each of `sharedAcross`'s conditions, the split and `lerpChannelsOf`;
+  - the hoists, :4168 and :2409 each taken out, asking one condition fewer, or giving what they build another's exactness; the walk's operands swapped, the fold of three constants and the scalarizing of a flrp.
+  - **At first 15 survived and 6 did not compile.** The six took a line out whose name then went unused. Written as conditions never true, they fail to compile no more, and two of them survived too.
+    - Two were code with no effect, taken out: `lerpsHoisted` asking its flrps to be a float (a bcsel is one, `selectOf`, and so is what it reads), and `lowerFlrp` taking the flrps out itself, which nir_opt_dce does in the late loop.
+    - Two were the exactness of what nir_lower_flrp builds (nir_lower_flrp.c:338), which no rule of the V3D's reads after. A device that fuses an fmul and an fadd would. The precise reference's test now counts the exact steps.
+    - The rest wanted a case, which glslc_flrp_once and _tiny and the precise reference's masks now give: a NaN y; a sum or a product read again (:325, :496, :497), :496's operand shared second in both; an exact fadd and a negated product for :4168; floats choosing apart; denormals at the boundary with nothing shared; an exact fneg that :496 keeps, and one whose product :2409 makes; a product read by a step a rule has taken out.
+    - :496's two sums read once needed a second try. With :496 taken, the sum read again stays and the other goes, so the counts came out even. Each now has a twin flrp beside it, which would share its t and x once :496 took it.
+  - A first try of glslc_flrp_once at -O ran :495 where the case wanted :493: spirv-opt had folded x + 0.0, so the flrp met its sum of x on the first visit, as Mesa's would. At -O0 it keeps x + 0.0, and the second visit is :493's.
+- **The tests.** The V3D's are 629, eighteen new (611 at 1.287). `zig build test` counts 5437 (5083): the 18, and main's own merged with 1.287. The gate's SPIR-V step has 633 modules, none refused (602).
+  - One of main's fails, outside facet: css.library's "web-platform-tests: values read and written back". The WPT checkout under `toolchain/wpt` has tests newer than `tests/wpt-known-failures.txt` (hairline border widths, `image()`, `cross-fade()`, conic gradients of a calc), which neither 1.288 nor the merge touched.
+  - The gate's struct step compares again, the PC having vulkan_core.h once more: every member in order, with the right name, type and length, and `--prove` catches its 6.
+- **On the CM5** f325's kernel was not f324's, which was built before 1.287's merge brought main's timer.device 0.2 and 0.3. So f325 went on with BOOT, a tried start from partition 1 (exec 1.50) and CONFIRM, no Guru. The device tree and config.txt were f324's.
+  - FacetProbe passed its 1137 checks, each line as at 1.287.
+  - "shipped mix", plain and ROBUST alike: 8 of 230400 apart, all at the triangle's edge from (154,70), where "shipped precise", "shipped colour" and every other shipped case over those triangles has its 8, the V3D's pixel the clear. The 230392 inside are equal.
+  - Every other line was as at 1.287: 464 and 467 cases, against 463 and 466.
+- **Left out** (each *V3D-only*):
+  - The rules of two operations (:325, :495-497, :519) take a vector flrp whole, where Mesa's scalar flrps take each float that matches: a vector some of whose floats match and some not keeps them.
+  - The hoists (:3483-3488) take flrps of a float: a vector flrp's float in a bcsel is not hoisted.
+  - get_similar_flrp_stats compares SSA values; facet compares floats, so equal constants of two blocks, which nir_opt_cse leaves two, are one here.
+  - :493's b2f is matched whatever its exactness; facet's b2f is never exact (1.287's left-out of an OpSelect).
+  - The late bcsel of two fadds (:4170-4174) is still not ported.
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
