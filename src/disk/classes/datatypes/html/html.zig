@@ -21,13 +21,43 @@
 //! **What a reader does.** Dragging the pointer over the page marks its
 //! text (`MarkPage`), in the colours the page's `::selection` gives;
 //! `DTM_COPY` puts what is marked on the clipboard, as the page reads
-//! (`PageText`). A press let go on the link it was made on is told the
-//! program as `DTA_Link` - the link's address as the page writes it,
-//! which the program reads against `DTA_SourceAddress` - with the
-//! object's `GA_RelVerify` gadget-up. `DTM_GOTO` scrolls to the element
-//! whose `id` is the name, or to the `<a>` whose `name` is, and makes it
-//! the page's target (`:target`, `SetNodeState`); an empty name goes to
-//! the top and leaves no target.
+//! (`PageText`). `DTM_GOTO` scrolls to the element whose `id` is the
+//! name, or to the `<a>` whose `name` is, as the page's `scroll-margin`,
+//! `scroll-padding` and snap put it (`RevealNode`), and makes it the
+//! page's target (`:target`, `SetNodeState`); an empty name goes to the
+//! top and leaves no target. A name with text directives (`:~:text=`,
+//! since 2.1) marks the text they name `::target-text` and goes to the
+//! first found (`TargetText`).
+//!
+//! **Used as a browser's page is** (since 2.1, with html.library 1.6). A
+//! press let go where it was made is done as a browser does it with no
+//! script (`ActivateNode`): the focus moved, a box ticked, a details
+//! opened, a list of choices opened, a dialog shown, a form checked and
+//! sent, a link followed. The gadget keeps the keyboard after a press on
+//! a field, a line of text or a list of choices, and gives the keys to
+//! the page (`PageKey`) - typing, Tab along the page's order, Enter
+//! sending the form - until a press beside the page, the menu button, a
+//! command key or Escape. A link followed or a form sent is told the
+//! program as `DTA_Link` with the object's `GA_RelVerify` gadget-up: the
+//! address read against the page's own and its `<base>`, a GET's entries
+//! its query; a POST's with `DTA_LinkMethod` `"POST"`, `DTA_LinkBody`,
+//! `DTA_LinkBodyLength` and `DTA_LinkType` (datatypes.library 1.7). A
+//! file field asks for its files in an ASL file requester of its own,
+//! several where it says `multiple`, and takes their names
+//! (`SetFieldValue`). The object is made with `GA_HoverMoves` (intuition
+//! 1.123): the pointer over the page is the one its `cursor` asks for -
+//! the hand over a link, the I-beam over text -, and the link or the
+//! field under it has `:hover`, the one pressed `:active`.
+//!
+//! html.library does a press, a key and a state on a Process, laying the
+//! page out again, and the input task is none: they are handed to the
+//! layout process (`DoAsyncLayout`), which tells the program what to
+//! draw again with `DTA_Sync`, as after any layout. The gadget stays
+//! active until that is done, so that a link or a form is still told
+//! with its gadget-up. Until html.library restyles only what a state
+//! changes, `:hover` is given to the link, the button, the field or the
+//! label under the pointer and not to every element, so that a page is
+//! not laid out again at each element the pointer crosses.
 //!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
@@ -37,7 +67,10 @@
 //! until it goes no further, and the view after that (`GM_WHEEL`;
 //! `HitPage`'s `scroller` and `part`, `NodeScroll`, `ScrollNode`). The
 //! page's viewport is kept where the view is, so that a box fixed to it
-//! is drawn and found there.
+//! is drawn and found there. Since 2.1 the page says what a turn
+//! scrolls (`ScrollTarget`): up the chain of boxes as their
+//! `overscroll-behavior` lets it, to where `scroll-snap-type` snaps -
+//! the view too.
 //!
 //! The window's title is the page's `<title>`, its white space
 //! collapsed; a page without one keeps the title it was made with. The
@@ -72,10 +105,17 @@ const subclass = datatypes.subclass;
 const dtc = datatypes.datatypesclass;
 const hdc = datatypes.htmlclass;
 const html = sdk.html;
+const css = sdk.css;
+const wn = intuition.windows;
+const km = sdk.keymap;
+const asl = sdk.asl;
 const recognise_mod = @import("recognise.zig");
 const DosBase = sdk.interface.dos.DosBase;
 const HTMLBase = sdk.interface.html.HTMLBase;
 const IFFParseBase = sdk.interface.iffparse.IFFParseBase;
+const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
+const KeymapBase = sdk.interface.keymap.KeymapBase;
+const AslBase = sdk.interface.asl.AslBase;
 const Class = classes.Class;
 const Object = classes.Object;
 const Base = gadgets.Base;
@@ -92,8 +132,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 0,
-    .date = "03.12.2026",
+    .revision = 1,
+    .date = "04.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -114,6 +154,7 @@ comptime {
         @compileError("datatypes' FetchHook and html.library's are not laid out alike");
 }
 
+const opened_datatypes = 0;
 const opened_html = 1;
 const opened_iffparse = 2;
 const opened_dos = 3;
@@ -121,6 +162,10 @@ const opened_dos = 3;
 /// The first html.library with what a reader does (`SetNodeState`,
 /// `MarkPage`).
 const HTML_REVISION = 2;
+/// The first with forms used, keys, text directives and the scrolling a
+/// page asks (`ActivateNode` to `RevealNode`); an older one is read and
+/// shown as 2.0 shows it.
+const FORMS_REVISION = 6;
 
 /// The stack a page is laid out on: a page's boxes are laid out by
 /// calls in calls, as deep as its elements are in each other.
@@ -128,9 +173,33 @@ const layout_stack = 512 * 1024;
 /// The stack of what is asked on intuition's input task (`input_stack`).
 const input_stack_size = 64 * 1024;
 
-/// The longest link told, and the longest title.
-const link_most = 1023;
+/// The longest link told - a form's GET with its entries -, the longest
+/// body type and the longest title.
+const link_most = 4095;
+const type_most = 255;
 const title_most = 255;
+/// How many keys wait for the layout process at most.
+const key_most = 32;
+/// The stack an ASL requester is asked on: the layout process's own is
+/// small.
+const requester_stack = 64 * 1024;
+
+/// Raw keys that type no character, as a page takes them.
+const RAW_BACKSPACE = 0x41;
+const RAW_TAB = 0x42;
+const RAW_ENTER = 0x43;
+const RAW_RETURN = 0x44;
+const RAW_ESCAPE = 0x45;
+const RAW_DELETE = 0x46;
+const RAW_PAGEUP = 0x48;
+const RAW_PAGEDOWN = 0x49;
+const RAW_UP = 0x4C;
+const RAW_DOWN = 0x4D;
+const RAW_RIGHT = 0x4E;
+const RAW_LEFT = 0x4F;
+const RAW_HOME = 0x70;
+const RAW_END = 0x71;
+const COMMAND = ie.IEQUALIFIER_LCOMMAND | ie.IEQUALIFIER_RCOMMAND;
 
 /// How large a window on a page looks right before it is laid out: a
 /// page as a browser's window shows one.
@@ -194,9 +263,68 @@ pub const Data = extern struct {
     /// is small. One call at a time is on it: a hit is asked on the input
     /// task alone, holding the page shared, and a mark holds it alone.
     input_stack: ?*anyopaque = null,
-    /// The link the press was let go on (`DTA_Link`); empty for none.
+    /// The link the press was let go on, or the form sent (`DTA_Link`);
+    /// empty for none.
     link: [link_most + 1]u8 = @splat(0),
     title: [title_most + 1]u8 = @splat(0),
+    /// How the link is fetched (`DTA_LinkMethod`), a POST's body and its
+    /// type (`DTA_LinkBody`, `DTA_LinkBodyLength`, `DTA_LinkType`).
+    method: [8]u8 = "GET\x00\x00\x00\x00\x00".*,
+    body: ?[*]u8 = null,
+    body_length: usize = 0,
+    link_type: [type_most + 1]u8 = @splat(0),
+    /// Whether html.library uses the page as well as reads it (1.6).
+    forms: bool = false,
+    /// What the gadget is doing while it is active.
+    mode: Mode = .none,
+    /// The press was on what takes keys: the gadget keeps the keyboard
+    /// after it.
+    field: bool = false,
+    /// What was pressed, as `ActivateNode` takes it.
+    press_node: ?*const html.Node = null,
+    /// The pointer last shown over the page (`GM_HOVER`'s answer), for
+    /// a move while the page is busy.
+    pointer_type: u32 = 0,
+    /// The element `:hover` was last asked for, by the input task; and
+    /// those that have `:hover` and `:active`, by the layout process.
+    hover_asked: ?*const html.Node = null,
+    hovered: ?*const html.Node = null,
+    activated: ?*const html.Node = null,
+    /// keymap.library, for the keys typed into the page.
+    keymap: ?*exec.Library = null,
+    /// What the reader did, for the layout process to do.
+    work: Work = .{},
+};
+
+/// What the gadget is doing while it is active: a press held, a box's
+/// thumb dragged, a press let go being done, the keyboard kept.
+const Mode = enum(u8) { none, pressing, thumb, waiting, keys };
+
+/// What the reader did that html.library does on a Process - a press, a
+/// key, `:hover` and `:active` -, handed by the input task to the layout
+/// process (`DoAsyncLayout`); and what came of it. Held a moment at a
+/// time by either.
+const Work = extern struct {
+    lock: exec.SignalSemaphore = undefined,
+    /// `:hover` and `:active` asked for, and whether that is new.
+    hover: ?*const html.Node = null,
+    hover_new: bool = false,
+    active: ?*const html.Node = null,
+    active_new: bool = false,
+    /// A press let go: on what, where on the page.
+    press: bool = false,
+    press_node: ?*const html.Node = null,
+    press_x: i32 = 0,
+    press_y: i32 = 0,
+    /// The keys typed, in order.
+    keys: [key_most]u32 = @splat(0),
+    key_count: u32 = 0,
+    /// The presses and keys given and not yet done.
+    pending: u32 = 0,
+    /// What the last done that asks the program anything asked:
+    /// `HTMLACT_SUBMIT` or `HTMLACT_LINK`, the link kept to be told;
+    /// `HTMLACT_NONE`.
+    outcome: u32 = html.HTMLACT_NONE,
 };
 
 fn htmlOf(base: *Base) *HTMLBase {
@@ -225,6 +353,13 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     const hb = htmlOf(base);
     const own = classes.instData(Data, cl, o);
     if (hb.lib().revision < HTML_REVISION and hb.lib().version <= html.HTML_VERSION) return datatypes.DTERROR_INVALID_DATA;
+    own.forms = hb.lib().revision >= FORMS_REVISION or hb.lib().version > html.HTML_VERSION;
+    // Told of the pointer's moves over it, for the pointer the page asks
+    // and its `:hover` (intuition 1.123; an older one does not look).
+    if (own.forms) {
+        gc.gadget(o).flags |= gc.GFLG_HOVERMOVES;
+        own.keymap = sys.OpenLibrary(km.KEYMAPNAME, 0);
+    }
 
     own.input_stack = sys.AllocVec(input_stack_size, exec.MEMF_ANY) orelse return dos.ERROR_NO_FREE_STORE;
     const bytes = switch (subclass.readSource(sys, dl, ib, cl, o)) {
@@ -322,6 +457,10 @@ fn dispose(base: *Base, own: *Data) void {
     own.document = null;
     if (own.input_stack) |stack| sys.FreeVec(stack);
     own.input_stack = null;
+    if (own.body) |body| sys.FreeVec(body);
+    own.body = null;
+    if (own.keymap) |lib| sys.CloseLibrary(lib);
+    own.keymap = null;
 }
 
 // --- laid out -----------------------------------------------------------------
@@ -339,14 +478,17 @@ fn layOutOn(arg: ?*anyopaque) callconv(.c) i32 {
     return job.hb.LayoutPage(job.page, job.width, job.height);
 }
 
-/// The page laid out for the object's box, on the layout process, and
-/// the superclass told what came of it.
+/// The page laid out for the object's box, on the layout process, the
+/// reader's work done (`Work`), and the superclass told what came of it.
 fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) void {
     const sys = base.sys_base;
     const own = classes.instData(Data, cl, o);
     const box = gc.boxFor(gc.gadget(o), info);
     const width = @max(box.width, 1);
     const height = @max(box.height, 1);
+    var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own };
+    if (own.forms) takeWork(sys, own, &work);
+    defer if (own.forms) workDone(sys, own, &work);
     sys.ObtainSemaphore(&own.lock);
     const page = own.page orelse {
         sys.ReleaseSemaphore(&own.lock);
@@ -362,16 +504,36 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
             own.laid_width = 0;
             own.laid_height = 0;
         }
-        var w: u32 = 0;
-        var h: u32 = 0;
-        htmlOf(base).PageSize(page, &w, &h);
-        own.width = @intCast(@min(w, std.math.maxInt(i32)));
-        own.height = @intCast(@min(h, std.math.maxInt(i32)));
+        measure(htmlOf(base), own, page);
     }
-    const total_w = own.width;
-    const total_h = own.height;
+    if (work.any() and own.laid_width != 0) {
+        work.page = page;
+        _ = sys.NewStackRun(&workOn, &work, layout_stack);
+        measure(htmlOf(base), own, page);
+    }
+    var total_w = own.width;
+    var total_h = own.height;
     sys.ReleaseSemaphore(&own.lock);
+    // A file field's files asked for with no lock held: the page is
+    // drawn while the requester is up.
+    if (work.file_field) |field| {
+        if (pickFiles(base, own, field, info)) {
+            sys.ObtainSemaphoreShared(&own.lock);
+            total_w = own.width;
+            total_h = own.height;
+            sys.ReleaseSemaphore(&own.lock);
+        }
+    }
     tellSize(base, cl, o, box, total_w, total_h);
+}
+
+/// How large the page came out, kept in pixels. Under the lock.
+fn measure(hb: *HTMLBase, own: *Data, page: *html.Page) void {
+    var w: u32 = 0;
+    var h: u32 = 0;
+    hb.PageSize(page, &w, &h);
+    own.width = @intCast(@min(w, std.math.maxInt(i32)));
+    own.height = @intCast(@min(h, std.math.maxInt(i32)));
 }
 
 /// The superclass told how much there is and how much of it shows, the
@@ -450,6 +612,460 @@ fn viewAt(base: *Base, own: *Data, x: i32, y: i32) void {
     own.view_y = y;
 }
 
+// --- the reader's work, on the layout process ---------------------------------
+
+/// What the layout process takes from `Work` and does on the page's
+/// stack (`workOn`), holding the page alone; and what came of it.
+const WorkJob = struct {
+    hb: *HTMLBase,
+    sys: *sdk.interface.exec.ExecBase,
+    own: *Data,
+    page: ?*html.Page = null,
+    hover: ?*const html.Node = null,
+    hover_new: bool = false,
+    active: ?*const html.Node = null,
+    active_new: bool = false,
+    press: bool = false,
+    press_node: ?*const html.Node = null,
+    press_x: i32 = 0,
+    press_y: i32 = 0,
+    keys: [key_most]u32 = @splat(0),
+    key_count: u32 = 0,
+    /// How many presses and keys it took, to be counted done.
+    took: u32 = 0,
+    /// `HTMLACT_SUBMIT` or `HTMLACT_LINK` where one of them asked for
+    /// it, the link kept; and a file field that wants files.
+    outcome: u32 = html.HTMLACT_NONE,
+    file_field: ?*const html.Node = null,
+
+    fn any(job: *const WorkJob) bool {
+        return job.hover_new or job.active_new or job.press or job.key_count > 0;
+    }
+};
+
+/// The reader's work taken for the layout process to do, `Work` left
+/// empty for what comes next.
+fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    defer sys.ReleaseSemaphore(&work.lock);
+    job.hover = work.hover;
+    job.hover_new = work.hover_new;
+    job.active = work.active;
+    job.active_new = work.active_new;
+    job.press = work.press;
+    job.press_node = work.press_node;
+    job.press_x = work.press_x;
+    job.press_y = work.press_y;
+    job.keys = work.keys;
+    job.key_count = work.key_count;
+    job.took = @as(u32, @intFromBool(work.press)) + work.key_count;
+    work.hover_new = false;
+    work.active_new = false;
+    work.press = false;
+    work.key_count = 0;
+}
+
+/// What the layout process took counted done, and what it came to kept
+/// for the input task to tell.
+fn workDone(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *const WorkJob) void {
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    defer sys.ReleaseSemaphore(&work.lock);
+    work.pending -|= job.took;
+    if (job.outcome != html.HTMLACT_NONE) work.outcome = job.outcome;
+}
+
+/// The work done on the page, on a stack as large as a layout needs:
+/// `:hover` and `:active` moved, the press and the keys given in order.
+fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *WorkJob = @ptrCast(@alignCast(arg.?));
+    const hb = job.hb;
+    const own = job.own;
+    const page = job.page orelse return 0;
+    var damage: graphics.Rect = .{};
+    if (job.hover_new and job.hover != own.hovered) {
+        if (job.hover) |n| {
+            _ = hb.SetNodeState(page, n, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, &damage);
+        } else if (own.hovered) |n| {
+            _ = hb.SetNodeState(page, n, html.HTMLSTATE_HOVER, 0, &damage);
+        }
+        own.hovered = job.hover;
+    }
+    if (job.active_new and job.active != own.activated) {
+        if (job.active) |n| {
+            _ = hb.SetNodeState(page, n, html.HTMLSTATE_ACTIVE, html.HTMLSTATE_ACTIVE, &damage);
+        } else if (own.activated) |n| {
+            _ = hb.SetNodeState(page, n, html.HTMLSTATE_ACTIVE, 0, &damage);
+        }
+        own.activated = job.active;
+    }
+    if (job.press) acted(job, page, hb.ActivateNode(page, job.press_node, job.press_x, job.press_y, &damage));
+    for (job.keys[0..job.key_count]) |k| acted(job, page, hb.PageKey(page, k, &damage));
+    return 0;
+}
+
+/// What a press or a key came to: a link or a form kept to be told the
+/// program, a file field to ask files for.
+fn acted(job: *WorkJob, page: *html.Page, answer: u32) void {
+    switch (answer) {
+        html.HTMLACT_SUBMIT, html.HTMLACT_LINK => {
+            var sent = html.Submission{};
+            if (!job.hb.FormSubmission(page, &sent)) return;
+            if (keepLink(job.sys, job.own, &sent)) job.outcome = answer;
+        },
+        html.HTMLACT_FILE => {
+            var sent = html.Submission{};
+            if (!job.hb.FormSubmission(page, &sent)) return;
+            job.file_field = sent.node;
+        },
+        else => {},
+    }
+}
+
+/// A link followed or a form sent kept as the object's link to be told
+/// (`DTA_Link` and the three beside it), the last one's body given back;
+/// false where its address is too long to keep or there is no memory
+/// for its body.
+fn keepLink(sys: *sdk.interface.exec.ExecBase, own: *Data, sent: *const html.Submission) bool {
+    const address = std.mem.span(sent.address orelse return false);
+    if (address.len == 0 or address.len > link_most) return false;
+    var body: ?[*]u8 = null;
+    if (sent.body) |bytes| {
+        if (sent.body_length > 0) {
+            const room: [*]u8 = @ptrCast(sys.AllocVec(sent.body_length, exec.MEMF_ANY) orelse return false);
+            @memcpy(room[0..sent.body_length], bytes[0..sent.body_length]);
+            body = room;
+        }
+    }
+    if (own.body) |old| sys.FreeVec(old);
+    own.body = body;
+    own.body_length = if (body != null) sent.body_length else 0;
+    @memcpy(own.link[0..address.len], address);
+    own.link[address.len] = 0;
+    const method = std.mem.span(sent.method);
+    const m = @min(method.len, own.method.len - 1);
+    @memcpy(own.method[0..m], method[0..m]);
+    own.method[m] = 0;
+    const kind = if (sent.content_type) |t| std.mem.span(t) else "";
+    const k = @min(kind.len, type_most);
+    @memcpy(own.link_type[0..k], kind[0..k]);
+    own.link_type[k] = 0;
+    return true;
+}
+
+/// What `askOn` is handed on its stack.
+const AskJob = struct {
+    al: *AslBase,
+    request: *anyopaque,
+    picked: bool = false,
+};
+
+fn askOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *AskJob = @ptrCast(@alignCast(arg.?));
+    job.picked = job.al.AslRequest(job.request, null);
+    return 0;
+}
+
+/// What `fieldOn` is handed on its stack.
+const FieldJob = struct {
+    hb: *HTMLBase,
+    page: *html.Page,
+    node: *const html.Node,
+    value: [*:0]const u8,
+};
+
+fn fieldOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *FieldJob = @ptrCast(@alignCast(arg.?));
+    var damage: graphics.Rect = .{};
+    return @intFromBool(job.hb.SetFieldValue(job.page, job.node, job.value, &damage));
+}
+
+/// A file field's files asked for in an ASL file requester on the
+/// object's screen - several where it says `multiple` - and given to it
+/// as their whole names, a line each; whether it took them. On the
+/// layout process, with no lock held while the requester is up.
+fn pickFiles(base: *Base, own: *Data, field: *const html.Node, info: *classusr.GadgetInfo) bool {
+    const sys = base.sys_base;
+    const hb = htmlOf(base);
+    const lib = sys.OpenLibrary(asl.ASLNAME, 0) orelse return false;
+    defer sys.CloseLibrary(lib);
+    const al: *AslBase = @ptrCast(lib);
+    const several = hb.GetHTMLAttribute(field, "multiple") != null;
+    const request = al.AllocAslRequest(asl.ASL_FileRequest, &[_]TagItem{
+        .{ .tag = asl.ASLFR_TitleText, .data = if (several) @intFromPtr("Send which files?") else @intFromPtr("Send which file?") },
+        .{ .tag = asl.ASLFR_Screen, .data = @intFromPtr(info.screen) },
+        .{ .tag = asl.ASLFR_DoMultiSelect, .data = @intFromBool(several) },
+        .{},
+    }) orelse return false;
+    defer al.FreeAslRequest(request);
+    var ask = AskJob{ .al = al, .request = request };
+    if (sys.NewStackRun(&askOn, &ask, requester_stack) != 0 or !ask.picked) return false;
+    const file: *asl.FileRequester = @ptrCast(@alignCast(request));
+    const drawer = std.mem.span(file.drawer orelse return false);
+
+    // The names, a line each, in memory of their own.
+    var names_buffer: [1]?[*:0]const u8 = .{file.file};
+    var names: []const ?[*:0]const u8 = &names_buffer;
+    var picked_names: [64]?[*:0]const u8 = undefined;
+    if (several and file.num_args > 0) {
+        if (file.arg_list) |args| {
+            const count: usize = @min(@as(usize, @intCast(file.num_args)), picked_names.len);
+            for (0..count) |i| picked_names[i] = args[i].name;
+            names = picked_names[0..count];
+        }
+    }
+    var length: usize = 0;
+    for (names) |n| {
+        if (n) |name| length += drawer.len + 1 + std.mem.span(name).len + 1;
+    }
+    if (length == 0) return false;
+    const value: [*]u8 = @ptrCast(sys.AllocVec(length + 1, exec.MEMF_ANY) orelse return false);
+    defer sys.FreeVec(value);
+    var at: usize = 0;
+    for (names) |n| {
+        const name = std.mem.span(n orelse continue);
+        if (name.len == 0) continue;
+        if (at > 0) {
+            value[at] = '\n';
+            at += 1;
+        }
+        @memcpy(value[at..][0..drawer.len], drawer);
+        at += drawer.len;
+        if (drawer.len > 0 and drawer[drawer.len - 1] != ':' and drawer[drawer.len - 1] != '/') {
+            value[at] = '/';
+            at += 1;
+        }
+        @memcpy(value[at..][0..name.len], name);
+        at += name.len;
+    }
+    if (at == 0) return false;
+    value[at] = 0;
+
+    sys.ObtainSemaphore(&own.lock);
+    defer sys.ReleaseSemaphore(&own.lock);
+    const page = own.page orelse return false;
+    var job = FieldJob{ .hb = hb, .page = page, .node = field, .value = @ptrCast(value) };
+    if (sys.NewStackRun(&fieldOn, &job, layout_stack) != 1) return false;
+    measure(hb, own, page);
+    return true;
+}
+
+// --- the reader's work, handed over by the input task -------------------------
+
+/// The layout process asked to do the reader's work: a layout for
+/// nothing new besides (`DoAsyncLayout`), which comes to `layOutFor`.
+fn kick(base: *Base, o: *Object, info: ?*classusr.GadgetInfo) void {
+    const gi = info orelse return;
+    const dt: *DataTypesBase = @ptrCast(base.opened[opened_datatypes].?);
+    var lay = gc.GpLayout{ .gadget_info = gi };
+    _ = dt.DoAsyncLayout(o, &lay);
+}
+
+/// `:hover` asked for the element given - none for null -, where that
+/// is new.
+fn askHover(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, info: ?*classusr.GadgetInfo) void {
+    if (node == own.hover_asked) return;
+    own.hover_asked = node;
+    const sys = base.sys_base;
+    sys.ObtainSemaphore(&own.work.lock);
+    own.work.hover = node;
+    own.work.hover_new = true;
+    sys.ReleaseSemaphore(&own.work.lock);
+    kick(base, o, info);
+}
+
+/// `:active` asked for the element pressed, or taken away for null.
+fn askActive(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    sys.ObtainSemaphore(&own.work.lock);
+    own.work.active = node;
+    own.work.active_new = true;
+    sys.ReleaseSemaphore(&own.work.lock);
+    kick(base, o, info);
+}
+
+/// A press let go, to be done: the last one where one is still waiting.
+fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    if (!work.press) work.pending += 1;
+    work.press = true;
+    work.press_node = node;
+    work.press_x = x;
+    work.press_y = y;
+    sys.ReleaseSemaphore(&work.lock);
+    kick(base, o, info);
+}
+
+/// A key typed, to be given; none past as many as wait.
+fn askKey(base: *Base, o: *Object, own: *Data, k: u32, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    const room = work.key_count < key_most;
+    if (room) {
+        work.keys[work.key_count] = k;
+        work.key_count += 1;
+        work.pending += 1;
+    }
+    sys.ReleaseSemaphore(&work.lock);
+    if (room) kick(base, o, info);
+}
+
+/// What the work given came to, once all of it is done - `HTMLACT_NONE`
+/// where it asks the program nothing -; null while any is waiting.
+fn taken(base: *Base, own: *Data) ?u32 {
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    defer sys.ReleaseSemaphore(&work.lock);
+    if (work.pending != 0) return null;
+    const outcome = work.outcome;
+    work.outcome = html.HTMLACT_NONE;
+    return outcome;
+}
+
+fn isHtml(n: *const html.Node, tag: html.Tag) bool {
+    return n.kind == html.HTML_ELEMENT and n.space == html.HTMLNS_HTML and n.tag == @intFromEnum(tag);
+}
+
+/// Whether a press on `node` gives the page keys to keep: a field typed
+/// into, a list of choices - a control, not a button or a box ticked,
+/// whose keys a press alone does.
+fn takesKeys(hb: *HTMLBase, node: ?*const html.Node) bool {
+    var at = node;
+    var depth: u32 = 0;
+    while (at) |n| : (at = n.parent) {
+        if (isHtml(n, .textarea) or isHtml(n, .select)) return true;
+        if (isHtml(n, .input)) {
+            const kind = std.mem.span(hb.GetHTMLAttribute(n, "type") orelse return true);
+            const without = [_][]const u8{ "checkbox", "radio", "submit", "reset", "button", "image", "file", "hidden", "color" };
+            for (without) |w| {
+                if (std.ascii.eqlIgnoreCase(kind, w)) return false;
+            }
+            return true;
+        }
+        depth += 1;
+        if (depth > 3) return false;
+    }
+    return false;
+}
+
+/// The key an event is, as `PageKey` takes it, with its qualifiers;
+/// null for none - a key let go, a control character.
+fn pageKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
+    if (e.class == ie.IECLASS_CHARACTER) return ie.character(e);
+    if (e.class != ie.IECLASS_RAWKEY or e.code & ie.IECODE_UP_PREFIX != 0) return null;
+    var flags: u32 = 0;
+    if (e.qualifier & (ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT) != 0) flags |= html.HTMLKEYF_SHIFT;
+    if (e.qualifier & ie.IEQUALIFIER_CONTROL != 0) flags |= html.HTMLKEYF_CONTROL;
+    if (e.qualifier & (ie.IEQUALIFIER_LALT | ie.IEQUALIFIER_RALT) != 0) flags |= html.HTMLKEYF_ALT;
+    const named: u32 = switch (e.code) {
+        RAW_TAB => html.HTMLKEY_TAB,
+        RAW_RETURN, RAW_ENTER => html.HTMLKEY_ENTER,
+        RAW_ESCAPE => html.HTMLKEY_ESCAPE,
+        RAW_BACKSPACE => html.HTMLKEY_BACKSPACE,
+        RAW_DELETE => html.HTMLKEY_DELETE,
+        RAW_LEFT => html.HTMLKEY_LEFT,
+        RAW_RIGHT => html.HTMLKEY_RIGHT,
+        RAW_UP => html.HTMLKEY_UP,
+        RAW_DOWN => html.HTMLKEY_DOWN,
+        RAW_HOME => html.HTMLKEY_HOME,
+        RAW_END => html.HTMLKEY_END,
+        RAW_PAGEUP => html.HTMLKEY_PAGEUP,
+        RAW_PAGEDOWN => html.HTMLKEY_PAGEDOWN,
+        else => 0,
+    };
+    if (named != 0) return named | flags;
+    const kb: *KeymapBase = @ptrCast(own.keymap orelse return null);
+    var mapped: [32]u8 = undefined;
+    const count = kb.MapRawKey(e, &mapped, mapped.len, null);
+    var char = km.character(&mapped, count) orelse return null;
+    // Control with a letter: the letter, whatever the keymap made of it.
+    if (flags & html.HTMLKEYF_CONTROL != 0 and char >= 1 and char <= 26) char = 'a' + char - 1;
+    if (char < 0x20 or char == 0x7F) return null;
+    // Alt makes a character of its own: it is typed as made.
+    return char | (flags & ~html.HTMLKEYF_ALT);
+}
+
+/// The system's pointer a page's `cursor` asks for.
+fn pointerFor(cursor: u32) u32 {
+    const C = css.Cursor;
+    if (cursor > @intFromEnum(C.zoom_out)) return wn.POINTERTYPE_NORMAL;
+    return switch (@as(C, @enumFromInt(cursor))) {
+        .auto, .default => wn.POINTERTYPE_NORMAL,
+        .none => wn.POINTERTYPE_NONE,
+        .context_menu => wn.POINTERTYPE_CONTEXTMENU,
+        .help => wn.POINTERTYPE_HELP,
+        .pointer => wn.POINTERTYPE_LINK,
+        .progress => wn.POINTERTYPE_PROGRESS,
+        .wait => wn.POINTERTYPE_BUSY,
+        .cell => wn.POINTERTYPE_CELL,
+        .crosshair => wn.POINTERTYPE_CROSSHAIR,
+        .text => wn.POINTERTYPE_TEXT,
+        .vertical_text => wn.POINTERTYPE_VERTICALTEXT,
+        .alias => wn.POINTERTYPE_ALIAS,
+        .copy => wn.POINTERTYPE_COPY,
+        .move => wn.POINTERTYPE_MOVE,
+        .no_drop => wn.POINTERTYPE_NODROP,
+        .not_allowed => wn.POINTERTYPE_NOTALLOWED,
+        .grab => wn.POINTERTYPE_GRAB,
+        .grabbing => wn.POINTERTYPE_GRABBING,
+        .e_resize => wn.POINTERTYPE_ERESIZE,
+        .n_resize => wn.POINTERTYPE_NRESIZE,
+        .ne_resize => wn.POINTERTYPE_NERESIZE,
+        .nw_resize => wn.POINTERTYPE_NWRESIZE,
+        .s_resize => wn.POINTERTYPE_SRESIZE,
+        .se_resize => wn.POINTERTYPE_SERESIZE,
+        .sw_resize => wn.POINTERTYPE_SWRESIZE,
+        .w_resize => wn.POINTERTYPE_WRESIZE,
+        .ew_resize => wn.POINTERTYPE_EWRESIZE,
+        .ns_resize => wn.POINTERTYPE_NSRESIZE,
+        .nesw_resize => wn.POINTERTYPE_NESWRESIZE,
+        .nwse_resize => wn.POINTERTYPE_NWSERESIZE,
+        .col_resize => wn.POINTERTYPE_COLRESIZE,
+        .row_resize => wn.POINTERTYPE_ROWRESIZE,
+        .all_scroll => wn.POINTERTYPE_ALLSCROLL,
+        .zoom_in => wn.POINTERTYPE_ZOOMIN,
+        .zoom_out => wn.POINTERTYPE_ZOOMOUT,
+    };
+}
+
+/// What `:hover` is given to under the pointer: the link, else the
+/// button, the field, the list, the label or the summary it is in.
+fn hoverTarget(hit: html.Hit) ?*const html.Node {
+    if (hit.link) |link| return link;
+    var at = hit.node;
+    var depth: u32 = 0;
+    while (at) |n| : (at = n.parent) {
+        for ([_]html.Tag{ .button, .input, .select, .textarea, .label, .summary }) |tag| {
+            if (isHtml(n, tag)) return n;
+        }
+        depth += 1;
+        if (depth > 4) break;
+    }
+    return null;
+}
+
+/// `GM_HOVER`: the pointer the page asks for at the point, and `:hover`
+/// asked for what is under it; taken away as it leaves.
+fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
+    const own = classes.instData(Data, cl, o);
+    if (!own.forms) return 0;
+    if (h.flags & gc.GMHF_LEAVE != 0) {
+        askHover(base, o, own, null, h.gadget_info);
+        return 0;
+    }
+    const at = placeIn(base, cl, o, h.mouse);
+    // The page busy: the pointer as it was.
+    const hit = hitAt(base, own, at.x, at.y, false) orelse return own.pointer_type;
+    own.pointer_type = if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+    askHover(base, o, own, if (hit.part == html.HTMLHP_CONTENT) hoverTarget(hit) else null, h.gadget_info);
+    return own.pointer_type;
+}
+
 // --- what a reader does -------------------------------------------------------
 
 /// Where a pointer event fell on the page: the event says where it is in
@@ -476,10 +1092,13 @@ fn hitOn(arg: ?*anyopaque) callconv(.c) i32 {
 }
 
 /// The hit at (`x`, `y`) on the page, if the page is there to ask: not
-/// while it is laid out. Asked on intuition's input task alone.
-fn hitAt(base: *Base, own: *Data, x: i32, y: i32) ?html.Hit {
+/// while it is laid out, unless `wait` - a press waits for the layout,
+/// a move does not. Asked on intuition's input task alone.
+fn hitAt(base: *Base, own: *Data, x: i32, y: i32, wait: bool) ?html.Hit {
     const sys = base.sys_base;
-    if (!sys.AttemptSemaphoreShared(&own.lock)) return null;
+    if (wait) {
+        sys.ObtainSemaphoreShared(&own.lock);
+    } else if (!sys.AttemptSemaphoreShared(&own.lock)) return null;
     defer sys.ReleaseSemaphore(&own.lock);
     const page = own.page orelse return null;
     const stack = own.input_stack orelse return null;
@@ -634,7 +1253,8 @@ fn dragThumb(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, x:
 fn wheel(base: *Base, cl: *Class, o: *Object, wh: *gc.GpWheel) bool {
     const own = classes.instData(Data, cl, o);
     const at = placeIn(base, cl, o, wh.mouse);
-    const hit = hitAt(base, own, at.x, at.y) orelse return false;
+    if (own.forms) return wheelAsked(base, cl, o, own, wh, at.x, at.y);
+    const hit = hitAt(base, own, at.x, at.y, false) orelse return false;
     const scroller = hit.scroller orelse return false;
     const s = scrollOf(base, own, scroller) orelse return false;
     const x = wheeled(s.x, @intCast(s.view_width), s.most_x, wh.across);
@@ -642,6 +1262,69 @@ fn wheel(base: *Base, cl: *Class, o: *Object, wh: *gc.GpWheel) bool {
     if (x == s.x and y == s.y) return false;
     if (scrollTo(base, own, scroller, x, y)) support.redraw(base.intuition_base, o, wh.gadget_info);
     return true;
+}
+
+/// What `wheelOn` is handed on the input stack.
+const WheelJob = struct {
+    hb: *HTMLBase,
+    page: *html.Page,
+    x: i32,
+    y: i32,
+    dx: i32,
+    dy: i32,
+    to: html.ScrollTo = .{},
+};
+
+fn wheelOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *WheelJob = @ptrCast(@alignCast(arg.?));
+    return @intFromBool(job.hb.ScrollTarget(job.page, job.x, job.y, job.dx, job.dy, &job.to));
+}
+
+/// `GM_WHEEL` as the page says (`ScrollTarget`, since 2.1): the box at
+/// the point that takes the turn - up the chain as `overscroll-behavior`
+/// lets it, snapped -, or the view; an eighth of what shows a notch, a
+/// line at least. False where nothing moves that way.
+fn wheelAsked(base: *Base, cl: *Class, o: *Object, own: *Data, wh: *gc.GpWheel, x: i32, y: i32) bool {
+    const sys = base.sys_base;
+    const across = @max(@divTrunc(askSuper(base, cl, o, dtc.DTA_VisibleHoriz), 8), wheel_line);
+    const down = @max(@divTrunc(askSuper(base, cl, o, dtc.DTA_VisibleVert), 8), wheel_line);
+    var job: WheelJob = undefined;
+    {
+        if (!sys.AttemptSemaphoreShared(&own.lock)) return false;
+        defer sys.ReleaseSemaphore(&own.lock);
+        const page = own.page orelse return false;
+        const stack = own.input_stack orelse return false;
+        if (own.laid_width == 0) return false;
+        job = .{ .hb = htmlOf(base), .page = page, .x = x, .y = y, .dx = wh.across * across, .dy = wh.down * down };
+        if (sys.StackRun(&wheelOn, &job, stack, input_stack_size) != 1) return false;
+    }
+    if (job.to.node) |node| {
+        if (scrollTo(base, own, node, job.to.x, job.to.y)) support.redraw(base.intuition_base, o, wh.gadget_info);
+        return true;
+    }
+    viewTo(base, cl, o, wh.gadget_info, job.to.x, job.to.y);
+    return true;
+}
+
+/// The view moved to (`x`, `y`) on the page, as far as it goes, as the
+/// object's own update - drawn where it has a window - and its target
+/// told the new tops, so that its bars follow.
+fn viewTo(base: *Base, cl: *Class, o: *Object, info: ?*classusr.GadgetInfo, x: i32, y: i32) void {
+    const ib = base.intuition_base;
+    const own = classes.instData(Data, cl, o);
+    const top = @max(0, @min(y, own.height - askSuper(base, cl, o, dtc.DTA_VisibleVert)));
+    const left = @max(0, @min(x, own.width - askSuper(base, cl, o, dtc.DTA_VisibleHoriz)));
+    const tags = [_]TagItem{
+        .{ .tag = dtc.DTA_TotalVert, .data = @bitCast(@as(isize, own.height)) },
+        .{ .tag = dtc.DTA_TotalHoriz, .data = @bitCast(@as(isize, own.width)) },
+        .{ .tag = dtc.DTA_TopVert, .data = @bitCast(@as(isize, top)) },
+        .{ .tag = dtc.DTA_TopHoriz, .data = @bitCast(@as(isize, left)) },
+        .{},
+    };
+    var update = classusr.OpUpdate{ .method_id = classusr.OM_UPDATE, .attr_list = &tags, .gadget_info = info, .flags = 0 };
+    _ = ib.SendMessage(o, @ptrCast(&update));
+    support.notify(ib, o, info, &tags, 0);
+    support.redraw(ib, o, info);
 }
 
 fn wheeled(at: i32, seen: i32, most: i32, notches: i32) i32 {
@@ -653,61 +1336,156 @@ fn wheeled(at: i32, seen: i32, most: i32, notches: i32) i32 {
 fn goActive(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
     const info = input.gadget_info orelse return gc.GMR_NOREUSE;
     const own = classes.instData(Data, cl, o);
-    const at = placeIn(base, cl, o, input.mouse);
-    own.link[0] = 0;
+    if (!own.forms) own.link[0] = 0;
+    return press(base, cl, o, own, info, input.mouse);
+}
+
+/// A press on the page at `mouse` in the box: on a box's scroll bar, the
+/// bar's; on the content, held until it is let go - the text marked
+/// where it is dragged -, what was marked taken away, and `:active`
+/// asked for the link or the control pressed.
+fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.GadgetInfo, mouse: graphics.Point) u32 {
+    const at = placeIn(base, cl, o, mouse);
     own.dragging = false;
     own.held = null;
+    own.mode = .none;
     own.press_x = at.x;
     own.press_y = at.y;
-    const hit = hitAt(base, own, at.x, at.y) orelse return gc.GMR_NOREUSE;
-    if (hit.part != html.HTMLHP_CONTENT) return pressBar(base, o, own, info, hit, at.x, at.y);
+    const hit = hitAt(base, own, at.x, at.y, true) orelse return gc.GMR_NOREUSE;
+    if (hit.part != html.HTMLHP_CONTENT) {
+        const answer = pressBar(base, o, own, info, hit, at.x, at.y);
+        if (answer == gc.GMR_MEACTIVE) own.mode = .thumb;
+        return answer;
+    }
     own.press = hit.place;
     own.press_link = hit.link;
+    own.press_node = hit.node;
+    own.field = own.forms and takesKeys(htmlOf(base), hit.node);
+    own.mode = .pressing;
     // A press takes away what was marked.
     if (own.marked and markTo(base, own, null)) support.redraw(base.intuition_base, o, info);
+    if (own.forms) {
+        if (hoverTarget(hit)) |pressed| askActive(base, o, own, pressed, info);
+    }
     return gc.GMR_MEACTIVE;
+}
+
+fn isPointer(e: *const ie.InputEvent) bool {
+    return e.class == ie.IECLASS_NEWPOINTERPOS or e.class == ie.IECLASS_RAWMOUSE;
 }
 
 fn handleInput(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
     const info = input.gadget_info orelse return gc.GMR_NOREUSE;
     const own = classes.instData(Data, cl, o);
     const event = input.event orelse return gc.GMR_MEACTIVE;
-    const at = placeIn(base, cl, o, input.mouse);
-    const pointer = event.class == ie.IECLASS_NEWPOINTERPOS or event.class == ie.IECLASS_RAWMOUSE;
-    if (!pointer) return gc.GMR_MEACTIVE;
-    // A thumb held: dragged until the button is let go.
-    if (own.held != null) {
-        if (event.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) {
-            own.held = null;
-            input.termination.* = 0;
-            return gc.GMR_NOREUSE;
-        }
-        dragThumb(base, o, own, info, at.x, at.y);
-        return gc.GMR_MEACTIVE;
-    }
-    if (!own.dragging and (@abs(at.x - own.press_x) > drag_slack or @abs(at.y - own.press_y) > drag_slack)) own.dragging = true;
+    return switch (own.mode) {
+        .thumb => thumbInput(base, cl, o, own, input, info, event),
+        .pressing => pressInput(base, cl, o, own, input, info, event),
+        .waiting, .keys => keysInput(base, cl, o, own, input, info, event),
+        .none => gc.GMR_NOREUSE,
+    };
+}
 
-    // The button let go: on the link it was pressed on, that link is
-    // told; else the mark stays as it is.
+/// A thumb held: dragged until the button is let go.
+fn thumbInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (!isPointer(event)) return gc.GMR_MEACTIVE;
     if (event.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) {
+        own.held = null;
+        own.mode = .none;
         input.termination.* = 0;
-        if (!own.dragging) {
-            if (own.press_link) |link| {
-                const hit = hitAt(base, own, at.x, at.y);
-                if (hit != null and hit.?.link == link) {
-                    if (tellLink(base, own, link)) return gc.GMR_NOREUSE | gc.GMR_VERIFY;
-                }
-            }
-        }
         return gc.GMR_NOREUSE;
     }
+    const at = placeIn(base, cl, o, input.mouse);
+    dragThumb(base, o, own, info, at.x, at.y);
+    return gc.GMR_MEACTIVE;
+}
+
+/// The button held on the page: the text marked where it is dragged; let
+/// go where it was pressed, the press done - by the layout process, the
+/// gadget waiting for what came of it.
+fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (!isPointer(event)) return gc.GMR_MEACTIVE;
+    const at = placeIn(base, cl, o, input.mouse);
+    if (!own.dragging and (@abs(at.x - own.press_x) > drag_slack or @abs(at.y - own.press_y) > drag_slack)) own.dragging = true;
+
+    if (event.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) {
+        input.termination.* = 0;
+        own.mode = .none;
+        if (!own.forms) {
+            // The link it was pressed on, told where it is let go on it;
+            // else the mark stays as it is.
+            if (own.dragging) return gc.GMR_NOREUSE;
+            const link = own.press_link orelse return gc.GMR_NOREUSE;
+            const hit = hitAt(base, own, at.x, at.y, false);
+            if (hit != null and hit.?.link == link) {
+                if (tellLink(base, own, link)) return gc.GMR_NOREUSE | gc.GMR_VERIFY;
+            }
+            return gc.GMR_NOREUSE;
+        }
+        if (own.work.active != null) askActive(base, o, own, null, info);
+        if (own.dragging) return gc.GMR_NOREUSE;
+        // Let go on something else than was pressed: nothing pressed.
+        if (hitAt(base, own, at.x, at.y, false)) |hit| {
+            if (hit.node != own.press_node) return gc.GMR_NOREUSE;
+        }
+        askPress(base, o, own, own.press_node, at.x, at.y, info);
+        own.mode = .waiting;
+        return gc.GMR_MEACTIVE;
+    }
     if (own.dragging) {
-        if (hitAt(base, own, at.x, at.y)) |hit| {
+        if (hitAt(base, own, at.x, at.y, false)) |hit| {
             if (hit.place.node != null and own.press.node != null) {
                 if (markTo(base, own, hit.place)) support.redraw(base.intuition_base, o, info);
             }
         }
     }
+    return gc.GMR_MEACTIVE;
+}
+
+/// A press let go being done, and the keyboard kept after one on a
+/// field: the keys given to the page in order; a press on the page
+/// another press, one beside it the end and the press the other gadget's,
+/// as the menu button and a command key are the window's. Once the work
+/// is done, a link followed or a form sent is told with the gadget-up.
+fn keysInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (isPointer(event)) {
+        if (event.code == ie.IECODE_LBUTTON) {
+            const box = gc.boxFor(gc.gadget(o), info);
+            const m = input.mouse;
+            if (m.x >= 0 and m.y >= 0 and m.x < box.width and m.y < box.height) return press(base, cl, o, own, info, m);
+            own.mode = .none;
+            return gc.GMR_REUSE;
+        }
+        if (event.code == ie.IECODE_RBUTTON) {
+            own.mode = .none;
+            return gc.GMR_REUSE;
+        }
+    } else if (own.field and (event.class == ie.IECLASS_RAWKEY or event.class == ie.IECLASS_CHARACTER)) {
+        if (event.class == ie.IECLASS_RAWKEY and event.qualifier & COMMAND != 0 and event.code & ie.IECODE_UP_PREFIX == 0) {
+            own.mode = .none;
+            return gc.GMR_REUSE;
+        }
+        if (pageKeyOf(own, event)) |k| {
+            askKey(base, o, own, k, info);
+            // Escape gives the keyboard back, after the page had it.
+            if (k & html.HTMLKEY_MASK == html.HTMLKEY_ESCAPE) {
+                own.mode = .none;
+                return gc.GMR_NOREUSE;
+            }
+        }
+        return gc.GMR_MEACTIVE;
+    }
+    const outcome = taken(base, own) orelse return gc.GMR_MEACTIVE;
+    if (outcome == html.HTMLACT_SUBMIT or outcome == html.HTMLACT_LINK) {
+        input.termination.* = 0;
+        own.mode = .none;
+        return gc.GMR_NOREUSE | gc.GMR_VERIFY;
+    }
+    if (!own.field) {
+        own.mode = .none;
+        return gc.GMR_NOREUSE;
+    }
+    own.mode = .keys;
     return gc.GMR_MEACTIVE;
 }
 
@@ -837,30 +1615,67 @@ fn decoded(name: [*:0]const u8, into: []u8) ?[*:0]const u8 {
     return @ptrCast(into.ptr);
 }
 
+/// What `fragmentOn` is handed on its stack: the text directives to
+/// mark - null to mark none -, and the element to show.
+const FragmentJob = struct {
+    hb: *HTMLBase,
+    page: *html.Page,
+    directives: ?[*:0]const u8,
+    node: ?*const html.Node,
+    found: u32 = 0,
+    box: graphics.Rect = .{},
+    reveal: html.ScrollTo = .{},
+    revealed: bool = false,
+};
+
+fn fragmentOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *FragmentJob = @ptrCast(@alignCast(arg.?));
+    var damage: graphics.Rect = .{};
+    job.found = job.hb.TargetText(job.page, job.directives, &job.box, &damage);
+    if (job.node) |n| job.revealed = job.hb.RevealNode(job.page, n, &job.reveal);
+    return 0;
+}
+
 /// `DTM_GOTO`: the view scrolled to the element the message names, made
 /// the page's target, as the object's own update - so that it is drawn,
 /// where it has a window - and its target told the new top, so that its
 /// bars follow. An empty name goes to the top and leaves no target.
+///
+/// Since 2.1, with html.library 1.6: the element is shown as its
+/// `scroll-margin`, its boxes' `scroll-padding` and the snap put it
+/// (`RevealNode`); text directives after `:~:` mark the text they name
+/// `::target-text` (`TargetText`) - a name without them takes the marks
+/// away -, and the first found is shown in the middle of the view where
+/// no element is named. A text not found leaves the view where it is.
 fn goTo(base: *Base, cl: *Class, o: *Object, msg: *dtc.DtGoto) usize {
     const sys = base.sys_base;
-    const ib = base.intuition_base;
     const hb = htmlOf(base);
     const own = classes.instData(Data, cl, o);
     const name = msg.node_name orelse return 0;
+    const whole = std.mem.span(name);
+    const split: ?usize = if (own.forms) std.mem.indexOf(u8, whole, ":~:") else null;
+    const element = whole[0 .. split orelse whole.len];
+    const directives: ?[*:0]const u8 = if (split) |at| name + at + 3 else null;
     var top: i32 = 0;
+    var left: i32 = 0;
     {
         sys.ObtainSemaphore(&own.lock);
         defer sys.ReleaseSemaphore(&own.lock);
         const document = own.document orelse return 0;
         const page = own.page orelse return 0;
         var node: ?*const html.Node = null;
-        if (name[0] != 0) {
-            node = indicated(hb, document, name);
+        if (element.len != 0) {
+            var named: [256]u8 = undefined;
+            if (element.len >= named.len) return 0;
+            @memcpy(named[0..element.len], element);
+            named[element.len] = 0;
+            const plain: [*:0]const u8 = @ptrCast(&named);
+            node = indicated(hb, document, plain);
             if (node == null) {
                 var room: [256]u8 = undefined;
-                if (decoded(name, &room)) |plain| node = indicated(hb, document, plain);
+                if (decoded(plain, &room)) |read| node = indicated(hb, document, read);
             }
-            if (node == null) return 0;
+            if (node == null and directives == null) return 0;
         }
         // The target given - or the last one taken away -, which lays
         // the page out again.
@@ -869,30 +1684,33 @@ fn goTo(base: *Base, cl: *Class, o: *Object, msg: *dtc.DtGoto) usize {
             var job = TargetJob{ .hb = hb, .page = page, .node = t, .set = if (node != null) html.HTMLSTATE_TARGET else 0 };
             _ = sys.NewStackRun(&targetOn, &job, layout_stack);
             own.target = node;
-            var w: u32 = 0;
-            var h: u32 = 0;
-            hb.PageSize(page, &w, &h);
-            own.width = @intCast(@min(w, std.math.maxInt(i32)));
-            own.height = @intCast(@min(h, std.math.maxInt(i32)));
+            measure(hb, own, page);
         }
-        if (node) |n| {
+        if (own.forms) {
+            var job = FragmentJob{ .hb = hb, .page = page, .directives = directives, .node = node };
+            _ = sys.NewStackRun(&fragmentOn, &job, layout_stack);
+            if (node != null) {
+                if (!job.revealed) return 0;
+                top = job.reveal.y;
+                left = job.reveal.x;
+            } else if (directives != null) {
+                // Text not found: the marks gone, the view where it is.
+                if (job.found == 0) {
+                    top = askSuper(base, cl, o, dtc.DTA_TopVert);
+                    left = askSuper(base, cl, o, dtc.DTA_TopHoriz);
+                } else {
+                    const seen = askSuper(base, cl, o, dtc.DTA_VisibleVert);
+                    top = job.box.min_y - @divTrunc(seen - (job.box.max_y - job.box.min_y), 2);
+                    left = askSuper(base, cl, o, dtc.DTA_TopHoriz);
+                }
+            }
+        } else if (node) |n| {
             var box: graphics.Rect = .{};
             if (!hb.NodeBox(page, n, &box)) return 0;
             top = box.min_y;
         }
     }
-    const seen = askSuper(base, cl, o, dtc.DTA_VisibleVert);
-    top = @max(0, @min(top, own.height - seen));
-    const tags = [_]TagItem{
-        .{ .tag = dtc.DTA_TotalVert, .data = @bitCast(@as(isize, own.height)) },
-        .{ .tag = dtc.DTA_TotalHoriz, .data = @bitCast(@as(isize, own.width)) },
-        .{ .tag = dtc.DTA_TopVert, .data = @bitCast(@as(isize, top)) },
-        .{},
-    };
-    var update = classusr.OpUpdate{ .method_id = classusr.OM_UPDATE, .attr_list = &tags, .gadget_info = msg.gadget_info, .flags = 0 };
-    _ = ib.SendMessage(o, @ptrCast(&update));
-    support.notify(ib, o, msg.gadget_info, &tags, 0);
-    support.redraw(ib, o, msg.gadget_info);
+    viewTo(base, cl, o, msg.gadget_info, left, top);
     return 1;
 }
 
@@ -901,6 +1719,10 @@ fn goTo(base: *Base, cl: *Class, o: *Object, msg: *dtc.DtGoto) usize {
 fn getAttr(own: *Data, attr: utility.Tag, storage: *usize) bool {
     storage.* = switch (attr) {
         dtc.DTA_Link => @intFromPtr(&own.link),
+        dtc.DTA_LinkMethod => @intFromPtr(&own.method),
+        dtc.DTA_LinkBody => @intFromPtr(own.body),
+        dtc.DTA_LinkBodyLength => own.body_length,
+        dtc.DTA_LinkType => @intFromPtr(&own.link_type),
         hdc.HDTA_Document => @intFromPtr(own.document),
         hdc.HDTA_Page => @intFromPtr(own.page),
         else => return false,
@@ -923,6 +1745,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const own = classes.instData(Data, cl, obj);
             own.* = .{};
             base.sys_base.InitSemaphore(&own.lock);
+            base.sys_base.InitSemaphore(&own.work.lock);
             const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
             const failure = make(base, cl, obj, dl);
             if (failure != 0) {
@@ -952,6 +1775,17 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             return ib.SendSuperMessage(cl, o, msg);
         },
         gc.GM_GOACTIVE => return goActive(base, cl, o.?, @ptrCast(@alignCast(msg))),
+        gc.GM_GOINACTIVE => {
+            // Taken away - another window active, a press elsewhere: what
+            // was pressed is pressed no more.
+            const own = classes.instData(Data, cl, o.?);
+            const gone: *gc.GpGoInactive = @ptrCast(@alignCast(msg));
+            if (own.mode == .pressing and own.work.active != null) askActive(base, o.?, own, null, gone.gadget_info);
+            own.mode = .none;
+            own.held = null;
+            return ib.SendSuperMessage(cl, o, msg);
+        },
+        gc.GM_HOVER => return hover(base, cl, o.?, @ptrCast(@alignCast(msg))),
         gc.GM_HANDLEINPUT => return handleInput(base, cl, o.?, @ptrCast(@alignCast(msg))),
         dtc.DTM_PROCLAYOUT, dtc.DTM_ASYNCLAYOUT => {
             const lay: *gc.GpLayout = @ptrCast(@alignCast(msg));

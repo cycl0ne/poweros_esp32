@@ -19,6 +19,11 @@
 //! hook, on the process that lays the page out, while MultiView may be
 //! fetching the next page on its own. One fetch at a time goes over the
 //! client, under the semaphore.
+//!
+//! A form a page sends with POST (since 1.11) goes over the same client
+//! with its body and its type, and the page that answers is read as any
+//! page is; a redirect after it - 303, or 301 and 302 - asks for the
+//! page it leads to with GET, as http.library does.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -105,8 +110,19 @@ pub const Web = struct {
     pub fn fetch(web: *Web, dl: *DosBase, where: *links.Location) ?[]u8 {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "text/html, */*", &web.why);
+        return web.get(dl, where, "text/html, */*", &web.why, null);
     }
+
+    /// A form's body sent to `where` with POST, and the page that
+    /// answers read as `fetch` reads one; `content_type` is the body's.
+    pub fn post(web: *Web, dl: *DosBase, where: *links.Location, body: []const u8, content_type: []const u8) ?[]u8 {
+        web.sys.ObtainSemaphore(&web.lock);
+        defer web.sys.ReleaseSemaphore(&web.lock);
+        return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type });
+    }
+
+    /// What a POST sends.
+    const Posted = struct { body: []const u8, content_type: []const u8 };
 
     /// What a page names - a style sheet, a picture - fetched as `fetch`
     /// fetches a page, for any task; why it could not be is not kept.
@@ -114,10 +130,10 @@ pub const Web = struct {
         var why: Why = @splat(0);
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "*/*", &why);
+        return web.get(dl, where, "*/*", &why, null);
     }
 
-    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why) ?[]u8 {
+    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted) ?[]u8 {
         if (!web.ready(why)) return null;
         const hb: *HttpBase = @ptrCast(web.http_lib.?);
         const client = web.client.?;
@@ -126,9 +142,29 @@ pub const Web = struct {
         @memcpy(header[0..prefix.len], prefix);
         @memcpy(header[prefix.len..][0..accept.len], accept);
         header[prefix.len + accept.len] = 0;
+        // A POST's body and its type.
+        var typed: [300]u8 = undefined;
+        const type_prefix = "Content-Type: ";
+        var posting = false;
+        var has_type = false;
+        if (posted) |p| {
+            if (p.content_type.len + type_prefix.len >= typed.len) {
+                _ = say(why, "the form's type is too long");
+                return null;
+            }
+            has_type = p.content_type.len > 0;
+            @memcpy(typed[0..type_prefix.len], type_prefix);
+            @memcpy(typed[type_prefix.len..][0..p.content_type.len], p.content_type);
+            typed[type_prefix.len + p.content_type.len] = 0;
+            posting = true;
+        }
+        const body: []const u8 = if (posted) |p| p.body else &.{};
         var err: i32 = http.HTTPERR_OK;
-        const request = hb.OpenRequest(client, "GET", where.name(), &[_]utility.TagItem{
+        const request = hb.OpenRequest(client, if (posting) "POST" else "GET", where.name(), &[_]utility.TagItem{
             .{ .tag = http.HTTP_Header, .data = @intFromPtr(&header) },
+            .{ .tag = if (has_type) http.HTTP_Header else utility.TAG_IGNORE, .data = @intFromPtr(&typed) },
+            .{ .tag = if (posting) http.HTTP_Body else utility.TAG_IGNORE, .data = @intFromPtr(body.ptr) },
+            .{ .tag = if (posting) http.HTTP_BodyLength else utility.TAG_IGNORE, .data = body.len },
             .{ .tag = http.HTTP_Redirects, .data = redirects_most },
             .{},
         }, &err) orelse return web.failed(hb, err, why);

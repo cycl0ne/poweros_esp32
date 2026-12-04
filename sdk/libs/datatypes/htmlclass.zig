@@ -8,6 +8,13 @@
 //! (`DTA_SourceAddress`) and how to fetch what they name
 //! (`DTA_FetchHook`), reads the link a reader pressed (`DTA_Link`) and
 //! goes to a part of the page by name (`DTM_GOTO`), as with any class.
+//! Since 2.1 the page is used as a browser's is - its fields typed
+//! into, its boxes ticked, its forms sent -: a form sent is a link too,
+//! a POST's with `DTA_LinkMethod`, `DTA_LinkBody`, `DTA_LinkBodyLength`
+//! and `DTA_LinkType` (datatypes.library 1.7), which the program sends;
+//! a name for `DTM_GOTO` may carry text directives (`:~:text=`), whose
+//! text is marked and gone to; the pointer over the page is the one its
+//! `cursor` asks for (intuition 1.123).
 //! One that wants more reads the document and the page and goes on with
 //! html.library's calls - its query, its text, its boxes - between
 //! `DTA_Busy`'s ends, not while the page is laid out.

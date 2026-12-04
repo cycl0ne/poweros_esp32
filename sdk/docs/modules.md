@@ -670,10 +670,12 @@ flowchart TB
     m_gif_datatype --> m_picture_datatype
     m_gifanim_datatype --> m_animation_datatype
     m_gifanim_datatype --> m_dos_library
+    m_html_datatype --> m_asl_library
     m_html_datatype --> m_datatypes_library
     m_html_datatype --> m_dos_library
     m_html_datatype --> m_html_library
     m_html_datatype --> m_iffparse_library
+    m_html_datatype --> m_keymap_library
     m_html1_datatype --> m_dos_library
     m_html1_datatype --> m_text_datatype
     m_ico_datatype --> m_datatypes_library

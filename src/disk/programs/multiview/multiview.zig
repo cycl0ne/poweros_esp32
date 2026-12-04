@@ -32,6 +32,15 @@
 //! network is opened for the first one and not before (fetch.zig); where
 //! a link leads is the SDK's `http.address`, as html.library reads it.
 //!
+//! **A form is sent** (since 1.11). A form a page sends with GET is a
+//! link with its entries in its query, and is followed as one is. One
+//! sent with POST says so (`DTA_LinkMethod`, with `DTA_LinkBody`,
+//! `DTA_LinkBodyLength` and `DTA_LinkType`: datatypes.library 1.7) and
+//! goes to its address on the web through http.library, its body and
+//! its type with it; the page that answers is shown as a page fetched
+//! is, Backspace going back as it does after a link. A form sent to a
+//! file goes nowhere, and says so.
+//!
 //! **A page fetches what it names through MultiView** (since 1.10): an
 //! object is told where its bytes came from (`DTA_SourceAddress`: a
 //! file's whole name, a page's address after its redirects) and how to
@@ -87,10 +96,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.10";
+const VERSION = "1.11";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (03.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (04.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -113,6 +122,7 @@ const MSG_OK = "OK";
 const WHY_KIND = "MultiView does not go to this kind of address";
 const WHY_UNREADABLE = "the address is too long, or not written as one";
 const WHY_NO_PLACE = "there is no place of that name on the page";
+const WHY_POST_FILE = "MultiView sends a form only to an address on the web";
 
 const ID_VERT = 1;
 const ID_HORIZ = 2;
@@ -732,6 +742,10 @@ const Shown = struct {
         const session = shown.session;
         const link = pressedLink(shown.ib, object) orelse return null;
         const top = ask(shown.ib, object, dtc.DTA_TopVert);
+        if (postedForm(shown, object)) |form| {
+            defer shown.sys.FreeVec(form.body.ptr);
+            return shown.post(window, link, &form, top);
+        }
         switch (links.resolve(shown.ub, &session.now, link, &session.next)) {
             .nowhere => |why| shown.tell(window, link, switch (why) {
                 .kind => WHY_KIND,
@@ -768,6 +782,49 @@ const Shown = struct {
             },
         }
         return null;
+    }
+
+    /// A form sent with POST to where `link` leads, and the page that
+    /// answers opened, to be shown in place of this one; said why in a
+    /// requester where it could not be.
+    fn post(shown: *const Shown, window: *intuition.Window, link: []const u8, form: *const Form, top: i32) ?*Object {
+        const session = shown.session;
+        switch (links.resolve(shown.ub, &session.now, link, &session.next)) {
+            .nowhere => |why| {
+                shown.tell(window, link, switch (why) {
+                    .kind => WHY_KIND,
+                    .unreadable => WHY_UNREADABLE,
+                });
+                return null;
+            },
+            .here => session.next = session.now,
+            .there => {},
+        }
+        if (!session.next.web) {
+            shown.tell(window, link, WHY_POST_FILE);
+            return null;
+        }
+        shown.ib.SetWindowPointerA(window, &[_]TagItem{ .{ .tag = wn.WA_BusyPointer, .data = 1 }, .{} });
+        const made = made: {
+            const bytes = session.web.post(shown.dl, &session.next, form.body, form.content_type[0..form.type_length]) orelse {
+                shown.ib.SetWindowPointerA(window, null);
+                shown.tell(window, link, @ptrCast(&session.web.why));
+                return null;
+            };
+            defer shown.sys.FreeVec(bytes.ptr);
+            var called: [dos.path_max + 1]u8 = undefined;
+            const file = links.fileOf(shown.ub, session.next.slice(), &called);
+            break :made memoryObject(shown.dt, session, bytes, if (file.len > 0) file.ptr else null, session.next.name(), shown.scale);
+        } orelse {
+            var why: [128]u8 = @splat(0);
+            shown.ib.SetWindowPointerA(window, null);
+            shown.tell(window, link, faultText(shown.dl, &why));
+            return null;
+        };
+        session.arrival = .none;
+        session.remember(top);
+        session.now = session.next;
+        return made;
     }
 
     /// Back where the last link was pressed: on this page, scrolled there;
@@ -846,6 +903,43 @@ const Shown = struct {
         return next;
     }
 };
+
+/// A form the object sends with POST: its body, copied - the object's
+/// own is its until the next press -, and its type.
+const Form = struct {
+    body: []u8,
+    content_type: [256]u8 = @splat(0),
+    type_length: usize = 0,
+};
+
+/// The form the press let go sent with POST (`DTA_LinkMethod`, since
+/// datatypes.library 1.7); null for a link, a GET, or no memory for the
+/// body - which is then followed as a link.
+fn postedForm(shown: *const Shown, object: *Object) ?Form {
+    const ib = shown.ib;
+    var storage: usize = 0;
+    if (ib.GetAttr(dtc.DTA_LinkMethod, object, &storage) == 0 or storage == 0) return null;
+    const method: [*:0]const u8 = @ptrFromInt(storage);
+    if (!(method[0] == 'P' and method[1] == 'O' and method[2] == 'S' and method[3] == 'T' and method[4] == 0)) return null;
+    var length: usize = 0;
+    _ = ib.GetAttr(dtc.DTA_LinkBodyLength, object, &length);
+    var bytes: usize = 0;
+    _ = ib.GetAttr(dtc.DTA_LinkBody, object, &bytes);
+    const memory: [*]u8 = @ptrCast(shown.sys.AllocVec(@max(length, 1), exec.MEMF_ANY) orelse return null);
+    if (length > 0 and bytes != 0) {
+        const from: [*]const u8 = @ptrFromInt(bytes);
+        @memcpy(memory[0..length], from[0..length]);
+    } else length = 0;
+    var form = Form{ .body = memory[0..length] };
+    var typed: usize = 0;
+    if (ib.GetAttr(dtc.DTA_LinkType, object, &typed) != 0 and typed != 0) {
+        const kind: [*:0]const u8 = @ptrFromInt(typed);
+        while (kind[form.type_length] != 0 and form.type_length < form.content_type.len - 1) : (form.type_length += 1) {
+            form.content_type[form.type_length] = kind[form.type_length];
+        }
+    }
+    return form;
+}
 
 /// The link last pressed in the object, as it writes it: `DTA_Link`, which
 /// every class with links answers, or a text.datatype's `TDTA_Link`

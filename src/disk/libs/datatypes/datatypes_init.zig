@@ -36,8 +36,12 @@ pub const LIBRARY_VERSION = 1;
 /// 6: `DTA_SourceAddress`, `DTA_FetchHook` and `DTA_Link`, for every
 /// class; an object is given back only once its layout process has let
 /// go of it, as `DisposeDTObject` always said.
-pub const LIBRARY_REVISION = 6;
-const BUILD_DATE = "03.12.2026";
+/// 7: a form sent through the program, for every class: `DTA_LinkMethod`,
+/// `DTA_LinkBody`, `DTA_LinkBodyLength` and `DTA_LinkType` beside
+/// `DTA_Link`, read at the object's gadget-up - `"GET"` and no body from
+/// a class with no forms.
+pub const LIBRARY_REVISION = 7;
+const BUILD_DATE = "04.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
