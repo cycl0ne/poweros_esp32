@@ -327,6 +327,28 @@ pub const GlyphRequest = extern struct {
     glyph: fontimage.Glyph = .{},
 };
 
+/// One glyph of a text as `Text` draws it, as `TextGlyphs` hands it out
+/// (since graphics.library 0.64): for a program that draws the glyphs
+/// itself as well - their outlines stroked from the font's outline,
+/// on the places of the glyphs `Text` lays down.
+pub const TextGlyph = extern struct {
+    /// The font it is of: the RastPort's, or a fallback of it.
+    font: *const TextFont,
+    /// The glyph: the character it is `font`'s glyph of, a code point -
+    /// or, with `GLYPHREQ_NUMBER` among `flags`, its number in the font.
+    which: u32,
+    /// `GLYPHREQ_NUMBER` or nothing.
+    flags: u32 = 0,
+    /// The byte of the text at which its cluster starts.
+    cluster: u32 = 0,
+    /// Where its origin is - where its baseline starts -: this many
+    /// pixels right of the point, less than 0 in a text read from right
+    /// to left, which is drawn leftwards from the point,
+    x: i32 = 0,
+    /// and this many rows above the line's baseline.
+    y: i32 = 0,
+};
+
 /// `GlyphRequest.flags`: `which` is a glyph's number in the font, not a
 /// code point.
 pub const GLYPHREQ_NUMBER: u32 = 1 << 0;

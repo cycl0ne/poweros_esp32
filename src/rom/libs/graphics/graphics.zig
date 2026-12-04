@@ -5176,6 +5176,106 @@ test "a text read from right to left: drawn from the point leftwards, a bracket 
     try tearDown(gb);
 }
 
+test "revision 64: TextGlyphs - the glyphs Text draws a text with, their fonts and their places" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const rp = base(gb).CreateRastPortTagList(&.{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) }, .{} }) orelse return error.NoRastPort;
+    var why: i32 = 0;
+    const ask_why = [_]TagItem{ .{ .tag = graphics.RPTAG_LastError, .data = @intFromPtr(&why) }, .{} };
+    var glyphs: [8]graphics.TextGlyph = undefined;
+
+    // No font: none, and it says so.
+    try testing.expectEqual(@as(u32, 0), base(gb).TextGlyphs(rp, "ab", 2, &glyphs, glyphs.len));
+    base(gb).GetRPAttrs(rp, &ask_why);
+    try testing.expectEqual(graphics.GERR_NO_FONT, why);
+
+    // A font that does not shape: a glyph a character, at the advances
+    // added up; a character none of it has is the font's default.
+    var plain = fonts.TextFont{ .node = .{ .name = "list.font" }, .image = @ptrCast(&list_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expectEqual(@as(u32, 3), base(gb).TextGlyphs(rp, "abz", 3, &glyphs, glyphs.len));
+    base(gb).GetRPAttrs(rp, &ask_why);
+    try testing.expectEqual(graphics.GERR_OK, why);
+    try testing.expectEqual(@as(u32, 'a'), glyphs[0].which);
+    try testing.expectEqual(@as(i32, 0), glyphs[0].x);
+    try testing.expectEqual(@as(u32, 'b'), glyphs[1].which);
+    try testing.expectEqual(@as(i32, 8), glyphs[1].x);
+    try testing.expectEqual(@as(u32, '?'), glyphs[2].which);
+    try testing.expectEqual(@as(u32, 2), glyphs[2].cluster);
+    try testing.expectEqual(@as(i32, 16), glyphs[2].x);
+    try testing.expect(glyphs[2].font == &plain);
+
+    // A font that shapes, with a fallback: a kerned pair, a ligature by
+    // its number, and a letter only the fallback has, of the fallback.
+    var shaper = Shaper{};
+    var shape_hook = sdk.utility.Hook{ .entry = &Shaper.shape, .data = &shaper };
+    var make_hook = sdk.utility.Hook{ .entry = &Shaper.make, .data = &shaper };
+    var tall = fonts.TextFont{ .node = .{ .name = "tall.font" }, .image = @ptrCast(&tall_font) };
+    var line = fonts.TextFont{ .node = .{ .name = "shaped.font" }, .image = @ptrCast(&shape_font), .fallback = &tall, .render = &make_hook, .shape = &shape_hook };
+    try testing.expect(base(gb).AddFont(&line));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) }, .{} });
+    // How many there are, asked with no room.
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, null, 0));
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, glyphs.len));
+    const expected = [_]struct { which: u32, flags: u32, cluster: u32, x: i32, tall: bool }{
+        .{ .which = 'A', .flags = 0, .cluster = 0, .x = 0, .tall = false },
+        .{ .which = 'V', .flags = 0, .cluster = 1, .x = 6, .tall = false },
+        .{ .which = 30, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 2, .x = 14, .tall = false },
+        .{ .which = 'o', .flags = 0, .cluster = 4, .x = 21, .tall = true },
+    };
+    for (expected, glyphs[0..4]) |e, g| {
+        try testing.expectEqual(e.which, g.which);
+        try testing.expectEqual(e.flags, g.flags);
+        try testing.expectEqual(e.cluster, g.cluster);
+        try testing.expectEqual(e.x, g.x);
+        try testing.expectEqual(@as(i32, 0), g.y);
+        try testing.expect(g.font == if (e.tall) &tall else &line);
+    }
+    // The last glyph where Text's point is before it.
+    try testing.expectEqual(base(gb).TextOffsetToX(rp, "AVfio", 5, 4), glyphs[3].x);
+    // As much as there is room for, the answer all the same.
+    glyphs[1].which = 0;
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, 1));
+    try testing.expectEqual(@as(u32, 0), glyphs[1].which);
+    // Spacing after each cluster: a pixel after each.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 64 }, .{} });
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(i32, 7), glyphs[1].x);
+    try testing.expectEqual(@as(i32, 16), glyphs[2].x);
+    try testing.expectEqual(@as(i32, 24), glyphs[3].x);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 }, .{} });
+    // A mark on its letter: two rows up, four columns back from where
+    // the letter ends.
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "\u{e9}", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(u32, 'e'), glyphs[0].which);
+    try testing.expectEqual(@as(u32, 20), glyphs[1].which);
+    try testing.expectEqual(@as(i32, 2), glyphs[1].x);
+    try testing.expectEqual(@as(i32, 2), glyphs[1].y);
+
+    // Read from right to left: from the text's left end, left of the
+    // point - the bracket, drawn as its mirror image, first.
+    var mirror = fonts.TextFont{ .node = .{ .name = "mirror.font" }, .image = @ptrCast(&mirror_font) };
+    base(gb).SetRPAttrs(rp, &.{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&mirror) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
+        .{},
+    });
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "a(", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(u32, ')'), glyphs[0].which);
+    try testing.expectEqual(@as(u32, 1), glyphs[0].cluster);
+    try testing.expectEqual(@as(i32, -8), glyphs[0].x);
+    try testing.expectEqual(@as(u32, 'a'), glyphs[1].which);
+    try testing.expectEqual(@as(i32, -4), glyphs[1].x);
+
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expect(base(gb).RemFont(&line));
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
 /// The shaper's glyphs, but U+0915 cannot be made the first time it is
 /// asked for.
 const Missing = struct {

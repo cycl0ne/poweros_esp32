@@ -127,6 +127,11 @@ pub const Placed = struct {
     /// What the letter and word spacing move the point on past it, in
     /// whole pixels: none but on the last glyph of a cluster.
     spacing: i32 = 0,
+    /// The glyph as the font names it: a code point - or, with
+    /// `GLYPHREQ_NUMBER` among `flags`, its number in the font. With
+    /// `GLYPHREQ_SPACE`, no glyph at all (`TextGlyphs`).
+    which: u32 = 0,
+    flags: u32 = 0,
 };
 
 /// What a RastPort puts after each cluster, and after each word
@@ -364,6 +369,8 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                     .advance = from.advance,
                     .x = from.x,
                     .y = from.y,
+                    .which = from.which,
+                    .flags = from.flags & (graphics.GLYPHREQ_NUMBER | graphics.GLYPHREQ_SPACE),
                 };
                 made += 1;
             }
@@ -394,7 +401,7 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                     cluster_end = unicode.clusterEnd(stretch, here);
                 }
                 if (made == placed.len) return .{ .room = made + @as(u32, @intCast(stretch.len - here)) + rest + 8 };
-                var entry = Placed{ .glyph = null, .font = line, .cluster = @intCast(start + cluster), .advance = 0, .x = 0, .y = 0 };
+                var entry = Placed{ .glyph = null, .font = line, .cluster = @intCast(start + cluster), .advance = 0, .x = 0, .y = 0, .which = code };
                 if (font) |one| {
                     entry.font = one;
                     entry.glyph = _text.glyphIn(gb, one, code);
@@ -402,6 +409,7 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                     const found = _text.glyphOf(gb, line, code);
                     entry.font = found.font;
                     entry.glyph = found.glyph;
+                    entry.which = found.which;
                 }
                 if (entry.glyph) |glyph| entry.advance = glyph.advance;
                 placed[made] = entry;

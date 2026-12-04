@@ -165,6 +165,16 @@ gb.Text(rp, "Hello", 5);
   makes one (`utility.unicode.clusterEnd` cuts a text into them) - so
   a cursor never stands between a letter and its mark or inside a
   conjunct. They work with every font.
+- **The glyphs a text is drawn with** are `TextGlyphs`' to tell (since
+  0.64): each with the font of the chain it comes from, what it is in
+  that font - a character, or with `GLYPHREQ_NUMBER` a number of the
+  font's own - and where its origin is from the point, as `Text` lays
+  the text out with the RastPort's spacing and direction. A program
+  draws them itself on those places: a font `OpenDiskFont` made of an
+  outline is opened as the outline with its name and its `tags`
+  (`OpenOutlineFontTagList`), and truetype.library's `GlyphSegments`
+  gives each glyph's outline to stroke - a page's text outlined, over
+  or under the text `Text` draws.
 - **Each character has its own width.** `TextLength` adds the advances up;
   `TextExtent` also says where the ink goes (a kern back makes
   `extent.min_x` negative, bold and italic can carry it past `width`);
