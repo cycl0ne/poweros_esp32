@@ -3619,6 +3619,15 @@ test "grid values computed (1.10): tracks with names and repeats, areas, lines a
     try applyText(&b, "grid", "none / auto-flow 1fr");
     try testing.expect(b.grid.auto_flow_column and !b.grid.auto_flow_dense);
 
+    // `place-items` and its kin copy their first value where they have
+    // one alone.
+    try applyText(&b, "place-items", "start");
+    try testing.expectEqual(css.AlignKind.start, b.layout.align_items.kind);
+    try testing.expectEqual(css.AlignKind.start, b.layout.justify_items.kind);
+    try applyText(&b, "place-self", "end center");
+    try testing.expectEqual(css.AlignKind.end, b.layout.align_self.kind);
+    try testing.expectEqual(css.AlignKind.center, b.layout.justify_self.kind);
+
     try applyText(&b, "grid-template-columns", "subgrid [a] [] repeat(auto-fill, [b])");
     const sub = b.grid.template_columns;
     try testing.expectEqual(css.TrackListKind.subgrid, sub.kind);
