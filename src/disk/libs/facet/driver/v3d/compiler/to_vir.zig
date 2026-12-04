@@ -62,14 +62,16 @@
 //! - nir_convert_from_ssa is done on the steps (`fromSsa`): its webs,
 //!   their interference worked out for the one shape a kept selection
 //!   has, where every float is made before it, in an arm, or past it.
-//! - A loop Mesa keeps is one since 1.291, at the top level alone and
-//!   ntq_emit_uniform_loop's (nir_to_vir.c:4741-4757): no lane leaves it
-//!   at another break than the rest. Its header's phis are copied at the
-//!   way in and the way back, and a break alone in an arm is the if's
-//!   conditional jump. Not yet: ntq_emit_nonuniform_loop (:4694-4738) and
-//!   ntq_emit_jump under the execute mask, a loop in a loop or in an arm,
-//!   and what nir_opt_loop does to a kept loop besides
-//!   opt_loop_terminator.
+//! - A loop Mesa keeps is one since 1.291, at the top level alone:
+//!   ntq_emit_uniform_loop's (nir_to_vir.c:4741-4757) where no lane leaves
+//!   it at another break than the rest, and since 1.292
+//!   ntq_emit_nonuniform_loop's (:4694-4738), its breaks ntq_emit_jump's
+//!   under the execute mask, where one may. Its header's phis are copied
+//!   at the way in and the way back, a phi past it at each break (since
+//!   1.292), and in a uniform loop a break alone in an arm with no copy
+//!   before it is the if's conditional jump. A header phi nothing live
+//!   reads has no web. Not yet: a loop in a loop or in an arm, and what
+//!   nir_opt_loop does to a kept loop besides opt_loop_terminator.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -351,7 +353,7 @@ const Emit = struct {
     /// The web each copy at a way's end is in, by its phi, and whether a
     /// web differs from lane to lane (merge_set's divergent; since
     /// 1.207); and the kept selections and their phis.
-    copy_web: [compile.most_steps][2]Web = undefined,
+    copy_web: [compile.most_steps][most_ways]Web = undefined,
     web_divergent: [compile.most_steps]bool = undefined,
     selections: Selections = .{},
     /// The kept selections being emitted, the innermost last: one is in
@@ -406,12 +408,16 @@ const If = struct {
 /// A kept loop as ntq_emit_loop emits it (nir_to_vir.c:4760-4799): its
 /// begin_loop, the blocks a continue and a break go to
 /// (c->loop_cont_block and c->loop_break_block), and what it saved
-/// (since 1.291).
+/// (since 1.291); whether it runs under the execute mask, and whether
+/// nothing outside did (ntq_emit_nonuniform_loop, :4694-4738; since
+/// 1.292).
 const Looped = struct {
     begin: u16,
     cont_block: *vir.Block,
     break_block: *vir.Block,
     was_in_control_flow: bool,
+    nonuniform: bool = false,
+    was_uniform_control_flow: bool = false,
 };
 
 /// How far ahead of unifa a load_ubo may be and still be reached by
@@ -711,8 +717,8 @@ fn emitFlatVarying(c: *Compile, vary: Reg, c_reg: Reg) Error!Reg {
 /// steps, the colour's store, and the TMU flushed in the block that used
 /// it.
 fn emitBlock(e: *Emit) Error!void {
-    try fromSsa(e);
     e.live = compile.liveFloats(e.work);
+    try fromSsa(e);
     // A register for each web something is in: one merged into another
     // has nothing.
     var held: [compile.most_steps]bool = @splat(false);
@@ -1134,7 +1140,9 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // define the floats when it is flushed (:3315-3317, :3634-3643;
         // since 1.167).
         .ubo_indirect, .ssbo_indirect => {
-            if (e.work.divergent[each.a] or writable(e, each)) return emitTmuGeneral(e, each, at);
+            // The offset as the load reads it, which `compile.lanes` marks
+            // the load with (nir_src_is_divergent; since 1.292).
+            if (e.work.divergent[at] or writable(e, each)) return emitTmuGeneral(e, each, at);
             // Nor under the execute mask where the offset is read out of
             // a web's register, which only the lanes that run wrote
             // (:3318-3336; since 1.171).
@@ -1173,10 +1181,11 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // A kept loop, and its breaks (since 1.291).
         .begin_loop => try beginLoop(e, at),
         .end_loop => try endLoop(e, at),
-        .loop_break => try loopBreak(e),
+        .loop_break => try loopBreak(e, at),
         // A phi is its web's register, which both ways have written; a
-        // loop's header phi too, its way in and its way back.
-        .phi, .loop_phi => e.defs[at][0] = e.webs[e.web_of[at][0]],
+        // loop's header phi too, its way in and its way back, and a phi
+        // past a loop, each break (since 1.292).
+        .phi, .loop_phi, .exit_phi => e.defs[at][0] = if (e.web_of[at][0] == no_web) c.undef else e.webs[e.web_of[at][0]],
     }
     e.defined[at] = true;
 }
@@ -1186,7 +1195,7 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
 fn derivedFromReg(e: *const Emit, at: u16) bool {
     const each = e.work.steps[at];
     for (e.web_of[at][0..each.kind.parts()]) |web| if (web != no_web) return true;
-    if (each.tag == .phi or each.tag == .loop_phi) return true;
+    if (each.tag == .phi or each.tag == .loop_phi or each.tag == .exit_phi) return true;
     for (compile.readsOfStep(each)) |field| if (field) |of| {
         if (derivedFromReg(e, of)) return true;
     };
@@ -1265,7 +1274,10 @@ fn beginIf(e: *Emit, at: u16) Error!void {
     branch.empty_else = armCost(e, marks.otherwise, marks.end, 1) == 0;
     branch.was_in_control_flow = c.in_control_flow;
     c.in_control_flow = true;
-    branch.uniform = !c.inNonuniformControlFlow() and !e.work.divergent[condition];
+    // The condition as it is where the selection reads it, which
+    // `compile.lanes` marks the begin_if with: one a loop whose break
+    // differs made differs past it (nir_src_is_divergent; since 1.292).
+    branch.uniform = !c.inNonuniformControlFlow() and !e.work.divergent[at];
     // A break as one arm's one instruction, in a uniform selection:
     // nir_opt_loop's opt_loop_terminator moves the other arm after the if
     // (nir_opt_loop.c:122-174), and opt_if_simplification makes an if of
@@ -1273,7 +1285,11 @@ fn beginIf(e: *Emit, at: u16) Error!void {
     // a break alone (since 1.291).
     const yes_breaks = marks.otherwise == marks.begin + 2 and steps[marks.begin + 1].tag == .loop_break;
     const no_breaks = marks.end == marks.otherwise + 2 and steps[marks.otherwise + 1].tag == .loop_break;
-    const lone_break = branch.uniform and (yes_breaks or no_breaks);
+    // The break is its arm's first instruction only where it brings
+    // every phi past the loop a float coalesced into the phi's web, no
+    // copy before it (nir_block_first_instr, :4383-4389; since 1.292).
+    const lone_break = branch.uniform and (yes_breaks or no_breaks) and
+        !copiesAt(e, steps[if (yes_breaks) marks.begin + 1 else marks.otherwise + 1].at);
     branch.then_block = try c.newBlock();
     branch.after_block = try c.newBlock();
     branch.else_block = if (branch.empty_else or lone_break) branch.after_block else try c.newBlock();
@@ -1398,17 +1414,23 @@ fn activateExecuteForBlock(c: *Compile) Error!void {
     _ = try c.movCond(.ifa, c.execute, try c.uniformUi(0));
 }
 
-/// ntq_emit_loop (nir_to_vir.c:4760-4799) at a kept loop's begin_loop, a
-/// uniform one, as `compile.uniformLoops` has every loop
-/// (ntq_emit_uniform_loop, :4741-4757): the block before it ends with
-/// the copies into its header's phis, nir_convert_from_ssa's parallel
-/// copy there, and its TMU flushed (ntq_emit_block, :4677-4689). The
-/// flags are taken to hold nothing, as a way back may have set them
-/// otherwise, and the loop's first block begins, which the way back
-/// jumps to.
+/// ntq_emit_loop (nir_to_vir.c:4760-4799) at a kept loop's begin_loop:
+/// the block before it ends with the copies into its header's phis,
+/// nir_convert_from_ssa's parallel copy there, and its TMU flushed
+/// (ntq_emit_block, :4677-4689). The flags are taken to hold nothing, as
+/// a way back may have set them otherwise, and the loop's first block
+/// begins, which the way back jumps to.
+///
+/// A loop whose break differs from lane to lane, which `compile.lanes`
+/// marks at its begin_loop (nir_loop_is_divergent), or one in an arm that
+/// runs under the execute mask, is ntq_emit_nonuniform_loop's (:4694-4738;
+/// since 1.292): where nothing outside ran under the mask, every lane's
+/// execute is 0 first; and at the loop's first block the lanes a continue
+/// left there run again (ntq_activate_execute_for_block). Else it is
+/// ntq_emit_uniform_loop's (:4741-4757; since 1.291).
 fn beginLoop(e: *Emit, at: u16) Error!void {
     const c = e.c;
-    if (c.inNonuniformControlFlow() or e.loop_count == e.loops.len) return Error.Invalid;
+    if (e.loop_count == e.loops.len) return Error.Invalid;
     try emitCopiesOf(e, e.selections.phisOf(e.selections.loopAt(at)), 0);
     try flushTmu(e);
     c.flags_temp = -1;
@@ -1417,29 +1439,60 @@ fn beginLoop(e: *Emit, at: u16) Error!void {
     loop.* = .{
         .begin = at,
         .was_in_control_flow = c.in_control_flow,
-        .cont_block = try c.newBlock(),
-        .break_block = try c.newBlock(),
+        .cont_block = undefined,
+        .break_block = undefined,
+        .nonuniform = c.inNonuniformControlFlow() or e.work.divergent[at],
     };
     c.in_control_flow = true;
+    if (loop.nonuniform and !c.inNonuniformControlFlow()) {
+        c.execute = try c.mul(.mov, .{try c.uniformUi(0)});
+        loop.was_uniform_control_flow = true;
+    }
+    loop.cont_block = try c.newBlock();
+    loop.break_block = try c.newBlock();
     try c.linkBlocks(c.cur_block.?, loop.cont_block);
     c.setEmitBlock(loop.cont_block);
+    if (loop.nonuniform) try activateExecuteForBlock(c);
 }
 
 /// The kept loop's end, at its end_loop: the last block of its body ends
 /// with the copies into the header's phis of the way back and its TMU
 /// flushed, and the jump back to the loop's first block, unless the
 /// block ended in a jump; then the break block, which follows the loop.
+///
+/// Under the execute mask (ntq_emit_nonuniform_loop, :4711-4737; since
+/// 1.292) the copies are made by the lanes still running alone
+/// (`storeReg`). The lanes a continue left run again, and the jump back
+/// is taken where any lane runs, of those dispatched and not discarded
+/// (V3D_QPU_MSFIGN_P). Past the loop, the lanes whose execute is the
+/// break block's run again, or nothing runs under the mask where nothing
+/// outside did.
 fn endLoop(e: *Emit, at: u16) Error!void {
     _ = at;
     const c = e.c;
     const loop = e.loops[e.loop_count - 1];
     try emitCopiesOf(e, e.selections.phisOf(e.selections.loopAt(loop.begin)), 1);
     try flushTmu(e);
-    if (!c.cur_block.?.branch_emitted) {
-        _ = try c.branch(.always);
+    if (loop.nonuniform) {
+        c.setPf(try c.addDest(.xor, vir.nopReg(), .{ c.execute, try c.uniformUi(loop.cont_block.index) }), .pushz);
+        _ = try c.movCond(.ifa, c.execute, try c.uniformUi(0));
+        c.setPf(try c.mulDest(.mov, vir.nopReg(), .{c.execute}), .pushz);
+        const back = try c.branch(.anya);
+        back.qpu.branch.msfign = .p;
         try c.linkBlocks(c.cur_block.?, loop.cont_block);
+        try c.linkBlocks(c.cur_block.?, loop.break_block);
+        c.setEmitBlock(loop.break_block);
+        if (loop.was_uniform_control_flow)
+            c.execute = c.undef
+        else
+            try activateExecuteForBlock(c);
+    } else {
+        if (!c.cur_block.?.branch_emitted) {
+            _ = try c.branch(.always);
+            try c.linkBlocks(c.cur_block.?, loop.cont_block);
+        }
+        c.setEmitBlock(loop.break_block);
     }
-    c.setEmitBlock(loop.break_block);
     c.in_control_flow = loop.was_in_control_flow;
     e.loop_count -= 1;
 }
@@ -1447,15 +1500,29 @@ fn endLoop(e: *Emit, at: u16) Error!void {
 /// A nir_jump_break (ntq_emit_instr, nir_to_vir.c:4658-4667): the TMU
 /// flushed, as before any jump, then ntq_emit_uniform_jump's
 /// (:4610-4614), a jump to the loop's break block that ends the block.
-/// One whose selection is the conditional jump to it is emitted. Under
-/// the execute mask, ntq_emit_jump's, is not yet.
-fn loopBreak(e: *Emit) Error!void {
+/// One whose selection is the conditional jump to it is emitted. Before
+/// it, the copies of the floats it brings the phis past the loop.
+///
+/// Under the execute mask, ntq_emit_jump's (:4576-4584; since 1.292): no
+/// jump, but the lanes still running point their execute at the break
+/// block, and run no more until the loop ends.
+fn loopBreak(e: *Emit, at: u16) Error!void {
     const c = e.c;
     if (e.branch_count > 0 and e.branches[e.branch_count - 1].jumped) return;
-    if (e.loop_count == 0 or c.inNonuniformControlFlow()) return Error.Invalid;
+    if (e.loop_count == 0) return Error.Invalid;
+    const loop = e.loops[e.loop_count - 1];
+    // The copies into the webs of the phis past the loop, at the end of
+    // the break's block, nir_convert_from_ssa's parallel copy there
+    // (isolate_phi_nodes_block, nir_from_ssa.c:334-382; since 1.292).
+    if (e.selections.exitOf(loop.begin)) |exits| try emitCopiesOf(e, e.selections.phisOf(exits), e.work.steps[at].at);
     try flushTmu(e);
+    if (c.inNonuniformControlFlow()) {
+        c.setPf(try c.mulDest(.mov, vir.nopReg(), .{c.execute}), .pushz);
+        _ = try c.movCond(.ifa, c.execute, try c.uniformUi(loop.break_block.index));
+        return;
+    }
     _ = try c.branch(.always);
-    try c.linkBlocks(c.cur_block.?, e.loops[e.loop_count - 1].break_block);
+    try c.linkBlocks(c.cur_block.?, loop.break_block);
     c.cur_block.?.branch_emitted = true;
 }
 
@@ -1599,7 +1666,7 @@ fn emitCopiesOf(e: *Emit, phis: []const u16, side: usize) Error!void {
 fn fromSsa(e: *Emit) Error!void {
     const steps = e.work.program();
     const webs = &e.selections;
-    webs.find(steps);
+    webs.find(steps, &e.live);
     // Where each float is read, a float being a def of its own once
     // nir_lower_io_to_scalar and nir_lower_alu_to_scalar are done: a bit
     // of each step that reads it, through the components and constructs
@@ -1620,6 +1687,12 @@ fn fromSsa(e: *Emit) Error!void {
                 uses[each.a][each.part[0]] |= bitOf(marks.otherwise);
                 uses[each.b][each.part[1]] |= bitOf(marks.end);
             },
+            // A phi past a loop reads each break's float at the break
+            // (since 1.292).
+            .exit_phi => if (webs.of_phi[at] != no_selection) {
+                const group = webs.of_phi[at];
+                for (0..each.at) |k| uses[each.from[k]][each.part[k]] |= bitOf(webs.ends[group][k]);
+            },
             .component => uses[each.a][each.at] |= uses[at][0],
             .construct => for (0..each.kind.parts()) |k| {
                 uses[each.from[k]][each.part[k]] |= uses[at][k];
@@ -1636,15 +1709,16 @@ fn fromSsa(e: *Emit) Error!void {
     for (0..webs.count) |k| for (webs.phisOf(k)) |phi| {
         const web: Web = @intCast(e.web_count);
         e.web_of[phi][0] = web;
-        e.copy_web[phi] = .{ web, web };
+        e.copy_web[phi] = @splat(no_web);
+        for (e.copy_web[phi][0..webs.waysOf(k)]) |*side| side.* = web;
         e.web_divergent[web] = e.work.divergent[phi];
         e.web_count += 1;
     };
     // Each way's end, where its copies are, in the order of the program,
     // which is the order of its blocks.
-    var ways: [2 * compile.most_kept]Way = undefined;
+    var ways: [most_groups * most_ways]Way = undefined;
     var way_count: usize = 0;
-    for (0..webs.count) |k| for (0..2) |side| {
+    for (0..webs.count) |k| for (0..webs.waysOf(k)) |side| {
         const way: Way = .{ .selection = @intCast(k), .side = @intCast(side) };
         var place = way_count;
         while (place > 0 and webs.endOf(ways[place - 1]) > webs.endOf(way)) : (place -= 1) ways[place] = ways[place - 1];
@@ -1653,7 +1727,7 @@ fn fromSsa(e: *Emit) Error!void {
     };
     for (ways[0..way_count]) |way| for (webs.phisOf(way.selection)) |phi| {
         const of = sourceOf(steps[phi], way.side);
-        if (!coalescable(e, webs.marks[way.selection], of, way.side)) continue;
+        if (!coalescable(e, webs, way, of)) continue;
         const into = e.web_of[phi][0];
         const from = e.web_of[of.step][of.part];
         if (from == into) continue;
@@ -1747,6 +1821,22 @@ fn loopMarks(steps: []const Step, begin: u16) Marks {
     };
 }
 
+/// The loop_break of each break of the kept loop of `marks`, by which
+/// break it is: those in it and in no loop in it (since 1.292).
+fn breaksOf(steps: []const Step, marks: Marks) [compile.most_exits]u16 {
+    var ends: [compile.most_exits]u16 = @splat(marks.end);
+    var depth: usize = 0;
+    for (steps[marks.begin + 1 .. marks.end], marks.begin + 1..) |each, k| switch (each.tag) {
+        .begin_loop => depth += 1,
+        .end_loop => depth -= 1,
+        .loop_break => if (depth == 0 and each.at < ends.len) {
+            ends[each.at] = @intCast(k);
+        },
+        else => {},
+    };
+    return ends;
+}
+
 /// The header phis of the kept loop of `marks`, in order: those in it
 /// and in no loop in it (since 1.291).
 fn headerPhis(steps: []const Step, marks: Marks, out: []u16) []u16 {
@@ -1786,12 +1876,35 @@ fn join(e: *Emit, of: compile.Float, web: Web) void {
 /// The float a phi has from one way: the true arm's, 0, or the false
 /// arm's, 1.
 fn sourceOf(phi: Step, side: usize) compile.Float {
+    // A phi past a kept loop: the float break `side` brings (since 1.292).
+    if (phi.tag == .exit_phi) return .{ .step = phi.from[side], .part = phi.part[side] };
     return if (side == 0) .{ .step = phi.a, .part = phi.part[0] } else .{ .step = phi.b, .part = phi.part[1] };
+}
+
+/// Whether the break of the innermost kept loop being emitted that is
+/// its break `exit` brings a phi past the loop a float of a web of its
+/// own, which is copied before the break (since 1.292).
+fn copiesAt(e: *const Emit, exit: u32) bool {
+    if (e.loop_count == 0) return false;
+    const group = e.selections.exitOf(e.loops[e.loop_count - 1].begin) orelse return false;
+    for (e.selections.phisOf(group)) |phi| {
+        const of = sourceOf(e.work.steps[phi], exit);
+        if (e.web_of[of.step][of.part] != e.web_of[phi][0]) return true;
+    }
+    return false;
 }
 
 /// A kept selection's way in to its merge: its true arm's, 0, or its
 /// false arm's.
-const Way = struct { selection: u8, side: u1 };
+const Way = struct { selection: u8, side: u2 };
+
+/// The ways a phi has at most: a selection's two, a kept loop's way in
+/// and way back, a phi past a loop each break (since 1.292).
+const most_ways = @max(2, compile.most_exits);
+
+/// The groups of phis `Selections` finds: the kept selections', the kept
+/// loops' headers', and the phis past each kept loop (since 1.292).
+const most_groups = compile.most_kept + 2 * compile.most_loops;
 
 /// No kept selection's.
 const no_selection: u8 = std.math.maxInt(u8);
@@ -1844,7 +1957,7 @@ const Node = struct {
     step: u16,
     part: u8 = 0,
     copy: bool = false,
-    side: u1 = 0,
+    side: u2 = 0,
 };
 
 /// Where a node is made in the program's order: its step, and its float
@@ -1863,22 +1976,27 @@ const Time = struct {
 /// marks and phis, in the order of the begin_ifs; and which selection
 /// each phi is of, and its place among the selection's phis.
 const Selections = struct {
-    marks: [compile.most_kept + compile.most_loops]Marks = undefined,
+    marks: [most_groups]Marks = undefined,
     /// Which are kept loops, whose marks are their begin_loop, twice, and
     /// their end_loop, their ways' ends the begin_loop, of the way in,
     /// and the end_loop, of the way back; and the breaks (since 1.291).
-    looped: [compile.most_kept + compile.most_loops]bool = undefined,
+    looped: [most_groups]bool = undefined,
+    /// Of the phis past a kept loop, which have the loop's marks, how
+    /// many breaks, each a way, and the loop_break of each, its way's end
+    /// (since 1.292); 0 of any other.
+    exits: [most_groups]u8 = undefined,
+    ends: [most_groups][compile.most_exits]u16 = undefined,
     breaks: Mask = 0,
     count: usize = 0,
     phis: [compile.most_steps]u16 = undefined,
-    phis_from: [compile.most_kept + compile.most_loops + 1]u16 = undefined,
+    phis_from: [most_groups + 1]u16 = undefined,
     of_phi: [compile.most_steps]u8 = undefined,
     place: [compile.most_steps]u16 = undefined,
     /// The nodes of the two webs `interfere` compares.
     nodes: [2][5 * compile.most_steps]Node = undefined,
     steps: []const Step = &.{},
 
-    fn find(webs: *Selections, steps: []const Step) void {
+    fn find(webs: *Selections, steps: []const Step, live: *const [compile.most_steps]u8) void {
         webs.steps = steps;
         webs.count = 0;
         @memset(&webs.of_phi, no_selection);
@@ -1892,16 +2010,75 @@ const Selections = struct {
             const marks = if (looped) loopMarks(steps, @intCast(at)) else branchAt(steps, @intCast(at));
             webs.marks[k] = marks;
             webs.looped[k] = looped;
+            webs.exits[k] = 0;
             webs.phis_from[k] = count;
             const found = if (looped) headerPhis(steps, marks, webs.phis[count..]) else phisAfter(steps, marks, webs.phis[count..]);
-            for (found, 0..) |phi, place| {
+            var place: u16 = 0;
+            for (found) |phi| {
+                // A header phi nothing live reads, which with the floats
+                // only it reads nir_opt_dce takes out, walking the loop
+                // again until its header's phis change no more (dce_block,
+                // dce_cf_list, nir_opt_dce.c:132-212): a web of its own,
+                // written on the way back, would keep them, as a VIR
+                // temporary read on the next trip is never dead (since
+                // 1.292).
+                if (looped and live[phi] == 0) continue;
+                webs.phis[count] = phi;
                 webs.of_phi[phi] = @intCast(k);
-                webs.place[phi] = @intCast(place);
+                webs.place[phi] = place;
+                place += 1;
                 count += 1;
             }
             webs.count += 1;
         }
+        // The phis past each kept loop, a group after all the others
+        // (since 1.292).
+        for (0..webs.count) |loop| {
+            if (!webs.looped[loop]) continue;
+            const marks = webs.marks[loop];
+            const k = webs.count;
+            webs.phis_from[k] = count;
+            var place: u16 = 0;
+            for (steps, 0..) |each, at| {
+                if (each.tag != .exit_phi or each.a != marks.begin) continue;
+                webs.exits[k] = @intCast(each.at);
+                webs.of_phi[at] = @intCast(k);
+                webs.place[at] = place;
+                webs.phis[count] = @intCast(at);
+                place += 1;
+                count += 1;
+            }
+            if (place == 0) continue;
+            webs.marks[k] = marks;
+            webs.looped[k] = false;
+            webs.ends[k] = breaksOf(steps, marks);
+            webs.count += 1;
+        }
         webs.phis_from[webs.count] = count;
+    }
+
+    /// The phis past the kept loop whose begin_loop is `begin`, if it has
+    /// any (since 1.292).
+    fn exitOf(webs: *const Selections, begin: u16) ?usize {
+        for (webs.marks[0..webs.count], webs.exits[0..webs.count], 0..) |marks, exits, k| {
+            if (exits != 0 and marks.begin == begin) return k;
+        }
+        return null;
+    }
+
+    /// The innermost kept loop `at` is in, as its group, if any.
+    fn loopIn(webs: *const Selections, at: u16) ?usize {
+        var found: ?usize = null;
+        for (webs.marks[0..webs.count], webs.looped[0..webs.count], 0..) |marks, looped, k| {
+            if (!looped or !(marks.begin < at and at <= marks.end)) continue;
+            if (found == null or marks.begin > webs.marks[found.?].begin) found = k;
+        }
+        return found;
+    }
+
+    /// How many ways the phis of group `k` have.
+    fn waysOf(webs: *const Selections, k: usize) usize {
+        return if (webs.exits[k] != 0) webs.exits[k] else 2;
     }
 
     fn phisOf(webs: *const Selections, k: usize) []const u16 {
@@ -1923,12 +2100,20 @@ const Selections = struct {
     /// the loop's first block and through its def again, which
     /// dominates what reads it. As nir_live_defs finds it of the blocks
     /// (nir_liveness.c), around the way back too. `end` is whether the
-    /// program's end, where the colour is stored, is reached.
+    /// program's end, where the colour is stored, is reached. At a break
+    /// of the innermost, past the loop alone (since 1.292).
     fn reachOf(webs: *const Selections, made: u16, at: u16) struct { mask: Mask, end: bool } {
         var mask = webs.reach(at);
         var end = true;
-        for (webs.marks[0..webs.count], webs.looped[0..webs.count]) |marks, looped| {
+        const innermost = webs.loopIn(at);
+        for (webs.marks[0..webs.count], webs.looped[0..webs.count], 0..) |marks, looped, k| {
             if (!looped or !(marks.begin < at and at <= marks.end)) continue;
+            // A break of this loop, where its copies are, goes past the
+            // loop and to nothing more of it (since 1.292).
+            if (innermost != null and k == innermost.? and webs.breaks & bitOf(at) != 0) {
+                mask &= ~span(at, marks.end);
+                continue;
+            }
             if (made < marks.begin) {
                 mask |= span(marks.begin, marks.end);
             } else if (made < marks.end and webs.breaks & mask & span(at, marks.end) == 0) {
@@ -1942,13 +2127,18 @@ const Selections = struct {
     /// Where a way's copies are: its selection's begin_else, or its
     /// end_if.
     fn endOf(webs: *const Selections, way: Way) u16 {
+        if (webs.exits[way.selection] != 0) return webs.ends[way.selection][way.side];
         const marks = webs.marks[way.selection];
         return if (way.side == 0) marks.otherwise else marks.end;
     }
 
     /// The way whose copies are at `at`, if any is.
     fn wayAt(webs: *const Selections, at: u16) ?Way {
-        for (webs.marks[0..webs.count], 0..) |marks, k| {
+        for (webs.marks[0..webs.count], webs.exits[0..webs.count], 0..) |marks, exits, k| {
+            if (exits != 0) {
+                for (webs.ends[k][0..exits], 0..) |end, side| if (at == end) return .{ .selection = @intCast(k), .side = @intCast(side) };
+                continue;
+            }
             if (at == marks.otherwise) return .{ .selection = @intCast(k), .side = 0 };
             if (at == marks.end) return .{ .selection = @intCast(k), .side = 1 };
         }
@@ -2051,9 +2241,11 @@ fn whereOf(marks: Marks, at: u16) Where {
 /// Whether a float may be coalesced into a web at all: a phi, whose
 /// copy at its merge's start is what a later way's copy reads; or one
 /// the walk makes one instruction of, in a block its way goes through.
-fn coalescable(e: *const Emit, marks: Marks, of: compile.Float, side: usize) bool {
+fn coalescable(e: *const Emit, webs: *const Selections, way: Way, of: compile.Float) bool {
+    const marks = webs.marks[way.selection];
+    const side = way.side;
     const each = e.work.steps[of.step];
-    if (each.tag == .phi or each.tag == .loop_phi) return true;
+    if (each.tag == .phi or each.tag == .loop_phi or each.tag == .exit_phi) return true;
     const scalar = each.kind == .f32x1;
     const made = switch (each.tag) {
         .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less, .integer, .round_to_int, .input => true,
@@ -2065,6 +2257,8 @@ fn coalescable(e: *const Emit, marks: Marks, of: compile.Float, side: usize) boo
         else => false,
     };
     if (!made) return false;
+    // A break's float, made before the break (since 1.292).
+    if (webs.exits[way.selection] != 0) return of.step < webs.endOf(way);
     return switch (whereOf(marks, of.step)) {
         .before => true,
         .yes => side == 0,

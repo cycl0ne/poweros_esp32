@@ -318,7 +318,12 @@
 //! limit, which the V3D keeps as loops: a sum that skips a trip by a
 //! continue, a do-while left by a break in an arm or by its test, and a
 //! swap; the second triangle's count of 0 passes over the first loop's
-//! body, where the colour is first read (facet 1.291).
+//! body, where the colour is first read (facet 1.291). The divergent loops
+//! case (since 1.138) is three loops each pixel leaves at a trip of its
+//! own, which the V3D runs under its execute mask: a sum to a pushed count
+//! left where it passes the red, a break in an else arm on the green, and
+//! a count of the green's own; the first loop's counter and sum, which
+//! each pixel holds as it left, are read past it (facet 1.292).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -333,7 +338,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.137 (04.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.138 (04.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -4184,6 +4189,61 @@ fn keptLoopsFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// The push constants of "shipped divergent loops": the first two loops'
+/// count, the first's step and the second's limit, a product of the
+/// green (since 1.138).
+const DivergentLoopsPush = extern struct { n: i32, step: f32, limit: f32, pad: f32 };
+
+/// What `shipped_divergent_loops` computes, for the cores: its three
+/// loops run as written, each pixel to its own trip (since 1.138).
+fn divergentLoopsOf(c: [4]f32, push: DivergentLoopsPush) [4]f32 {
+    var t: f32 = 0;
+    var i: i32 = 0;
+    while (i < push.n) : (i += 1) {
+        t += push.step;
+        if (t > c[0]) break;
+    }
+    var s: f32 = 0.5;
+    var j: i32 = 0;
+    while (j < push.n) : (j += 1) {
+        if (c[2] > @as(f32, @floatFromInt(j)) * 0.125) {
+            s += 0.0625;
+        } else {
+            s -= 0.125;
+            if (s < c[1] * push.limit) break;
+        }
+    }
+    var u: f32 = 0;
+    // int(): toward 0, and the green is from 0 to 1 here.
+    const m: i32 = @intFromFloat(@trunc(std.math.clamp(c[1] * 8.0, -1.0, 9.0)));
+    var k: i32 = 0;
+    while (k < m) : (k += 1) u += 0.0625;
+    const r: f32 = if (i > 2) 0.25 else 0;
+    return .{ t * 0.5 + r, s, u, c[3] };
+}
+
+/// `divergentLoopsOf` a pixel at a time, of the colour as it is
+/// interpolated and the draw's push constants (since 1.138).
+fn divergentLoopsFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const push = fragments.resources.constants(DivergentLoopsPush).*;
+    var rows = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var v: [4]shader.Pixels = undefined;
+        inline for (&v, 0..) |*each, c| each.* = planes[1 + c] * over;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |p| {
+            const result = divergentLoopsOf(.{ v[0][p], v[1][p], v[2][p], v[3][p] }, push);
+            inline for (&made, 0..) |*each, c| each.*[p] = result[c];
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
 /// of the R32_UINT at set 0, binding 2, each invocation's own texel
 /// changed by eleven atomics in turn, what they hand back mixed into the
@@ -5920,6 +5980,8 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped components", &componentsFragment, 6),
     // Three loops kept one after another to pushed counts (since 1.137).
     shader.fragment("shipped kept loops", &keptLoopsFragment, 4),
+    // Three loops each pixel leaves at its own trip (since 1.138).
+    shader.fragment("shipped divergent loops", &divergentLoopsFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6299,6 +6361,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_centroid),              shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),     shader.Spirv.of(&shipped_restrict),
     shader.Spirv.of(&shipped_volatile),              shader.Spirv.of(&shipped_precise),           shader.Spirv.of(&shipped_mix),                 shader.Spirv.of(&shipped_invariant_sums),
     shader.Spirv.of(&shipped_invariant_sums_shared), shader.Spirv.of(&shipped_components_vertex), shader.Spirv.of(&shipped_components),          shader.Spirv.of(&shipped_kept_loops),
+    shader.Spirv.of(&shipped_divergent_loops),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -13997,6 +14060,145 @@ const shipped_kept_loops = [_]u32{
     0x0000007C, 0x0000007B, 0x00070050, 0x00000007, 0x0000007D, 0x0000006C,
     0x00000072, 0x00000078, 0x0000007C, 0x0003003E, 0x00000066, 0x0000007D,
     0x000100FD, 0x00010038,
+};
+
+/// "shipped divergent loops", whose cores' half is `divergentLoopsFragment`:
+/// three loops each pixel leaves at a trip of its own, which the V3D runs
+/// as ntq_emit_nonuniform_loop runs them, under its execute mask: a sum to
+/// a pushed count left where it passes the red, a break in an else arm on
+/// the green, and a count of the green's own. Past the first, its counter
+/// picks a quarter and its sum is the phi of its two breaks, each pixel's
+/// own (facet 1.292; since 1.138).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.292, FacetBoth 1.138: loops each pixel leaves at a trip of its
+/// // own: a sum to a pushed count left where it passes the red, a break in
+/// // an else arm on the green, a count of the green's own, and the first
+/// // loop's counter and sum read past it.
+/// layout(push_constant) uniform P { int n; float step; float limit; float pad; } pc;
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     float t = 0.0;
+///     int i;
+///     for (i = 0; i < pc.n; i++) {
+///         t += pc.step;
+///         if (t > c.x) break;
+///     }
+///     float s = 0.5;
+///     for (int j = 0; j < pc.n; j++) {
+///         if (c.z > float(j) * 0.125) {
+///             s += 0.0625;
+///         } else {
+///             s -= 0.125;
+///             if (s < c.y * pc.limit) break;
+///         }
+///     }
+///     float u = 0.0;
+///     int m = int(c.y * 8.0);
+///     for (int k = 0; k < m; k++) u += 0.0625;
+///     float r = (i > 2) ? 0.25 : 0.0;
+///     o = vec4(t * 0.5 + r, s, u, c.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag divergent_loops.frag -o divergent_loops.spv   # 541 words
+/// spirv-val --target-env vulkan1.0 divergent_loops.spv   # no output, and 0
+/// ```
+const shipped_divergent_loops = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000092, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000025, 0x00000075, 0x00030010,
+    0x00000004, 0x00000007, 0x00030047, 0x00000014, 0x00000002, 0x00050048,
+    0x00000014, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000014,
+    0x00000001, 0x00000023, 0x00000004, 0x00050048, 0x00000014, 0x00000002,
+    0x00000023, 0x00000008, 0x00050048, 0x00000014, 0x00000003, 0x00000023,
+    0x0000000C, 0x00040047, 0x00000025, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000075, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x0004002B,
+    0x00000006, 0x00000009, 0x00000000, 0x00040015, 0x0000000A, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000A, 0x0000000D, 0x00000000, 0x0006001E,
+    0x00000014, 0x0000000A, 0x00000006, 0x00000006, 0x00000006, 0x00040020,
+    0x00000015, 0x00000009, 0x00000014, 0x0004003B, 0x00000015, 0x00000016,
+    0x00000009, 0x00040020, 0x00000017, 0x00000009, 0x0000000A, 0x00020014,
+    0x0000001A, 0x0004002B, 0x0000000A, 0x0000001C, 0x00000001, 0x00040020,
+    0x0000001D, 0x00000009, 0x00000006, 0x00040017, 0x00000023, 0x00000006,
+    0x00000004, 0x00040020, 0x00000024, 0x00000001, 0x00000023, 0x0004003B,
+    0x00000024, 0x00000025, 0x00000001, 0x00040015, 0x00000026, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000026, 0x00000027, 0x00000000, 0x00040020,
+    0x00000028, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000032,
+    0x3F000000, 0x0004002B, 0x00000026, 0x0000003D, 0x00000002, 0x0004002B,
+    0x00000006, 0x00000042, 0x3E000000, 0x0004002B, 0x00000006, 0x00000047,
+    0x3D800000, 0x0004002B, 0x00000026, 0x0000004E, 0x00000001, 0x0004002B,
+    0x0000000A, 0x00000051, 0x00000002, 0x0004002B, 0x00000006, 0x0000005F,
+    0x41000000, 0x0004002B, 0x00000006, 0x00000072, 0x3E800000, 0x00040020,
+    0x00000074, 0x00000003, 0x00000023, 0x0004003B, 0x00000074, 0x00000075,
+    0x00000003, 0x0004002B, 0x00000026, 0x0000007C, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x000200F9, 0x0000000E, 0x000200F8, 0x0000000E, 0x000700F5, 0x00000006,
+    0x00000081, 0x00000009, 0x00000005, 0x00000021, 0x00000011, 0x000700F5,
+    0x0000000A, 0x00000080, 0x0000000D, 0x00000005, 0x00000030, 0x00000011,
+    0x00050041, 0x00000017, 0x00000018, 0x00000016, 0x0000000D, 0x0004003D,
+    0x0000000A, 0x00000019, 0x00000018, 0x000500B1, 0x0000001A, 0x0000001B,
+    0x00000080, 0x00000019, 0x000400F6, 0x00000010, 0x00000011, 0x00000000,
+    0x000400FA, 0x0000001B, 0x0000000F, 0x00000010, 0x000200F8, 0x0000000F,
+    0x00050041, 0x0000001D, 0x0000001E, 0x00000016, 0x0000001C, 0x0004003D,
+    0x00000006, 0x0000001F, 0x0000001E, 0x00050081, 0x00000006, 0x00000021,
+    0x00000081, 0x0000001F, 0x00050041, 0x00000028, 0x00000029, 0x00000025,
+    0x00000027, 0x0004003D, 0x00000006, 0x0000002A, 0x00000029, 0x000500BA,
+    0x0000001A, 0x0000002B, 0x00000021, 0x0000002A, 0x000300F7, 0x0000002D,
+    0x00000000, 0x000400FA, 0x0000002B, 0x0000002C, 0x0000002D, 0x000200F8,
+    0x0000002C, 0x000200F9, 0x00000010, 0x000200F8, 0x0000002D, 0x000200F9,
+    0x00000011, 0x000200F8, 0x00000011, 0x00050080, 0x0000000A, 0x00000030,
+    0x00000080, 0x0000001C, 0x000200F9, 0x0000000E, 0x000200F8, 0x00000010,
+    0x000700F5, 0x00000006, 0x0000008C, 0x00000081, 0x0000000E, 0x00000021,
+    0x0000002C, 0x000200F9, 0x00000034, 0x000200F8, 0x00000034, 0x000700F5,
+    0x00000006, 0x00000083, 0x00000032, 0x00000010, 0x00000091, 0x00000037,
+    0x000700F5, 0x0000000A, 0x00000082, 0x0000000D, 0x00000010, 0x0000005A,
+    0x00000037, 0x000500B1, 0x0000001A, 0x0000003C, 0x00000082, 0x00000019,
+    0x000400F6, 0x00000036, 0x00000037, 0x00000000, 0x000400FA, 0x0000003C,
+    0x00000035, 0x00000036, 0x000200F8, 0x00000035, 0x00050041, 0x00000028,
+    0x0000003E, 0x00000025, 0x0000003D, 0x0004003D, 0x00000006, 0x0000003F,
+    0x0000003E, 0x0004006F, 0x00000006, 0x00000041, 0x00000082, 0x00050085,
+    0x00000006, 0x00000043, 0x00000041, 0x00000042, 0x000500BA, 0x0000001A,
+    0x00000044, 0x0000003F, 0x00000043, 0x000300F7, 0x00000046, 0x00000000,
+    0x000400FA, 0x00000044, 0x00000045, 0x0000004A, 0x000200F8, 0x00000045,
+    0x00050081, 0x00000006, 0x00000049, 0x00000083, 0x00000047, 0x000200F9,
+    0x00000046, 0x000200F8, 0x0000004A, 0x00050083, 0x00000006, 0x0000004C,
+    0x00000083, 0x00000042, 0x00050041, 0x00000028, 0x0000004F, 0x00000025,
+    0x0000004E, 0x0004003D, 0x00000006, 0x00000050, 0x0000004F, 0x00050041,
+    0x0000001D, 0x00000052, 0x00000016, 0x00000051, 0x0004003D, 0x00000006,
+    0x00000053, 0x00000052, 0x00050085, 0x00000006, 0x00000054, 0x00000050,
+    0x00000053, 0x000500B8, 0x0000001A, 0x00000055, 0x0000004C, 0x00000054,
+    0x000300F7, 0x00000057, 0x00000000, 0x000400FA, 0x00000055, 0x00000056,
+    0x00000057, 0x000200F8, 0x00000056, 0x000200F9, 0x00000036, 0x000200F8,
+    0x00000057, 0x000200F9, 0x00000046, 0x000200F8, 0x00000046, 0x000700F5,
+    0x00000006, 0x00000091, 0x00000049, 0x00000045, 0x0000004C, 0x00000057,
+    0x000200F9, 0x00000037, 0x000200F8, 0x00000037, 0x00050080, 0x0000000A,
+    0x0000005A, 0x00000082, 0x0000001C, 0x000200F9, 0x00000034, 0x000200F8,
+    0x00000036, 0x000700F5, 0x00000006, 0x0000008E, 0x00000083, 0x00000034,
+    0x0000004C, 0x00000056, 0x00050041, 0x00000028, 0x0000005D, 0x00000025,
+    0x0000004E, 0x0004003D, 0x00000006, 0x0000005E, 0x0000005D, 0x00050085,
+    0x00000006, 0x00000060, 0x0000005E, 0x0000005F, 0x0004006E, 0x0000000A,
+    0x00000061, 0x00000060, 0x000200F9, 0x00000063, 0x000200F8, 0x00000063,
+    0x000700F5, 0x00000006, 0x0000008F, 0x00000009, 0x00000036, 0x0000006C,
+    0x00000064, 0x000700F5, 0x0000000A, 0x00000084, 0x0000000D, 0x00000036,
+    0x0000006E, 0x00000064, 0x000500B1, 0x0000001A, 0x0000006A, 0x00000084,
+    0x00000061, 0x000400F6, 0x00000065, 0x00000064, 0x00000000, 0x000400FA,
+    0x0000006A, 0x00000064, 0x00000065, 0x000200F8, 0x00000064, 0x00050081,
+    0x00000006, 0x0000006C, 0x0000008F, 0x00000047, 0x00050080, 0x0000000A,
+    0x0000006E, 0x00000084, 0x0000001C, 0x000200F9, 0x00000063, 0x000200F8,
+    0x00000065, 0x000500AD, 0x0000001A, 0x00000071, 0x00000080, 0x00000051,
+    0x000600A9, 0x00000006, 0x00000073, 0x00000071, 0x00000072, 0x00000009,
+    0x00050085, 0x00000006, 0x00000077, 0x0000008C, 0x00000032, 0x00050081,
+    0x00000006, 0x00000079, 0x00000077, 0x00000073, 0x00050041, 0x00000028,
+    0x0000007D, 0x00000025, 0x0000007C, 0x0004003D, 0x00000006, 0x0000007E,
+    0x0000007D, 0x00070050, 0x00000023, 0x0000007F, 0x00000079, 0x0000008E,
+    0x0000008F, 0x0000007E, 0x0003003E, 0x00000075, 0x0000007F, 0x000100FD,
+    0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -27654,6 +27856,22 @@ const Cases = struct {
         side.draw(counter_at, 3);
         side.end();
     }
+    /// The shipped divergent loops: the first triangle to a count of 12,
+    /// a step of an eighth and a limit of three quarters, each pixel
+    /// leaving the first two loops at its own trip; the second to a count
+    /// of 0, which passes over both, the third loop to the green's own
+    /// count still (since 1.138).
+    fn divergentLoops(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped divergent loops", .layout = side.push_layout.? });
+        const first = DivergentLoopsPush{ .n = 12, .step = 0.125, .limit = 0.75, .pad = 0 };
+        side.fb.CmdPushConstants(side.commands.?, side.push_layout.?, facet.SHADER_STAGE_FRAGMENT, 0, @sizeOf(DivergentLoopsPush), &first);
+        side.draw(clockwise_at, 3);
+        const second = DivergentLoopsPush{ .n = 0, .step = 0.125, .limit = 0.75, .pad = 0 };
+        side.fb.CmdPushConstants(side.commands.?, side.push_layout.?, facet.SHADER_STAGE_FRAGMENT, 0, @sizeOf(DivergentLoopsPush), &second);
+        side.draw(counter_at, 3);
+        side.end();
+    }
     /// The vertices' colour times a pushed float, plus a pushed colour.
     fn tinted(side: *Side) Failure!void {
         side.begin(.{});
@@ -28991,6 +29209,9 @@ const cases = [_]Case{
     // continue, a do-while's break in an arm and a swap, since facet
     // 1.291.
     .{ .name = "shipped kept loops: a continue, a do-while's break and a swap to pushed counts", .run = &Cases.keptLoops },
+    // 1.138: three loops each pixel leaves at its own trip, under the
+    // V3D's execute mask, since facet 1.292.
+    .{ .name = "shipped divergent loops: breaks on the colour, in an else arm, and a count of its own", .run = &Cases.divergentLoops },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
