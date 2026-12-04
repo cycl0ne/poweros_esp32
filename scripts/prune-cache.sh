@@ -18,7 +18,10 @@
 #
 # Nothing but o/, h/, z/ and tmp/ is touched - c/ is tiny and raster/ holds
 # the raster tests' images. Mtimes are creation times (a cache hit refreshes
-# nothing), so the oldest entries go first.
+# nothing), so the oldest entries go first. An output is as old as the newest
+# file in it, not as its directory: a step whose manifest went while its
+# output stayed writes its files again, in place, with a manifest as new as
+# them, and the directory keeps the time it was made.
 #
 # It runs with GNU's tools (Linux) and the BSDs' (macOS) alike: sizes from
 # du -k, times from whichever stat there is, cutoffs as a time ago
@@ -125,6 +128,20 @@ when() {
     date -d "@$1" "$2" 2>/dev/null || date -r "$1" "$2"
 }
 
+# The newest modification time under each NUL-terminated output on stdin -
+# itself and everything in it - and the output's path, a tab between.
+newest() {
+    xargs -0 -r sh -c 'exec find "$@" -print0' sh | mtimes |
+        awk -F "$tab" -v OFS="$tab" -v outputs="$cache/o/" '
+            {
+                rest = substr($2, length(outputs) + 1)
+                slash = index(rest, "/")
+                entry = outputs (slash ? substr(rest, 1, slash - 1) : rest)
+                if (!(entry in at) || $1 > at[entry]) at[entry] = $1
+            }
+            END { for (entry in at) print at[entry], entry }'
+}
+
 # How long ago a moment was, in seconds; none for one still to come.
 ago() {
     a=$(($(date +%s) - $1))
@@ -179,12 +196,16 @@ list=$(mktemp) || exit 1
 trap 'rm -f "$list" "$list.found" "$list.sizes" "$list.times"' EXIT
 
 # size, mtime and path of every output, oldest first, down to what must go.
+# An output whose directory is younger than the minimum age has nothing older
+# in it either, so find leaves it out; one whose newest file is younger is
+# left out after.
 find "$cache/o" -mindepth 1 -maxdepth 1 ! -newermt "-$min_age minutes" -print0 2>/dev/null >"$list.found"
 xargs -0 -r du -sk <"$list.found" 2>/dev/null >"$list.sizes" || :
-mtimes <"$list.found" 2>/dev/null >"$list.times" || :
-awk -F "$tab" -v OFS="$tab" '
+newest <"$list.found" 2>/dev/null >"$list.times" || :
+young=$(($(date +%s) - min_age * 60))
+awk -F "$tab" -v OFS="$tab" -v young="$young" '
         NR == FNR { kib[$2] = $1; next }
-        ($2 in kib) { print kib[$2] * 1024, $1, $2 }' "$list.sizes" "$list.times" |
+        ($2 in kib) && $1 <= young { print kib[$2] * 1024, $1, $2 }' "$list.sizes" "$list.times" |
     sort -t "$tab" -k2,2n |
     awk -F "$tab" -v need="$need" '
         { freed += $1; cut = $2; print $3 }
