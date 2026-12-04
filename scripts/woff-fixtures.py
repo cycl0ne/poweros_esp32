@@ -92,6 +92,27 @@ def build(path, name, heavy):
     fb.font.save(path)
 
 
+def longwords(path, out):
+    """`path` written to `out` with loca in longwords, which fontTools
+    writes only where the short form cannot hold the places."""
+    import array
+    from fontTools.ttLib.tables import _l_o_c_a
+
+    def compile_long(self, font):
+        places = array.array("I", self.locations)
+        if sys.byteorder != "big":
+            places.byteswap()
+        font["head"].indexToLocFormat = 1
+        return places.tobytes()
+
+    _l_o_c_a.table__l_o_c_a.compile = compile_long
+    font = TTFont(path)
+    for tag in ["glyf", "loca", "head"]:
+        font[tag]
+    font.save(out)
+    assert TTFont(out)["head"].indexToLocFormat == 1
+
+
 def main():
     out = sys.argv[1]
     face = os.path.join(out, "face.ttf")
@@ -102,6 +123,12 @@ def main():
     font.save(os.path.join(out, "face.woff"))
     woff2.compress(face, os.path.join(out, "face.woff2"), transform_tables={"glyf", "loca", "hmtx"})
     woff2.compress(face, os.path.join(out, "face-plain.woff2"), transform_tables=set())
+    # The same font with its glyphs' places in longwords, as a large font
+    # has them: head, which says so, comes after glyf in the directory.
+    long_ttf = os.path.join(out, "face-long.ttf")
+    longwords(face, long_ttf)
+    woff2.compress(long_ttf, os.path.join(out, "face-long.woff2"), transform_tables={"glyf", "loca", "hmtx"})
+    os.remove(long_ttf)
     # A collection of two that share their glyphs' tables but for one.
     heavy = os.path.join(out, "heavy.ttf")
     build(heavy, "Data Sans Heavy", 40)
@@ -112,7 +139,7 @@ def main():
     os.remove(heavy)
     subprocess.run(["woff2_compress", pair], check=True, stdout=subprocess.DEVNULL)
     # What the transforms gave, to know the cases are there.
-    for name in ["face.woff2", "face-plain.woff2", "pair.woff2"]:
+    for name in ["face.woff2", "face-plain.woff2", "face-long.woff2", "pair.woff2"]:
         data = open(os.path.join(out, name), "rb").read()
         print(name, len(data), "bytes")
 

@@ -2193,7 +2193,7 @@ fn datasHeld(rig: *Rig) usize {
     return n;
 }
 
-test "revision 19: fonts added from memory - TrueType, a collection, WOFF and WOFF2 - unpacked to the font they were made of, opened by DFA_FontData, freed with the last of them once removed" {
+test "revision 19: fonts added from memory - TrueType, a collection, WOFF and WOFF2 (glyphs' places in words and in longwords) - unpacked to the font they were made of, opened by DFA_FontData, freed with the last of them once removed" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch unreachable;
@@ -2241,6 +2241,22 @@ test "revision 19: fonts added from memory - TrueType, a collection, WOFF and WO
         try testing.expect(glyf[at + 14] & 0x40 != 0);
     }
     try testing.expectEqual(@as(usize, 4), datasHeld(&rig));
+
+    // With its glyphs' places in longwords, as a large font has them -
+    // head, which says so, after glyf in the directory: the same font.
+    {
+        const long_woff2 = @embedFile("data/face-long.woff2");
+        const long = dfb.AddFontData(long_woff2, long_woff2.len, null) orelse return error.NotAdded;
+        defer dfb.RemFontData(long);
+        const record: *_data.FontDataRecord = @ptrCast(@alignCast(long));
+        const outline = tb.OpenOutline(record.bytes, record.size, null) orelse return error.NotRead;
+        defer tb.CloseOutline(outline);
+        try sameTables(tb, original, outline, &kept);
+        try sameGlyphs(tb, original, outline, 7);
+        var length: u32 = 0;
+        const head = tb.FontTable(outline, sdk.truetype.tableTag("head"), &length) orelse return error.NoTable;
+        try testing.expectEqual(@as(u16, 1), std.mem.readInt(u16, head[50..52], .big));
+    }
 
     // A collection of two, as it is and as WOFF2: both fonts there.
     const ttc = @embedFile("data/pair.ttc");

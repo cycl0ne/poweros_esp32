@@ -230,15 +230,21 @@ fn unpacked(sys: *ExecBase, cb: *CompressionBase, data: []const u8, flags: u32, 
             @memcpy(out[table.at..][0..table.length], from);
         } else if (entry.tag == glyf_tag) {
             const loca = tables[try locaOf(entries, fonts, @intCast(index))];
-            const made = try rebuild(from, out[table.at..][0..table.length], out[loca.at..][0..loca.length]);
-            // The glyphs' places are in the format head says they are.
-            for (fonts) |font| {
-                const parts = Parts.of(entries, font.tables);
-                if (parts.glyf == null or parts.glyf.? != index) continue;
-                const head = tables[parts.head orelse return error.NotSound];
-                if (head.length < 54) return error.NotSound;
-                if (std.mem.readInt(u16, out[head.at + 50 ..][0..2], .big) != @intFromBool(made.long)) return error.NotSound;
-            }
+            _ = try rebuild(from, out[table.at..][0..table.length], out[loca.at..][0..loca.length]);
+        }
+    }
+    // The glyphs' places are in the format head says they are - read
+    // once every table is written, head coming after glyf in the
+    // directory's order.
+    for (entries, 0..) |entry, index| {
+        if (!entry.transformed or entry.tag != glyf_tag) continue;
+        const long = (try Glyf.of(stream[entry.from..][0..entry.length])).long;
+        for (fonts) |font| {
+            const parts = Parts.of(entries, font.tables);
+            if (parts.glyf == null or parts.glyf.? != index) continue;
+            const head = tables[parts.head orelse return error.NotSound];
+            if (head.length < 54) return error.NotSound;
+            if (std.mem.readInt(u16, out[head.at + 50 ..][0..2], .big) != @intFromBool(long)) return error.NotSound;
         }
     }
     for (entries, tables, 0..) |entry, table, index| {
