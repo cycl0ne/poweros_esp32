@@ -376,11 +376,28 @@ pub const Unit = struct {
     chain: [2]usize = .{ 0, 0 },
 };
 
-/// A flex container's item, whose `z-index` counts as a positioned
-/// box's does (CSS Flexbox 1's 4.3).
-fn isFlexItem(b: *const Box) bool {
+/// A flex or grid container's item, whose `z-index` counts as a
+/// positioned box's does (CSS Flexbox 1's 4.3, CSS Grid 2's 6.4).
+fn isItem(b: *const Box) bool {
     const parent = b.parent orelse return false;
-    return b.out == .none and box_mod.isFlexContainer(parent);
+    return b.out == .none and box_mod.holdsItems(parent);
+}
+
+fn orderOf(b: *const Box) i32 {
+    return if (b.flags.anonymous) 0 else b.style.layout.order;
+}
+
+/// Whether a container's children are in an order of their own.
+fn ordered(box: *const Box) bool {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (orderOf(c) != 0) return true;
+    }
+    return false;
+}
+
+fn orderedBefore(_: void, a: *const Box, b: *const Box) bool {
+    return orderOf(a) < orderOf(b);
 }
 
 /// A box painted as a layer of its stacking context: positioned, or
@@ -1771,23 +1788,37 @@ pub const Painter = struct {
         }
         if (box.flags.replaced) return p.replacedContent(box, x, y);
         if (box.flags.lines) return p.lines(box, x, y, null);
+        if (box_mod.holdsItems(box) and ordered(box)) return p.itemsInOrder(box, x, y);
         var child = box.first;
-        while (child) |c| : (child = c.next) {
-            if (c.kind != .block or c.out.floats() or c.flags.clamped) continue;
-            // As coverage, a layer in the flow too - one positioned
-            // relatively, one a stacking context -, not one taken out
-            // of it.
-            if (isLayer(c) and (p.coverage == null or c.out.absolutely())) continue;
-            const cx = x + c.x;
-            const cy = y + c.y;
-            if (c.flags.flow_root) {
-                try p.atomically(c, cx, cy);
-            } else {
-                const opened = try p.openLinksOf(c, cx, cy);
-                try p.inlines(c, cx, cy);
-                try p.closeLinks(opened);
-            }
+        while (child) |c| : (child = c.next) try p.inlineChild(c, x, y);
+    }
+
+    fn inlineChild(p: *Painter, c: *const Box, x: i32, y: i32) Error!void {
+        if (c.kind != .block or c.out.floats() or c.flags.clamped) return;
+        // As coverage, a layer in the flow too - one positioned
+        // relatively, one a stacking context -, not one taken out
+        // of it.
+        if (isLayer(c) and (p.coverage == null or c.out.absolutely())) return;
+        const cx = x + c.x;
+        const cy = y + c.y;
+        if (c.flags.flow_root) {
+            try p.atomically(c, cx, cy);
+        } else {
+            const opened = try p.openLinksOf(c, cx, cy);
+            try p.inlines(c, cx, cy);
+            try p.closeLinks(opened);
         }
+    }
+
+    /// A flex or grid container's items in the order `order` gives them,
+    /// the tree's where it gives the same (CSS Display 3's 3.1).
+    fn itemsInOrder(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        var list = List(*const Box){};
+        defer list.deinit(p.memory);
+        var child = box.first;
+        while (child) |c| : (child = c.next) try list.append(p.memory, c);
+        std.sort.insertion(*const Box, list.items(), {}, orderedBefore);
+        for (list.items()) |c| try p.inlineChild(c, x, y);
     }
 
     /// The layers of a stacking context: the boxes inside `box` that
@@ -1829,7 +1860,7 @@ pub const Painter = struct {
                     .y = cy,
                     .lines_of = if (inline_) container else null,
                     .chain = chain,
-                    .z = if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isFlexItem(c))) c.style.layout.z_index else 0,
+                    .z = if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0,
                     .order = out.len,
                 });
                 if (c.flags.stacking) continue;

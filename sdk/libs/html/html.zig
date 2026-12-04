@@ -33,7 +33,8 @@
 //! (`MarkPage`), each drawn as the page's style sheets say. Since 1.3
 //! its text reads in both directions: each line put in the order it is
 //! drawn in by Unicode's bidirectional algorithm, as `direction` and
-//! `unicode-bidi` ask.
+//! `unicode-bidi` ask. Since 1.5 boxes are laid out in grids, as CSS
+//! Grid 2 has them.
 
 /// The name to open it by.
 pub const HTMLNAME = "html.library";

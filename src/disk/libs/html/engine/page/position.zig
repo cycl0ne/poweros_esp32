@@ -59,8 +59,34 @@ pub const Waiting = struct {
     /// containing block, or the viewport.
     cb: ?*Box,
     /// Where its static position is an area rather than a point (`x`,
-    /// `y` its top left): a flex container's content box.
+    /// `y` its top left): a flex or grid container's content box.
     area: ?Area = null,
+    /// The grid area a grid container that is its containing block
+    /// gives it for one (`grid.zig`).
+    grid_frame: ?GridFrame = null,
+    /// Its static position is that grid area, `area`'s alignment in it:
+    /// a child of the grid.
+    in_frame: bool = false,
+};
+
+/// The containing block a grid container gives a box positioned in it
+/// (CSS Grid 2's 9.1): the edges of its grid area from the top left of
+/// the container's border box, null where an edge is the container's
+/// padding edge - an `auto` line, or one not in the grid.
+pub const GridFrame = struct {
+    left: ?i32 = null,
+    top: ?i32 = null,
+    right: ?i32 = null,
+    bottom: ?i32 = null,
+
+    /// The frame it makes of its container's padding box `padding`.
+    fn within(g: GridFrame, padding: Frame) Frame {
+        const x0 = g.left orelse padding.x;
+        const y0 = g.top orelse padding.y;
+        const x1 = g.right orelse padding.x + padding.width;
+        const y1 = g.bottom orelse padding.y + padding.height;
+        return .{ .anchor = padding.anchor, .x = x0, .y = y0, .width = @max(0, x1 - x0), .height = @max(0, y1 - y0), .rtl = padding.rtl };
+    }
 };
 
 /// Where a box goes along one side of an area: at its start - its left
@@ -295,7 +321,8 @@ pub fn relative(l: *Layout, box: *const Box, width: i32, height: ?i32, rtl: bool
 /// placed in its container.
 fn layOut(l: *Layout, w: Waiting) Error!void {
     const box = w.box;
-    const frame = frameOf(l, w.cb);
+    var frame = frameOf(l, w.cb);
+    if (w.grid_frame) |gf| frame = gf.within(frame);
     const st = box.style;
     const inset = st.position.inset;
     const W = frame.width;
@@ -305,11 +332,21 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     const bp_y = box.border[top] + box.border[bottom] + box.padding[top] + box.padding[bottom];
     // The static position, in the frame.
     const container_at = originIn(w.container, frame.anchor);
-    const static_x = container_at[0] + w.x - frame.x;
-    const static_y = container_at[1] + w.y - frame.y;
+    var static_x = container_at[0] + w.x - frame.x;
+    var static_y = container_at[1] + w.y - frame.y;
+    // A grid's child: its grid area.
+    var area = w.area;
+    if (w.in_frame) {
+        static_x = 0;
+        static_y = 0;
+        if (area) |*a| {
+            a.width = W;
+            a.height = H;
+        }
+    }
     // The side it is at there: the start of the block it was met in
     // (CSS 2's 10.3.7) - the left of an area it is put in.
-    const static_rtl = w.area == null and w.container.style.text.direction == .rtl;
+    const static_rtl = area == null and w.container.style.text.direction == .rtl;
 
     const margins = st.edges.margin;
     const ml_auto = margins[left].kind == .auto;
@@ -385,7 +422,7 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     }
 
     // Put in its area where no inset puts it.
-    if (w.area) |a| {
+    if (area) |a| {
         if (l_in == null and r_in == null) {
             const outer = across.margin_left + across.width + bp_x + across.margin_right;
             across.x = Area.place(a.across, a.safe_across, static_x, a.width, W, outer);
@@ -429,7 +466,7 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     var y: i32 = 0;
     if (t_in == null and b_in == null) {
         y = static_y;
-        if (w.area) |a| y = Area.place(a.down, a.safe_down, static_y, a.height, H, mt + h + mb);
+        if (area) |a| y = Area.place(a.down, a.safe_down, static_y, a.height, H, mt + h + mb);
     } else if (t_in == null) {
         y = H - b_in.? - mb - h - mt;
     } else {

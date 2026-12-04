@@ -85,7 +85,7 @@ fn addSvgSuite(b: *std.Build, step: *std.Build.Step, svgcompare: *std.Build.Step
 /// Where scripts/fetch-wpt.sh puts web-platform-tests.
 const wpt_dir = "toolchain/wpt";
 
-/// The directories of reftests the plan's rows 4 to 8 check against
+/// The directories of reftests the plan's rows 4 to 9 check against
 /// (docs/html-css-plan.md §4), each run as a step of its own.
 const reftest_folders = [_][]const u8{
     "css/CSS2/normal-flow",       "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
@@ -101,7 +101,7 @@ const reftest_folders = [_][]const u8{
     "css/CSS2/bidi-text",         "css/css-backgrounds",           "css/css-borders",
     "css/css-images",             "css/css-transforms",            "css/css-masking",
     "css/filter-effects",         "css/compositing",               "css/css-ui",
-    "css/motion",
+    "css/motion",                 "css/css-grid",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of

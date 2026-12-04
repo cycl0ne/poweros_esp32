@@ -167,6 +167,21 @@ pub fn isFlexContainer(box: *const Box) bool {
     return d.box == .normal and d.inside == .flex;
 }
 
+/// Whether a box lays out its children as a grid container (CSS Grid
+/// 2's 5): an element's block or inline block whose display is `grid`,
+/// not a picture's - nor an anonymous box in the style of one.
+pub fn isGridContainer(box: *const Box) bool {
+    if (box.flags.replaced or box.flags.anonymous or box.part != .none) return false;
+    if (box.kind != .block and box.kind != .inline_block) return false;
+    const d = box.style.box.display;
+    return d.box == .normal and d.inside == .grid;
+}
+
+/// Whether a box's children are its items: a flex or a grid container's.
+pub fn holdsItems(box: *const Box) bool {
+    return isFlexContainer(box) or isGridContainer(box);
+}
+
 /// Whether an inline box has effects a block put out of it (CSS 2's
 /// 9.2.1.1) is painted with: `opacity`, `filter`, `mix-blend-mode`.
 pub fn splitEffects(style: *const css.Style) bool {

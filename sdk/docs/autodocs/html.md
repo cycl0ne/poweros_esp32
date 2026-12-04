@@ -1040,6 +1040,20 @@ and the mark of `text-overflow` or `block-ellipsis` at their sides,
 by its paragraph's direction - each paragraph's own by its first
 letter of a direction under `unicode-bidi: plaintext`.
 
+Since 1.5 a grid is laid out as CSS Grid 2 lays it out: its explicit
+grid the tracks, line names and areas `grid-template` gives -
+`repeat()` with `auto-fill` and `auto-fit` filled to its room -; its
+items placed by their lines, names and areas, the others in turn as
+`grid-auto-flow` says, sparse or dense, in the tracks `grid-auto-rows`
+and `grid-auto-columns` add; its tracks sized by what their items ask
+and their shares (`fr`), the room left put between them by
+`justify-content` and `align-content`; each item in its area as
+`justify-self` and `align-self` say - stretched, at a side, centred or
+on its row's baseline. A box positioned absolutely in a grid is held
+in the area its lines make. A grid's and a flex box's items are
+painted in their `order`. A subgrid is laid out as a grid of its own
+for now.
+
 An `<img>` is as large as its picture, a side the page gives the
 other by the picture's ratio, held in by `min-width` and `max-width`
 as CSS 2 holds a replaced element, on the baseline where it is

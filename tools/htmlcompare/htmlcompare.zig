@@ -2234,8 +2234,9 @@ const Calls = struct {
     }
 
     /// A script's text, or an `onload`'s (`handler`): its calls taken
-    /// out, and what is left - white space, semicolons, comments and
-    /// `done()` dropped - one of the few ways of making them on load.
+    /// out, and what is left - white space, semicolons, comments,
+    /// `done()` and `setup({ explicit_done: true })` dropped - one of the
+    /// few ways of making them on load.
     fn read(c: *Calls, text: []const u8, handler: bool) void {
         var room: [256]u8 = undefined;
         var rest: usize = 0;
@@ -2275,6 +2276,25 @@ const Calls = struct {
             }
             if (mem.startsWith(u8, at, "done()")) {
                 i += "done()".len;
+                continue;
+            }
+            // The harness told to wait for `done()`, which `checkLayout()`
+            // calls.
+            if (mem.startsWith(u8, at, "setup(")) {
+                const close = mem.indexOfScalarPos(u8, text, i, ')') orelse text.len;
+                var bare: [32]u8 = undefined;
+                var n: usize = 0;
+                for (text[i + "setup(".len .. close]) |ch| {
+                    if (ascii.isWhitespace(ch)) continue;
+                    if (n == bare.len) break;
+                    bare[n] = ch;
+                    n += 1;
+                }
+                if (!mem.eql(u8, bare[0..n], "{explicit_done:true}")) {
+                    c.foreign = true;
+                    return;
+                }
+                i = @min(text.len, close + 1);
                 continue;
             }
             if (mem.startsWith(u8, at, "//")) {
@@ -2690,6 +2710,15 @@ fn holdsAbsolute(b: *const Box) bool {
         st.layout.will_change.fixed_container or st.layout.will_change.absolute_container;
 }
 
+/// Whether a box is the containing block of those positioned `fixed` in
+/// it (layout's `holdsFixed`).
+fn holdsFixed(b: *const Box) bool {
+    const st = b.style;
+    const e = st.effects;
+    return st.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
+        e.offset_path.kind != .none or st.box.filter_count > 0 or st.layout.will_change.fixed_container;
+}
+
 /// How far what `b` holds reaches on the page, right and down, its own
 /// border box first: its scrollable overflow where it does not scroll.
 fn reach(b: *const Box, x: i32, y: i32, far: *[2]i32) void {
@@ -2961,13 +2990,24 @@ const Check = struct {
 
     /// `offsetParent`, as Chrome finds it: the nearest element above
     /// that holds boxes positioned absolutely, the body, or for one not
-    /// positioned a table or a cell; none for the root, the body and one
-    /// `fixed`.
+    /// positioned a table or a cell; none for the root and the body; for
+    /// one `fixed` the element that holds it - a transformed one -, none
+    /// where that is the viewport.
     fn offsetParent(c: *Check, n: *const Node, own: *const Seen) ?*const Node {
         if (c.doc.public.root == n or tree.isHtml(n, .body)) return null;
         const box = own.box orelse return null;
         const position = box.style.layout.position;
-        if (position == .fixed) return null;
+        if (position == .fixed) {
+            var up = n.parent;
+            while (up) |a| : (up = a.parent) {
+                if (a.kind != tree.ELEMENT) return null;
+                const s = Seen.of(c.page, a);
+                if (s.box) |b| {
+                    if (holdsFixed(b)) return a;
+                }
+            }
+            return null;
+        }
         var at = n.parent;
         while (at) |a| : (at = a.parent) {
             if (a.kind != tree.ELEMENT) return null;

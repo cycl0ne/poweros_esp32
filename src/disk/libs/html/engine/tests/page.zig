@@ -2446,3 +2446,40 @@ test "aspect-ratio on boxes that are no pictures: a height of the width, a width
     try expectRect(&laid, "item", .{ 0, 140, 100, 50 });
     try expectRect(&laid, "h", .{ 0, 200, 60, 40 });
 }
+
+test "grids: tracks fixed and in shares with gaps, items placed by lines, by areas and in turn, aligned in their areas; auto-fill, an abspos box in its area, a grid as wide as its tracks" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="display: grid; width: 310px; grid-template-columns: 100px 1fr 2fr; grid-template-rows: 20px auto; gap: 10px 30px">
+        \\<div id=a></div><div id=b></div><div id=c style="height: 15px"></div>
+        \\<div id=d style="grid-column: 1 / 3; height: 40px"></div><div id=e style="grid-area: 2 / 3"></div>
+        \\</div>
+        \\<div style="display: grid; grid-template-areas: 'head head' 'side main'; grid-template-columns: 50px 150px; grid-template-rows: 30px 60px">
+        \\<div id=m style="grid-area: main; width: 40px; height: 20px; justify-self: center; align-self: end"></div>
+        \\<div id=h style="grid-area: head"></div><div id=s style="grid-area: side"></div>
+        \\</div>
+        \\<div style="display: grid; width: 230px; grid-template-columns: repeat(auto-fill, 50px); grid-auto-rows: 10px; position: relative">
+        \\<div></div><div></div><div></div><div id=f4></div><div id=f5></div>
+        \\<div id=ab style="position: absolute; grid-column: 2 / 4; grid-row: 1 / 2; top: 0; bottom: 0; left: 0; right: 0"></div>
+        \\</div>
+        \\<div id=ig style="position: absolute; top: 200px; left: 0; display: grid; grid-template-columns: auto 30px"><div style="width: 70px; height: 10px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    // 250 left after the fixed track and the gaps: a third and two.
+    try expectRect(&laid, "a", .{ 0, 0, 100, 20 });
+    try expectRect(&laid, "b", .{ 130, 0, 50, 20 });
+    try expectRect(&laid, "c", .{ 210, 0, 100, 15 });
+    try expectRect(&laid, "d", .{ 0, 30, 180, 40 });
+    try expectRect(&laid, "e", .{ 210, 30, 100, 40 });
+    try expectRect(&laid, "h", .{ 0, 70, 200, 30 });
+    try expectRect(&laid, "s", .{ 0, 100, 50, 60 });
+    try expectRect(&laid, "m", .{ 105, 140, 40, 20 });
+    // Four columns fit; the fifth item on a row of its own.
+    try expectRect(&laid, "f4", .{ 150, 160, 50, 10 });
+    try expectRect(&laid, "f5", .{ 0, 170, 50, 10 });
+    // An abspos box in the area its lines make (an `auto` one would be
+    // the padding edge).
+    try expectRect(&laid, "ab", .{ 50, 160, 100, 10 });
+    try expectRect(&laid, "ig", .{ 0, 200, 100, 10 });
+}

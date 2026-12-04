@@ -13,8 +13,8 @@
 //! whether the two meet (a block of no height through which margins
 //! collapse). The caller places it below what came before by the strut
 //! that ends there. A flow root - the root, an inline block, a block
-//! whose overflow is not visible, a table, a flex box, a grid laid out
-//! as a block for now - keeps its children's margins inside.
+//! whose overflow is not visible, a table, a flex box, a grid - keeps
+//! its children's margins inside.
 //!
 //! **Widths** solve CSS 2's equation of the margins, borders, paddings
 //! and width with the containing block's, `auto` margins taking what is
@@ -53,6 +53,7 @@ const table = @import("table.zig");
 const float_mod = @import("float.zig");
 const position = @import("position.zig");
 const flex = @import("flex.zig");
+const grid = @import("grid.zig");
 const shape_mod = @import("shape.zig");
 
 const Box = box_mod.Box;
@@ -87,6 +88,8 @@ pub const Layout = struct {
     viewport_width: i32 = 0,
     viewport_height: i32 = 0,
     root: ?*Box = null,
+    /// Heights known as widths are found.
+    measure: Measure = .{},
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
@@ -839,7 +842,9 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             box.width = cb.width;
             box.margin[left] = 0;
             box.margin[right] = 0;
-            if (cb.item and st.box.height.kind == .auto) {
+            // A height not given, or of a percentage of none.
+            const unset = st.box.height.kind == .auto or (cb.height == null and isPercentage(st.box.height));
+            if (cb.item and unset) {
                 if (throughRatio(box, cb.width - bp, false)) |h| {
                     const bp_h = borderPadding(box, top, bottom);
                     const least_h = specified(l, box, st.box.min_height, cb.height, bp_h, null, 0) orelse 0;
@@ -930,6 +935,8 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         out = Outcome{};
         out.top.add(box.margin[top]);
         var content: i32 = 0;
+        // A grid's tracks' reach, across and down.
+        var tracks_reach: ?[2]i32 = null;
         var empty = true;
         var inner_bottom = Strut{};
         box.first_baseline = null;
@@ -958,6 +965,16 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             const known: ?i32 = if (grows) null else if (height) |h| @max(0, h - bars.h) else null;
             const floor = if (grows) @max(least, height.?) else least;
             content = try flex.layout(l, box, inner, known, @max(0, floor - bars.h), if (most) |m| @max(0, m - bars.h) else null);
+            empty = false;
+        } else if (box_mod.isGridContainer(box)) {
+            // Its items, in its rows sized in the height it is given or
+            // as high as they make it, within its least and greatest
+            // heights.
+            const known: ?i32 = if (ratio_grows) null else if (height) |h| @max(0, h - bars.h) else null;
+            const floor = if (ratio_grows) @max(least, height.?) else least;
+            const made = try grid.layout(l, box, inner, known, @max(0, floor - bars.h), if (most) |m| @max(0, m - bars.h) else null);
+            content = made.height;
+            tracks_reach = made.reach;
             empty = false;
         } else if (box.flags.lines) {
             const r = try line.layout(l, box, content_width, inner);
@@ -1009,7 +1026,12 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         // What it holds reaches past its scrollport: bars where it may
         // have them, and laid out again with them.
-        const reach = overflowOf(box, content);
+        var reach = overflowOf(box, content);
+        // A grid's tracks with its end paddings.
+        if (tracks_reach) |r| {
+            if (!rtl) reach[0] = @max(reach[0], box.padding[left] + r[0] + box.padding[right]);
+            reach[1] = @max(reach[1], box.padding[top] + r[1] + box.padding[bottom]);
+        }
         const port = box.width - box.border[left] - box.border[right];
         const port_h = box.height - box.border[top] - box.border[bottom];
         // Taken out as they were put in, before more are added.
@@ -1662,10 +1684,12 @@ fn contentSizes(l: *Layout, box: *Box) Error!Sizes {
     // less than its content's least where its least width is `auto`.
     if (ratioOf(box)) |ra| {
         const st = box.style;
-        if (fixedLength(st.box.height)) |given| {
+        const own: ?i32 = if (l.measure.box == box) l.measure.height else null;
+        const fixed_h = fixedLength(st.box.height);
+        if (fixed_h != null or own != null) {
             const bp_w = fixedBorderPadding(st, left, right);
             const bp_h = fixedBorderPadding(st, top, bottom);
-            const content_h = if (st.box.box_sizing == .border_box) @max(0, given - bp_h) else given;
+            const content_h = if (fixed_h) |given| (if (st.box.box_sizing == .border_box) @max(0, given - bp_h) else given) else own.?;
             const least_h = if (fixedLength(st.box.min_height)) |v| (if (st.box.box_sizing == .border_box) @max(0, v - bp_h) else v) else 0;
             const most_h = if (fixedLength(st.box.max_height)) |v| (if (st.box.box_sizing == .border_box) @max(0, v - bp_h) else v) else no_limit;
             var w = ra.widthOf(clampSize(content_h, least_h, @max(least_h, most_h)), bp_w, bp_h);
@@ -1687,6 +1711,15 @@ fn contentSizes(l: *Layout, box: *Box) Error!Sizes {
     return ownContentSizes(l, box);
 }
 
+/// A height its style gives as a length, or a percentage of `basis`,
+/// in 64ths; null for any other.
+fn givenHeight(l: *Layout, size: css.Size, basis: ?i32) ?i32 {
+    if (fixedLength(size)) |v| return v;
+    const b = basis orelse return null;
+    if (size.kind != .length_percentage) return null;
+    return l.length(size.value, b);
+}
+
 /// A width or height its style gives as a length, in 64ths; null for any
 /// other.
 fn fixedLength(size: css.Size) ?i32 {
@@ -1698,9 +1731,16 @@ fn fixedLength(size: css.Size) ?i32 {
 fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
     if (box.part == .wrapper) return table.intrinsic(l, box);
     if (box_mod.isFlexContainer(box)) return flex.intrinsic(l, box);
+    if (box_mod.isGridContainer(box)) return grid.intrinsic(l, box);
     if (box.flags.replaced) {
         const st = box.style;
-        const w = replacedSize(l, box, null, null, fixedBorderPadding(st, left, right), fixedBorderPadding(st, top, bottom))[0];
+        const own = l.measure.box == box;
+        const bp_h = fixedBorderPadding(st, top, bottom);
+        var w = replacedSize(l, box, null, if (own) l.measure.own_basis else null, fixedBorderPadding(st, left, right), bp_h)[0];
+        // Stretched to a height known: the width its ratio makes of it.
+        if (own and st.box.height.kind == .auto) {
+            if (l.measure.height) |h| w = throughRatio(box, h, true) orelse w;
+        }
         // A percentage width lets it be as narrow as its container
         // (CSS Sizing 3's compressible replaced elements).
         const compressible = isPercentage(st.box.width) or isPercentage(st.box.max_width);
@@ -1717,20 +1757,75 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
         if (c.out.absolutely()) continue;
         const contribution = try contributionOf(l, c);
         s.min = @max(s.min, contribution.min);
+        // One that clears them, a float too, below them.
+        if (c.style.layout.clear != .none) floats = 0;
         if (c.out.floats()) {
             floats += contribution.max;
             s.max = @max(s.max, floats);
             continue;
         }
-        if (c.style.layout.clear != .none) floats = 0;
         s.max = @max(s.max, contribution.max + if (avoidsFloats(c)) floats else 0);
     }
     return s;
 }
 
+/// The heights known as a box's least and greatest widths are found:
+/// those of a grid item's area, where the rows' sizes are known (CSS
+/// Grid 2's 12.1), and then those it gives what it holds; none
+/// elsewhere.
+pub const Measure = struct {
+    /// What percentages of the heights of the boxes measured next are of.
+    basis: ?i32 = null,
+    /// The border-box height of the box measured next, stretched to one.
+    stretched: ?i32 = null,
+    /// The box measured, what its own percentages are of, and its
+    /// content height so known.
+    box: ?*const Box = null,
+    own_basis: ?i32 = null,
+    height: ?i32 = null,
+};
+
+/// Takes up `box` as the box measured: its height from its style, a
+/// percentage of the basis, or the height it is stretched to; that the
+/// basis of what it holds.
+fn enter(l: *Layout, box: *Box) void {
+    const m = l.measure;
+    l.measure.stretched = null;
+    if (m.basis == null or box.flags.anonymous) return;
+    const st = box.style;
+    const bp_h = fixedBorderPadding(st, top, bottom);
+    const content: ?i32 = if (givenHeight(l, st.box.height, m.basis)) |h|
+        (if (st.box.box_sizing == .border_box) @max(0, h - bp_h) else h)
+    else if (st.box.height.kind == .auto)
+        (if (m.stretched) |h| @max(0, h - bp_h) else null)
+    else
+        null;
+    l.measure = .{ .basis = content, .box = box, .own_basis = m.basis, .height = content };
+}
+
+/// A box's own least and greatest content widths where its heights'
+/// percentages are of `basis`, and it is `stretched` that high where that
+/// is given: a grid item's in its area.
+pub fn intrinsicIn(l: *Layout, box: *Box, basis: ?i32, stretched: ?i32) Error!Sizes {
+    const kept = l.measure;
+    defer l.measure = kept;
+    l.measure = .{ .basis = basis, .stretched = stretched };
+    enter(l, box);
+    return intrinsic(l, box);
+}
+
 /// What a box adds to its container's least and greatest widths: its
 /// margin box at each, a width of its own set in length.
 pub fn contributionOf(l: *Layout, box: *Box) Error!Sizes {
+    // Where heights' percentages are of a height known, what it holds
+    // takes them of its own.
+    const kept = l.measure;
+    defer l.measure = kept;
+    enter(l, box);
+    return contributionWithin(l, box);
+}
+
+fn contributionWithin(l: *Layout, box: *Box) Error!Sizes {
     if (box.part == .wrapper) {
         const s = try table.intrinsic(l, box);
         const m = if (box.flags.anonymous) 0 else marginsOf(box.style);
@@ -1771,6 +1866,9 @@ pub fn contributionOf(l: *Layout, box: *Box) Error!Sizes {
         s.min = @min(s.min, v);
         s.max = @min(s.max, v);
     }
+    // A replaced box's percentage greatest width of nothing at its least
+    // (CSS Sizing 3's compressible replaced elements).
+    if (box.flags.replaced and isPercentage(st.box.max_width)) s.min = 0;
     const least: ?i32 = if (st.box.min_width.kind == .length_percentage and st.box.min_width.value.kind == .length) blk: {
         var v = seam.fromPx(st.box.min_width.value.px);
         if (st.box.box_sizing == .border_box) v = @max(0, v - bp_inner);

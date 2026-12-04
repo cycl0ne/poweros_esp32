@@ -596,8 +596,8 @@ pub const Builder = struct {
         if (box.out != .none) return;
         const at = b.containerAt(b.open.len - 1) orelse return;
         const c = &b.open.items()[at];
-        if (box.part != .none or box_mod.isFlexContainer(box)) {
-            // A table, or a part of one, a flex container: no first line
+        if (box.part != .none or box_mod.holdsItems(box)) {
+            // A table, or a part of one, a flex or grid container: no first line
             // or letter of the block it is in goes into it or past it.
             c.first_run = false;
             b.endLetter(at);
@@ -903,7 +903,7 @@ pub const Builder = struct {
             else => {},
         }
         try b.wrapTables(box, .block);
-        if (box_mod.isFlexContainer(box)) return b.wrapFlexText(box);
+        if (box_mod.holdsItems(box)) return b.wrapFlexText(box);
         var blocks = false;
         var inlines = false;
         var child = box.first;
@@ -964,10 +964,11 @@ pub const Builder = struct {
         }
     }
 
-    /// A flex container's children (CSS Flexbox 1's 4): each run of
-    /// text among them in an anonymous block, a flex item of its own,
-    /// a run of white space alone dropped; its other children are
-    /// blocks already, its items and those positioned absolutely.
+    /// A flex container's children (CSS Flexbox 1's 4), and a grid
+    /// container's (CSS Grid 2's 6.1): each run of text among them in an
+    /// anonymous block, an item of its own, a run of white space alone
+    /// dropped; its other children are blocks already, its items and
+    /// those positioned absolutely.
     fn wrapFlexText(b: *Builder, box: *Box) Error!void {
         var at = box.first;
         box.first = null;
@@ -980,10 +981,12 @@ pub const Builder = struct {
             }
             const run_start = c;
             var run_end = c;
-            var only_space = isCollapsibleSpace(c);
+            // White space alone is not shown, kept or not (CSS Flexbox's
+            // 4, CSS Grid's 6.1).
+            var only_space = isSpaceText(c);
             while (run_end.next) |n| {
                 if (n.kind == .block) break;
-                only_space = only_space and isCollapsibleSpace(n);
+                only_space = only_space and isSpaceText(n);
                 run_end = n;
             }
             at = run_end.next;
@@ -1563,12 +1566,12 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
             .inline_end => if (rtl) .float_left else .float_right,
         },
     };
-    // A flex container's child in the flow is a flex item: it floats
+    // A flex or grid container's child in the flow is an item: it floats
     // not, it lays out what it holds as a flow root, and its `z-index`
     // makes a stacking context, positioned or not (CSS Flexbox 1's 4,
-    // 4.3).
+    // 4.3; CSS Grid 2's 6.1, 6.4).
     const d = parent.?.box.display;
-    if (d.box == .normal and d.inside == .flex and !box.out.absolutely()) {
+    if (d.box == .normal and (d.inside == .flex or d.inside == .grid) and !box.out.absolutely()) {
         box.out = .none;
         box.flags.flow_root = true;
         if (!l.z_index_auto) box.flags.stacking = true;
@@ -1610,7 +1613,7 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
 }
 
 /// A block that begins a block formatting context: the root, a flow
-/// root, a table, a flex box, a grid laid out as a block for now, one whose
+/// root, a table, a flex box, a grid, one whose
 /// overflow scrolls - `clip` makes none (CSS Overflow 3's 3.1) -, where
 /// it is its own (`overflows`).
 fn establishesFlowRoot(style: *const css.Style, root: bool, overflows: bool) bool {
@@ -1633,8 +1636,13 @@ fn isReplaced(node: *const Node) bool {
 
 /// Whether a box is text of nothing but white space that collapses.
 fn isCollapsibleSpace(box: *const Box) bool {
-    if (box.kind != .text or box.pseudo != .none) return false;
     if (box.style.text.white_space_collapse != .collapse) return false;
+    return isSpaceText(box);
+}
+
+/// A text of white space alone, which `white-space` acts on.
+fn isSpaceText(box: *const Box) bool {
+    if (box.kind != .text or box.pseudo != .none) return false;
     for (box.text[box.text_from..]) |c| switch (c) {
         ' ', '\t', '\n', '\r', '\x0C' => {},
         else => return false,

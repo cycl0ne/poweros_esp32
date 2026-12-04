@@ -581,10 +581,11 @@ const Content = struct {
                     least = width;
                     const outer = b.margin[top] + b.height + b.margin[bottom];
                     // Its baseline: its last line's, else its bottom
-                    // margin edge - a flex container's first (CSS Flexbox
-                    // 1's 8.5), whatever its overflow, and a table's its
-                    // first row's (CSS 2's 10.8.1).
-                    const baseline: i32 = if (box_mod.isFlexContainer(b) or b.part == .wrapper)
+                    // margin edge - a flex or grid container's first (CSS
+                    // Flexbox 1's 8.5, CSS Grid 2's 10.8), whatever its
+                    // overflow, and a table's its first row's (CSS 2's
+                    // 10.8.1).
+                    const baseline: i32 = if (box_mod.holdsItems(b) or b.part == .wrapper)
                         (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
                     else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
                     v.ascent = baseline;
@@ -2769,6 +2770,8 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     var line_hang: i32 = 0;
     // What of that hangs away from the greatest width: spaces not kept.
     var line_gone: i32 = 0;
+    // What of it the floats met on it take.
+    var line_floats: i32 = 0;
     const indent = l.length(block.style.text.text_indent.value, 0);
     line_width = indent;
     for (units.items()) |u| {
@@ -2778,7 +2781,14 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             // alone, its greatest on the line (Blink's).
             if (out.box.out.floats()) {
                 s.min = @max(s.min, u.least);
+                // One that clears them goes below those before it.
+                if (out.box.style.layout.clear != .none) {
+                    s.max = @max(s.max, line_width);
+                    line_width -= line_floats;
+                    line_floats = 0;
+                }
                 line_width += out.width;
+                line_floats += out.width;
             }
             continue;
         }
@@ -2809,6 +2819,7 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             line_width = 0;
             line_hang = 0;
             line_gone = 0;
+            line_floats = 0;
             s.min = @max(s.min, run - run_hang);
             run = 0;
         }
