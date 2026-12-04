@@ -680,3 +680,332 @@ test "html: a page's style sheets fetched through the program's hook, read again
     }
     try testing.expectEqual(@as(u32, 0), Fetched.out);
 }
+
+/// What the hook of the test of a page's own fonts was asked for: the
+/// font files of diskfont.library's tests, by their names.
+const FontsFetched = struct {
+    var woff2_asked: u32 = 0;
+    var woff_asked: u32 = 0;
+    var missed: u32 = 0;
+    var out: u32 = 0;
+    const woff2 = @embedFile("../../diskfont/tests/data/face.woff2");
+    const woff = @embedFile("../../diskfont/tests/data/face.woff");
+
+    fn fetch(hook: *const html.FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+        _ = hook;
+        const text = mem.span(address);
+        const bytes: []const u8 = if (mem.eql(u8, text, "http://example.com/dir/fonts/face.woff2")) b: {
+            woff2_asked += 1;
+            break :b woff2;
+        } else if (mem.eql(u8, text, "http://example.com/dir/fonts/face.woff")) b: {
+            woff_asked += 1;
+            break :b woff;
+        } else {
+            missed += 1;
+            return null;
+        };
+        out += 1;
+        length.* = bytes.len;
+        return bytes.ptr;
+    }
+
+    fn release(hook: *const html.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+        _ = hook;
+        _ = bytes;
+        _ = length;
+        out -= 1;
+    }
+};
+
+fn fontDatasHeld(rig: *Rig) usize {
+    const real: *@import("../../diskfont/diskfont_base.zig").DiskfontBase = @ptrCast(@alignCast(rig.dfb));
+    var n: usize = 0;
+    var at = real.datas.first();
+    while (at) |node| : (at = node.next()) n += 1;
+    return n;
+}
+
+test "html: a page's own fonts (1.7): @font-face's faces fetched through the hook once each, matched, drawn by their ranges, sized and measured as their rules say, removed with the page" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What diskfont.library unpacks WOFF and WOFF2 with.
+    const compression_init = @import("../../compression/compression_init.zig");
+    const packer = kexec.InitResident(kexec.SysBase, &compression_init.compression_library_tag, null) orelse return error.NoCompression;
+    const compression_lib: *exec.Library = @ptrCast(@alignCast(packer));
+    defer _ = Rig.sys().RemLibrary(compression_lib);
+
+    const address = [_]TagItem{ .{ .tag = html.HTMLA_Address, .data = @intFromPtr("http://example.com/dir/page.html") }, .{} };
+    const hook = html.FetchHook{ .fetch = FontsFetched.fetch, .release = FontsFetched.release };
+    const tags = [_]TagItem{ .{ .tag = html.HPA_Fetch, .data = @intFromPtr(&hook) }, .{} };
+    // The test's face: 'B' 1500 units, 'E' 900, of 1000; the disk's
+    // serif 600 each. At 20 pixels: 30, 18 and 12.
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>
+        \\@font-face { font-family: Page Sans; src: url(fonts/face.woff2) format(woff2) }
+        \\@font-face { font-family: Ranged; src: url(fonts/face.woff2); unicode-range: U+42 }
+        \\@font-face { font-family: Missing; src: url(none.woff2), url(fonts/face.woff) format("woff") }
+        \\@font-face { font-family: W; src: url(fonts/face.woff2); font-weight: 400 }
+        \\@font-face { font-family: W; src: url(gone.woff2); font-weight: 700 }
+        \\@font-face { font-family: Half; src: url(fonts/face.woff2); size-adjust: 50% }
+        \\@font-face { font-family: Over; src: url(fonts/face.woff2); ascent-override: 150%; descent-override: 50%; line-gap-override: 0% }
+        \\@font-face { font-family: Unused; src: url(fonts/unused.woff2) }
+        \\body { margin: 0; font-size: 20px } span { display: inline-block } div { height: 30px }
+        \\</style>
+        \\<div><span id=page style="font-family: Page Sans">BE</span></div>
+        \\<div><span id=ranged style="font-family: Ranged">BA</span></div>
+        \\<div><span id=missing style="font-family: Missing, serif">B</span></div>
+        \\<div><span id=normal style="font-family: W">BB</span></div>
+        \\<div><span id=bold style="font-family: W; font-weight: 700">BB</span></div>
+        \\<div><span id=half style="font-family: Half">BB</span></div>
+        \\<div><span id=serif style="font-family: serif">BB</span></div>
+        \\<p id=over style="font-family: Over; margin: 0">B</p>
+    , &address);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+    // Nothing fetched before a text wants it.
+    try testing.expectEqual(@as(u32, 0), FontsFetched.woff2_asked + FontsFetched.woff_asked + FontsFetched.missed);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 200, 300));
+    const widths = [_]struct { [*:0]const u8, i32 }{
+        .{ "page", 30 + 18 },
+        // 'B' in the face its range holds, 'A' in the serif after it.
+        .{ "ranged", 30 + 12 },
+        // The first source not had, the second taken.
+        .{ "missing", 30 },
+        // The face of the weight asked: the bold one is not had, and its
+        // text is in the serif - not in the face of another weight.
+        .{ "normal", 30 + 30 },
+        .{ "bold", 12 + 12 },
+        // At half the em.
+        .{ "half", 15 + 15 },
+        .{ "serif", 12 + 12 },
+    };
+    var box: graphics.Rect = .{};
+    for (widths) |w| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, w[0]).?, &box));
+        testing.expectEqual(w[1], box.max_x - box.min_x) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(w[0])});
+            return err;
+        };
+    }
+    // The line as high as the face's overrides say: 30 pixels up, 10
+    // down.
+    try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "over").?, &box));
+    try testing.expectEqual(@as(i32, 40), box.max_y - box.min_y);
+    // Each file fetched once, whatever faces it is; given back at once;
+    // the one no text wants not fetched.
+    try testing.expectEqual(@as(u32, 1), FontsFetched.woff2_asked);
+    try testing.expectEqual(@as(u32, 1), FontsFetched.woff_asked);
+    try testing.expectEqual(@as(u32, 2), FontsFetched.missed);
+    try testing.expectEqual(@as(u32, 0), FontsFetched.out);
+    try testing.expectEqual(@as(usize, 2), fontDatasHeld(&rig));
+
+    // Drawn: the 'A' of the ranged text the serif's square, 10 pixels by
+    // 14, after the 30 of the 'B'.
+    var canvas: Canvas(200, 300) = .{};
+    try canvas.up(gb, 0xFFFFFFFF);
+    defer canvas.down(gb);
+    hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 200, .max_y = 300 });
+    try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "ranged").?, &box));
+    try testing.expectEqual(@as(u32, 10 * 14), canvas.count(gb, box.min_x + 30, box.min_y, box.min_x + 42, box.max_y, 0xFF000000));
+    try testing.expect(canvas.count(gb, box.min_x, box.min_y, box.min_x + 30, box.max_y, 0xFF000000) > 20);
+
+    // Laid out again: nothing fetched again.
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 150, 300));
+    try testing.expectEqual(@as(u32, 1), FontsFetched.woff2_asked);
+    hb.DisposePage(page);
+    try testing.expectEqual(@as(usize, 0), fontDatasHeld(&rig));
+}
+
+test "html: a font's features (1.7): kerning switched off, small capitals made where the font has none, unless the page says not" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What diskfont.library shapes a text with.
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const shaper = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(shaper));
+    defer _ = Rig.sys().RemLibrary(shaping_lib);
+
+    // The serif's 'B' at 20 pixels and at 70% of them, as graphics
+    // measures it.
+    var canvas: Canvas(200, 200) = .{};
+    try canvas.up(gb, 0xFFFFFFFF);
+    defer canvas.down(gb);
+    const small_em = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 14 * 64 }, .{} };
+    const small = rig.dfb.OpenDiskFont(&.{ .name = "serif.font", .y_size = 14, .tags = &small_em }) orelse return error.NoFont;
+    gb.SetRPAttrs(canvas.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(small) }, .{} });
+    const small_b: i32 = gb.TextLength(canvas.rp, "B", 1);
+    gb.CloseFont(small);
+
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>
+        \\body { margin: 0; font-size: 20px } span { display: inline-block } div { height: 30px }
+        \\</style>
+        \\<div><span id=kerned>AB</span></div>
+        \\<div><span id=unkerned style="font-kerning: none">AB</span></div>
+        \\<div><span id=caps style="font-variant-caps: small-caps">bB</span></div>
+        \\<div><span id=all style="font-variant-caps: all-small-caps">bB</span></div>
+        \\<div><span id=petite style="font-variant: petite-caps">bbB</span></div>
+        \\<div><span id=plain style="font-variant-caps: small-caps; font-synthesis: none">BB</span></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 200, 200));
+    const widths = [_]struct { [*:0]const u8, i32 }{
+        // 'A' then 'B' kerned 50 units closer: a pixel at 20.
+        .{ "kerned", 12 + 12 - 1 },
+        .{ "unkerned", 12 + 12 },
+        // The small letter a capital at 14 pixels.
+        .{ "caps", small_b + 12 },
+        // Both.
+        .{ "all", small_b + small_b },
+        // Petite ones made as small ones.
+        .{ "petite", small_b + small_b + 12 },
+        // Capitals are capitals, made or not.
+        .{ "plain", 12 + 12 },
+    };
+    var box: graphics.Rect = .{};
+    for (widths) |w| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, w[0]).?, &box));
+        testing.expectEqual(w[1], box.max_x - box.min_x) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(w[0])});
+            return err;
+        };
+    }
+    // Drawn: the made capital the serif's 'B' at 14 pixels, about half
+    // the ink of the one at 20 after it.
+    hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 200, .max_y = 200 });
+    try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "caps").?, &box));
+    const made = canvas.count(gb, box.min_x, box.min_y, box.min_x + small_b, box.max_y, 0xFF000000);
+    const full = canvas.count(gb, box.min_x + small_b, box.min_y, box.max_x, box.max_y, 0xFF000000);
+    try testing.expect(full >= 100);
+    try testing.expect(made * 10 >= full * 4 and made * 10 <= full * 6);
+    hb.DisposePage(page);
+}
+
+/// A font of glyphs in colour, made as truetype.library's tests make
+/// theirs: 'A' glyph 1, a square 500 units wide and 700 tall, painted as
+/// glyph 2, the same square, in colour 0 of the palette. Three palettes
+/// in `CPAL`: orange first; black, marked for a dark ground; red, for a
+/// light one.
+const ColourFont = struct {
+    const builder = @import("../../truetype/tests/builder.zig");
+    var file: builder.File = .{};
+    var asked: u32 = 0;
+
+    fn make() void {
+        var colr: builder.File = .{};
+        colr.word(0);
+        colr.word(1);
+        colr.long(14);
+        colr.long(20);
+        colr.word(1);
+        for ([_]u16{ 1, 0, 1 }) |value| colr.word(value);
+        for ([_]u16{ 2, 0 }) |value| colr.word(value);
+        var cpal: builder.File = .{};
+        cpal.word(1);
+        cpal.word(1); // entries
+        cpal.word(3); // palettes
+        cpal.word(3); // records
+        const records_at: u32 = 12 + 3 * 2 + 12;
+        cpal.long(records_at);
+        for ([_]u16{ 0, 1, 2 }) |first| cpal.word(first);
+        cpal.long(records_at + 3 * 4); // types
+        cpal.long(0);
+        cpal.long(0);
+        // Blue, green, red and alpha.
+        for ([_][4]u8{ .{ 0x00, 0x80, 0xFF, 0xFF }, .{ 0x00, 0x00, 0x00, 0xFF }, .{ 0x00, 0x00, 0xFF, 0xFF } }) |colour| cpal.text(&colour);
+        for ([_]u32{ 0, 2, 1 }) |kind| cpal.long(kind);
+        var cmap = builder.Cmap.init(1);
+        cmap.begin(3, 1);
+        cmap.segments(&.{ .{ .first = 'A', .last = 'A', .delta = 1 -% @as(u16, 'A') }, .{ .first = 0xFFFF, .last = 0xFFFF, .delta = 1 } });
+        file = .{};
+        _ = builder.font(&file, .{ .cmap = cmap.written(), .more = &.{ .{ .tag = "COLR", .bytes = colr.written() }, .{ .tag = "CPAL", .bytes = cpal.written() } } });
+    }
+
+    fn fetch(hook: *const html.FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+        _ = hook;
+        if (!mem.eql(u8, mem.span(address), "http://example.com/colour.ttf")) return null;
+        asked += 1;
+        length.* = file.len;
+        return &file.bytes;
+    }
+
+    fn release(hook: *const html.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+        _ = hook;
+        _ = bytes;
+        _ = length;
+    }
+};
+
+test "html: glyphs in colour (1.7) painted in the palette the page asks - the font's first, its light or dark one, a palette of a rule's with a colour replaced" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What the glyphs are painted with.
+    const vector_init = @import("../../vector/vector_init.zig");
+    const painter = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoVector;
+    const vector_lib: *exec.Library = @ptrCast(@alignCast(painter));
+    defer _ = Rig.sys().RemLibrary(vector_lib);
+    ColourFont.make();
+
+    const address = [_]TagItem{ .{ .tag = html.HTMLA_Address, .data = @intFromPtr("http://example.com/page.html") }, .{} };
+    const hook = html.FetchHook{ .fetch = ColourFont.fetch, .release = ColourFont.release };
+    const tags = [_]TagItem{ .{ .tag = html.HPA_Fetch, .data = @intFromPtr(&hook) }, .{} };
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>
+        \\@font-face { font-family: Colour; src: url(colour.ttf) format(truetype) tech(color-COLRv0) }
+        \\@font-palette-values --swap { font-family: Colour; base-palette: 2; override-colors: 0 rgb(0, 0, 255) }
+        \\@font-palette-values --other { font-family: Other; base-palette: 2 }
+        \\body { margin: 0; font: 20px Colour } span { display: inline-block } div { height: 30px }
+        \\</style>
+        \\<div><span id=first>A</span></div>
+        \\<div><span id=light style="font-palette: light">A</span></div>
+        \\<div><span id=dark style="font-palette: dark">A</span></div>
+        \\<div><span id=swap style="font-palette: --swap">A</span></div>
+        \\<div><span id=other style="font-palette: --other">A</span></div>
+    , &address);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 160));
+    var canvas: Canvas(100, 160) = .{};
+    try canvas.up(gb, 0xFFFFFFFF);
+    defer canvas.down(gb);
+    hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 100, .max_y = 160 });
+    try testing.expectEqual(@as(u32, 1), ColourFont.asked);
+    const cases = [_]struct { [*:0]const u8, Pen }{
+        .{ "first", 0xFFFF8000 },
+        .{ "light", 0xFFFF0000 },
+        .{ "dark", 0xFF000000 },
+        .{ "swap", 0xFF0000FF },
+        // A rule for another family: the font's first.
+        .{ "other", 0xFFFF8000 },
+    };
+    var box: graphics.Rect = .{};
+    for (cases) |c| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, c[0]).?, &box));
+        // 'A' 600 units wide at 20 pixels; its square 10 by 14 in the
+        // palette's colour.
+        testing.expectEqual(@as(i32, 12), box.max_x - box.min_x) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(c[0])});
+            return err;
+        };
+        testing.expectEqual(@as(u32, 10 * 14), canvas.count(gb, box.min_x, box.min_y, box.max_x, box.max_y, c[1])) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(c[0])});
+            return err;
+        };
+    }
+    hb.DisposePage(page);
+}
+
+test {
+    _ = @import("../page/_look.zig");
+    _ = @import("../page/_runs.zig");
+}

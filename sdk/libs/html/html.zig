@@ -467,11 +467,15 @@ pub const Screen = extern struct {
 /// How a page fetches what it names (`HPA_Fetch`): a style sheet a
 /// `<link rel="stylesheet">` names, and the pictures an `<img>` and a
 /// background name (since 1.1), which datatypes.library makes from the
-/// bytes; from row to row of the plan its fonts. The hook is called as
-/// the page wants the bytes: by `CreatePageTagList` for the style
-/// sheets, by the first `LayoutPage` that lays out an `<img>` or paints
-/// a background for it. Each address is fetched once for the page's
-/// life.
+/// bytes; the font files its `@font-face` rules name (since 1.7), which
+/// diskfont.library adds from memory (`AddFontData`) - TrueType,
+/// OpenType, collections, WOFF and WOFF2. The hook is called as the page
+/// wants the bytes: by `CreatePageTagList` for the style sheets, by the
+/// first `LayoutPage` that lays out an `<img>` or paints a background
+/// for it, or lays out a text with a character a face's `unicode-range`
+/// holds. Each address is fetched once for the page's life; a page
+/// waits for its fonts, whatever `font-display` says, as long as the
+/// hook takes.
 pub const FetchHook = extern struct {
     /// The bytes at `address` - read already as a browser reads it:
     /// against the page's address and its `<base>`, or a picture a

@@ -626,6 +626,30 @@ const font = dfb.OpenOutlineFontTagList(@ptrCast(&family), &tags) orelse return;
 defer dfb.CloseOutlineFont(font);
 ```
 
+**A page's own fonts** (html.library 1.7) are made of these calls. The
+faces a page's `@font-face` rules name (css.library 1.12's `FontFace`)
+come before the system's families of the same name: of a family's faces
+those CSS takes for a font group - the nearest width, slant and weight -
+make one font, each character drawn in the first face whose
+`unicode-range` holds it and the rest in the families after it in the
+list. A face's file is fetched through the page's `html.FetchHook` the
+first time a text has a character of its range, once for every face
+that names the same address, added with `AddFontData` and removed when
+the page is disposed of; `local()` names a family on FONTS:. A face is
+opened at the em times its `size-adjust`, at its weight and width held
+to its ranges, its `ascent-override`, `descent-override` and
+`line-gap-override` the measures of its line. Every face, the system's
+too, is opened with the features `font-kerning`, `font-variant-*`,
+`font-variant-alternates` and `font-feature-settings` ask for - in CSS's
+order, the face's own `font-feature-settings` first -, the language of
+`font-language-override`, and the palette of `font-palette` (a
+`@font-palette-values` rule's for the faces of its families alone). Where
+a font has no small capitals of its own (`smcp`, `c2sc`, `pcap`, `c2pc`
+in its `GSUB`), they are made of its capitals at 70% of the size, unless
+`font-synthesis-small-caps` is `none`. A font with glyphs in colour
+(`COLR`) has them painted from `GlyphPaints` by vector.library, in the
+palette it was opened in.
+
 ## Outline fonts
 
 `truetype.library` reads a TrueType or OpenType file and renders a size

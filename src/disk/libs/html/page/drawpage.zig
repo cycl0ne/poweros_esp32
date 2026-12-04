@@ -10,6 +10,8 @@ const engine = @import("html");
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
+const _runs = @import("_runs.zig");
+const colourglyph = @import("colourglyph.zig");
 const pixels = _page.pixels;
 const rtg = sdk.rtg;
 const unit = engine.page_seam.unit;
@@ -370,9 +372,18 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                         count += 1;
                     }
                 }
+                const in_face = InFace{
+                    .h = h,
+                    .face = face,
+                    .rtl = item.rtl,
+                    .spacing = item.spacing,
+                    .colour = item.colour,
+                    .strokes = &strokes,
+                    .effects = &effects,
+                    .bounds = current,
+                };
                 if (count == 0) {
-                    gb.Move(to, point, baseline);
-                    gb.Text(to, item.text.ptr, @intCast(item.text.len));
+                    in_face.text(gb, to, point, baseline, item.text);
                     continue;
                 }
                 // Marked text is drawn in its mark's ink alone: the rest
@@ -388,10 +399,10 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 var from = current.min_x;
                 for (order[0..count]) |i| {
                     const x0 = ox + pixels(item.x + spans[i].x0);
-                    clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = @min(current.max_x, x0), .max_y = current.max_y }, &current, point, baseline, item.text);
+                    clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = @min(current.max_x, x0), .max_y = current.max_y }, &current, point, baseline, item.text, in_face);
                     from = @max(from, ox + pixels(item.x + spans[i].x1));
                 }
-                clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = current.max_x, .max_y = current.max_y }, &current, point, baseline, item.text);
+                clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = current.max_x, .max_y = current.max_y }, &current, point, baseline, item.text, in_face);
                 // Each mark: its ground, and the text again in its ink.
                 for (spans[0..count]) |m| {
                     const x0 = @max(current.min_x, ox + pixels(item.x + m.x0));
@@ -409,7 +420,9 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                         if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
                     }
                     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = m.ink }, .{} });
-                    clippedText(gb, to, .{ .min_x = x0, .min_y = current.min_y, .max_x = x1, .max_y = current.max_y }, &current, point, baseline, item.text);
+                    var inked = in_face;
+                    inked.colour = m.ink;
+                    clippedText(gb, to, .{ .min_x = x0, .min_y = current.min_y, .max_x = x1, .max_y = current.max_y }, &current, point, baseline, item.text, inked);
                 }
             },
             // Since 1.4: a text's glyphs outlined, on graphics.library
@@ -443,24 +456,32 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
                     .{},
                 });
-                const glyphs = strokes.glyphsOf(gb, to, item.text) orelse continue;
                 const path = e.pathOf() orelse continue;
                 e.vb.ClearPath(path);
                 // The glyphs' origins on the layer: from the point `Text`
-                // draws from, on the baseline.
+                // draws from, on the baseline; in a page's own font each
+                // run's from where the one before it ended.
                 const point_x: f32 = @floatFromInt(ox + (if (item.rtl) right else left) - dest.min_x);
                 const base_y: f32 = @floatFromInt(oy + pixels(item.baseline) - dest.min_y);
                 var any = false;
-                for (glyphs) |g| {
-                    const o = strokes.outlineOf(g.font) orelse continue;
-                    const outline = o.held.?.outline;
-                    const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else h.tb.?.GlyphIndex(outline, g.which);
-                    const segments = strokes.segmentsOf(h.tb.?, outline, number) orelse continue;
-                    const gx = point_x + @as(f32, @floatFromInt(g.x));
-                    const gy = base_y - @as(f32, @floatFromInt(g.y));
-                    for (segments.points[0..segments.point_count]) |*q| q.* = .{ .x = gx + q.x * o.scale, .y = gy - q.y * o.scale };
-                    _ = e.vb.AddSegments(path, segments.verbs, segments.verb_count, segments.points, segments.point_count);
-                    any = true;
+                var shift: i32 = 0;
+                var runs = _runs.runs(h, face, item.text);
+                while (runs.next()) |run| {
+                    defer shift += @divTrunc(_page.measureIn(h, run.font, run.text, item.spacing, item.rtl), unit);
+                    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{} });
+                    const glyphs = strokes.glyphsOf(gb, to, run.text) orelse continue;
+                    const run_x = point_x + @as(f32, @floatFromInt(if (item.rtl) -shift else shift));
+                    for (glyphs) |g| {
+                        const o = strokes.outlineOf(g.font) orelse continue;
+                        const outline = o.held.?.outline;
+                        const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else h.tb.?.GlyphIndex(outline, g.which);
+                        const segments = strokes.segmentsOf(h.tb.?, outline, number) orelse continue;
+                        const gx = run_x + @as(f32, @floatFromInt(g.x));
+                        const gy = base_y - @as(f32, @floatFromInt(g.y));
+                        for (segments.points[0..segments.point_count]) |*q| q.* = .{ .x = gx + q.x * o.scale, .y = gy - q.y * o.scale };
+                        _ = e.vb.AddSegments(path, segments.verbs, segments.verb_count, segments.points, segments.point_count);
+                        any = true;
+                    }
                 }
                 if (!any) continue;
                 const width: u32 = @intCast(dest.max_x - dest.min_x);
@@ -725,13 +746,117 @@ const most_spans = 16;
 
 /// A run of text drawn at (`x`, `baseline`) within `clip` only, in the
 /// pen set; the clip `current` again after.
-fn clippedText(gb: anytype, to: anytype, clip: graphics.Rect, current: *const graphics.Rect, x: i32, baseline: i32, text: []const u8) void {
+fn clippedText(gb: anytype, to: anytype, clip: graphics.Rect, current: *const graphics.Rect, x: i32, baseline: i32, text: []const u8, in_face: InFace) void {
     if (clip.max_x <= clip.min_x or clip.max_y <= clip.min_y) return;
     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&clip) }, .{} });
-    gb.Move(to, x, baseline);
-    gb.Text(to, text.ptr, @intCast(text.len));
+    var within = in_face;
+    within.bounds = clip;
+    within.text(gb, to, x, baseline, text);
     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(current) }, .{} });
 }
+
+/// A text item's face and how it is read, to draw its text in: its
+/// colour, and what a font's glyphs in colour are painted with, within
+/// `bounds`.
+const InFace = struct {
+    h: *_page.Held,
+    face: *const _page.Face,
+    rtl: bool,
+    spacing: engine.page_seam.Spacing,
+    colour: u32,
+    strokes: *Strokes,
+    effects: *?Effects,
+    bounds: graphics.Rect,
+
+    /// `text` drawn from `x` on the baseline - from its right end where
+    /// it is read from right to left -, in the face's font; split (1.7)
+    /// run by run, each in its font, the next drawn on from where the
+    /// one before it ended; a font of glyphs in colour painted.
+    fn text(f: InFace, gb: anytype, to: anytype, x: i32, baseline: i32, bytes: []const u8) void {
+        if (!_runs.split(f.face) and !f.face.colour) {
+            gb.Move(to, x, baseline);
+            gb.Text(to, bytes.ptr, @intCast(bytes.len));
+            return;
+        }
+        var at = x;
+        var it = _runs.runs(f.h, f.face, bytes);
+        while (it.next()) |run| {
+            gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{} });
+            const width = @divTrunc(_page.measureIn(f.h, run.font, run.text, f.spacing, f.rtl), unit);
+            if (!run.colour or !f.painted(gb, to, run, at, baseline, width)) {
+                gb.Move(to, at, baseline);
+                gb.Text(to, run.text.ptr, @intCast(run.text.len));
+            }
+            at = if (f.rtl) at - width else at + width;
+        }
+    }
+
+    /// A run of a font of glyphs in colour painted by vector.library on
+    /// a layer laid over what is there: each glyph by its colour layers
+    /// where it has them, else its outline filled in the text's colour.
+    /// False where it cannot be, for the run to be drawn as any other.
+    fn painted(f: InFace, gb: anytype, to: anytype, run: _runs.Run, at: i32, baseline: i32, width: i32) bool {
+        const tb = f.h.tb orelse return false;
+        if (f.effects.* == null) {
+            if (_page.vectorOf(f.h)) |vb| f.effects.* = .{ .gb = gb, .vb = vb };
+        }
+        const e = if (f.effects.*) |*it| it else return false;
+        // The run's room, and as much again around it for what a glyph
+        // paints past its advance.
+        const image = run.font.image;
+        const reach: i32 = @max(@as(i32, image.height), 1);
+        const left = if (f.rtl) at - width else at;
+        const dest = graphics.Rect{
+            .min_x = @max(f.bounds.min_x, left - reach),
+            .min_y = @max(f.bounds.min_y, baseline - @as(i32, image.baseline) - reach),
+            .max_x = @min(f.bounds.max_x, left + width + reach),
+            .max_y = @min(f.bounds.max_y, baseline + @as(i32, image.height) - @as(i32, image.baseline) + reach),
+        };
+        if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) return true;
+        const glyphs = f.strokes.glyphsOf(gb, to, run.text) orelse return false;
+        const path = e.pathOf() orelse return false;
+        const layer = Layer.make(e, @intCast(dest.max_x - dest.min_x), @intCast(dest.max_y - dest.min_y)) orelse return false;
+        defer layer.free(e);
+        var painter = colourglyph.Painter(Adder){
+            .vb = e.vb,
+            .tb = tb,
+            .canvas = layer.canvas,
+            .path = path,
+            .memory = f.strokes.memory,
+            .adder = .{ .strokes = f.strokes, .vb = e.vb, .tb = tb },
+            .width = @floatFromInt(dest.max_x - dest.min_x),
+            .height = @floatFromInt(dest.max_y - dest.min_y),
+        };
+        const foreground = fx.colourOf(f.colour);
+        const point_x: f32 = @floatFromInt(at - dest.min_x);
+        const base_y: f32 = @floatFromInt(baseline - dest.min_y);
+        for (glyphs) |g| {
+            const o = f.strokes.outlineOf(g.font) orelse continue;
+            const outline = o.held.?.outline;
+            const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else tb.GlyphIndex(outline, g.which);
+            const gx = point_x + @as(f32, @floatFromInt(g.x));
+            const gy = base_y - @as(f32, @floatFromInt(g.y));
+            const placed = vector.Matrix.translate(gx, gy).then(vector.Matrix.scale(o.scale, -o.scale));
+            if (o.colour and painter.paint(outline, number, placed, foreground)) continue;
+            painter.fill(outline, number, placed, foreground);
+        }
+        e.vb.ClearPath(path);
+        layer.lay(e, to, &dest);
+        return true;
+    }
+};
+
+/// A glyph's outline added to a path, in its font's units, y up.
+const Adder = struct {
+    strokes: *Strokes,
+    vb: *VectorBase,
+    tb: *sdk.interface.truetype.TrueTypeBase,
+
+    pub fn add(a: Adder, outline: *truetype.Outline, glyph: u32, path: *vector.Path) bool {
+        const segments = a.strokes.segmentsOf(a.tb, outline, glyph) orelse return false;
+        return a.vb.AddSegments(path, segments.verbs, segments.verb_count, segments.points, segments.point_count) == vector.VECTOR_OK;
+    }
+};
 
 /// How deep groups are drawn in each other, and the most pixels a
 /// group's layer has.
@@ -766,6 +891,8 @@ const Strokes = struct {
     memory: engine.memory.Memory,
     outlines: [most_outlines]Outline = undefined,
     outline_count: usize = 0,
+    /// The next kept to be given back when all are taken.
+    evict: usize = 0,
     glyphs: []graphics.TextGlyph = &.{},
     verbs: []u8 = &.{},
     points: []vector.Point = &.{},
@@ -778,6 +905,8 @@ const Strokes = struct {
         font: *const graphics.TextFont,
         held: ?*diskfont.OutlineFont,
         scale: f32 = 0,
+        /// It has glyphs in colour (`COLR`, 1.7).
+        colour: bool = false,
     };
 
     fn deinit(s: *Strokes) void {
@@ -806,12 +935,18 @@ const Strokes = struct {
                 if (metrics.units_per_em != 0) {
                     made.held = held;
                     made.scale = @as(f32, @floatFromInt(em)) / unit / @as(f32, @floatFromInt(metrics.units_per_em));
+                    made.colour = _page.hasColour(tb, held.outline);
                 } else s.h.db.CloseOutlineFont(held);
             }
         }
         if (s.outline_count == most_outlines) {
-            if (made.held) |held| s.h.db.CloseOutlineFont(held);
-            return null;
+            // The one kept longest given back for it: a page of more
+            // fonts drawn in outline or in colour than are kept.
+            const old = &s.outlines[s.evict];
+            if (old.held) |held| s.h.db.CloseOutlineFont(held);
+            old.* = made;
+            s.evict = (s.evict + 1) % most_outlines;
+            return if (made.held != null) made else null;
         }
         s.outlines[s.outline_count] = made;
         s.outline_count += 1;

@@ -61,16 +61,21 @@ const engine = @import("html");
 pub const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
+const _webfont = @import("_webfont.zig");
+const _runs = @import("_runs.zig");
+const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's fields,
+/// The first revisions with what a page takes: css.library's own fonts
+/// of a page (`FontFace`, 1.12) and diskfont.library's fonts added from
+/// memory (`AddFontData`, 1.19); css.library's fields,
 /// pointer and scrolling (`css.UI`, 1.11), its grids (`css.Grid`, 1.10),
 /// its effects (1.9), `align-content: safe` and the display before a box
 /// was made a block (1.8), diskfont.library's faces at an em (1.17),
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 11;
-pub const DISKFONT_REVISION = 17;
+pub const CSS_REVISION = 12;
+pub const DISKFONT_REVISION = 19;
 pub const GRAPHICS_REVISION = 61;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
 pub const DATATYPES_REVISION = 2;
@@ -115,6 +120,8 @@ pub const Held = struct {
     /// What the page found on FONTS: and the faces it opened, kept for
     /// its other fonts.
     found: Found = .{},
+    /// The files of its own fonts, fetched (`_webfont.zig`, 1.7).
+    web: _webfont.Fonts = .{},
     font_hook: css.FontHook = .{ .function = fontHook },
     /// datatypes.library, opened for the first picture the page names;
     /// null before, and where it cannot be.
@@ -438,7 +445,7 @@ const stand_ins = [_]struct { []const u8, u32 }{
     .{ "cousine", diskfont.GENERIC_MONO },
 };
 
-fn standInOf(name: []const u8) ?u32 {
+pub fn standInOf(name: []const u8) ?u32 {
     for (stand_ins) |s| {
         if (std.ascii.eqlIgnoreCase(s[0], name)) return s[1];
     }
@@ -447,17 +454,19 @@ fn standInOf(name: []const u8) ?u32 {
 
 /// The contents file of the family `font` asks for, and a NUL, into
 /// `into`; false where the disk has not even a serif.
-fn familyOf(h: *Held, font: *const css.Font, into: []u8) bool {
+fn familyOf(h: *Held, font: *const css.Font, into: []u8, taken: *?[]const u8) bool {
     for (font.families[0..font.family_count]) |f| {
         if (genericOf(f.generic)) |g| {
             if (h.found.family(h, null, g, into)) return true;
             continue;
         }
         if (f.generic != .none) continue;
+        taken.* = mem.span(f.name);
         if (h.found.family(h, f.name, 0, into)) return true;
         if (standInOf(mem.span(f.name))) |g| {
             if (h.found.family(h, null, g, into)) return true;
         }
+        taken.* = null;
     }
     return h.found.family(h, null, diskfont.GENERIC_SERIF, into);
 }
@@ -505,12 +514,14 @@ pub const Found = struct {
         italic: usize,
         has: bool,
         metrics: truetype.FontMetrics,
+        /// It has glyphs in colour (`COLR`).
+        colour: bool,
     };
 
     /// The contents file's name of the family `name` gives, or of the
     /// generic family `g` where `name` is null, into `into`, a NUL after
     /// it; false for none.
-    fn family(found: *Found, h: *Held, name: ?[*:0]const u8, g: u32, into: []u8) bool {
+    pub fn family(found: *Found, h: *Held, name: ?[*:0]const u8, g: u32, into: []u8) bool {
         const asked: []const u8 = if (name) |n| mem.span(n) else "";
         for (found.families[0..found.family_count]) |*f| {
             const same = if (name != null)
@@ -543,11 +554,13 @@ pub const Found = struct {
     /// The measures of the outline `file` names at `tags`' weight, width
     /// and slant (given again as the key they are kept under); null for
     /// a face that is no outline.
-    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize) ?truetype.FontMetrics {
+    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool) ?truetype.FontMetrics {
+        colour.* = false;
         const tb = h.tb orelse return null;
         const name = mem.span(file);
         for (found.outlines[0..found.outline_count]) |*o| {
             if (o.weight == weight and o.stretch == stretch and o.italic == italic and mem.eql(u8, o.file[0..o.file_len], name)) {
+                colour.* = o.colour;
                 return if (o.has) o.metrics else null;
             }
         }
@@ -556,6 +569,7 @@ pub const Found = struct {
         if (h.db.OpenOutlineFontTagList(file, tags)) |opened| {
             defer h.db.CloseOutlineFont(opened);
             tb.FontMetrics(opened.outline, &fm);
+            colour.* = hasColour(tb, opened.outline);
             has = true;
         }
         if (found.outline_count < most and name.len <= file_most) {
@@ -567,6 +581,7 @@ pub const Found = struct {
             o.italic = italic;
             o.has = has;
             o.metrics = fm;
+            o.colour = colour.*;
             found.outline_count += 1;
         }
         return if (has) fm else null;
@@ -576,7 +591,7 @@ pub const Found = struct {
     fn faceOf(found: *const Found, key: Face.Key) ?*Face {
         for (found.faces[0..found.face_count]) |f| {
             if (f.key.em == key.em and f.key.none == key.none and f.key.weight == key.weight and
-                f.key.stretch == key.stretch and f.key.italic == key.italic and
+                f.key.stretch == key.stretch and f.key.italic == key.italic and f.key.look == key.look and
                 mem.eql(u8, f.file[0..f.file_len], key.file)) return f;
         }
         return null;
@@ -597,6 +612,12 @@ pub const Found = struct {
         found.face_count += 1;
     }
 };
+
+/// The files of the page's own fonts removed from diskfont.library:
+/// when it is disposed of, after its faces were closed.
+pub fn freeWebFonts(h: *Held) void {
+    _webfont.freeAll(h);
+}
 
 /// The faces the page kept closed: when it is disposed of, after its
 /// layout has let them go.
@@ -622,6 +643,17 @@ pub const Face = struct {
     file: [Found.file_most]u8 = undefined,
     file_len: usize = 0,
     metrics: seam.Metrics = .{ .ascent = 0, .descent = 0 },
+    /// A page's own font (`@font-face`, 1.7): its faces and the face of
+    /// the rest of its list, `font` the first that holds a space; null
+    /// for the system's.
+    web: ?*_webfont.Composite = null,
+    /// Small capitals made (1.7): the face and the one of its capitals,
+    /// `font` the first's; null where the font draws its own or none
+    /// are asked.
+    caps: ?*_runs.Caps = null,
+    /// Its font has glyphs in colour (`COLR`, 1.7), which `DrawPage`
+    /// paints.
+    colour: bool = false,
 
     /// A face as `openFace` asks for it: the contents file, the em in
     /// 64ths, and the weight, width and slant diskfont is given.
@@ -632,29 +664,78 @@ pub const Face = struct {
         weight: usize = 0,
         stretch: usize = 0,
         italic: usize = 0,
+        /// Its features, language and palette (`_look.Look.key`).
+        look: u64 = 0,
     };
 };
 
 fn openFont(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
     const h: *Held = @ptrCast(@alignCast(context));
-    return openFace(h, font, font.size, metrics);
+    return openCapsFace(h, font, metrics);
 }
 
-/// `font` at `size` pixels opened, and its measures into `metrics`.
-fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) ?*Face {
+/// `font` opened as `openFace` opens it, its small capitals made where
+/// they are asked for and the font has none (`_runs.zig`).
+fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face {
+    const caps = font.variant_caps;
+    const all = caps == .all_small_caps or caps == .all_petite_caps;
+    const petite = caps == .petite_caps or caps == .all_petite_caps;
+    if (!(all or petite or caps == .small_caps) or font.synthesis_small_caps == .none) return openFace(h, font, font.size, metrics);
+    const t = truetype.tableTag;
+    const small_tags: []const u32 = if (all) &.{ t("smcp"), t("c2sc") } else &.{t("smcp")};
+    const petite_tags: []const u32 = if (all) &.{ t("pcap"), t("c2pc") } else &.{t("pcap")};
+    const base = openFace(h, font, font.size, metrics) orelse return null;
+    if (base.none) return base;
+    if (_runs.hasFeatures(h, base.font, if (petite) petite_tags else small_tags)) return base;
+    var plain = font.*;
+    if (petite and _runs.hasFeatures(h, base.font, small_tags)) {
+        // Small capitals stand in for petite ones.
+        plain.variant_caps = if (all) .all_small_caps else .small_caps;
+        const small = openFace(h, &plain, font.size, metrics) orelse return base;
+        closeFace(h, base);
+        return small;
+    }
+    plain.variant_caps = .normal;
+    var small_metrics: seam.Metrics = undefined;
+    const small = openFace(h, &plain, font.size * _runs.small_scale, &small_metrics) orelse return base;
+    const memory = _base.memoryOf(h.hb);
+    const split_caps = memory.create(_runs.Caps) orelse {
+        closeFace(h, small);
+        return base;
+    };
+    const face = memory.create(Face) orelse {
+        memory.destroy(_runs.Caps, split_caps);
+        closeFace(h, small);
+        return base;
+    };
+    split_caps.* = .{ .base = base, .small = small, .all = all };
+    face.* = .{ .font = base.font, .caps = split_caps };
+    return face;
+}
+
+/// `font` at `size` pixels opened, and its measures into `metrics`: a
+/// page's own font where the first family of its list that is had is
+/// (`_webfont.zig`), else the system's.
+pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) ?*Face {
+    if (_webfont.open(h, font, size, metrics)) |face| return face;
     const memory = _base.memoryOf(h.hb);
     var name: [128]u8 = undefined;
     const em = seam.fromPx(size);
     const none = em <= 0;
     const used: u32 = @intCast(if (none) seam.unit else em);
-    if (!familyOf(h, font, &name)) return romFace(h, used, none, metrics);
-    const dfa = [_]utility.TagItem{
+    var taken: ?[]const u8 = null;
+    if (!familyOf(h, font, &name, &taken)) return romFace(h, used, none, metrics);
+    // Its features, language and palette (`_look.zig`).
+    const look = _look.of(font, taken, &.{});
+    var dfa: [5 + _look.Look.most_tags]utility.TagItem = undefined;
+    dfa[0..4].* = .{
         .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(std.math.clamp(font.weight, 1, 1000)) },
         .{ .tag = diskfont.DFA_Stretch, .data = @intFromFloat(std.math.clamp(font.width * 10, 500, 2000)) },
         .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(font.style.kind != .normal) },
         .{ .tag = diskfont.DFA_Em, .data = used },
-        .{},
     };
+    const extra = look.tags(dfa[4..]);
+    dfa[4 + extra.len] = .{};
     const key = Face.Key{
         .file = mem.sliceTo(&name, 0),
         .em = used,
@@ -662,6 +743,7 @@ fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) 
         .weight = dfa[0].data,
         .stretch = dfa[1].data,
         .italic = dfa[2].data,
+        .look = look.key(),
     };
     if (h.found.faceOf(key)) |kept| {
         metrics.* = kept.metrics;
@@ -689,27 +771,39 @@ fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) 
         return face;
     }
     // The outline's measures, at the em.
-    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data)) |fm| {
-        if (fm.units_per_em > 0) {
-            const scale = struct {
-                fn of(v: i32, e: i32, upem: u32) i32 {
-                    return @intCast(@divTrunc(@as(i64, v) * e, upem));
-                }
-            }.of;
-            metrics.line_gap = scale(fm.line_gap, em, fm.units_per_em);
-            metrics.x_height = scale(fm.x_height, em, fm.units_per_em);
-            metrics.cap_height = scale(fm.cap_height, em, fm.units_per_em);
-            metrics.underline_offset = -scale(fm.underline_position, em, fm.units_per_em);
-            metrics.underline_thickness = scale(fm.underline_thickness, em, fm.units_per_em);
-            metrics.strikeout_offset = scale(fm.strikeout_position, em, fm.units_per_em);
-            metrics.strikeout_thickness = scale(fm.strikeout_thickness, em, fm.units_per_em);
-        }
-    }
+    var colour = false;
+    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour)) |fm| outlineMeasures(fm, em, metrics);
+    face.colour = colour;
     metrics.space = measure(h, face, " ", .{}, false);
     metrics.zero = measure(h, face, "0", .{}, false);
     metrics.ideograph = measure(h, face, "\u{6C34}", .{}, false);
     h.found.keep(face, key, metrics.*);
     return face;
+}
+
+/// Whether an outline has glyphs of colour layers (`COLR`).
+pub fn hasColour(tb: *TrueTypeBase, outline: *truetype.Outline) bool {
+    var length: u32 = 0;
+    return tb.FontTable(outline, truetype.tableTag("COLR"), &length) != null and length != 0;
+}
+
+/// An outline's measures at an em of `em` 64ths into `metrics`: the gap
+/// between lines, the heights of an x and a capital, the lines a text is
+/// decorated with.
+pub fn outlineMeasures(fm: truetype.FontMetrics, em: i32, metrics: *seam.Metrics) void {
+    if (fm.units_per_em == 0) return;
+    const scale = struct {
+        fn of(v: i32, e: i32, upem: u32) i32 {
+            return @intCast(@divTrunc(@as(i64, v) * e, upem));
+        }
+    }.of;
+    metrics.line_gap = scale(fm.line_gap, em, fm.units_per_em);
+    metrics.x_height = scale(fm.x_height, em, fm.units_per_em);
+    metrics.cap_height = scale(fm.cap_height, em, fm.units_per_em);
+    metrics.underline_offset = -scale(fm.underline_position, em, fm.units_per_em);
+    metrics.underline_thickness = scale(fm.underline_thickness, em, fm.units_per_em);
+    metrics.strikeout_offset = scale(fm.strikeout_position, em, fm.units_per_em);
+    metrics.strikeout_thickness = scale(fm.strikeout_thickness, em, fm.units_per_em);
 }
 
 /// The ROM's font, at its size nearest the em, where the disk has no
@@ -738,9 +832,22 @@ fn romFace(h: *Held, em: u32, none: bool, metrics: *seam.Metrics) ?*Face {
 
 fn closeFont(context: *anyopaque, font: *anyopaque) void {
     const h: *Held = @ptrCast(@alignCast(context));
-    const face: *Face = @ptrCast(@alignCast(font));
+    closeFace(h, @ptrCast(@alignCast(font)));
+}
+
+/// A face the layout let go closed, unless the page keeps it: a page's
+/// own font with its parts and the rest of its list.
+pub fn closeFace(h: *Held, face: *Face) void {
     if (face.kept) return;
-    h.gb.CloseFont(face.font);
+    if (face.caps) |c| {
+        closeFace(h, c.base);
+        closeFace(h, c.small);
+        _base.memoryOf(h.hb).destroy(_runs.Caps, c);
+    } else if (face.web) |c| {
+        _webfont.close(h, c);
+    } else {
+        h.gb.CloseFont(face.font);
+    }
     _base.memoryOf(h.hb).destroy(Face, face);
 }
 
@@ -750,11 +857,19 @@ fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: sea
 }
 
 /// How far `text` moves the point in `face`, in 64ths: graphics' whole
-/// pixels, read from right to left where `rtl`.
-fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+/// pixels, read from right to left where `rtl`; in a page's own font,
+/// each piece in its face.
+pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.none or text.len == 0) return 0;
+    if (_runs.split(face)) return _runs.measure(h, face, text, spacing, rtl);
+    return measureIn(h, face.font, text, spacing, rtl);
+}
+
+/// How far `text` moves the point in the font `tf`, in 64ths.
+pub fn measureIn(h: *Held, tf: *graphics.TextFont, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    if (text.len == 0) return 0;
     const tags = [_]utility.TagItem{
-        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(tf) },
         .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, spacing.letter)) },
         .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, spacing.word)) },
         .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
@@ -889,6 +1004,21 @@ fn locate(h: *Held, address: []const u8, base: ?[]const u8, into: *http.address.
         .there => true,
         else => false,
     };
+}
+
+/// `fetch` for the page's own fonts (`_webfont.zig`); `releaseBytes`
+/// gives the bytes back.
+pub fn fetchBytes(h: *Held, address: []const u8, base: ?[]const u8) ?[]const u8 {
+    return fetch(h, address, base);
+}
+
+pub fn releaseBytes(h: *Held, bytes: []const u8) void {
+    release(h, bytes);
+}
+
+/// `address` read against `base` (the document's for null) into `room`.
+pub fn resolveAddress(h: *Held, address: []const u8, base: ?[]const u8, room: []u8) ?[]const u8 {
+    return resolve(h, address, base, room);
 }
 
 /// `address` read as `locate` reads it and fetched through the

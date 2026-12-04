@@ -184,6 +184,7 @@ fn undo(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
     if (h.user_sheet) |copy| memory.free(u8, copy);
     _page.closeFaces(h);
+    _page.freeWebFonts(h);
     h.gb.FreeRastPort(h.rp);
     _page.closeLibraries(h);
     memory.destroy(Held, h);
