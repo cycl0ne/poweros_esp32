@@ -73,6 +73,23 @@ const _page = @import("_page.zig");
 /// of its gaps and the grid's within -, their baselines shared with the
 /// grid's items in its rows.
 ///
+/// Since 1.6 a form's fields are laid out and drawn as the browsers'
+/// are: a line of text, a text field of lines, a select, a file field
+/// and an `<input>`'s button each a block of its value - or of its
+/// `::placeholder`, its `::file-selector-button` -, as wide as its
+/// `size`, `cols` or widest option and as high as its `rows` or its
+/// list's `size` say, its text in the middle of its height; a `<button>`
+/// and a list of options show their children. A checkbox, a radio
+/// button, a range, a colour, `<meter>` and `<progress>` are drawn by the
+/// library in their state, in the page's `accent-color`, each as large
+/// as the browsers make it unless the page gives it a size;
+/// `appearance: none` leaves a field to the page's style alone, and a
+/// field the page gives a border or background of its own is drawn as
+/// the page says. `field-sizing: content` makes a field as large as what
+/// it holds. A `<details>` shows its `<summary>` and, open, its
+/// `::details-content`, the summary's marker a triangle turned as the
+/// details are.
+///
 /// An `<img>` is as large as its picture, a side the page gives the
 /// other by the picture's ratio, held in by `min-width` and `max-width`
 /// as CSS 2 holds a replaced element, on the baseline where it is

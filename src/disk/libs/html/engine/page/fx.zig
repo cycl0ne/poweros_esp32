@@ -55,6 +55,11 @@
 //! layers - gradients and pictures, laid as a background's are - drawn
 //! between `BeginMask` and `EndMask`, each put with those under it as
 //! its `mask-composite` says, seen as coverage or luminance.
+//!
+//! **Fields** (row 10): the form controls drawn whole - a checkbox, a
+//! radio button, a range, a meter, a progress bar, a colour's swatch,
+//! a select's arrow - in the look of Blink's, their marks in the
+//! accent colour (`accent-color`).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -329,11 +334,39 @@ pub const MaskLayer = struct {
     none: bool = false,
 };
 
+/// A form control drawn whole (`fields.zig`): `x`, `y`, `width` and
+/// `height` its content box in the page's pixels.
+pub const Widget = struct {
+    kind: Kind,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    /// Its marks' colour (`accent-color`) - a colour field's colour, an
+    /// arrow's or a disclosure triangle's -, what is drawn on them, its
+    /// ground, its frame, a bar's empty track.
+    accent: Pen = 0xFF0075FF,
+    on_accent: Pen = 0xFFFFFFFF,
+    ground: Pen = 0xFFFFFFFF,
+    frame: Pen = 0xFF767676,
+    track: Pen = 0xFFEFEFEF,
+    /// Checked; a disclosure triangle's details open.
+    checked: bool = false,
+    /// How far along a range, a meter or a progress bar is, 0 to 1;
+    /// none for a progress bar that does not say.
+    value: ?f32 = null,
+    /// From right to left: a bar fills from its right.
+    rtl: bool = false,
+
+    pub const Kind = enum { checkbox, radio, range, meter, progress, colour, arrow, disclosure };
+};
+
 pub const Effect = union(enum) {
     round: RoundFill,
     tiles: Tiles,
     shadow: Shadow,
     group: Group,
+    widget: Widget,
 };
 
 /// What the items of a display list draw beyond what an item holds.
@@ -773,6 +806,158 @@ pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *con
         .tiles => |t| drawTiles(vb, canvas, path, store, images, t, ox, oy, width, height),
         .shadow => |s| drawShadow(vb, canvas, path, s, ox, oy, width, height),
         .group => {},
+        .widget => |w| drawWidget(vb, canvas, path, w, ox, oy),
+    }
+}
+
+// --- fields ---------------------------------------------------------------------------
+
+fn fill(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, pen: Pen) void {
+    _ = vb.FillPath(canvas, path, null, &.{ .colour = colourOf(pen) }, vector.RULE_NONZERO);
+}
+
+fn rounded(vb: anytype, path: *vector.Path, x: f32, y: f32, w: f32, h: f32, r: f32, ox: f32, oy: f32) void {
+    const c = @min(r, @min(w, h) / 2);
+    addRound(vb, path, .{ .x = x, .y = y, .width = w, .height = h, .radii = .{ .{ c, c }, .{ c, c }, .{ c, c }, .{ c, c } } }, ox, oy);
+}
+
+fn circle(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, cx: f32, cy: f32, r: f32, pen: Pen) void {
+    if (r <= 0) return;
+    vb.ClearPath(path);
+    vb.AddEllipse(path, cx, cy, r, r);
+    fill(vb, canvas, path, pen);
+}
+
+/// A field drawn on a canvas whose pen (0, 0) is the page's pixel
+/// (`ox`, `oy`).
+pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Widget, ox: f32, oy: f32) void {
+    if (w.width <= 0 or w.height <= 0) return;
+    const x = w.x - ox;
+    const y = w.y - oy;
+    switch (w.kind) {
+        .checkbox => {
+            // A square with rounded corners, as large as fits, in the
+            // middle; checked, filled with the accent and ticked.
+            const size = @min(w.width, w.height);
+            const sx = w.x + (w.width - size) / 2;
+            const sy = w.y + (w.height - size) / 2;
+            const r = size * 2 / 13;
+            vb.ClearPath(path);
+            rounded(vb, path, sx, sy, size, size, r, ox, oy);
+            if (w.checked) {
+                fill(vb, canvas, path, w.accent);
+                const t = size / 13;
+                vb.ClearPath(path);
+                vb.MoveTo(path, sx - ox + 3 * t, sy - oy + 6.8 * t);
+                vb.LineTo(path, sx - ox + 5.4 * t, sy - oy + 9.2 * t);
+                vb.LineTo(path, sx - ox + 10 * t, sy - oy + 4 * t);
+                _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.on_accent) }, &.{ .width = 1.8 * t, .join = vector.JOIN_ROUND, .cap = vector.CAP_ROUND });
+                return;
+            }
+            fill(vb, canvas, path, w.frame);
+            vb.ClearPath(path);
+            rounded(vb, path, sx + 1, sy + 1, size - 2, size - 2, @max(0, r - 1), ox, oy);
+            fill(vb, canvas, path, w.ground);
+        },
+        .radio => {
+            const r = @min(w.width, w.height) / 2;
+            const cx = x + w.width / 2;
+            const cy = y + w.height / 2;
+            if (w.checked) {
+                circle(vb, canvas, path, cx, cy, r, w.accent);
+                circle(vb, canvas, path, cx, cy, r - r * 2.4 / 6.5, w.ground);
+                circle(vb, canvas, path, cx, cy, r * 3.6 / 6.5, w.accent);
+                return;
+            }
+            circle(vb, canvas, path, cx, cy, r, w.frame);
+            circle(vb, canvas, path, cx, cy, r - 1, w.ground);
+        },
+        .range => {
+            // A track across the middle, filled with the accent up to
+            // the thumb, a round thumb in the accent.
+            const at = w.value orelse 0.5;
+            const thumb = @min(w.height, 16) / 2;
+            const track_h: f32 = @min(w.height, 4);
+            const ty = y + (w.height - track_h) / 2;
+            const travel = @max(0, w.width - 2 * thumb);
+            const tx = if (w.rtl) x + thumb + travel * (1 - at) else x + thumb + travel * at;
+            vb.ClearPath(path);
+            rounded(vb, path, w.x, w.y + (w.height - track_h) / 2, w.width, track_h, track_h / 2, ox, oy);
+            fill(vb, canvas, path, w.frame);
+            vb.ClearPath(path);
+            rounded(vb, path, w.x + 1, w.y + (w.height - track_h) / 2 + 1, w.width - 2, track_h - 2, track_h / 2 - 1, ox, oy);
+            fill(vb, canvas, path, w.track);
+            vb.ClearPath(path);
+            if (w.rtl) {
+                vb.AddRect(path, &.{ .x = tx, .y = ty, .width = x + w.width - tx, .height = track_h }, track_h / 2, track_h / 2);
+            } else {
+                vb.AddRect(path, &.{ .x = x, .y = ty, .width = tx - x, .height = track_h }, track_h / 2, track_h / 2);
+            }
+            fill(vb, canvas, path, w.accent);
+            circle(vb, canvas, path, tx, y + w.height / 2, thumb, w.accent);
+        },
+        .meter, .progress => {
+            // A rounded track, filled as far as it goes.
+            const r = @min(w.height / 2, 5);
+            vb.ClearPath(path);
+            rounded(vb, path, w.x, w.y, w.width, w.height, r, ox, oy);
+            fill(vb, canvas, path, w.frame);
+            vb.ClearPath(path);
+            rounded(vb, path, w.x + 1, w.y + 1, w.width - 2, w.height - 2, @max(0, r - 1), ox, oy);
+            fill(vb, canvas, path, w.track);
+            const at = w.value orelse return;
+            const filled = (w.width - 2) * std.math.clamp(at, 0, 1);
+            if (filled <= 0) return;
+            vb.ClearPath(path);
+            rounded(vb, path, w.x + 1, w.y + 1, w.width - 2, w.height - 2, @max(0, r - 1), ox, oy);
+            if (vb.PushClip(canvas, path, null, vector.RULE_NONZERO) != 0) return;
+            vb.ClearPath(path);
+            const fx0 = if (w.rtl) x + w.width - 1 - filled else x + 1;
+            vb.AddRect(path, &.{ .x = fx0, .y = y + 1, .width = filled, .height = w.height - 2 }, 0, 0);
+            fill(vb, canvas, path, w.accent);
+            vb.PopClip(canvas);
+        },
+        .colour => {
+            // The swatch: the colour framed, 4 pixels in from the top and
+            // the bottom, 2 from the sides.
+            const sw = w.width - 4;
+            const sh = w.height - 8;
+            if (sw <= 2 or sh <= 2) return;
+            vb.ClearPath(path);
+            vb.AddRect(path, &.{ .x = x + 2, .y = y + 4, .width = sw, .height = sh }, 0, 0);
+            fill(vb, canvas, path, w.frame);
+            vb.ClearPath(path);
+            vb.AddRect(path, &.{ .x = x + 3, .y = y + 5, .width = sw - 2, .height = sh - 2 }, 0, 0);
+            fill(vb, canvas, path, w.accent);
+        },
+        .arrow => {
+            // A select's: a chevron pointing down, in the middle of the
+            // room at its end.
+            const half = @min(w.width, w.height) * 0.2;
+            const cx = x + w.width / 2;
+            const cy = y + w.height / 2;
+            vb.ClearPath(path);
+            vb.MoveTo(path, cx - half, cy - half / 2);
+            vb.LineTo(path, cx, cy + half / 2);
+            vb.LineTo(path, cx + half, cy - half / 2);
+            _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.accent) }, &.{ .width = 1.5, .join = vector.JOIN_MITER, .cap = vector.CAP_BUTT });
+        },
+        .disclosure => {
+            // A summary's marker (`disclosure-open`, `-closed`): a
+            // triangle pointing down, or to the end.
+            const pts: [3][2]f32 = if (w.checked)
+                .{ .{ 0, 0.1 }, .{ 1, 0.1 }, .{ 0.5, 0.97 } }
+            else if (w.rtl)
+                .{ .{ 0.9, 0 }, .{ 0.03, 0.5 }, .{ 0.9, 1 } }
+            else
+                .{ .{ 0.1, 0 }, .{ 0.97, 0.5 }, .{ 0.1, 1 } };
+            vb.ClearPath(path);
+            vb.MoveTo(path, x + pts[0][0] * w.width, y + pts[0][1] * w.height);
+            vb.LineTo(path, x + pts[1][0] * w.width, y + pts[1][1] * w.height);
+            vb.LineTo(path, x + pts[2][0] * w.width, y + pts[2][1] * w.height);
+            vb.ClosePath(path);
+            fill(vb, canvas, path, w.accent);
+        },
     }
 }
 

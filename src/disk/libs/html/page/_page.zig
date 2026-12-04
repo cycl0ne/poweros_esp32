@@ -62,13 +62,14 @@ pub const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 
-/// The first revisions with what a page takes: css.library's grids
-/// (`css.Grid`, 1.10), its effects (1.9), `align-content: safe` and the
-/// display before a box was made a block (1.8), diskfont.library's faces
-/// at an em (1.17), graphics.library's text read from right to left
-/// (0.61), with its pictures again and again (`TilePixelArray`, 0.60) and
-/// its fonts described by tags (0.59).
-pub const CSS_REVISION = 10;
+/// The first revisions with what a page takes: css.library's fields,
+/// pointer and scrolling (`css.UI`, 1.11), its grids (`css.Grid`, 1.10),
+/// its effects (1.9), `align-content: safe` and the display before a box
+/// was made a block (1.8), diskfont.library's faces at an em (1.17),
+/// graphics.library's text read from right to left (0.61), with its
+/// pictures again and again (`TilePixelArray`, 0.60) and its fonts
+/// described by tags (0.59).
+pub const CSS_REVISION = 11;
 pub const DISKFONT_REVISION = 17;
 pub const GRAPHICS_REVISION = 61;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).

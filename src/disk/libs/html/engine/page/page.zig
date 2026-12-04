@@ -331,6 +331,7 @@ pub const Page = struct {
         // scheme.
         const s = page.options.styler;
         const ground = if (page.cascade) |c| s.vtable.systemColour(s.context, c, root.style, .canvas) else 0xFFFFFFFF;
+        if (page.cascade) |c| p.accent = s.vtable.systemColour(s.context, c, root.style, .accent_color);
         defer p.deinit();
         try p.page(root, page.width, page.height, ground);
         page.reachOfDisplay();

@@ -585,8 +585,11 @@ const Content = struct {
                     // Flexbox 1's 8.5, CSS Grid 2's 10.8), whatever its
                     // overflow, and a table's its first row's (CSS 2's
                     // 10.8.1).
+                    const field_baseline = fieldBaseline(b);
                     const baseline: i32 = if (box_mod.holdsItems(b) or b.part == .wrapper)
                         (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
+                    else if (field_baseline != null)
+                        b.margin[top] + field_baseline.?
                     else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
                     v.ascent = baseline;
                     v.descent = outer - baseline;
@@ -964,6 +967,16 @@ pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32
 
 /// The used line height of a box in `face`: `normal` the font's own,
 /// a number times the font's size, a length as it is.
+/// A field's baseline, whatever its overflow: its first line's - a line
+/// of text's, a select's, a button's, as Blink has them. A text field of
+/// lines and a list, which scroll, have the bottom of their margin box.
+fn fieldBaseline(b: *const Box) ?i32 {
+    return switch (b.field) {
+        .text, .button, .menu, .file => b.first_baseline,
+        else => null,
+    };
+}
+
 pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
     const lh = style.font.line_height;
     return switch (lh.kind) {
@@ -1115,6 +1128,40 @@ fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
 /// inline block's character. Unicode's rules read the whole text in each
 /// tailoring the items ask for, one in most blocks.
 fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
+    try unicodeBreaks(c, breaks);
+    // `break-spaces`: one after every space too, between two as well
+    // (CSS Text 3's 5.1).
+    const m = c.l.memory;
+    const text = c.text.items();
+    var spaces: List(u32) = .{};
+    defer spaces.deinit(m);
+    for (c.items.items()) |item| {
+        if (item.kind != .text or item.style.text.white_space_collapse != .break_spaces) continue;
+        var at = item.start;
+        while (at < item.end) : (at += 1) {
+            if (text[at] == ' ' and at + 1 < text.len) try spaces.append(m, at + 1);
+        }
+    }
+    if (spaces.len == 0) return;
+    var merged: List(u32) = .{};
+    defer merged.deinit(m);
+    const found = breaks.items();
+    const more = spaces.items();
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < found.len or j < more.len) {
+        const next = if (j == more.len or (i < found.len and found[i] <= more[j])) found[i] else more[j];
+        if (i < found.len and found[i] == next) i += 1;
+        if (j < more.len and more[j] == next) j += 1;
+        try merged.append(m, next);
+    }
+    breaks.len = 0;
+    for (merged.items()) |at| try breaks.append(m, at);
+}
+
+/// The soft wrap opportunities UAX 14 finds, each character's by its
+/// own box's tailoring.
+fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
     const m = c.l.memory;
     const text = c.text.items();
     const items = c.items.items();

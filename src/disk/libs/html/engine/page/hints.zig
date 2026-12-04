@@ -190,35 +190,10 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
             }
         },
         .hr => hrHints(node, h),
-        .img => {
-            if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
-            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
-            // The two its ratio until its picture gives its own (the
-            // standard's "map to the aspect-ratio property (using
-            // dimension rules)").
-            if (tree.attributeValue(node, "width")) |wv| {
-                if (tree.attributeValue(node, "height")) |hv| {
-                    const w = dimension(wv);
-                    const ht = dimension(hv);
-                    if (w != null and ht != null and !w.?.percent and !ht.?.percent and w.?.value > 0 and ht.?.value > 0) {
-                        h.add("aspect-ratio", "auto {d} / {d}", .{ w.?.value, ht.?.value });
-                    }
-                }
-            }
-            if (tree.attributeValue(node, "hspace")) |v| {
-                h.addDimension("margin-left", v, true);
-                h.addDimension("margin-right", v, true);
-            }
-            if (tree.attributeValue(node, "vspace")) |v| {
-                h.addDimension("margin-top", v, true);
-                h.addDimension("margin-bottom", v, true);
-            }
-            if (tree.attributeValue(node, "border")) |v| {
-                if (nonNegative(v)) |n| {
-                    h.add("border-width", "{d}px", .{n});
-                    h.add("border-style", "solid", .{});
-                }
-            }
+        .img => imageHints(node, h),
+        // An image button is drawn as an `<img>` is (HTML's §15.4.3).
+        .input => if (tree.attributeValue(node, "type")) |t| {
+            if (ascii.eqlIgnoreCase(t, "image")) imageHints(node, h);
         },
         .ol => {
             if (tree.attributeValue(node, "type")) |v| {
@@ -294,6 +269,46 @@ fn tableAbove(node: *const Node) ?*const Node {
         if (tree.isHtml(n, .table)) return n;
     }
     return null;
+}
+
+/// An `<img>`'s hints, an image button's too: its size and ratio, its
+/// spaces, its border, its place (`align`, HTML's §15.4.3).
+fn imageHints(node: *const Node, h: *Hints) void {
+    if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
+    if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+    // The two its ratio until its picture gives its own (the
+    // standard's "map to the aspect-ratio property (using
+    // dimension rules)").
+    if (tree.attributeValue(node, "width")) |wv| {
+        if (tree.attributeValue(node, "height")) |hv| {
+            const w = dimension(wv);
+            const ht = dimension(hv);
+            if (w != null and ht != null and !w.?.percent and !ht.?.percent and w.?.value > 0 and ht.?.value > 0) {
+                h.add("aspect-ratio", "auto {d} / {d}", .{ w.?.value, ht.?.value });
+            }
+        }
+    }
+    if (tree.attributeValue(node, "hspace")) |v| {
+        h.addDimension("margin-left", v, true);
+        h.addDimension("margin-right", v, true);
+    }
+    if (tree.attributeValue(node, "vspace")) |v| {
+        h.addDimension("margin-top", v, true);
+        h.addDimension("margin-bottom", v, true);
+    }
+    if (tree.attributeValue(node, "border")) |v| {
+        if (nonNegative(v)) |n| {
+            h.add("border-width", "{d}px", .{n});
+            h.add("border-style", "solid", .{});
+        }
+    }
+    if (tree.attributeValue(node, "align")) |v| {
+        if (ascii.eqlIgnoreCase(v, "left")) h.add("float", "left", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "right")) h.add("float", "right", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "top")) h.add("vertical-align", "top", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "middle") or ascii.eqlIgnoreCase(v, "absmiddle") or ascii.eqlIgnoreCase(v, "abscenter")) h.add("vertical-align", "middle", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "bottom") or ascii.eqlIgnoreCase(v, "baseline")) h.add("vertical-align", "baseline", .{});
+    }
 }
 
 /// A table's own hints: its colour and picture, its cells' spacing, its

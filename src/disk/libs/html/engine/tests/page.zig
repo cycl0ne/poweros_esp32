@@ -2513,3 +2513,28 @@ test "subgrids: columns sized by a subgrid's items with its padding and its gaps
     try expectRect(&laid, "r2", .{ 50, 37, 50, 30 });
     try expectRect(&laid, "q", .{ 0, 37, 50, 20 });
 }
+
+test "fields: a checkbox, a range and a meter at their natural sizes, a line of text as wide as its size, a text field of lines as high as its rows, a closed details' content not laid out" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, meter { margin: 0; vertical-align: top }</style>
+        \\<div style="height: 20px"><input id=c type=checkbox><input id=r type=range><meter id=m value=0.5></meter></div>
+        \\<div style="height: 20px"><input id=t size=10 style="font: 10px/1 monospace; padding: 0; border: 2px solid"></div>
+        \\<div style="height: 40px"><textarea id=a rows=3 cols=4 style="font: 10px/1 monospace; padding: 0; border: 0; overflow: hidden"></textarea></div>
+        \\<details><summary>s</summary><div id=hidden style="height: 50px">x</div></details>
+        \\<details open><summary>s</summary><div id=shown style="height: 50px"></div></details>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "c", .{ 0, 0, 13, 13 });
+    try expectRect(&laid, "r", .{ 13, 0, 129, 16 });
+    // 5em by 1em of the page's 16 pixels.
+    try expectRect(&laid, "m", .{ 142, 0, 80, 16 });
+    // Ten of its font's '0' - five pixels in the tests' font -, its
+    // border at both sides.
+    try expectRect(&laid, "t", .{ 0, 20, 54, 14 });
+    // Four characters and the room of a bar, 15 pixels; three lines.
+    try expectRect(&laid, "a", .{ 0, 40, 35, 30 });
+    // The closed details as high as its summary's line, 16 pixels; the
+    // open one's content below its summary.
+    try expectRect(&laid, "shown", .{ 0, 112, 400, 50 });
+}

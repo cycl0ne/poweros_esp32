@@ -68,6 +68,7 @@ const pictures_mod = @import("pictures.zig");
 const sources = @import("sources.zig");
 const position = @import("position.zig");
 const fx_mod = @import("fx.zig");
+const fields = @import("fields.zig");
 const shape_mod = @import("shape.zig");
 const motion = @import("motion.zig");
 
@@ -583,6 +584,9 @@ pub const Painter = struct {
     /// The block whose lines are being painted, its border box's corner:
     /// what an inline box's text is found in.
     line_block: ?LineBlock = null,
+    /// The system's accent colour (`AccentColor`): what a field's marks
+    /// are drawn in where its `accent-color` is `auto`.
+    accent: u32 = 0xFF0075FF,
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
@@ -759,6 +763,125 @@ pub const Painter = struct {
     /// make put end to end, where it is given.
     fn decorate(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
         if (box.flags.anonymous or box.flags.hidden or p.coverage != null) return;
+        try p.decorateBox(box, st, x, y, w, h, sides, whole);
+        // A select's arrow, over its ground, at its end.
+        if (box.field == .menu and st.ui.appearance != .none) try p.selectArrow(box, st, x, y);
+    }
+
+    /// A field's frame as the system draws it (`nativeLook`): its ground
+    /// within a line of its border's colour, the corners rounded.
+    fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area) Error!void {
+        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
+        r.outer.radii = .{ .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 } };
+        r.outer = r.outer.fitted();
+        const ground = colourOf(st, st.background.color);
+        const frame = colourOf(st, st.edges.border_color[top]);
+        try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground });
+        var inner = r.outer;
+        inner.x += 1;
+        inner.y += 1;
+        inner.width -= 2;
+        inner.height -= 2;
+        inner.radii = .{ .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } };
+        if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame });
+    }
+
+    /// A select's arrow, in the room its inner block keeps at its end
+    /// (`fields.arrowRoom`), in its text's colour.
+    fn selectArrow(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!void {
+        const room = fields.arrowRoom(seam.fromPx(st.font.size));
+        const inner_top = y + box.border[top] + box.padding[top];
+        const inner_h = box.height - box.border[top] - box.padding[top] - box.border[bottom] - box.padding[bottom];
+        const ax = if (st.text.direction == .rtl)
+            x + box.border[left] + box.padding[left]
+        else
+            x + box.width - box.border[right] - box.padding[right] - room;
+        try p.addWidget(box, ax, inner_top, room, inner_h, .{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb });
+    }
+
+    /// A field drawn whole in its content box (`fx.Widget`): a checkbox,
+    /// a radio button, a range, a meter, a progress bar, a colour's
+    /// swatch; nothing under `appearance: none`.
+    fn fieldWidget(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.flags.hidden) return;
+        const st = box.style;
+        if (st.ui.appearance == .none) return;
+        const node = box.node orelse return;
+        const cx = x + box.border[left] + box.padding[left];
+        const cy = y + box.border[top] + box.padding[top];
+        const accent = if (st.ui.accent_color_auto) p.accent else colourOf(st, st.ui.accent_color);
+        var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent) };
+        switch (box.field) {
+            .checkbox => w.checked = fields.isChecked(node),
+            .radio => {
+                w.kind = .radio;
+                w.checked = fields.isChecked(node);
+            },
+            .range => {
+                w.kind = .range;
+                w.value = fields.rangePosition(node);
+                w.frame = 0xFFB2B2B2;
+            },
+            .meter => {
+                w.kind = .meter;
+                const g = fields.meterGauge(node);
+                w.value = g.at;
+                // Blink's green, yellow and red.
+                w.accent = switch (g.region) {
+                    .optimum => 0xFF107C10,
+                    .suboptimal => 0xFFFFB900,
+                    .even_less_good => 0xFFD13438,
+                };
+            },
+            .progress => {
+                w.kind = .progress;
+                w.value = fields.progressPosition(node);
+            },
+            .color => {
+                w.kind = .colour;
+                w.accent = fields.colourValue(node);
+                w.frame = 0xFF777777;
+            },
+            else => return,
+        }
+        // Disabled: its frame and marks faded.
+        if (fields.isDisabled(node)) {
+            w.frame = (w.frame & 0x00FFFFFF) | 0x4D000000;
+            if (w.kind != .colour) w.accent = (w.accent & 0x00FFFFFF) | 0x66000000;
+        }
+        w.rtl = st.text.direction == .rtl;
+        try p.addWidget(box, cx, cy, box.contentWidth(), box.contentHeight(), w);
+    }
+
+    /// A field's drawing put in the list: over the whole pixels around
+    /// (`x`, `y`, `width`, `height`), in 64ths, `w` placed in them.
+    fn addWidget(p: *Painter, box: *const Box, x: i32, y: i32, width: i32, height: i32, w: fx_mod.Widget) Error!void {
+        const store = p.fx orelse return;
+        if (width <= 0 or height <= 0) return;
+        // As large wherever it is on the pixels.
+        const l = fx_mod.pixels(x);
+        const t = fx_mod.pixels(y);
+        const r = l + fx_mod.pixels(width);
+        const b = t + fx_mod.pixels(height);
+        if (r <= l or b <= t) return;
+        var placed = w;
+        placed.x = 0;
+        placed.y = 0;
+        placed.width = @floatFromInt(r - l);
+        placed.height = @floatFromInt(b - t);
+        const index = try store.add(p.memory, .{ .widget = placed });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = l * seam.unit,
+            .y = t * seam.unit,
+            .width = (r - l) * seam.unit,
+            .height = (b - t) * seam.unit,
+            .effect = index,
+        });
+    }
+
+    fn decorateBox(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
         // A table's wrapper draws nothing of the table's style; its parts
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
@@ -770,6 +893,9 @@ pub const Painter = struct {
         // background (CSS Backgrounds 3 §7.1).
         const shadows = p.fx != null and st.effects.box_shadow_count > 0;
         if (shadows) try p.boxShadows(box, st, own, sides, false);
+        // A field the page leaves as the system sheet has it is drawn as
+        // the system draws it.
+        if (box.field != .none and p.fx != null and nativeLook(box, st)) return p.fieldFrame(box, st, own);
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
         if (shadows) try p.boxShadows(box, st, own, sides, true);
         if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
@@ -2392,6 +2518,7 @@ pub const Painter = struct {
     /// content box's rounded corners where it has them (CSS Backgrounds
     /// 3 §5.3).
     fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.field != .none) return p.fieldWidget(box, x, y);
         if (box.flags.hidden) return;
         const shown = box.picture orelse return;
         const w = box.contentWidth();
@@ -2609,10 +2736,25 @@ pub const Painter = struct {
                             .fragment = @intCast(index),
                             .rtl = f.rtl(),
                         };
+                        // A summary's marker: its triangle drawn, as Blink
+                        // draws it, the font's character or none.
+                        var drawn = text;
+                        if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
+                            if (disclosureOf(text.text)) |open| {
+                                const advance = p.layout.fonts.width(face.font, text.text[0..3], .{});
+                                const side = @divTrunc(face.metrics.ascent * 9, 20);
+                                const gx = if (f.rtl()) cx + fx + width - advance + @divTrunc(advance - side, 2) else cx + fx + @divTrunc(advance - side, 2);
+                                const gy = ly + f.y - @divTrunc(face.metrics.ascent * 37, 100) - @divTrunc(side, 2);
+                                try p.addWidget(b, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = colour, .checked = open, .rtl = text.text[1] == 0x97 });
+                                drawn.text = text.text[3..];
+                                if (!f.rtl()) drawn.x += advance;
+                                drawn.width -= advance;
+                            }
+                        }
                         // As coverage the glyphs and their lines, no shadow.
-                        if (p.coverage == null) try p.textShadows(b, st, text, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
+                        if (p.coverage == null) try p.textShadows(b, st, drawn, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
                         // A tab is room, with the text's lines across it.
-                        if (!f.tab) try p.addText(st, text);
+                        if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;
                         try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
@@ -2968,6 +3110,11 @@ fn textOverflowOf(block: *const Box) ?[]const u8 {
     const inside = owner.style.box.display.inside;
     if (inside != .flow and inside != .flow_root) return null;
     if (!owner.flags.clips) return null;
+    // A field focused as the page opens (`autofocus`) shows its text
+    // unmarked, as one being typed in.
+    if (owner.field != .none) {
+        if (owner.node) |n| if (tree.attribute(n, "autofocus") != null) return null;
+    }
     const o = box_mod.usedOverflow(owner.style.box.overflow_x, owner.style.box.overflow_y);
     if (o[0] == .visible) return null;
     const lay = owner.style.layout;
@@ -3235,6 +3382,66 @@ fn textColourOf(style: *const css.Style) u32 {
 }
 
 /// A colour as drawn: `currentcolor` the element's own.
+/// A marker's text that begins with a disclosure triangle (`disclosure-
+/// open` U+25BE, `disclosure-closed` U+25B8 or, from right to left,
+/// U+25C2): whether it is the open one.
+fn disclosureOf(text: []const u8) ?bool {
+    if (text.len < 3 or text[0] != 0xE2) return null;
+    if (text[1] == 0x96 and text[2] == 0xBE) return true;
+    if (text[1] == 0x96 and text[2] == 0xB8) return false;
+    if (text[1] == 0x97 and text[2] == 0x82) return false;
+    return null;
+}
+
+/// What is drawn on a field's accent: white, or black on a light one.
+fn onAccent(accent: u32) u32 {
+    const r: f32 = @floatFromInt((accent >> 16) & 0xFF);
+    const g: f32 = @floatFromInt((accent >> 8) & 0xFF);
+    const b: f32 = @floatFromInt(accent & 0xFF);
+    const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6;
+    return if (light) 0xFF000000 else 0xFFFFFFFF;
+}
+
+/// Whether a field is drawn as the system draws it: its `appearance`
+/// not `none`, its border and its ground the system sheet's
+/// (`look.zig`), in the light scheme's colours or the dark's, and no
+/// pictures - a page that sets either draws it in CSS's look, as Blink
+/// does (`HasAuthorBorder`, `HasAuthorBackground`).
+fn nativeLook(box: *const Box, st: *const css.Style) bool {
+    if (st.ui.appearance == .none) return false;
+    const Want = struct { style: css.BorderStyle, width: i32, ground: [2]u32, frame: [2]u32 };
+    const field_frame = [2]u32{ 0xFF767676, 0xFF858585 };
+    const want: Want = switch (box.field) {
+        .text => .{ .style = .inset, .width = 2, .ground = .{ 0xFFFFFFFF, 0xFF3B3B3B }, .frame = field_frame },
+        .button => .{ .style = .outset, .width = 2, .ground = .{ 0xFFEFEFEF, 0xFF6B6B6B }, .frame = .{ 0xFF767676, 0xFF6B6B6B } },
+        .menu, .list, .textarea => .{ .style = .solid, .width = 1, .ground = .{ 0xFFFFFFFF, 0xFF3B3B3B }, .frame = field_frame },
+        .color => .{ .style = .solid, .width = 1, .ground = .{ 0xFFEFEFEF, 0xFF6B6B6B }, .frame = field_frame },
+        else => return false,
+    };
+    const e = st.edges;
+    for (0..4) |side| {
+        if (e.border_style[side] != want.style) return false;
+        if (box.border[side] != want.width * seam.unit) return false;
+        const c = colourOf(st, e.border_color[side]);
+        if (c != want.frame[0] and c != want.frame[1]) return false;
+        const r = e.radius[side];
+        if (r.horizontal.px != 0 or r.horizontal.percent != 0 or r.horizontal.kind == .expression) return false;
+    }
+    const ground = colourOf(st, st.background.color);
+    if (ground != want.ground[0] and ground != want.ground[1]) return false;
+    if (st.background.images) |images| {
+        for (images[0..st.background.image_count]) |image| {
+            if (image.url != null) return false;
+        }
+    }
+    if (st.effects.background_images) |images| {
+        for (images[0..st.effects.background_image_count]) |image| {
+            if (image.kind != .none) return false;
+        }
+    }
+    return true;
+}
+
 pub fn colourOf(style: *const css.Style, c: css.Colour) u32 {
     return if (c.current) style.text.color.argb else c.argb;
 }

@@ -79,7 +79,21 @@ pub const Part = enum(u8) {
 /// pseudo-element's, or `alt` - the text an `<img>` shows where its
 /// picture cannot be had. A first letter's box is around a text's
 /// first letter, which is the text's own.
-pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter };
+/// What a box is made for besides its element: `::before` and the like,
+/// an `<img>`'s alternative text; since row 10 a field's value, its
+/// placeholder (`::placeholder`), a file field's button
+/// (`::file-selector-button`) and what a `<details>` shows below its
+/// summary (`::details-content`).
+pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter, value, placeholder, file_selector_button, details_content, backdrop };
+
+/// What kind of form control a box is (HTML's §4.10, its rendering
+/// §15.3.10 and §15.5): a line of text (`text`), a text field of lines
+/// (`textarea`), a button - an `<input>`'s or a `<button>` -, a select
+/// shown as its chosen option with a list to open (`menu`) or as a list
+/// (`list`), a file field, and the fields drawn whole, replaced:
+/// checkboxes, radio buttons, ranges, colours, meters and progress
+/// bars. `none` for any other box.
+pub const Field = enum(u8) { none, text, textarea, button, menu, list, file, checkbox, radio, range, color, meter, progress };
 
 pub const Flags = packed struct(u32) {
     /// Made by CSS around inline content, or for text: it has no
@@ -135,7 +149,10 @@ pub const Flags = packed struct(u32) {
     /// A `line-clamp` container, with lines past where it clamps them or
     /// not: what floats in it is cut off where its content ends.
     clamps: bool = false,
-    _: u14 = 0,
+    /// A field's inner block (`fields.zig`): anonymous, but with paddings
+    /// of its own, which its style holds - a select's room for its arrow.
+    field_inner: bool = false,
+    _: u13 = 0,
 };
 
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side
@@ -249,6 +266,8 @@ pub const Box = struct {
     flags: Flags = .{},
     pseudo: Pseudo = .none,
     part: Part = .none,
+    /// The form control it is, since row 10.
+    field: Field = .none,
     /// The element it is the box of; for text its text node; for a
     /// pseudo-element its element; null for an anonymous block.
     node: ?*const Node = null,
@@ -330,6 +349,25 @@ pub const Box = struct {
         child.next = null;
         if (parent.last) |l| l.next = child else parent.first = child;
         parent.last = child;
+    }
+
+    /// `child` put in before `before`; at the end where `before` is not
+    /// one of its children.
+    pub fn insertBefore(parent: *Box, child: *Box, before: *Box) void {
+        if (before.parent != parent) return parent.append(child);
+        child.parent = parent;
+        child.next = before;
+        if (parent.first == before) {
+            parent.first = child;
+            return;
+        }
+        var at = parent.first;
+        while (at) |c| : (at = c.next) {
+            if (c.next == before) {
+                c.next = child;
+                return;
+            }
+        }
     }
 
     pub fn isBlockLevel(box: *const Box) bool {

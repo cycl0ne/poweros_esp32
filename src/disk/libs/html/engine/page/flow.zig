@@ -55,6 +55,8 @@ const position = @import("position.zig");
 const flex = @import("flex.zig");
 const grid = @import("grid.zig");
 const shape_mod = @import("shape.zig");
+const fields = @import("fields.zig");
+const transform = @import("transform.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -248,7 +250,7 @@ pub fn resolveEdges(l: *Layout, box: *Box, cb_width: i32) void {
     const none: box_mod.Sides = .{ 0, 0, 0, 0 };
     // An anonymous picture - a marker's, generated content's - has a
     // style of its own (`plainStyle`): its marker's margin.
-    if (box.flags.anonymous and !box.flags.replaced) {
+    if (box.flags.anonymous and !box.flags.replaced and !box.flags.field_inner) {
         box.margin = none;
         box.border = none;
         box.padding = none;
@@ -532,6 +534,20 @@ fn naturalOf(box: *const Box) Natural {
         if (own.width > 0) n.width = own.width;
         if (own.height > 0) n.height = own.height;
         n.ratio = own.ratio;
+    } else if (box.field != .none) {
+        // A checkbox's, a radio button's, a range's, a colour's
+        // (`fields.zig`); none where `appearance: none` takes its
+        // drawing away. No ratio: stretched, it is as wide and as high
+        // as it is stretched to, as the browsers' fields are.
+        if (box.style.ui.appearance != .none) {
+            if (fields.naturalSize(box.field)) |size| {
+                n.width = size[0];
+                n.height = size[1];
+            }
+        }
+        const ar = box.style.box.aspect_ratio;
+        if (ar.width > 0 and ar.height > 0) n.ratio = .{ seam.fromPx(ar.width), seam.fromPx(ar.height) };
+        return n;
     } else if (box.node) |node| {
         switch (tree.tagIn(node)) {
             .canvas => {
@@ -559,6 +575,11 @@ fn naturalOf(box: *const Box) Natural {
     const ar_h = seam.fromPx(ar.height);
     if (ar_w > 0 and ar_h > 0 and (!ar.auto or n.ratio == null)) n.ratio = .{ ar_w, ar_h };
     return n;
+}
+
+/// A replaced box's ratio: its picture's, or its `aspect-ratio`'s.
+pub fn naturalRatio(box: *const Box) ?[2]i64 {
+    return naturalOf(box).ratio;
 }
 
 /// `v` taken through a ratio, `v` times `to` over `from`, the 64th
@@ -1006,11 +1027,25 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (!replaced and clampOf(box.style) != null) {
             if (clamp(box)) |end| content = end - box.border[top] - box.padding[top];
         }
+        // A field's own height: a text field of lines' rows, a list's
+        // options (`fields.zig`).
+        if (box.field != .none and !replaced) {
+            if (try fieldHeight(l, box)) |h| content = h;
+        }
         var used = height orelse content + bars.h;
         if (ratio_grows) used = @max(used, content + bars.h);
         if (most) |m| used = @min(used, m);
         used = @max(used, least);
         box.height = used + bp_given;
+        // Its content in the middle of a field higher than it, as the
+        // browsers have a line of text, a select and a button (`safe
+        // center`).
+        // A line of text's text stands in the middle even where it is
+        // higher than the field, as Blink has it.
+        if (centresContent(box)) {
+            const free = used - content - bars.h;
+            if (free > 0 or (free < 0 and box.field == .text)) shiftContent(box, @divTrunc(free, 2));
+        }
         if (box.flags.list_item) try line.placeMarker(l, box);
 
         out.bottom.add(box.margin[bottom]);
@@ -1124,6 +1159,9 @@ fn clamp(box: *Box) ?i32 {
     if (box.node) |node| {
         if (tree.tagIn(node) == .fieldset) return null;
     }
+    // A text field of lines' lines are its value's, which no clamp cuts
+    // (a button's and a list's are cut as any block's).
+    if (box.field == .textarea) return null;
     var c = Clamper{ .container = box, .left = n };
     c.walk(box, 0);
     const at = c.last orelse return null;
@@ -1749,6 +1787,9 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
         const compressible = isPercentage(st.box.width) or isPercentage(st.box.max_width);
         return .{ .min = if (compressible) 0 else w, .max = w };
     }
+    if (box.field != .none) {
+        if (try fieldWidth(l, box)) |w| return .{ .min = w, .max = w };
+    }
     if (box.flags.lines) return line.intrinsic(l, box);
     var s = Sizes{};
     // The floats one after another are side by side, as wide as they
@@ -1769,7 +1810,128 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
         }
         s.max = @max(s.max, contribution.max + if (avoidsFloats(c)) floats else 0);
     }
+    // A list: its options with room for a bar; a text field of lines
+    // sized by its content too, as Blink keeps it.
+    const content_sized = box.field == .textarea and contentSized(box.style.box.width);
+    if ((box.field == .list or content_sized) and box.style.ui.field_sizing != .content) {
+        s.min += barRoom(box.style);
+        s.max += barRoom(box.style);
+    }
     return s;
+}
+
+/// A field's own width, its content box's (`fields.zig`): `size`
+/// characters of a line of text, `cols` of a text field of lines with
+/// room for a bar, 34 of a file field; a select's widest option with
+/// the room for its arrow. Null for one as wide as what it holds - a
+/// button, a list (its options, with room for a bar), a field sized by
+/// its content (`field-sizing: content`).
+fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
+    const node = box.node orelse return null;
+    if (box.pseudo != .none or box.flags.replaced) return null;
+    const st = box.style;
+    if (st.ui.field_sizing == .content or (contentSized(st.box.width) and !fields.ofDate(node))) return null;
+    const face = try l.face(st.font);
+    const ch = fields.charWidth(face.metrics, face.size);
+    return switch (box.field) {
+        .text => ch * @as(i32, @intCast(@min(fields.textSize(node), 4096))),
+        .textarea => ch * @as(i32, @intCast(@min(fields.sizeOf(node, "cols", 20), 4096))) + barRoom(st),
+        .file => ch * 34,
+        .menu => try widestOption(l, node, face, st.text.text_transform) + fields.menu_start + fields.arrowRoom(face.size),
+        else => null,
+    };
+}
+
+/// The room a field keeps for a bar across: none where it has one
+/// always (`overflow-y: scroll`), which its width takes in as any box's.
+fn barRoom(st: *const css.Style) i32 {
+    return if (st.box.overflow_y == .scroll) 0 else fields.bar_room;
+}
+
+/// The widest of a select's options' labels, in its font, its
+/// `text-transform` applied.
+fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.TextTransform) Error!i32 {
+    var widest: i32 = 0;
+    var at = fields.firstOption(select);
+    while (at) |o| : (at = fields.nextOptionOf(select, o)) {
+        var room: [512]u8 = undefined;
+        var w = fields.Out{ .buffer = &room };
+        fields.labelOf(o, &w);
+        var text: []const u8 = room[0..@min(w.len, room.len)];
+        var changed: [1536]u8 = undefined;
+        if (transform.active(t)) text = transformed(t, text, &changed);
+        if (text.len > 0) widest = @max(widest, l.fonts.width(face.font, text, .{}));
+    }
+    return widest;
+}
+
+/// `text` as `text-transform` writes it, into `out`: a word's first
+/// letter in title case for `capitalize`.
+fn transformed(t: css.TextTransform, text: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    var word_start = true;
+    var it = (std.unicode.Utf8View.init(text) catch return text).iterator();
+    while (it.nextCodepoint()) |c| {
+        var into: [3]u32 = undefined;
+        for (transform.apply(t, c, word_start and t.kind == .capitalize, false, &into)) |d| {
+            if (n + 4 > out.len) return out[0..n];
+            n += std.unicode.utf8Encode(@intCast(d), out[n..]) catch 0;
+        }
+        word_start = c == ' ';
+    }
+    return out[0..n];
+}
+
+/// A field's own content height: a text field of lines' `rows` lines
+/// (2 where it names none), a list's `size` options as high as its
+/// first. Null for one as high as what it holds.
+fn fieldHeight(l: *Layout, box: *Box) Error!?i32 {
+    const node = box.node orelse return null;
+    if (box.pseudo != .none) return null;
+    const st = box.style;
+    switch (box.field) {
+        .textarea => {
+            if (st.ui.field_sizing == .content or contentSized(st.box.height)) return null;
+            const face = try l.face(st.font);
+            return line.lineHeight(st, face) * @as(i32, @intCast(@min(fields.sizeOf(node, "rows", 2), 4096)));
+        },
+        .list => {
+            const face = try l.face(st.font);
+            const item = firstOptionHeight(box) orelse line.lineHeight(st, face);
+            return item * @as(i32, @intCast(@min(fields.displaySize(node), 4096)));
+        },
+        else => return null,
+    }
+}
+
+/// Whether a size is one of its content's (`min-content`, `max-content`,
+/// `fit-content`): a field so sized is its value's size, not its
+/// `size`'s, `cols`' or `rows`', as the browsers have it.
+fn contentSized(size: css.Size) bool {
+    return switch (size.kind) {
+        .min_content, .max_content, .fit_content, .fit_content_of => true,
+        else => false,
+    };
+}
+
+/// The margin box height of the first option in a list, laid out.
+fn firstOptionHeight(box: *const Box) ?i32 {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.node) |n| {
+            if (!c.flags.anonymous and tree.isHtml(n, .option)) return c.margin[top] + c.height + c.margin[bottom];
+        }
+        if (firstOptionHeight(c)) |h| return h;
+    }
+    return null;
+}
+
+/// The fields whose content stands in the middle of their height.
+fn centresContent(box: *const Box) bool {
+    return switch (box.field) {
+        .text, .button, .menu, .file => true,
+        else => false,
+    };
 }
 
 /// The heights known as a box's least and greatest widths are found:

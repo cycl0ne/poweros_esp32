@@ -34,7 +34,8 @@
 //! its text reads in both directions: each line put in the order it is
 //! drawn in by Unicode's bidirectional algorithm, as `direction` and
 //! `unicode-bidi` ask. Since 1.5 boxes are laid out in grids and
-//! subgrids, as CSS Grid 2 has them.
+//! subgrids, as CSS Grid 2 has them. Since 1.6 a form's fields are laid
+//! out and drawn as the browsers' are, in their states.
 
 /// The name to open it by.
 pub const HTMLNAME = "html.library";

@@ -2402,7 +2402,8 @@ fn alignOf(g: *const Grid, item: *const Box, a: usize) Alignment {
         // `legacy` alone is `normal`; with a position, that position.
         if (al.kind == .legacy) al = .{ .kind = .normal };
     }
-    const ratio = item.flags.replaced or flow.ratioOf(item) != null;
+    // A field drawn whole stretches as a box with no ratio does.
+    const ratio = (item.flags.replaced and (item.field == .none or flow.naturalRatio(item) != null)) or flow.ratioOf(item) != null;
     const item_rtl = item.style.text.direction == .rtl;
     const self_turned = a == column and item_rtl != g.rtl;
     const p: Place = switch (al.kind) {
