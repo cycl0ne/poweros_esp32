@@ -96,6 +96,7 @@ const allocate = @import("compiler/allocate.zig");
 /// The calls inlined and the returns lowered, ahead of the walk (since
 /// 1.278).
 pub const functions = @import("functions.zig");
+pub const invariance = @import("invariance.zig");
 
 /// The most ids a module may use. A back end carries its own bound
 /// because its tables are one word an id and it holds them on the heap,
@@ -2411,6 +2412,10 @@ pub const Work = struct {
     restrict: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An id decorated NoContraction (since 1.287).
     no_contraction: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// What nir_propagate_invariant finds invariant of the words
+    /// (`invariance`), whose ALU steps are as exact as a NoContraction
+    /// one's (since 1.289).
+    invariance: invariance.Invariance = .{},
     /// Whether the steps `put` makes are nir_fp_exact (`Step.exact`):
     /// while the walk reads an instruction whose result is decorated
     /// NoContraction (`step`), and while a rule or nir_lower_alu_to_scalar
@@ -2947,7 +2952,8 @@ pub fn compileVertexThroughMesa(work: *Work, words: []const u32, specialization:
 pub fn compileVertexVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .vertex, key, .{}, key.robust);
+    const inlined = try functions.inlined(words, calls.allocator(), most_ids);
+    try readStage(work, inlined, specialization, .vertex, key, .{}, key.robust, try invariance.propagated(inlined, calls.allocator(), most_ids) orelse .{});
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2967,7 +2973,8 @@ pub fn compileComputeThroughMesa(work: *Work, words: []const u32, specialization
 pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .gl_compute, .{}, .{}, key.robust);
+    const inlined = try functions.inlined(words, calls.allocator(), most_ids);
+    try readStage(work, inlined, specialization, .gl_compute, .{}, .{}, key.robust, try invariance.propagated(inlined, calls.allocator(), most_ids) orelse .{});
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2980,10 +2987,13 @@ pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specia
 pub fn compileVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
     // vk_spirv_to_nir's nir_lower_returns and nir_inline_functions
     // (vk_nir.c:302-303), on the words, in an arena of their own
-    // (`functions`; since 1.278).
+    // (`functions`; since 1.278), and its nir_propagate_invariant
+    // (:347, `invariance`; since 1.289).
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust);
+    const inlined = try functions.inlined(words, calls.allocator(), most_ids);
+    const found = try invariance.propagated(inlined, calls.allocator(), most_ids) orelse invariance.Invariance{};
+    try readStage(work, inlined, specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust, found);
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -3251,7 +3261,7 @@ const Units = struct {
 /// The words looked at against the profile and read into `work`: what
 /// `compile` and `compileVir` share.
 fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Error!void {
-    return readStage(work, words, .{}, .fragment, .{}, tiles, robust);
+    return readStage(work, words, .{}, .fragment, .{}, tiles, robust, .{});
 }
 
 /// The words of a program of `stage`, read into `work`; a vertex program
@@ -3260,12 +3270,12 @@ fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Err
 /// the samples `tiles` says (since 1.238); its buffers' accesses held to
 /// their ranges where `robust` says so (since 1.255); its specialization
 /// constants of the values `specialization` gives them (since 1.274).
-fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) Error!void {
+fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust, found: invariance.Invariance) Error!void {
     // The variables found to live in scratch so far, each a walk of its
     // own (since 1.177).
     var scratch: Scratch = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization, .invariance = found };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -5044,10 +5054,10 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
         },
         // A variable whose value is to come out the same of the same
         // expressions in another program: vtn's var->data.invariant
-        // (vtn_variables.c:1385-1386), which nothing on v3dv's or
-        // lavapipe's path reads, nir_propagate_invariant having no
-        // caller. A program here is compiled the same way from the same
-        // module each time (since 1.285).
+        // (vtn_variables.c:1385-1386), which nir_propagate_invariant
+        // reads, vk_spirv_to_nir calling it (vk_nir.c:347). `invariance`
+        // finds what it makes exact of the words, before the walk (since
+        // 1.285; the pass since 1.289).
         .invariant => {
             if (operands.len != 2) return Error.Refused;
             return;
@@ -5316,10 +5326,13 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
         if (operands.len != 3) return Error.Refused;
         return;
     }
-    // A member's Invariant, which vtn ignores as glslang's mistake
-    // (struct_member_decoration_cb, spirv_to_nir.c:1720-1722): glslang
-    // decorates gl_PerVertex's Position so for `invariant gl_Position`
-    // (since 1.285).
+    // A member's Invariant, which vtn ignores on the type
+    // (struct_member_decoration_cb, spirv_to_nir.c:1720-1722) and gives
+    // the variable of its block (var_decoration_cb, vtn_variables.c:
+    // 1749-1752), the member's own once nir_split_per_member_structs has
+    // split it: glslang decorates gl_PerVertex's Position so for
+    // `invariant gl_Position`. `invariance` reads it of the words (since
+    // 1.285; read since 1.289).
     if (what == .invariant) {
         if (operands.len != 3) return Error.Refused;
         return;
@@ -11062,8 +11075,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
     // The steps of an ALU instruction or an extended one whose result is
     // decorated NoContraction are nir_fp_exact, each ALU instruction vtn
     // builds of it (vtn_alu.c:772, vtn_glsl450.c:632), until the next
-    // (:776, :797; vtn_glsl450.c:677; since 1.287).
-    work.exact_now = readsNoContraction(instruction.op) and operands.len >= 2 and operands[1] != 0 and operands[1] < most_ids and work.no_contraction.isSet(operands[1]);
+    // (:776, :797; vtn_glsl450.c:677; since 1.287). So are those of one
+    // nir_propagate_invariant finds invariant, each ALU instruction it
+    // reaches from it (nir_propagate_invariant.c:154-162): a matrix's a
+    // column at a time, ModfStruct's fraction alone (since 1.289).
+    const reads = readsNoContraction(instruction.op) and operands.len >= 2 and operands[1] != 0 and operands[1] < most_ids;
+    work.exact_now = reads and (work.no_contraction.isSet(operands[1]) or work.invariance.any(operands[1]));
     work.exact_negation_now = work.exact_now;
     defer {
         work.exact_now = false;
@@ -12736,9 +12753,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     // Of a transpose, the transpose of the original
                     // times it, which keeps its `transposed` (:216-223).
                     const made = if (scaled.transposed != none)
-                        work.matrices[try transposeOf(work, try keptMatrix(work, try timesScalar(work, work.matrices[scaled.transposed], scalar)))]
+                        work.matrices[try transposeOf(work, try keptMatrix(work, try timesScalar(work, work.matrices[scaled.transposed], scalar, exactColumns(work, id, true))))]
                     else
-                        try timesScalar(work, scaled, scalar);
+                        try timesScalar(work, scaled, scalar, exactColumns(work, id, false));
                     try holdShaped(work, id, type_id, made);
                 },
                 .matrix_times_vector, .matrix_times_matrix => {
@@ -12747,13 +12764,14 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                         work.matrices[try matrixOf(work, operands[3])]
                     else
                         try wrapped(work, operands[3]);
-                    try holdProduct(work, id, type_id, try multiplied(work, left, right));
+                    const columns = if (instruction.op == .matrix_times_matrix) exactColumns(work, id, false) else @intFromBool(work.exact_now);
+                    try holdProduct(work, id, type_id, try multiplied(work, left, right, columns, exactColumns(work, id, true)));
                 },
                 .vector_times_matrix => {
                     // matrix_multiply(transpose(M), v) (:225-233).
                     const of = try matrixOf(work, operands[3]);
                     const vector = try wrapped(work, operands[2]);
-                    try holdProduct(work, id, type_id, try multiplied(work, work.matrices[try transposeOf(work, of)], vector));
+                    try holdProduct(work, id, type_id, try multiplied(work, work.matrices[try transposeOf(work, of)], vector, @intFromBool(work.exact_now), 0));
                 },
                 .outer_product => {
                     // A column for each float of the second: the first
@@ -12761,7 +12779,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     const first = try operand(work, operands[2], try kindOfValue(work, operands[2]));
                     const second = try operand(work, operands[3], try kindOfValue(work, operands[3]));
                     var made = Matrix{ .count = @intCast(work.steps[second].kind.parts()) };
-                    for (0..made.count) |i| made.columns[i] = try binary(work, .mul, first, try channelOf(work, second, @intCast(i)));
+                    const columns = exactColumns(work, id, false);
+                    for (0..made.count) |i| {
+                        const channel = try channelOf(work, second, @intCast(i));
+                        work.exact_now = columnExact(columns, i);
+                        made.columns[i] = try binary(work, .mul, first, channel);
+                    }
                     try holdShaped(work, id, type_id, made);
                 },
                 else => unreachable,
@@ -13552,11 +13575,31 @@ fn transposeOf(work: *Work, of: u16) Error!u16 {
 }
 
 /// Each column of `of` times `scalar`: mat_times_scalar (vtn_alu.c:
-/// 100-114).
-fn timesScalar(work: *Work, of: Matrix, scalar: u16) Error!Matrix {
+/// 100-114). Column `i`'s fmul is exact where bit `i` of `columns` is
+/// (`exactColumns`; since 1.289).
+fn timesScalar(work: *Work, of: Matrix, scalar: u16, columns: u8) Error!Matrix {
+    const kept = work.exact_now;
+    defer work.exact_now = kept;
     var made = Matrix{ .count = of.count };
-    for (of.columns[0..of.count], 0..) |column, i| made.columns[i] = try binary(work, .mul, column, scalar);
+    for (of.columns[0..of.count], 0..) |column, i| {
+        work.exact_now = columnExact(columns, i);
+        made.columns[i] = try binary(work, .mul, column, scalar);
+    }
     return made;
+}
+
+/// The columns of the matrix `id` whose ALU steps are exact, a bit each:
+/// every one where it is decorated NoContraction, and else those
+/// nir_propagate_invariant finds invariant - of the product no id names
+/// where `inner`, which a product of transposes is the transpose of
+/// (`invariance`; since 1.289).
+fn exactColumns(work: *const Work, id: u16, inner: bool) u8 {
+    if (work.no_contraction.isSet(id)) return 0xFF;
+    return if (inner) work.invariance.innerColumns(id) else work.invariance.columns(id);
+}
+
+fn columnExact(columns: u8, i: usize) bool {
+    return i < 8 and columns & (@as(u8, 1) << @intCast(i)) != 0;
 }
 
 /// `left` times `right`, matrices or vectors wrapped as one column:
@@ -13566,8 +13609,10 @@ fn timesScalar(work: *Work, of: Matrix, scalar: u16) Error!Matrix {
 /// nir_opt_algebraic makes fadd(fmul(a, b), c) on a device with no ffma,
 /// as the V3D has none (nir_opt_algebraic.py:424). Where both are
 /// transposes, it is the transpose of the originals multiplied the other
-/// way round, with the counts the transposes had (:69-77).
-fn multiplied(work: *Work, left: Matrix, right: Matrix) Error!Matrix {
+/// way round, with the counts the transposes had (:69-77). Column `i`'s
+/// steps are exact where bit `i` of `columns` is, or of `inner` for that
+/// product of the originals (`exactColumns`; since 1.289).
+fn multiplied(work: *Work, left: Matrix, right: Matrix, columns: u8, inner: u8) Error!Matrix {
     const left_columns = left.count;
     const right_columns = right.count;
     var src0 = left;
@@ -13582,10 +13627,14 @@ fn multiplied(work: *Work, left: Matrix, right: Matrix) Error!Matrix {
     // only matrices that are not square bring about, Mesa reads past
     // them: refused.
     if (src0.count < left_columns or src1.count < right_columns) return Error.Type;
+    const exact = if (transpose_result) inner else columns;
+    const kept = work.exact_now;
+    defer work.exact_now = kept;
     var made = Matrix{ .count = right_columns };
     for (0..right_columns) |i| {
         const column = src1.columns[i];
         if (work.steps[column].kind.parts() < left_columns) return Error.Type;
+        work.exact_now = columnExact(exact, i);
         var sum = try binary(work, .mul, src0.columns[left_columns - 1], try channelOf(work, column, left_columns - 1));
         var j: u8 = left_columns - 1;
         while (j > 0) {
@@ -13839,7 +13888,12 @@ fn glslStructCall(work: *Work, instruction: u32, type_id: u16, id: u16, argument
     const kind = try kindOf(work, members[0]);
     if (try kindOf(work, members[1]) != kind) return Error.Type;
     const x = try operand(work, arguments[0], kind);
-    const made = if (instruction == @intFromEnum(spirv.Glsl.modf_struct)) try modfOf(work, x) else try frexpOf(work, x);
+    // The fsub nir_opt_algebraic lowers ModfStruct's ffract to is exact
+    // where the ffract is (nir_search.c:420-423), which is where the
+    // fraction is invariant; its fabs and ffloor are the whole's too
+    // (since 1.289).
+    const fraction_exact = work.no_contraction.isSet(id) or work.invariance.columns(id) & 1 != 0;
+    const made = if (instruction == @intFromEnum(spirv.Glsl.modf_struct)) try modfOf(work, x, fraction_exact) else try frexpOf(work, x);
     try holdAggregate(work, id, type_id, &made);
 }
 
@@ -13856,7 +13910,7 @@ fn glslMatrixCall(work: *Work, instruction: u32, type_id: u16, id: u16, argument
     if (instruction == @intFromEnum(spirv.Glsl.determinant)) {
         if (try kindOf(work, type_id) != .f32x1) return Error.Type;
         work.step_of[id] = try determinantOf(work, columns);
-    } else try holdShaped(work, id, type_id, try inverseOf(work, columns));
+    } else try holdShaped(work, id, type_id, try inverseOf(work, columns, exactColumns(work, id, false)));
 }
 
 /// The determinant of the square matrix of `columns`: build_det
@@ -13906,10 +13960,18 @@ fn minorOf(work: *Work, columns: []const u16, row: u8, column: u8) Error!u16 {
 /// builds it; nir_opt_cse (`Order.cse`; vir.c:2099) takes what is built
 /// twice for the first, but only once it is built, and the 256 steps are
 /// counted as steps are made (corrected at 1.202).
-fn inverseOf(work: *Work, columns: []const u16) Error!Matrix {
+fn inverseOf(work: *Work, columns: []const u16, exact: u8) Error!Matrix {
+    const kept = work.exact_now;
+    const kept_negation = work.exact_negation_now;
+    defer {
+        work.exact_now = kept;
+        work.exact_negation_now = kept_negation;
+    }
     var made = Matrix{ .count = @intCast(columns.len) };
     var adjugate: [4]u16 = undefined;
     for (adjugate[0..columns.len], 0..) |*each, c| {
+        work.exact_now = columnExact(exact, c);
+        work.exact_negation_now = work.exact_now;
         var elements: [4]u16 = undefined;
         for (elements[0..columns.len], 0..) |*element, r| {
             element.* = try minorOf(work, columns, @intCast(c), @intCast(r));
@@ -13917,8 +13979,14 @@ fn inverseOf(work: *Work, columns: []const u16) Error!Matrix {
         }
         each.* = try vectorOf(work, elements[0..columns.len]);
     }
+    // The determinant and its frcp, which every column reads.
+    work.exact_now = exact != 0;
+    work.exact_negation_now = work.exact_now;
     const reciprocal = try unary(work, .recip, try determinantOf(work, columns));
-    for (adjugate[0..columns.len], 0..) |each, i| made.columns[i] = try binary(work, .mul, each, reciprocal);
+    for (adjugate[0..columns.len], 0..) |each, i| {
+        work.exact_now = columnExact(exact, i);
+        made.columns[i] = try binary(work, .mul, each, reciprocal);
+    }
     return made;
 }
 
@@ -13927,13 +13995,20 @@ fn inverseOf(work: *Work, columns: []const u16) Error!Matrix {
 /// |x| is infinite, which an integer comparison with infinity tells; and
 /// the whole, its ffloor with that sign. The ffract is lowered
 /// (nir_opt_algebraic.py:546), its ffloor the whole's.
-fn modfOf(work: *Work, x: u16) Error![2]u16 {
+fn modfOf(work: *Work, x: u16, fraction_exact: bool) Error![2]u16 {
     const kind = work.steps[x].kind;
     const signed_zero = try integerOf(work, .iand, x, try integerSplat(work, kind, std.math.minInt(i32)));
     const abs = try unary(work, .abs, x);
     const infinite = try comparedFloats(work, .int_equal, abs, try immediate(work, std.math.inf(f32)));
     const floor = try unary(work, .floor, abs);
-    const fraction = try integerOf(work, .ior, signed_zero, try binary(work, .sub, abs, floor));
+    const kept = work.exact_now;
+    const kept_negation = work.exact_negation_now;
+    work.exact_now = fraction_exact;
+    work.exact_negation_now = fraction_exact;
+    const difference = try binary(work, .sub, abs, floor);
+    work.exact_now = kept;
+    work.exact_negation_now = kept_negation;
+    const fraction = try integerOf(work, .ior, signed_zero, difference);
     const part = try selectedFloats(work, infinite, signed_zero, fraction);
     return .{ part, try integerOf(work, .ior, signed_zero, floor) };
 }
@@ -20361,7 +20436,7 @@ test "a pixel dropped in the arm taken of a selection on a known bool is dropped
 /// `words` read as a fragment program, specialized as `specialization`
 /// says.
 fn readSpecialized(work: *Work, words: []const u32, specialization: Specialization) Error!void {
-    return readStage(work, words, specialization, .fragment, .{}, .{}, .{});
+    return readStage(work, words, specialization, .fragment, .{}, .{}, .{}, .{});
 }
 
 /// The specialization `reference.assembled_spec_ops` is read with: an
@@ -28570,7 +28645,7 @@ test "a transpose of a transpose is the matrix itself, and two transposes multip
     // column 0 is B's first column times A's first column's x, added to
     // B's second times its y.
     const tb = try transposeOf(&work, at_b);
-    const product = try multiplied(&work, work.matrices[ta], work.matrices[tb]);
+    const product = try multiplied(&work, work.matrices[ta], work.matrices[tb], 0, 0);
     try testing.expect(product.transposed != none);
     const sum = work.steps[work.matrices[product.transposed].columns[0]];
     try testing.expectEqual(Tag.add, sum.tag);
@@ -34406,8 +34481,12 @@ test "the hand-written programs refuse a varying decorated Centroid, which they 
 }
 
 test "Invariant, of a variable and of gl_PerVertex's Position, changes nothing of the program: the same code and uniforms as without it (since 1.285)" {
-    // vtn_variables.c:1385-1386, spirv_to_nir.c:1720-1722; nothing on
-    // v3dv's path reads var->data.invariant.
+    // vtn_variables.c:1385-1386, of the member's too, which
+    // var_decoration_cb gives the member's variable (:1749-1752,
+    // walked from the block's type at :2352-2354; corrected at 1.289,
+    // spirv_to_nir.c:1720-1722 being the type's). nir_propagate_invariant makes
+    // what each is stored from exact (since 1.289), which here is loads
+    // alone: no step changes.
     for ([_]bool{ false, true }) |coordinate| {
         var key: VertexKey = .{ .coordinate = coordinate };
         key.reads[0] = 4;
@@ -34433,8 +34512,9 @@ test "Centroid and Invariant take no literal, Centroid is not taken of a member,
     // Sample, which only sampleRateShading's per-sample interpolation
     // has (spirv.Decoration has no 17).
     try testing.expectError(Error.Refused, decorate(&work, &.{ 7, 17 }));
-    // A member's Invariant is taken, as vtn ignores it; a member's
-    // Centroid, of an interface block, is refused as its Flat is.
+    // A member's Invariant is taken, `invariance` reading it of the words
+    // (since 1.289); a member's Centroid, of an interface block, is
+    // refused as its Flat is.
     try memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant) });
     try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant), 0 }));
     try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.centroid) }));
@@ -35286,4 +35366,133 @@ test "frexpf's exponents of a denormal and of a normal float decide x + t(y - x)
     try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
     try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
     for ([_]Tag{ .sub, .mul, .add }) |tag| try testing.expectEqual(@as(usize, 0), vectorStepsOf(&work, tag));
+}
+
+/// `words` with each Invariant, of a variable and of a member, made
+/// OpNops of its words, which the reader passes over (since 1.289).
+fn withoutInvariant(comptime words: []const u32) [words.len]u32 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var copy: [words.len]u32 = words[0..words.len].*;
+        var seen: u32 = 0;
+        var k: usize = 5;
+        while (k < copy.len) {
+            const count = copy[k] >> 16;
+            const op = copy[k] & 0xFFFF;
+            const invariant = @intFromEnum(spirv.Decoration.invariant);
+            if ((op == @intFromEnum(spirv.Op.decorate) and copy[k + 2] == invariant) or (op == @intFromEnum(spirv.Op.member_decorate) and copy[k + 3] == invariant)) {
+                for (copy[k .. k + count]) |*word| word.* = 1 << 16;
+                seen += 1;
+            }
+            k += count;
+        }
+        if (seen == 0) @compileError("no Invariant to take out");
+        return copy;
+    }
+}
+
+/// The exact steps a reference through Mesa has of each tag
+/// `invariantTags` names (since 1.289).
+const InvariantCounts = struct { mul: [2]usize = .{ 0, 0 }, add: [2]usize = .{ 0, 0 }, sub: [2]usize = .{ 0, 0 }, negate: [2]usize = .{ 0, 0 }, abs: [2]usize = .{ 0, 0 }, floor: [2]usize = .{ 0, 0 }, recip: [2]usize = .{ 0, 0 } };
+
+fn invariantCounts(work: *const Work) InvariantCounts {
+    return .{
+        .mul = exactStepsOf(work, .mul),
+        .add = exactStepsOf(work, .add),
+        .sub = exactStepsOf(work, .sub),
+        .negate = exactStepsOf(work, .negate),
+        .abs = exactStepsOf(work, .abs),
+        .floor = exactStepsOf(work, .floor),
+        .recip = exactStepsOf(work, .recip),
+    };
+}
+
+test "an invariant output's ALU steps are exact back to where it starts, as nir_propagate_invariant makes them: a matrix's a column at a time, ModfStruct's fraction's fsub alone, a branch's condition not, an OpSelect's so; without Invariant none is (since 1.289)" {
+    var key: VertexKey = .{};
+    key.reads[0] = 4;
+    key.reads[1] = 4;
+    const Case = struct { []const u32, []const u32, bool, InvariantCounts };
+    const cases = [_]Case{
+        // p * q, p * 2.0 and their sum; gl_PointSize's q.x * 3.0, and o's
+        // q * 2.0 and sum, not.
+        .{ &reference.glslc_invariant_sums, &comptime withoutInvariant(&reference.glslc_invariant_sums), false, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_output, &comptime withoutInvariant(&reference.glslc_invariant_output), false, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        // Both values stored to the variable, then the sum alone.
+        .{ &reference.glslc_invariant_local, &comptime withoutInvariant(&reference.glslc_invariant_local), false, .{ .mul = .{ 1, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_local_o, &comptime withoutInvariant(&reference.glslc_invariant_local_o), false, .{ .add = .{ 1, 0 } } },
+        // The condition's product as well where an OpSelect chooses.
+        .{ &reference.glslc_invariant_branch, &comptime withoutInvariant(&reference.glslc_invariant_branch), false, .{ .mul = .{ 1, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_select, &comptime withoutInvariant(&reference.glslc_invariant_select), false, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        // Column 0's: m * n's two fmuls and fadd, the two products by a
+        // float's fmul each; and gl_Position's two fadds, its other two
+        // of 0.0, which an exact fadd is taken out of too
+        // (nir_opt_algebraic.py:236 excludes no exact one).
+        .{ &reference.glslc_invariant_matrix, &comptime withoutInvariant(&reference.glslc_invariant_matrix), false, .{ .mul = .{ 4, 0 }, .add = .{ 3, 0 } } },
+        // n * m's four fmuls and two fadds, m * b.x's two fmuls, the
+        // outer product's column 0, the three products of a vector's two
+        // fmuls and fadd each, and gl_Position's sums.
+        .{ &reference.glslc_invariant_transposed, &comptime withoutInvariant(&reference.glslc_invariant_transposed), false, .{ .mul = .{ 13, 0 }, .add = .{ 9, 0 } } },
+        // m's a.xy * b.y and m * b.x's two fmuls; p's and n's products,
+        // and n * p's six fmuls and four fadds.
+        .{ &reference.glslc_invariant_shapes, &comptime withoutInvariant(&reference.glslc_invariant_shapes), false, .{ .mul = .{ 11, 0 }, .add = .{ 4, 0 } } },
+        // The determinant's fmul and fsub, its frcp, column 0's fneg and
+        // two fmuls; and the viewport's fmul and fneg a rule makes of
+        // column 0's -m01 * the frcp, exact as what it matched
+        // (nir_search.c:420-423).
+        .{ &reference.glslc_invariant_inverse, &comptime withoutInvariant(&reference.glslc_invariant_inverse), false, .{ .mul = .{ 4, 0 }, .sub = .{ 1, 1 }, .negate = .{ 2, 0 }, .recip = .{ 1, 0 } } },
+        // p * q and p - q.
+        .{ &reference.glslc_invariant_struct, &comptime withoutInvariant(&reference.glslc_invariant_struct), false, .{ .mul = .{ 1, 0 }, .sub = .{ 1, 1 } } },
+        .{ &reference.glslc_invariant_overflow, &comptime withoutInvariant(&reference.glslc_invariant_overflow), false, .{ .mul = .{ 4, 0 }, .add = .{ 3, 0 } } },
+        .{ &reference.glslc_invariant_overflow_shared, &comptime withoutInvariant(&reference.glslc_invariant_overflow_shared), false, .{ .mul = .{ 4, 0 }, .add = .{ 3, 0 } } },
+        // The coordinates' products and the stored one.
+        .{ &reference.glslc_invariant_sampled, &comptime withoutInvariant(&reference.glslc_invariant_sampled), true, .{ .mul = .{ 3, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_buffer, &comptime withoutInvariant(&reference.glslc_invariant_buffer), true, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_atomic, &comptime withoutInvariant(&reference.glslc_invariant_atomic), true, .{ .mul = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_component, &comptime withoutInvariant(&reference.glslc_invariant_component), true, .{ .mul = .{ 1, 0 }, .add = .{ 1, 0 } } },
+        // The fabs and the ffloor both members read; the fsub of the
+        // ffract the fraction's alone.
+        .{ &reference.glslc_invariant_modf, &comptime withoutInvariant(&reference.glslc_invariant_modf), true, .{ .mul = .{ 1, 0 }, .sub = .{ 1, 1 }, .abs = .{ 1, 0 }, .floor = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_modf_whole, &comptime withoutInvariant(&reference.glslc_invariant_modf_whole), true, .{ .mul = .{ 1, 0 }, .abs = .{ 1, 0 }, .floor = .{ 1, 0 } } },
+    };
+    for (cases, 0..) |each, at| {
+        errdefer std.debug.print("case {d}\n", .{at});
+        var work: Work = .{};
+        _ = if (each[2]) try throughMesaKeyed(&work, each[0], .{ .cbufs = 3 }) else try vertexThroughMesa(&work, each[0], key);
+        try testing.expectEqual(each[3], invariantCounts(&work));
+        var without: Work = .{};
+        _ = if (each[2]) try throughMesaKeyed(&without, each[1], .{ .cbufs = 3 }) else try vertexThroughMesa(&without, each[1], key);
+        try testing.expectEqual(InvariantCounts{}, invariantCounts(&without));
+    }
+}
+
+test "a matrix product decorated NoContraction is exact in every column, of two transposes and of a transpose and a float the product no id names (since 1.289)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_matrix);
+    // m * n's and n * m's four fmuls and two fadds, m * a.y's two fmuls,
+    // b.xy * m's two fmuls and fadd; the outer product's, the inverse's
+    // and the sums of the colour not.
+    try testing.expectEqual(InvariantCounts{ .mul = .{ 12, 0 }, .add = .{ 5, 0 } }, invariantCounts(&work));
+}
+
+test "an invariant sum no inexact rule takes: p * q + p * 2.0 not factored (nir_opt_algebraic.py:246), nor a + (a + b) made b + 2a (:275), which would be infinite; where a + b is read twice, :275 takes neither (since 1.289)" {
+    var key: VertexKey = .{};
+    key.reads[0] = 4;
+    key.reads[1] = 4;
+    var work: Work = .{};
+    _ = try vertexThroughMesa(&work, &reference.glslc_invariant_sums, key);
+    try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+    work = .{};
+    _ = try vertexThroughMesa(&work, &comptime withoutInvariant(&reference.glslc_invariant_sums), key);
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
+    // The fmul by 2.0 and one fadd fewer where it is not exact.
+    for ([_]bool{ true, false }) |invariant| {
+        work = .{};
+        _ = try vertexThroughMesa(&work, if (invariant) &reference.glslc_invariant_overflow else &comptime withoutInvariant(&reference.glslc_invariant_overflow), key);
+        try testing.expectEqual(@as(usize, if (invariant) 10 else 11), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, if (invariant) 4 else 3), stepsOf(&work, .add));
+        work = .{};
+        _ = try vertexThroughMesa(&work, if (invariant) &reference.glslc_invariant_overflow_shared else &comptime withoutInvariant(&reference.glslc_invariant_overflow_shared), key);
+        try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    }
 }
