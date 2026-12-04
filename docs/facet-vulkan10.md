@@ -5025,6 +5025,52 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - nir_opt_loop's peel_initial_break, merge_terminators and merge_break_continue, and nir_opt_gcm, on a kept loop (*facet-wide*).
   - The hand-made path of a module without a pipeline keeps no loop (*V3D-only*).
 
+**Done in 1.292: divergent loops, and phis past a loop** (*V3D-only*: ntq_emit_nonuniform_loop and what it emits; *facet-wide*: which loops differ, which are kept, and the phis past a loop). A kept loop a lane may leave at another break than the rest is ntq_emit_nonuniform_loop's (nir_to_vir.c:4694-4738). Until 1.291 such a loop was refused.
+- **What is emitted** (*V3D-only*):
+  - the loop's execute set to 0 where it begins in uniform control flow, and its first block activating the lanes whose execute is that block's index (ntq_activate_execute_for_block);
+  - each break no jump but a MOV of the break block's index into the execute of the lanes still running, the flags pushed in its own block (ntq_emit_jump, :4576-4584);
+  - at the loop's end the lanes a continue left made 0 again, and the way back an ANYA of the lanes dispatched and not discarded (V3D_QPU_MSFIGN_P); past the loop the execute undefined again;
+  - a selection in the loop nonuniform, whatever its condition, and the loop's stores, loads and register writes under the mask (ntq_store_def, :808-847).
+- **Which loops differ** (*facet-wide*, nir_divergence_analysis's): one with a break in a selection on a condition that differs (visit_jump, :1351-1365). A value made in it, not the same on every trip (instr_is_loop_invariant, :1389-1415; src_invariant, :121-136; visit_if_merge_phi, :1596-1602), differs where it is read past the loop (nir_src_is_divergent, :65-105): a selection on the counter is nonuniform there, an index of a uniform buffer is read through the TMU, not by ldunifa. A product of push constants made in the loop is the same on every trip, uniform past it.
+- **Phis past a loop** (*facet-wide*; the webs *V3D-only*). A value the breaks leave different, of any kept loop, is a phi past it, a float each, each break's by the block it leaves from. It differs where the loop does and its breaks bring different values, constants among them (visit_loop_exit_phi, :1548-1580). Its web is coalesced with what a break brings where they do not interfere and are alike in divergence (aggressive_coalesce_parallel_copy, nir_from_ssa.c:404-436), else copied at the break, under the mask (isolate_phi_nodes_block, :334-382). A header phi read at a break after the way back's value is made interferes with it, so the way back copies. In a uniform loop a break is its if's own jump only where no copy comes before it (nir_block_first_instr, nir_to_vir.c:4383-4389).
+- **More loops kept** (*facet-wide*, process_loops' as before, the trip counts find_trip_count's):
+  - a test of no basic induction variable: one whose step is_only_uniform_src does not find uniform, which is load_ubo alone (nir_loop_analyze.c:201-246), so a step of an input or of a push constant, or a vector times a scalar of them;
+  - a limit try_find_limit finds no value of (:558-601): an operation of no constants alone that is no minimum or maximum, or a load of an input, a push constant or a buffer;
+  - a basic induction variable whose start or step is no constant (:1288-1300);
+  - a loop find_loop_terminators makes complex, with a jump in an if besides the break that ends an arm (:335-397), a break of an if in an arm or an inner selection's way straight to the loop's merge.
+- **A header phi nothing live reads** has no web, as nir_opt_dce walks a loop again until its header's phis change no more (dce_block, dce_cf_list, nir_opt_dce.c:132-212). A web written on the way back kept its floats, and what only they read, summed on every trip.
+- **Correction** to 1.291: its left-out "a value the breaks leave different" is kept, and glslc_divergent_break, glslc_divergent_loop, glslc_exit_value and assembled_deferred_exit_value, refused at 1.291, are loops. glslc_kept_three_loops's first loop summed the colour's alpha, which nothing reads, in a register of its own; the copy its test looks for is into rf24, not rf25.
+- **The references,** 22, each through spirv-val, at -O:
+  - kept, divergent: glslc_divergent_exit_copies, _exit_coalesced, _exit_old, _exit_constants, _nested_break, _after, _do_while, _count, _start, _while, _complex, _vert, _comp, _invariant_comp, _break_store_comp; assembled_divergent_complex_out (the inner selection's way to the merge by hand);
+  - kept, uniform: glslc_divergent_continue (a nonuniform selection in a uniform loop), glslc_kept_ubo_step;
+  - refused: glslc_divergent_logical_test, _bool_exit, _five_exits, _unsigned_start.
+- **The host tests,** 5 new, 2 rewritten:
+  - the nonuniform loop's program word for word, with a copy at each break, and the coalesced phi, the header's phi copied back, and 1.291's refusals kept;
+  - a break in an else arm, a do-while, counts and starts of varyings, a while, complex loops, a vertex and a compute program's, the count's program word for word, and a store flushed before its break;
+  - divergence past the loop: the selection, the TMU and ldunifa, an invariant phi, constants the breaks leave;
+  - the uniform loop's phi past it word for word, a deferred one coalesced, a continue's arm, a step of a uniform buffer's;
+  - the refusals.
+- **FacetBoth 1.138:** "shipped divergent loops: breaks on the colour, in an else arm, and a count of its own", glslc's own output at -O, against `divergentLoopsFragment`.
+  - The first triangle to a count of 12, a step of an eighth and a limit of three quarters; the second to a count of 0, which passes over the first two loops, the third to the green's own count still.
+  - Past the first loop, its counter picks a quarter and its sum is the phi of its two breaks.
+- **Mutations,** 43, each failing a test but two:
+  - the walk's divergence (the break, the read past a loop, invariance and the phi past a loop), its evidence for keeping (the induction, the limit, the start and step, complex loops), the bools refused;
+  - the back end's execute, its activation, the breaks' MOVs and flags, the way back's ANYA and mask, the copies at a break and its flush, the selection and the buffer's divergence, the coalescing and the reach of a break, and the dead header phis.
+  - **At first 10 survived and 3 did not compile.** Each was answered by a reference and a test: an invariant phi of a kept selection and a value loaded before the loop (glslc_divergent_invariant_comp), constants the breaks leave (glslc_divergent_exit_constants), a while's test on its phi, a complex loop and its inner way to the merge, a store before a break, the count's program word for word, and a header phi read at a break after the way back's value. The three that did not compile were written as never-true conditions.
+  - The survivors: invariance not cleared for the loops around a loop, which no loop in a loop reaches until 1.293; and a vector times a scalar not known as not uniform, which makes its sum a basic induction variable of no constant step, of no trip count either way.
+- **The tests.** The V3D's are 653 (648 at 1.291). `zig build test` counts 5461, one of which fails: the CSS web-platform-tests, which read toolchain/wpt as they run, where tests that came on 03.12 (border-width-hairline, image-function-valid) are not on tests/wpt-known-failures.txt. 1.292 changes no CSS; the result cached as passed held until the cache was rebuilt. The gate's SPIR-V step has 709 modules, none refused.
+- **On the CM5** f329's kernel, device tree and config.txt were f328's, so it went on without BOOT, and a plain reboot followed.
+  - FacetProbe passed its 1137 checks, each line as at 1.291.
+  - "shipped divergent loops", plain and ROBUST alike: 17 of 230400 apart. 8 are the edge the two triangles share from (154,70), where the V3D's pixel is the clear, as "shipped kept loops" has them. The others are where the interpolated colour is on a break's threshold, which a difference in the sixth decimal moves by a trip: worked out on the host from the two triangles, 10 pixels lie within 5e-6 of one, 43 within 2e-5.
+  - Every other line was as at 1.291: 468 and 471 cases, against 467 and 470.
+- **Left out:**
+  - A loop in a loop or in a selection's arm, where it begins under the mask; a return or a switch in a loop (*facet-wide*; 1.293). The V3D's path for a loop begun under the mask is written and not reached.
+  - A test of a logical and or or of comparisons, which try_find_trip_count_vars_in_logical_op looks into (nir_loop_analyze.c:1079-1138), refused (*facet-wide*).
+  - An unsigned test of a basic induction variable from a start that is no constant, whose most trips find_trip_count finds without the start (:1262-1286), refused (*facet-wide*).
+  - A phi of bools past a loop, and one of more than four breaks, refused (*facet-wide*).
+  - A continue deeper than one if, a second, or in an else arm, refused as since 1.291 (*facet-wide*); so ntq_emit_jump's continue under the mask is never met (*V3D-only*).
+  - As since 1.291: complex_unroll's loops of a known count (glslc_broken), a header phi of bools, arrays and scratch in a kept loop, nir_opt_loop's other passes and nir_opt_gcm on one (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -7296,6 +7342,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.287: the NoContraction decoration.
 - At 1.290: the Component decoration. A member's Component is still refused, with the user I/O blocks it would be in; and the V3D refuses a colour of fewer than four floats.
 - At 1.291, a shape rather than an instruction: a loop the unroller leaves, kept as a loop where no lane leaves it at another break than the rest. Still refused, whatever the device: a loop in a loop or in a selection's arm, a value its breaks leave different, a continue deeper than one if, and the return and the switch in a loop named at 1.278 and 1.279. The V3D refuses a loop its lanes leave apart.
+- At 1.292: a loop its lanes leave apart, which the V3D runs under its execute mask, and a value a loop's breaks leave different. Still refused, whatever the device: a loop in a loop or in a selection's arm, a test of a logical operation, a phi of bools past a loop, a continue deeper than one if, and the return and the switch in a loop named at 1.278 and 1.279.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

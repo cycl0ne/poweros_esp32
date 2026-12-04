@@ -9486,4 +9486,66 @@ pub const LIBRARY_VERSION = 1;
 ///   (*facet-wide*).
 /// - `compile`, the hand-made path of a module without a pipeline, keeps
 ///   no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 291;
+/// 292: **Divergent loops, and phis past a loop.** A kept loop a lane may
+/// leave at another break than the rest is ntq_emit_nonuniform_loop's
+/// (nir_to_vir.c:4694-4738; *V3D-only*): its execute set to 0 where it
+/// begins, its first block activating the lanes whose execute is that
+/// block's index, each break a MOV of the break block's index into the
+/// execute of the lanes still running (ntq_emit_jump, :4576-4584), and at
+/// its end the lanes a continue left made 0 again and the way back an
+/// ANYA of the lanes dispatched (V3D_QPU_MSFIGN_P). A selection in it is
+/// nonuniform, and its stores and loads are under the mask. Until 291
+/// such a loop was refused.
+/// - Which loops differ is *facet-wide*, nir_divergence_analysis's: one
+///   with a break in a selection on a condition that differs (visit_jump,
+///   :1351-1365). A value made in it, not the same on every trip
+///   (instr_is_loop_invariant, :1389-1415; src_invariant, :121-136;
+///   visit_if_merge_phi, :1596-1602), differs where it is read past it
+///   (nir_src_is_divergent, :65-105): a selection on the counter is
+///   nonuniform there, and an index of a uniform buffer read through the
+///   TMU, not by ldunifa.
+/// - A value the breaks leave different, of any kept loop, is a phi past
+///   it, a float each, each break's by the block it leaves from
+///   (*facet-wide*), divergent where the loop is and its breaks bring
+///   different values (visit_loop_exit_phi, :1548-1580). Its web is
+///   coalesced with what a break brings where they do not interfere and
+///   are alike in divergence (aggressive_coalesce, nir_from_ssa.c:429),
+///   else copied at the break, under the mask (isolate_phi_nodes_block,
+///   :334-382; ntq_store_def, nir_to_vir.c:808-847). A uniform loop's
+///   break is its if's own jump only where no copy is before it
+///   (nir_block_first_instr, :4383-4389).
+/// - More loops kept (*facet-wide*): a test of no basic induction
+///   variable, whose step is_only_uniform_src does not find uniform
+///   (nir_loop_analyze.c:201-246: load_ubo alone, so an input's or a push
+///   constant's step is none); a limit try_find_limit finds no value of
+///   (:557-601), an operation of no constants alone that is no minimum or
+///   maximum, or a load of an input, a push constant or a buffer; a basic
+///   induction variable whose start or step is no constant (:1288-1300);
+///   and a loop find_loop_terminators makes complex, with a jump in an
+///   if besides the break that ends an arm (:335-397).
+/// - A header phi nothing live reads has no web (dce_block, dce_cf_list,
+///   nir_opt_dce.c:132-212): its floats, and what only they read, are no
+///   longer summed on every trip.
+/// Correction to 291: its left-out "a value the breaks leave different"
+/// is kept. glslc_divergent_break, glslc_divergent_loop, glslc_exit_value
+/// and assembled_deferred_exit_value, refused at 291, are loops. And
+/// glslc_kept_three_loops's first loop summed the colour's alpha, which
+/// nothing read, in a register of its own.
+/// Left out:
+/// - A loop in a loop or in a selection's arm, where the loop begins in
+///   nonuniform control flow; a return or a switch in a loop (1.293;
+///   *facet-wide*). The V3D's path for a loop begun under the mask is
+///   written and not reached.
+/// - A test of a logical and or or of comparisons, which
+///   try_find_trip_count_vars_in_logical_op looks into (:1079-1138),
+///   refused (*facet-wide*).
+/// - An unsigned test of a basic induction variable from a start that is
+///   no constant, whose most trips find_trip_count finds without the
+///   start (:1262-1286), refused (*facet-wide*).
+/// - A phi of bools past a loop, and a phi past a loop of more than four
+///   breaks, refused (*facet-wide*).
+/// - A continue deeper than one if, a second, or in an else arm, refused
+///   as since 291 (*facet-wide*); so a continue under the mask, which
+///   ntq_emit_jump makes a MOV of the continue block's index, is never
+///   met (*V3D-only*).
+pub const LIBRARY_REVISION = 292;
