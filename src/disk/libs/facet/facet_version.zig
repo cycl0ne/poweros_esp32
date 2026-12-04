@@ -9395,4 +9395,39 @@ pub const LIBRARY_VERSION = 1;
 ///   values (*facet-wide*).
 /// - `compile`, the hand-made path of a module without a pipeline,
 ///   reads no Invariant (*V3D-only*).
-pub const LIBRARY_REVISION = 289;
+/// 290: **The Component decoration.** vtn reads it as an input's or
+/// output's location_frac, the float of its location its first is
+/// (vtn_variables.c:1410-1412); until 289 a module with it was refused.
+/// What vtn and nir_assign_io_var_locations make of it is *facet-wide*;
+/// the slots and the VPM are the V3D's.
+/// - Fragment inputs: the variables of a location share its
+///   driver_location (nir_linking_helpers.c:1546-1552), read by it and
+///   their Component a float at a time (driver_location_compare,
+///   nir_to_vir.c:2371-2376; emit_fragment_input, :1123-1131). A float no
+///   variable is at is no varying (`order`).
+/// - The vertex key holds the floats the fragment program reads, a bit
+///   each (`VertexKey.read_floats`, `readFloats`), as used_outputs holds
+///   slots and components (v3dv_pipeline.c:1461-1473). The vertex program
+///   stores each at its slot among them, none it does not read
+///   (v3d_nir_lower_vs_early, vir.c:1093-1130), in the order of location
+///   * 4 + Component (nir_move_output_stores_to_end).
+/// - Attributes: the variables of a location share it, each read from
+///   its first plus its Component (nir_to_vir.c:2948-2961), the VPM given
+///   one more than the highest float read (:2398-2410).
+/// - Colours: the variables at a location are one vector
+///   (nir_opt_vectorize_io_vars, v3dv_pipeline.c:383-384; `colorOf`), a
+///   float none stores into 0.
+/// - Refused, as spirv-val reports them: a Component above 3
+///   (VUID-StandaloneSpirv-Component-04920) or past its location's four
+///   floats (-04921); two inputs at one float (VUID-StandaloneSpirv-
+///   OpEntryPoint-08721) or two outputs (-08722); floats and words at
+///   one colour.
+/// Correction to 287: the profile's list of what it has taken since 266
+/// did not get NoContraction.
+/// Left out:
+/// - A member's Component, refused with the user I/O blocks it would be
+///   in (*facet-wide*).
+/// - A colour of fewer than four floats, as before (*V3D-only*).
+/// - `compile`, the hand-made path of a module without a pipeline,
+///   refuses Component (*V3D-only*).
+pub const LIBRARY_REVISION = 290;

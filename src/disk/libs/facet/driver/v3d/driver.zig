@@ -936,13 +936,13 @@ fn compiled(pipeline: *Pipeline) facet.Result {
     // parts on the cores, it draws together, each read out of its render
     // target (`can.every_tile_input`, since 1.237).
     if (code.tmu_dirty_rcl and pipeline.replayed) return .error_feature_not_present;
-    // The floats of each location the fragment program reads, which the
-    // vertex program is keyed by (used_outputs, from the fragment
+    // The floats of each location the fragment program reads, a bit each
+    // at its variables' Components (since 1.290), which the vertex
+    // program is keyed by (used_outputs, from the fragment
     // program's input_slots: pipeline_populate_v3d_vs_key,
     // v3dv_pipeline.c:1461-1473), before `work` is compiled through
     // again.
-    var reads = compile.VertexKey{ .layer = code.reads_layer };
-    for (work.inputs[0..work.input_count]) |each| reads.reads[each.location] = @intCast(each.kind.parts());
+    const reads = compile.VertexKey{ .layer = code.reads_layer, .read_floats = compile.readFloats(work) };
     const kept = _objects.create(sys, Shader) orelse return .error_out_of_host_memory;
     const hardware = holdAgain(base);
     sys.ObtainSemaphore(&base.v3d_lock);

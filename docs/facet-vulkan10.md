@@ -4924,6 +4924,53 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - nir_repair_ssa's phis are vtn's variables here, the same values (*facet-wide*).
   - `compile`, the hand-made path of a module without a pipeline, reads no Invariant (*V3D-only*).
 
+**Done in 1.290: the Component decoration** (*facet-wide*: what vtn and nir_assign_io_var_locations make of it is any back end's; the slots and the VPM are the V3D's). vtn reads it as an input's or output's location_frac, the float of its location its first is (vtn_variables.c:1410-1412). Until 1.289 a module with it was refused.
+- **Fragment inputs.** The variables of a location share its driver_location (nir_assign_io_var_locations, nir_linking_helpers.c:1546-1552). ntq_setup_fs_inputs takes them by driver_location and location_frac (driver_location_compare, nir_to_vir.c:2371-2376) and reads a float of each at a time, at location_frac + i (emit_fragment_input, :1123-1131). `order` keeps each location's floats as a mask: a float no variable is at is no varying, and the locations still run from 0 with no gap.
+- **The vertex key.** `VertexKey.read_floats` holds the floats the fragment program reads, a bit each at its Component (`readFloats`), as used_outputs holds slots and components (pipeline_populate_v3d_vs_key, v3dv_pipeline.c:1461-1473). The vertex program stores each float of a varying at its slot among them, and none the fragment program does not read (v3d_nir_lower_vs_early, vir.c:1093-1130). The stores go in the order of location * 4 + Component (nir_move_output_stores_to_end).
+- **Vertex attributes.** The variables of a location share its attribute. Each reads its floats from the location's first plus its Component (ntq_emit_load_input, nir_to_vir.c:2948-2961). vattr_sizes is one more than the highest float read (ntq_setup_vs_inputs, :2398-2410).
+- **Colours.** nir_opt_vectorize_io_vars makes the variables at a location one (v3dv_pipeline.c:383-384), so the colour is one vector of their floats (`colorOf`). A float no variable stores into is 0, and a location none stores into gets no colour.
+- **Refused**, each as spirv-val reports it:
+  - a Component above 3 (VUID-StandaloneSpirv-Component-04920), or past its location's four floats (-04921);
+  - two inputs at one float (VUID-StandaloneSpirv-OpEntryPoint-08721) or two outputs (-08722);
+  - floats and words at one colour, which glslang refuses as aliases of another type.
+- **Correction** to 1.287: the profile's list of what it has taken since 1.266 did not get NoContraction.
+- **The references,** 5, each through spirv-val, at -O:
+  - glslc_component_attributes: attributes split three ways, one of them partly read, and the varyings stored and declared in reverse order;
+  - glslc_component_varyings: varyings with a float no variable is at, a flat one and two without perspective, and the colour as two vec2s;
+  - glslc_component_words: a colour of words, one of floats, one stored into by neither of its variables, and a vec4 alone;
+  - glslc_component_vertex: FacetBoth's vertex program, which with glslc_component_varyings is its two, word for word;
+  - glslc_component_hand: one the hand-made path would otherwise take.
+- **The host tests,** 5 new:
+  - the attributes' places, sizes and VPM rows;
+  - the varyings' slots under two keys;
+  - the fragment program's numbering, flags, key and colours;
+  - the refusals;
+  - FacetBoth's vertex program keyed by its fragment program.
+- **FacetBoth 1.136:** "shipped components: attributes, varyings and a colour at Components", glslc's own output at -O over the clockwise triangles.
+  - The vertex program reads the place and the colour at Components, its place times a W of 1 + 2 * the blue.
+  - It writes six varyings the fragment program reads and two it does not, between them.
+  - The fragment program reads them by location and Component, one flat and two without perspective, and writes its colour as two vec2s.
+  - Against `componentsVertex` and `componentsFragment`.
+- **Mutations,** 31, each failing a test:
+  - each decoration's reading and the hand path's refusal;
+  - each refusal, and each colour rule: the floats put together, the vec4 alone, none stored;
+  - each slot, key and store-order rule;
+  - each attribute rule and each fragment input rule.
+  - **At first 2 survived and 7 did not compile.**
+    - Of the 7, 6 were conditions whose operators bound wrongly, and one took out a line whose name then went unused. Written as conditions never true, parenthesised, they compiled.
+    - The 2 survivors: the hand path's test program had a flat varying, which the hand path refuses on its own. glslc_component_hand has smooth ones alone.
+    - 2 of the 31 die by the panic their check is there to prevent: a Component of 4 made a u2, and a colour's float none covers looked up.
+- **The tests.** The V3D's are 644 (639 at 1.289). `zig build test` counts 5452 (5447). The gate's SPIR-V step has 658 modules, none refused (653).
+  - One fails, outside facet, as at 1.289: css.library's "web-platform-tests: values read and written back".
+- **On the CM5** f327's kernel, device tree and config.txt were f326's, so it went on without BOOT, and a plain reboot followed.
+  - FacetProbe passed its 1137 checks, each line as at 1.289.
+  - "shipped components", plain and ROBUST alike: 5 of 230400 apart, all at the clockwise triangles' edge from (134,134), as "shipped noperspective" and the other cases over those triangles have them. The V3D's pixel there is the clear.
+  - Every other line was as at 1.289: 466 and 469 cases, against 465 and 468.
+- **Left out:**
+  - A member's Component, refused with the user I/O blocks it would be in (*facet-wide*).
+  - A colour of fewer than four floats, as before (*V3D-only*).
+  - The hand-made path of a module without a pipeline refuses Component (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -7170,7 +7217,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
 - **3 instructions** (27 until 1.275, 6 until 1.283, 4 until 1.284): OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
-  - Component (and Centroid and Invariant until 1.285; Restrict, Aliased, Volatile, Coherent and Uniform until 1.286; NoContraction until 1.287).
+  - None any more of: Centroid and Invariant (until 1.285); Restrict, Aliased, Volatile, Coherent and Uniform (until 1.286); NoContraction (until 1.287); Component (until 1.290).
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
 
@@ -7192,6 +7239,8 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.284: OpImageTexelPointer, and the Image storage class it points into.
 - At 1.285: the Centroid and Invariant decorations.
 - At 1.286: the Restrict, Aliased, Volatile, Coherent and Uniform decorations, and OpLoad's and OpStore's memory operands Volatile, Aligned and Nontemporal.
+- At 1.287: the NoContraction decoration.
+- At 1.290: the Component decoration. A member's Component is still refused, with the user I/O blocks it would be in; and the V3D refuses a colour of fewer than four floats.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

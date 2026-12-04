@@ -1695,6 +1695,9 @@ pub const Input = struct {
     /// (vtn_variables.c:1379-1381), whatever its interpolation, which
     /// emit_fragment_varying reads only where it is smooth (since 1.285).
     centroid: bool = false,
+    /// Which float of its location its first is, its Component: vtn's
+    /// var->data.location_frac (vtn_variables.c:1410-1412). Since 1.290.
+    component: u2 = 0,
     /// Which varying its first float is: the floats of every lower
     /// location, summed. The vertex function writes them in that order,
     /// and `ldvary` reads them in it (`_play.zig`'s `writeRecord`). A
@@ -2225,12 +2228,14 @@ pub const VertexKey = struct {
     /// time with `is_coord` (v3d_nir_setup_vpm_layout_vs,
     /// v3d_nir_lower_io.c:400-435).
     coordinate: bool = false,
-    /// The varyings the fragment program reads: how many floats of each
-    /// location, from location 0 up, in the order it reads them, which is
-    /// the key's used_outputs (v3d_varying_slot_vpm_offset, :79-102). A
-    /// fragment program of this device reads its locations from 0 up with
-    /// no gap (`order`).
-    reads: [most_varyings]u8 = @splat(0),
+    /// The varyings the fragment program reads: the floats of each
+    /// location, a bit each, from location 0 up, in the order it reads
+    /// them, which is the key's used_outputs (v3d_varying_slot_vpm_offset,
+    /// :79-102). A fragment program of this device reads its locations
+    /// from 0 up with no gap (`order`), and within one the floats its
+    /// variables' Components say (a count of floats from the first until
+    /// 1.290).
+    read_floats: [most_varyings]u8 = @splat(0),
     /// The fragment program reads the layer, VARYING_SLOT_LAYER, before
     /// any of `reads`: the slot before theirs, which the vertex program
     /// writes 0 to, as it writes no gl_Layer (`Code.reads_layer`; since
@@ -2343,6 +2348,11 @@ pub const Work = struct {
     class: [most_ids]u8 = @splat(0),
     /// From OpDecorate Location, or `none`.
     location: [most_ids]u16 = @splat(none),
+    /// From OpDecorate Component, else 0: which float of its location an
+    /// input's or output's first is (since 1.290).
+    component: [most_ids]u2 = @splat(0),
+    /// Some variable is decorated Component (since 1.290).
+    components: bool = false,
     /// From OpDecorate Flat and NoPerspective (since 1.190).
     interpolation: [most_ids]Interpolation = @splat(.smooth),
     /// From OpDecorate DescriptorSet and Binding, or `none`.
@@ -2623,9 +2633,18 @@ pub const Work = struct {
     input_count: u32 = 0,
     /// The colour outs, the variable at each location, `none` at one no
     /// variable is at (Mesa's output_color_var, nir_to_vir.c:2594-2602;
-    /// one at location 0 until 1.231), and how many there are.
+    /// one at location 0 until 1.231), and how many locations there are.
+    /// Where several share a location, the last of them: only the
+    /// hand-written programs read it, and they take no Component (since
+    /// 1.290).
     output: [most_colors]u16 = @splat(none),
     output_count: u32 = 0,
+    /// Each colour's floats, the variable each is of, which
+    /// nir_opt_vectorize_io_vars makes one vector where several share a
+    /// location (v3dv_pipeline.c:383-384; since 1.290).
+    output_floats: [most_colors][4]u16 = @splat(@splat(none)),
+    /// Each colour's floats are words, of an integer type (since 1.290).
+    output_words: [most_colors]bool = @splat(false),
 
     /// The stage the module is a program of, and what a vertex program
     /// is compiled for (since 1.163).
@@ -2842,6 +2861,9 @@ pub const Work = struct {
 /// already been turned down by `CreateShaderModule`.
 pub fn compile(work: *Work, words: []const u32) Error!Code {
     try readModule(work, words, .{}, .{});
+    // No hand-written program's varyings or colour are of Components
+    // (*V3D-only*; since 1.290).
+    if (work.components) return Error.Refused;
     // Every hand-written program writes one colour, at location 0, which
     // the tile buffer takes without a configuration of its own
     // (`qpu.zig`): several are Mesa's back end's (since 1.231).
@@ -4294,6 +4316,10 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.thing[id] = .variable;
                 work.class[id] = @intCast(@intFromEnum(class));
                 work.wide[id] = @intCast(floats.parts());
+                // Its floats within its location, as Vulkan has them
+                // (VUID-StandaloneSpirv-Component-04921, which spirv-val
+                // reports; since 1.290).
+                if (@as(u32, work.component[id]) + floats.parts() > 4) return Error.Location;
                 switch (class) {
                     .input => {
                         if (work.input_count == most_varyings) return Error.Varyings;
@@ -4301,7 +4327,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         if (at == none) return Error.Location;
                         if (work.stage == .vertex and at >= most_attributes) return Error.Location;
                         work.points[id] = @intCast(work.input_count);
-                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id], .centroid = work.centroid.isSet(id) };
+                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id], .centroid = work.centroid.isSet(id), .component = work.component[id] };
                         work.input_count += 1;
                     },
                     // A vertex program's varying: at a location, which
@@ -4323,11 +4349,30 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // output_color_var (ntq_setup_outputs,
                         // nir_to_vir.c:2580-2602; one at location 0 until
                         // 1.231).
+                        //
+                        // Several at a location are its floats, each a
+                        // Component's, which nir_opt_vectorize_io_vars
+                        // makes one vector (v3dv_pipeline.c:383-384) of
+                        // one type of float or word, so none overlaps
+                        // another (VUID-StandaloneSpirv-OpEntryPoint-08722,
+                        // which spirv-val reports)
+                        // and `copyOutputs` puts their floats together. A
+                        // colour of fewer than four floats is refused
+                        // (`copyOutputs`; since 1.290).
                         const at = work.location[id];
-                        if (at >= most_colors or work.output[at] != none) return Error.Location;
-                        if (floats != .f32x4) return Error.Type;
+                        if (at >= most_colors) return Error.Location;
+                        const first: u32 = work.component[id];
+                        const colour = &work.output_floats[at];
+                        for (colour[first..][0..floats.parts()]) |each| if (each != none) return Error.Location;
+                        const whole_numbers = isIntegerType(work, pointee);
+                        const taken = for (colour) |each| {
+                            if (each != none) break true;
+                        } else false;
+                        if (taken and work.output_words[at] != whole_numbers) return Error.Type;
+                        if (!taken) work.output_count += 1;
+                        work.output_words[at] = whole_numbers;
+                        for (colour[first..][0..floats.parts()]) |*each| each.* = id;
                         work.output[at] = id;
-                        work.output_count += 1;
                         work.points[id] = try outputLocal(work, floats);
                     },
                     else => return Error.Storage,
@@ -4792,7 +4837,7 @@ fn finishVertex(work: *Work) Error!void {
         try output(work, work.point_size, point_size_at);
     }
     for (work.varying_values[0..work.varying_count], work.varying_into[0..work.varying_count], work.varying_mask[0..work.varying_count]) |value, into, mask| {
-        try storeVarying(work, value, work.location[into], work.wide[into], mask);
+        try storeVarying(work, value, work.location[into], work.component[into], work.wide[into], mask);
     }
     try fixedOutputs(work);
     try algebraic(work);
@@ -4822,26 +4867,39 @@ fn finishCompute(work: *Work) Error!void {
 /// they would be transform feedback's (pipeline_populate_v3d_vs_key,
 /// v3dv_pipeline.c:1422-1429).
 fn slotOf(key: *const VertexKey, location: u32, component: u32) ?u32 {
-    if (key.coordinate or location >= most_varyings or component >= key.reads[location]) return null;
+    if (key.coordinate or location >= most_varyings or component > 3) return null;
+    const bit = @as(u8, 1) << @intCast(component);
+    if (key.read_floats[location] & bit == 0) return null;
     var before: u32 = @intFromBool(key.layer);
-    for (key.reads[0..location]) |each| before += each;
-    return before + component;
+    for (key.read_floats[0..location]) |each| before += @popCount(each);
+    return before + @popCount(key.read_floats[location] & (bit - 1));
+}
+
+/// A fragment program's floats of each location, a bit each at its
+/// variables' Components, which the vertex program is keyed by: the
+/// fragment program's input_slots, which pipeline_populate_v3d_vs_key
+/// makes the key's used_outputs (v3dv_pipeline.c:1461-1473; since 1.290).
+pub fn readFloats(work: *const Work) [most_varyings]u8 {
+    var floats: [most_varyings]u8 = @splat(0);
+    for (work.inputs[0..work.input_count]) |each| floats[each.location] |= locationFloats(each);
+    return floats;
 }
 
 /// The floats the fragment program reads of how many of them there are.
 fn usedOutputs(key: *const VertexKey) u32 {
     if (key.coordinate) return 0;
     var count: u32 = @intFromBool(key.layer);
-    for (key.reads) |each| count += each;
+    for (key.read_floats) |each| count += @popCount(each);
     return count;
 }
 
 /// One varying's stores, a float each where the fragment program reads it
-/// (v3d_nir_lower_vpm_output, v3d_nir_lower_io.c:194-217).
-fn storeVarying(work: *Work, value: u16, location: u32, floats: u32, mask: u8) Error!void {
+/// (v3d_nir_lower_vpm_output, v3d_nir_lower_io.c:194-217), its first at
+/// its Component (since 1.290).
+fn storeVarying(work: *Work, value: u16, location: u32, component: u32, floats: u32, mask: u8) Error!void {
     for (0..floats) |k| {
         if (mask & @as(u8, 1) << @intCast(k) == 0) continue;
-        const slot = slotOf(&work.vertex_key, location, @intCast(k)) orelse continue;
+        const slot = slotOf(&work.vertex_key, location, component + @as(u32, @intCast(k))) orelse continue;
         const bit = @as(u32, 1) << @intCast(slot);
         work.varyings_stored |= bit;
         try output(work, try floatOf(work, partOf(work, value, @intCast(k))), work.varyings_vpm_offset + slot);
@@ -4975,7 +5033,7 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
 fn attributes(work: *Work) Error!void {
     const inputs = work.inputs[0..work.input_count];
     for (inputs, 0..) |each, k| {
-        for (inputs[0..k]) |before| if (before.location == each.location) return Error.Location;
+        for (inputs[0..k]) |before| if (before.location == each.location and locationFloats(before) & locationFloats(each) != 0) return Error.Location;
     }
     const reads = liveFloats(work);
     const coordinate = work.vertex_key.coordinate;
@@ -4995,13 +5053,22 @@ fn attributes(work: *Work) Error!void {
     var first: u32 = builtins;
     var driver: u32 = 0;
     for (0..most_attributes) |location| {
-        const which = for (inputs, 0..) |each, k| {
-            if (each.location == location) break k;
-        } else continue;
-        const each = &inputs[which];
-        each.live = if (each.step != none) reads[each.step] else 0;
-        const size: u8 = if (each.live == 0) 0 else 8 - @clz(each.live);
-        each.first = first;
+        // The floats of the location the program reads, of each variable
+        // at its Component, which share its driver_location
+        // (nir_linking_helpers.c:1546-1552): the VPM is given the highest
+        // and those below it (ntq_setup_vs_inputs, nir_to_vir.c:
+        // 2398-2410), each variable's first its Component's (load_input's
+        // component, ntq_emit_load_input, :2948-2961; since 1.290).
+        var floats: u8 = 0;
+        var declared = false;
+        for (inputs) |*each| if (each.location == location) {
+            declared = true;
+            each.live = if (each.step != none) reads[each.step] else 0;
+            floats |= each.live << each.component;
+            each.first = first + each.component;
+        };
+        if (!declared) continue;
+        const size: u8 = if (floats == 0) 0 else 8 - @clz(floats);
         first += size;
         if (driver == 0 and coordinate and size == 0 and builtins > 0) {
             first += 1;
@@ -5213,6 +5280,11 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
             return;
         },
         .location, .descriptor_set, .binding => {},
+        // Which float of its location an input's or output's first is:
+        // vtn's var->data.location_frac (vtn_variables.c:1410-1412),
+        // whose floats nir_assign_io_var_locations gives the location's
+        // driver_location (nir_linking_helpers.c:1546-1552; since 1.290).
+        .component => {},
         // A precision of medium, which carries no literal
         // (since 1.239): of a sampler's variable, its texels
         // in 16-bit floats (`Sampler.relaxed`); of anything
@@ -5282,6 +5354,12 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
     const value: u16 = @intCast(operands[2]);
     switch (what) {
         .location => work.location[id] = value,
+        .component => {
+            // At most 3 (VUID-StandaloneSpirv-Component-04920).
+            if (value > 3) return Error.Location;
+            work.component[id] = @intCast(value);
+            work.components = true;
+        },
         .descriptor_set => work.set[id] = value,
         .binding => work.binding[id] = value,
         // A word apart at least: ldunifa reads words.
@@ -7353,6 +7431,13 @@ fn storedMask(work: *const Work, local: u16) u8 {
     return mask;
 }
 
+/// A varying's slot, its location's four floats and its Component, the
+/// order nir_move_output_stores_to_end stores them in
+/// (nir_move_output_stores_to_end.c:86-93; since 1.290).
+fn slotOfVariable(work: *const Work, id: u16) u32 {
+    return @as(u32, work.location[id]) * 4 + work.component[id];
+}
+
 /// nir_lower_io_vars_to_temporaries' copies, where the function ends
 /// (emit_output_copies_impl, nir_lower_io_vars_to_temporaries.c:133-144):
 /// each output the value its variable holds there, so it may be stored
@@ -7388,8 +7473,8 @@ fn copyOutputs(work: *Work) Error!void {
             if (work.sample_mask_local != none and storedMask(work, work.sample_mask_local) != 0) {
                 try output(work, try floatOf(work, work.values[work.sample_mask_local][0]), sample_mask_at);
             }
-            for (work.output, &work.stored) |id, *stored| {
-                if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
+            for (&work.output_floats, &work.stored) |*colour, *stored| {
+                if (try colorOf(work, colour)) |value| stored.* = value;
             }
         },
         .vertex => {
@@ -7403,7 +7488,7 @@ fn copyOutputs(work: *Work) Error!void {
             for (work.output_vars[0..work.output_var_count]) |id| {
                 if (storedMask(work, work.points[id]) == 0) continue;
                 var at = count;
-                while (at > 0 and work.location[sorted[at - 1]] > work.location[id]) : (at -= 1) sorted[at] = sorted[at - 1];
+                while (at > 0 and slotOfVariable(work, sorted[at - 1]) > slotOfVariable(work, id)) : (at -= 1) sorted[at] = sorted[at - 1];
                 sorted[at] = id;
                 count += 1;
             }
@@ -7417,6 +7502,35 @@ fn copyOutputs(work: *Work) Error!void {
         },
         else => {},
     }
+}
+
+/// The colour written of the variables whose floats `colour` names: the
+/// value of the one, or the floats of several at their Components, which
+/// nir_opt_vectorize_io_vars has made one variable (v3dv_pipeline.c:
+/// 383-384), and so one temporary that nir_lower_io_vars_to_temporaries
+/// copies whole, a float none stored into its 0. None where nothing was
+/// stored into any. A colour of fewer than four floats is refused, as a
+/// smaller vector's is (*V3D-only*; since 1.290).
+fn colorOf(work: *Work, colour: *const [4]u16) Error!?u16 {
+    if (std.mem.allEqual(u16, colour, none)) return null;
+    for (colour) |id| if (id == none) return Error.Type;
+    if (colour[0] == colour[3]) {
+        if (storedMask(work, work.points[colour[0]]) == 0) return null;
+        return try outputValue(work, work.points[colour[0]]);
+    }
+    const stored = for (colour) |id| {
+        if (storedMask(work, work.points[id]) != 0) break true;
+    } else false;
+    if (!stored) return null;
+    var floats: [4]u16 = undefined;
+    var k: usize = 0;
+    while (k < 4) {
+        const local = work.points[colour[k]];
+        const value = try outputValue(work, local);
+        for (0..work.local_kind[local].parts()) |j| floats[k + j] = try floatOf(work, partOf(work, value, @intCast(j)));
+        k += work.local_kind[local].parts();
+    }
+    return try vectorOf(work, &floats);
 }
 
 /// Whether an OpStore's pointer is a variable of the function's own, or
@@ -10975,6 +11089,12 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
     }
 }
 
+/// An input's floats of its location, a bit each: its Component's and
+/// those after it (since 1.290).
+fn locationFloats(input: Input) u8 {
+    return @intCast(((@as(u32, 1) << @intCast(input.kind.parts())) - 1) << input.component);
+}
+
 /// A type id as a count of floats.
 fn kindOf(work: *const Work, id: u16) Error!Kind {
     return switch (work.thing[id]) {
@@ -10990,23 +11110,32 @@ fn kindOf(work: *const Work, id: u16) Error!Kind {
 /// holds a shader to declaring its locations from 0 upwards, and
 /// `_play.zig`'s `writeRecord` lays them down in that order). So the
 /// locations have to be 0 upwards without a gap: a module that means
-/// another numbering is refused rather than mis-compiled.
+/// another numbering is refused rather than mis-compiled. Within a
+/// location, the floats of its variables by their Components, each read
+/// once: ntq_setup_fs_inputs takes the variables by driver_location and
+/// location_frac (driver_location_compare, nir_to_vir.c:2371-2376,
+/// :2505-2506) and a float of each at a time (emit_fragment_input,
+/// :1123-1131), and one no variable is at is no varying. Two variables
+/// at one float are refused (VUID-StandaloneSpirv-OpEntryPoint-08721,
+/// which spirv-val reports; since 1.290).
 ///
 /// The array is left in the order the variables were declared, because
 /// `points` names an input by its place in it.
 fn order(work: *Work) Error!void {
     const inputs = work.inputs[0..work.input_count];
-    var total: u32 = 0;
-    for (inputs, 0..) |each, k| {
-        if (each.location >= inputs.len) return Error.Location;
-        for (inputs[0..k]) |before| if (before.location == each.location) return Error.Location;
-        total += each.kind.parts();
+    var taken: [most_varyings]u8 = @splat(0);
+    for (inputs) |each| {
+        if (each.location >= most_varyings) return Error.Location;
+        if (taken[each.location] & locationFloats(each) != 0) return Error.Location;
+        taken[each.location] |= locationFloats(each);
     }
+    const locations = std.mem.indexOfScalar(u8, &taken, 0) orelse taken.len;
+    for (taken[locations..]) |each| if (each != 0) return Error.Location;
+    var total: u32 = 0;
+    for (taken[0..locations]) |each| total += @popCount(each);
     for (inputs) |*each| {
-        var first: u32 = 0;
-        for (inputs) |other| if (other.location < each.location) {
-            first += other.kind.parts();
-        };
+        var first: u32 = @popCount(taken[each.location] & ((@as(u8, 1) << each.component) - 1));
+        for (taken[0..each.location]) |below| first += @popCount(below);
         each.first = first;
     }
     if (total > most_varyings) return Error.Varyings;
@@ -25932,7 +26061,7 @@ test "through Mesa's back end, a compute program's store in an arm of a selectio
 test "through Mesa's back end, a vertex program's nested selections kept, which the coordinate program flattens" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_nested_vertex, key);
     try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_if));
     try testing.expectEqual(@as(usize, 7), stepsOf(&work, .phi));
@@ -29041,7 +29170,7 @@ test "through Mesa's back end, a vertex program that samples into its varying al
     // has its own units, which the draw configures for each
     // (`driver.VertexShader.samplers`).
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     var work: Work = .{};
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_texture, key);
     try testing.expectEqual(@as(u32, 1), vertex.sampler_count);
@@ -29517,7 +29646,7 @@ fn vertexThroughMesaSpecialized(work: *Work, words: []const u32, specialization:
 test "through Mesa's back end, a vertex shader is a vertex program: its attributes read from the VPM, its varyings and the fixed-function outputs written to it" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // The inputs by location: p, c and moved at driver locations 0, 1
     // and 2, all of each read.
@@ -29558,7 +29687,7 @@ test "through Mesa's back end, a vertex shader is a vertex program: its attribut
 test "through Mesa's back end, the coordinate program writes the position and its place on screen alone, and reads only what they are made of" {
     var work: Work = .{};
     var key = VertexKey{ .coordinate = true };
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // c is read by no output, so none of it is loaded: moved is VPM rows
     // 4 and 5, which the place on screen is written back into.
@@ -29584,8 +29713,8 @@ test "a vertex program stores what the fragment program reads alone, 0 where not
     // Two floats of location 0 and one of location 1: the colour's red
     // and green, and a float nothing writes.
     var key = VertexKey{};
-    key.reads[0] = 2;
-    key.reads[1] = 1;
+    key.read_floats[0] = 0b11;
+    key.read_floats[1] = 0b1;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // c's first two floats alone (nir_lower_io_vars_to_scalar and
     // nir_opt_dce, v3d_nir_lower_vs_early).
@@ -30791,7 +30920,7 @@ test "the reading takes Flat and NoPerspective of a fragment program's inputs an
     // `%17`.
     work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_vertex_flat, .decorate, 3, 0, 17), key));
     // Flat and NoPerspective alone are taken.
     work = .{};
@@ -30805,7 +30934,7 @@ test "the reading takes Flat and NoPerspective of a fragment program's inputs an
 
 test "a vertex program hands on a flat varying, integers and a varying without perspective as it hands on any, and its coordinate program too" {
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     // Flat changes nothing of a vertex program: the words are
     // glslc_vertex_as_it_is's (since 1.190).
     var work: Work = .{};
@@ -30889,7 +31018,7 @@ const all_three = SystemValues{ .instance_id = true, .base_instance = true, .ver
 test "through Mesa's back end, a vertex program reads the VPM's instance id, base instance and vertex id before its attributes: InstanceIndex the first two summed, VertexIndex the id and the draw's first vertex" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_index, key);
     try testing.expectEqual(all_three, code.vertex.system_values);
     try testing.expect(!code.vertex.first_row);
@@ -30919,7 +31048,7 @@ test "through Mesa's back end, a vertex program reads the VPM's instance id, bas
 test "through Mesa's back end, the coordinate program reads the rows the vertex program does, and loads only what its position is made of" {
     var work: Work = .{};
     var key = VertexKey{ .coordinate = true, .system_values = all_three };
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_index, key);
     // The vertex id's row is the vertex program's (`VertexKey`), and its
     // load dead code: p is rows 3 to 6, as it is there.
@@ -30944,7 +31073,7 @@ test "through Mesa's back end, the coordinate program reads the rows the vertex 
 test "GFXH-1602: a coordinate program that reads the vertex id and not its first driver location reads past a row of it" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_index_place, key);
     // The vertex program: the id at row 0, p's x and y at 1 and 2, and c
     // as far as its blue at 3 to 5.
@@ -30976,7 +31105,7 @@ test "GFXH-1602 is the built-ins' alone: a coordinate program that reads neither
     const swapped = comptime patched(&patched(&reference.glslc_vertex_flat, .decorate, 1, 2, 1), .decorate, 5, 2, 0);
     var work: Work = .{};
     var key = VertexKey{ .coordinate = true };
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &swapped, key);
     try testing.expectEqual(SystemValues{}, code.vertex.system_values);
     try testing.expect(!code.vertex.first_row);
@@ -30987,7 +31116,7 @@ test "GFXH-1602 is the built-ins' alone: a coordinate program that reads neither
 
 test "VertexIndex and InstanceIndex are a vertex program's, of an input variable each: any other built-in of a variable is refused" {
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     // InstanceIndex made VertexId, which Vulkan has not.
     var work: Work = .{};
     try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_vertex_index, .decorate, 0, 2, 5), key));
@@ -31013,7 +31142,7 @@ fn outputRows(work: *const Work, into: []u32) []u32 {
 test "through Mesa's back end, a vertex program that writes gl_PointSize stores the larger of it and 1.0 in the VPM's row after the fixed-function outputs, and its varyings a row later" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_point_size, key);
     try testing.expect(code.vertex.point_size);
     try testing.expectEqualSlices(u8, &.{ 4, 4, 2 }, code.vertex.vattr_sizes[0..3]);
@@ -31059,7 +31188,7 @@ test "through Mesa's back end, a vertex program that writes gl_PointSize stores 
 test "a point size of 1.0 is stored as it is, the fmax of it and 1.0 folded, as nir_opt_constant_folding folds it" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_point_one, key);
     try testing.expect(code.vertex.point_size);
     try testing.expectEqual(@as(usize, 0), countOf(code, "fmax"));
@@ -31089,7 +31218,7 @@ test "a point size of 1.0 is stored as it is, the fmax of it and 1.0 folded, as 
 test "a point size stored after the varyings is stored before them, as nir_move_output_stores_to_end stores in the order of the slots, at its row all the same" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_point_last, key);
     try testing.expect(code.vertex.point_size);
     try testing.expectEqual(@as(usize, 9), countOf(code, "stvpmv"));
@@ -31175,8 +31304,8 @@ test "through Mesa's back end, FacetBoth 1.105's three robust programs are compi
     inline for (.{ false, true }) |coordinate| {
         work.* = .{};
         var key = VertexKey{ .coordinate = coordinate, .robust = Robust.of(true) };
-        key.reads[0] = 4;
-        key.reads[1] = 4;
+        key.read_floats[0] = 0b1111;
+        key.read_floats[1] = 0b1111;
         _ = try vertexThroughMesa(work, &reference.glslc_robust_vertex, key);
         const shift = "bcsel(uint_greater_equal(iadd(" ++ vertex ++ ", 15), size0), 0, " ++ vertex ++ ")";
         const tint = "bcsel(uint_greater_equal(iadd(" ++ vertex ++ ", 15), size1), 0, " ++ vertex ++ ")";
@@ -31674,7 +31803,7 @@ test "a compute program says its workgroup's size, of 256 invocations at most an
     try testing.expectError(Error.Stage, computeThroughMesa(&work, &reference.glslc_vertex_index));
     work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_vertex_index, .decorate, 0, 2, @intFromEnum(spirv.BuiltIn.global_invocation_id)), key));
 }
 
@@ -32017,7 +32146,7 @@ test "through Mesa's back end, a compute program's ids differ from lane to lane:
 test "through Mesa's back end, a vertex program's uniform buffer read at its vertex's and its instance's index goes through the TMU: neither is the same in every lane" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_tints, key);
     // The vertex id and the instance id differ (:975, :572-573); the
     // first vertex and the base instance, which VertexIndex and
@@ -32122,7 +32251,7 @@ test "through Mesa's back end, one invocation's store into shared memory is in i
 test "through Mesa's back end, a vertex program's uniform buffer read in an arm keeps the selection a branch, which nir_opt_dead_cf takes out of the coordinate program" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_branch, key);
     // The vertex program: the read in the arm, its address under the
     // mask, and the false arm's copies of vec4(0.5) jumped over where
@@ -32158,7 +32287,7 @@ test "through Mesa's back end, a vertex program's uniform buffer read in an arm 
 test "through Mesa's back end, a vertex program's two selections kept by DontFlatten: the place's in both programs, the colour's in the vertex program alone" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_kept, key);
     // Both on the vertex's number, which differs: two branches under the
     // execute mask. The id is read by the two conditions alone, which
@@ -32191,7 +32320,7 @@ test "through Mesa's back end, a vertex program's two selections kept by DontFla
 test "through Mesa's back end, a kept selection whose arm the coordinate program leaves empty is flattened where its phi is read" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_kept_phi, key);
     // The vertex program reads the colour in the arm: a branch.
     try testing.expect(hasBranch(&work));
@@ -32269,8 +32398,8 @@ test "through Mesa's back end, a vertex program's outputs stored in an arm, thro
     // vplace = p.xy in the other arm alone (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
-    key.reads[1] = 2;
+    key.read_floats[0] = 0b1111;
+    key.read_floats[1] = 0b11;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_arms_vert, key);
     try testing.expect(!hasBranch(&work));
     // The position's y, and the colour's r and b: its g is c's g both
@@ -32304,7 +32433,7 @@ test "through Mesa's back end, a vertex program's varying of which two floats ar
     // are given 0 after the fixed-function outputs (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_part_vert, key);
     var rows: [16]u32 = undefined;
     try testing.expectEqualSlices(u32, &.{ 4, 7, 0, 1, 2, 3, 5, 6 }, outputRows(&work, &rows));
@@ -32327,7 +32456,7 @@ test "through Mesa's back end, a vertex program's position and varying stored in
     // position's (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_kept_vert, key);
     try testing.expect(hasBranch(&work));
     try testing.expectEqual(@as(usize, 8), stepsOf(&work, .phi));
@@ -32367,7 +32496,7 @@ test "through Mesa's back end, FacetBoth's shipped outputs: the colour stored in
 test "through Mesa's back end, FacetBoth's shipped vertex outputs: floats of the place and the colour stored again in a flattened arm, the place's x in a kept one" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_shipped_vertex_outputs, key);
     // The place's y and the colour's r and b, bcsels; the place's x the
     // kept selection's phi (since 1.206).
@@ -32394,8 +32523,8 @@ test "a vertex program's varyings are stored in the order of their locations, no
     // (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 2;
-    key.reads[1] = 4;
+    key.read_floats[0] = 0b11;
+    key.read_floats[1] = 0b1111;
     const swapped = comptime patched(&patched(&reference.glslc_outputs_arms_vert, .decorate, 2, 2, 1), .decorate, 4, 2, 0);
     _ = try vertexThroughMesa(&work, &swapped, key);
     var rows: [16]u32 = undefined;
@@ -32410,8 +32539,8 @@ test "a vertex program's varying declared and never stored takes none of the eig
     // stored, is eight (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
-    key.reads[7] = 4;
+    key.read_floats[0] = 0b1111;
+    key.read_floats[7] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_unstored_vert, key);
     try testing.expectEqual(@as(u32, 8), work.varying_count);
     var rows: [16]u32 = undefined;
@@ -32811,7 +32940,7 @@ test "a vertex program's Position and PointSize of variables of their own are gl
     // vtn reads either as it reads the block's member, VARYING_SLOT_POS
     // and _PSIZ (vtn_variables.c:892-898; since 1.280).
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     var block: Work = .{};
     var own: Work = .{};
     const of_block = try vertexThroughMesa(&block, &reference.glslc_position_parts, key);
@@ -32826,8 +32955,8 @@ test "a vertex program's Position and PointSize of variables of their own are gl
     // FacetBoth's "shipped point own" and its gl_PerVertex twin, which
     // read the place and the colour.
     var both = VertexKey{};
-    both.reads[0] = 4;
-    both.reads[1] = 4;
+    both.read_floats[0] = 0b1111;
+    both.read_floats[1] = 0b1111;
     block = .{};
     own = .{};
     const point_block = try vertexThroughMesa(&block, &reference.glslc_point_block, both);
@@ -32949,7 +33078,7 @@ test "a vertex program writes 0 to the layer a fragment program's subpassLoad re
     // (since 1.215).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     key.layer = true;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // The colour at rows 5 to 8 where it was at 4 to 7, the place at 0
@@ -34489,7 +34618,7 @@ test "Invariant, of a variable and of gl_PerVertex's Position, changes nothing o
     // alone: no step changes.
     for ([_]bool{ false, true }) |coordinate| {
         var key: VertexKey = .{ .coordinate = coordinate };
-        key.reads[0] = 4;
+        key.read_floats[0] = 0b1111;
         var invariant: Work = .{};
         const kept = try vertexThroughMesa(&invariant, &reference.glslc_invariant_position, key);
         var variant: Work = .{};
@@ -35409,8 +35538,8 @@ fn invariantCounts(work: *const Work) InvariantCounts {
 
 test "an invariant output's ALU steps are exact back to where it starts, as nir_propagate_invariant makes them: a matrix's a column at a time, ModfStruct's fraction's fsub alone, a branch's condition not, an OpSelect's so; without Invariant none is (since 1.289)" {
     var key: VertexKey = .{};
-    key.reads[0] = 4;
-    key.reads[1] = 4;
+    key.read_floats[0] = 0b1111;
+    key.read_floats[1] = 0b1111;
     const Case = struct { []const u32, []const u32, bool, InvariantCounts };
     const cases = [_]Case{
         // p * q, p * 2.0 and their sum; gl_PointSize's q.x * 3.0, and o's
@@ -35476,8 +35605,8 @@ test "a matrix product decorated NoContraction is exact in every column, of two 
 
 test "an invariant sum no inexact rule takes: p * q + p * 2.0 not factored (nir_opt_algebraic.py:246), nor a + (a + b) made b + 2a (:275), which would be infinite; where a + b is read twice, :275 takes neither (since 1.289)" {
     var key: VertexKey = .{};
-    key.reads[0] = 4;
-    key.reads[1] = 4;
+    key.read_floats[0] = 0b1111;
+    key.read_floats[1] = 0b1111;
     var work: Work = .{};
     _ = try vertexThroughMesa(&work, &reference.glslc_invariant_sums, key);
     try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
@@ -35495,4 +35624,194 @@ test "an invariant sum no inexact rule takes: p * q + p * 2.0 not factored (nir_
         try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
         try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
     }
+}
+
+/// `words` with the one place `old` is at made `new`, as long (since
+/// 1.290).
+fn withWords(comptime words: []const u32, comptime old: []const u32, comptime new: []const u32) [words.len]u32 {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        if (old.len != new.len) @compileError("not as long");
+        const at = std.mem.indexOf(u32, words, old) orelse @compileError("no such words");
+        if (std.mem.indexOfPos(u32, words, at + 1, old) != null) @compileError("more than one place");
+        var copy = words[0..words.len].*;
+        @memcpy(copy[at..][0..new.len], new);
+        return copy;
+    }
+}
+
+/// OpDecorate `id` Component `component`'s words.
+fn componentWords(comptime id: u32, comptime component: u32) [4]u32 {
+    return .{ @as(u32, 4) << 16 | @as(u32, @intFromEnum(spirv.Op.decorate)), id, @intFromEnum(spirv.Decoration.component), component };
+}
+
+/// That `result` is the error `expected`: by comparison, as
+/// expectError's report of a Code that came instead reads its undefined
+/// fields (since 1.290).
+fn expectFailure(expected: Error, result: anytype) !void {
+    if (result) |_| return error.TestExpectedError else |found| if (found != expected) return error.TestUnexpectedError;
+}
+
+/// The step a float is of: a component's vector, else itself.
+fn floatSource(work: *const Work, at: u16) u16 {
+    const each = work.steps[at];
+    return if (each.tag == .component) each.a else at;
+}
+
+/// The value of the output step at row `at` of the VPM, or `none`.
+fn outputAt(work: *const Work, at: u32) u16 {
+    for (work.program()) |each| if (each.tag == .output and each.at == at) return each.a;
+    return none;
+}
+
+test "attributes at Components share their location's driver location, each read at its Component's float, the VPM given each location's floats up to the highest read (since 1.290)" {
+    var work: Work = .{};
+    var key = VertexKey{};
+    key.read_floats[0] = 0b1111;
+    const code = try vertexThroughMesa(&work, &reference.glslc_component_attributes, key);
+    // pxy, pz and pw at location 0's floats 0, 2 and 3; cgb at location 1's
+    // 1 and 2, its first alone read; q at location 2's 3.
+    try testing.expectEqual(@as(u8, 3), code.vertex.attribute_count);
+    try testing.expectEqualSlices(u8, &.{ 0, 1, 2 }, code.vertex.attribute_location[0..3]);
+    try testing.expectEqualSlices(u8, &.{ 4, 2, 4 }, code.vertex.vattr_sizes[0..3]);
+    const firsts = [_][2]u32{ .{ 18, 0 }, .{ 21, 2 }, .{ 23, 3 }, .{ 42, 5 }, .{ 33, 9 } };
+    for (firsts) |each| try testing.expectEqual(each[1], work.inputs[work.points[each[0]]].first);
+    try testing.expectEqual(@as(u8, 0b01), work.inputs[work.points[42]].live);
+    // pxy's two, pz, pw, cgb's first and q.
+    try testing.expectEqual(@as(usize, 6), countOf(code, "ldvpmv_in"));
+    // The loads at rows 0 to 3 and 9; 2.0 and 1.0; cgb's at row 5 where it
+    // is used, then the varyings at rows 4 to 7, past the four fixed ones,
+    // in the order of their slots, r's before gba's (since
+    // nir_move_output_stores_to_end), row 5's the uniform its load read
+    // (vir_uniform's own); then the place, Zs and 1/Wc.
+    try testing.expectEqualSlices(Word, &.{
+        vpmIndex(0),                vpmIndex(1),               vpmIndex(2),       vpmIndex(3),
+        vpmIndex(9),                .{ .float = 2.0 },         .{ .float = 1.0 }, vpmIndex(5),
+        vpmIndex(4),                vpmIndex(6),               vpmIndex(7),       .{ .viewport = .x_scale },
+        vpmIndex(0),                .{ .viewport = .y_scale }, vpmIndex(1),       .{ .viewport = .z_scale },
+        .{ .viewport = .z_offset }, vpmIndex(2),               vpmIndex(3),
+    }, code.stream());
+}
+
+test "a vertex program's varyings at Components are stored at their slots, those the fragment program reads, a float no variable of it is at not (since 1.290)" {
+    var work: Work = .{};
+    var key = VertexKey{};
+    key.read_floats[0] = 0b1111;
+    _ = try vertexThroughMesa(&work, &reference.glslc_component_attributes, key);
+    // r = cgb.x at 0, gba = (q, pz * 2.0, 1.0) at 1 to 3.
+    const offset = work.varyings_vpm_offset;
+    try testing.expectEqual(Tag.input, work.steps[outputAt(&work, offset + 1)].tag);
+    try testing.expectEqual(Tag.mul, work.steps[outputAt(&work, offset + 2)].tag);
+    try testing.expectEqual(Tag.constant, work.steps[outputAt(&work, offset + 3)].tag);
+    try testing.expect(outputAt(&work, offset) != none);
+    // Location 0's floats 0 and 2 read: r at slot 0 and pz * 2.0 at 1,
+    // gba's first and last stored nowhere.
+    work = .{};
+    key.read_floats[0] = 0b0101;
+    _ = try vertexThroughMesa(&work, &reference.glslc_component_attributes, key);
+    try testing.expectEqual(Tag.mul, work.steps[outputAt(&work, work.varyings_vpm_offset + 1)].tag);
+    try testing.expect(outputAt(&work, work.varyings_vpm_offset) != none);
+    try testing.expectEqual(none, outputAt(&work, work.varyings_vpm_offset + 2));
+}
+
+test "a fragment program's varyings at Components are read by location and Component, a float no variable is at none; its colour of two vec2s one vector (since 1.290)" {
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_component_varyings);
+    // r, ba, g and uv: location 0's floats 0, 2 and 3, location 1's 1 and
+    // location 2's two.
+    try testing.expectEqual(@as(u32, 6), code.varyings);
+    try testing.expectEqual(@as(usize, 6), countOf(code, "ldvary"));
+    const firsts = [_][2]u32{ .{ 11, 0 }, .{ 24, 1 }, .{ 13, 3 }, .{ 17, 4 } };
+    for (firsts) |each| try testing.expectEqual(each[1], work.inputs[work.points[each[0]]].first);
+    try testing.expectEqual(@as(u32, 0b001000), code.flat_shade_flags);
+    try testing.expectEqual(@as(u32, 0b110000), code.noperspective_flags);
+    // What the vertex program is keyed by.
+    try testing.expectEqualSlices(u8, &.{ 0b1101, 0b0010, 0b0011, 0 }, readFloats(&work)[0..4]);
+    // The colour: rg's two floats, then ba_out's.
+    const colour = work.steps[work.stored[0]];
+    try testing.expectEqual(Tag.construct, colour.tag);
+    try testing.expectEqual(Kind.f32x4, colour.kind);
+    for (colour.from[0..4], [_]Tag{ .mul, .mul, .add, .add }) |from, tag| try testing.expectEqual(tag, work.steps[floatSource(&work, from)].tag);
+    // Four floats to a target of half floats: two packs.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack"));
+    // Two vec2s of words, the second never stored into, and two of floats:
+    // a vector each, the float none stored into its 0. Two at location 2
+    // neither of which is stored into, and a vec4 at 3.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_component_words);
+    for (work.stored[0..2]) |at| {
+        try testing.expectEqual(Tag.construct, work.steps[at].tag);
+        try testing.expectEqual(Kind.f32x4, work.steps[at].kind);
+    }
+    for (work.steps[work.stored[0]].from[2..4]) |from| try testing.expectEqual(Tag.constant, work.steps[from].tag);
+    try testing.expect(work.output_words[0] and !work.output_words[1]);
+    // Location 2's two, neither stored into: a target counted, but no
+    // colour written to it.
+    try testing.expectEqual(@as(u32, 4), work.output_count);
+    try testing.expectEqual(none, work.stored[2]);
+    // k, a vec4 alone, is what was
+    // stored into it: c's floats the other way round.
+    const whole = work.steps[work.stored[3]];
+    for (whole.from, whole.part, [_]u32{ 3, 2, 1, 0 }) |from, part, want| {
+        try testing.expectEqual(Tag.input, work.steps[from].tag);
+        try testing.expectEqual(want, @as(u32, part));
+    }
+}
+
+test "Component refused: two variables' floats at one place, past a location's four, or more than 3; a colour of fewer than four floats, or of floats and words at once; and by the hand-written programs (since 1.290)" {
+    var work: Work = .{};
+    // ba at Component 0, over r.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(24, 2), &componentWords(24, 0))));
+    work = .{};
+    // ba at Component 3, past its location's four.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(24, 2), &componentWords(24, 3))));
+    work = .{};
+    // Component 4.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(11, 0), &componentWords(11, 4))));
+    work = .{};
+    // ba_out at Component 0, over rg.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(23, 2), &componentWords(23, 0))));
+    work = .{};
+    // ba_out at Component 1, over rg's second.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(23, 2), &componentWords(23, 1))));
+    work = .{};
+    // ba_out at location 1: location 0's colour of two floats, and 1's of
+    // its last two alone.
+    try expectFailure(Error.Type, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &.{ 0x0004_0047, 23, @intFromEnum(spirv.Decoration.location), 0 }, &.{ 0x0004_0047, 23, @intFromEnum(spirv.Decoration.location), 1 })));
+    work = .{};
+    // b a vec2 of floats beside a's words.
+    try expectFailure(Error.Type, throughMesa(&work, &comptime withWords(&reference.glslc_component_words, &.{ 0x0004_003B, 8, 29, 3 }, &.{ 0x0004_003B, 18, 29, 3 })));
+    work = .{};
+    // uv at location 3, no variable at 2.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &.{ 0x0004_0047, 17, @intFromEnum(spirv.Decoration.location), 2 }, &.{ 0x0004_0047, 17, @intFromEnum(spirv.Decoration.location), 3 })));
+    work = .{};
+    // pz at Component 1, over pxy.
+    var key = VertexKey{};
+    key.read_floats[0] = 0b1111;
+    try expectFailure(Error.Location, vertexThroughMesa(&work, &comptime withWords(&reference.glslc_component_attributes, &componentWords(21, 2), &componentWords(21, 1)), key));
+    work = .{};
+    try expectFailure(Error.Refused, compile(&work, &reference.glslc_component_hand));
+}
+
+test "FacetBoth 1.136's programs: the vertex program keyed by the floats the fragment program reads at Components stores each at its slot of them, those no variable of the fragment program's is at not (since 1.290)" {
+    var fragment: Work = .{};
+    _ = try throughMesa(&fragment, &reference.glslc_component_varyings);
+    var key = VertexKey{};
+    key.read_floats = readFloats(&fragment);
+    var work: Work = .{};
+    const code = try vertexThroughMesa(&work, &reference.glslc_component_vertex, key);
+    try testing.expectEqualSlices(u8, &.{ 4, 4, 2 }, code.vertex.vattr_sizes[0..3]);
+    // r, ba's two, g and uv's two at slots 0 to 5: rgb's red, its blue,
+    // alpha, rgb's green, 0.5 + 0.5 * green and 0.25 * red; unread and
+    // unread_flat at none.
+    const offset = work.varyings_vpm_offset;
+    const Stored = struct { tag: Tag, part: u32 = 0 };
+    const wanted = [_]Stored{ .{ .tag = .component, .part = 0 }, .{ .tag = .component, .part = 2 }, .{ .tag = .input }, .{ .tag = .component, .part = 1 }, .{ .tag = .add }, .{ .tag = .mul } };
+    for (wanted, 0..) |each, k| {
+        const at = outputAt(&work, offset + @as(u32, @intCast(k)));
+        try testing.expect(at != none);
+        try testing.expectEqual(each.tag, work.steps[at].tag);
+        if (each.tag == .component) try testing.expectEqual(each.part, @as(u32, work.steps[at].at));
+    }
+    try testing.expectEqual(none, outputAt(&work, offset + 6));
 }
