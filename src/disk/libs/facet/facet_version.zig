@@ -9238,4 +9238,57 @@ pub const LIBRARY_VERSION = 1;
 /// the same. And Restrict telling two buffers' places apart for
 /// nir_opt_copy_prop_vars (nir_deref.c:679-684), facet forwarding no store
 /// to a buffer (both V3D-only).
-pub const LIBRARY_REVISION = 286;
+/// 287: **NoContraction**, the decoration of an operation computed as it
+/// is written, which the V3D's profile refused. glslang gives it to each
+/// operation of a `precise` value and of what that value is computed of.
+/// - vtn makes the builder nir_fp_exact for an ALU or a GLSL.std.450
+///   instruction whose result is decorated (vtn_handle_fp_fast_math,
+///   vtn_alu.c:474-487; :772; vtn_glsl450.c:632): each NIR instruction it
+///   builds of it is exact. It warns of a member's and ignores it
+///   (spirv_to_nir.c:1705-1710), and of a variable's or a type's
+///   (vtn_variables.c:1481-1485; spirv_to_nir.c:1920-1924).
+///   `compile.Step.exact`, and `exact_negation` of a sub, vtn's
+///   fadd(a, fneg(b)), two instructions.
+/// - nir_algebraic gives `~` and `(contract)` to every node of a pattern
+///   (nir_algebraic.py:396, :414-421, :489-495), and nir_search matches
+///   neither of an exact instruction (nir_search.c:332-335): the rules
+///   that factor (nir_opt_algebraic.py:246), cancel (:271-272) and
+///   contract (:275) leave an exact operation be, whichever of the
+///   pattern's it is. What a rule builds is exact where anything it
+///   matched was (nir_search.c:423). The `nsz` and `nnan` rules still
+///   apply: x + -x is 0 (:267), x * 0.0 is 0 (:277).
+/// - nir_opt_cse keeps the first of two equal instructions, exact where
+///   either was (nir_instr_set.c:859-864), and makes two fnegs of one float
+///   one under two subs of other first operands too
+///   (`compile.Order.negationsShared`). nir_lower_alu_to_scalar gives each
+///   float the vector's exactness (nir_lower_alu_width.c:113).
+/// - An exact fdot is summed from its first float (lower_fdot's
+///   reverse_order, :167); an exact flrp is x(1 - t) + yt
+///   (replace_with_strict, nir_lower_flrp.c:96-118, :383-390); an exact
+///   normalize keeps v times frcp(frcp(frsq(d))) (nir_builtin_builder.h:
+///   194-197; nir_opt_algebraic.py:1918, :1921), as :1919 is `contract`.
+/// - Fixed: :1919, frcp(frcp(a)) to a, had no port: the walk made an
+///   inexact normalize v times frsq(d) itself, and 1.0 / (1.0 / x) kept
+///   two frcps. The rule is `compile.Order.floatRule`'s now, and a
+///   normalize is built in Mesa's shape.
+/// Left out (each V3D-only):
+/// - A mix's flrp lowered at the walk, not after v3d_optimize_nir
+///   (vir.c:2077-2085), so before nir_opt_cse could give it another's
+///   exactness: 1.288.
+/// - A selection flattened at the walk, where Mesa's first round of
+///   nir_opt_cse sees its arms apart, before nir_opt_peephole_select
+///   (nir_to_vir.c:2264-2280): an fneg or an operation exact in one arm
+///   makes its twin in the other exact here in that round, which can keep
+///   a sum Mesa's first round cancels.
+/// - A vector kept whole until a rule makes one of its floats constant,
+///   where Mesa's is an instruction a float from the first round: an
+///   exact fneg of one of its floats makes no other fneg of that float
+///   exact here.
+/// - vtn leaves the builder exact after a decorated instruction until the
+///   next ALU one, so the bcsel of an OpSelect after it is exact
+///   (vtn_handle_select, spirv_to_nir.c:5884-5932). No rule reads a
+///   bcsel's; facet gives an OpSelect none.
+/// - Exactness of comparisons and conversions, which no rule here reads.
+/// Correction to 285: Mesa's tree does call nir_propagate_invariant, in
+/// vk_nir.c:347 on v3dv's path: 1.289 ports it.
+pub const LIBRARY_REVISION = 287;
