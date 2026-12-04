@@ -87,6 +87,9 @@ else to the nearest element it is in that takes it, else nowhere;
   focus;
 - a `<details>`' summary opens it or closes it;
 - an option of a list is chosen - one more of a list of several;
+- a select of one line opens its list, under it in the top layer,
+  `:open` matching the select; a press on an option there chooses
+  it and closes the list, a press elsewhere closes it too;
 - a submit button sends its form: its fields are checked first, as
   their `required`, `pattern`, `min`, `max`, `step`, `minlength` and
   types ask, unless the form says `novalidate` or the button
@@ -133,8 +136,7 @@ What `FormSubmission` gives stays the page's until the next
 A file field's `multiple` and `accept` say how many files, and of
 what kind, the program asks for (`GetHTMLAttribute`). Without the
 memory to lay the page out again, it has nothing to draw until the
-next `LayoutPage`, and the answer is `HTMLACT_CHANGED`. A select's
-list opened is not yet done.
+next `LayoutPage`, and the answer is `HTMLACT_CHANGED`.
 
 **BUGS**
 
@@ -1671,10 +1673,12 @@ or to go back.
   Space does what a press does, Enter too but on a checkbox.
 - On a link, Enter follows it.
 - The arrows go round a radio button's group, choosing as they go,
-  step a range, and choose a select's next option or the one before.
-- Escape hides the `auto` popover shown last, or closes the modal
-  dialog shown last, unless it says `closedby=none`; a `manual`
-  popover stays.
+  step a range, and choose a select's next option or the one before;
+  Space or Alt and an arrow opens a select's list, Space or Enter
+  closes it.
+- Escape closes a select's list open, else hides the `auto` popover
+  shown last, or closes the modal dialog shown last, unless it says
+  `closedby=none`; a `manual` popover stays.
 
 Where the page changed it is styled and laid out again, and `damage`
 is the whole page.

@@ -2859,3 +2859,58 @@ test "popovers: shown and hidden by popovertarget, one shown from another kept, 
     try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
     try testing.expect(!isOpen(&laid, "p1") and isOpen(&laid, "m"));
 }
+
+test "a select's list: opened by a press under the select and as wide, :open matching it, an option chosen by a press on it, Space and an arrow, closed by Escape and a press elsewhere" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } select { margin: 0; width: 120px } select:open { outline: 3px solid rgb(0, 255, 0) }</style>
+        \\<div style="height: 30px"></div><select id=s name=s><option>one<option id=two>two<optgroup label=g><option id=three>three<option id=off disabled>off</optgroup></select>
+        \\<p id=out>out</p>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    const select_rect = laid.page.nodeBox(s).?;
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "s"));
+    try testing.expectEqual(s, laid.page.forms.picker.?);
+    // The list: a box of its own under the select, at least as wide.
+    var list: ?*const Box = null;
+    var child = laid.page.root.?.first;
+    while (child) |c| : (child = c.next) {
+        if (c.pseudo == .picker) list = c;
+    }
+    try testing.expectEqual(select_rect.y + select_rect.height, laid.page.root.?.y + list.?.y);
+    try testing.expectEqual(select_rect.x, laid.page.root.?.x + list.?.x);
+    try testing.expect(list.?.width >= select_rect.width);
+    // Its options laid out in it, the group's label among them.
+    const three = laid.page.nodeBox(byId(&laid, "three")).?;
+    try testing.expect(three.y > select_rect.y + select_rect.height);
+    // :open matches it.
+    var green = false;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFF00FF00) green = true;
+    }
+    try testing.expect(green);
+    // A disabled option chooses nothing and keeps it open.
+    try testing.expectEqual(html_api.HTMLACT_NONE, try pressOn(&laid, "off"));
+    try testing.expect(laid.page.forms.picker != null);
+    _ = try pressOn(&laid, "three");
+    try testing.expect(laid.page.forms.picker == null);
+    try expectValue(&laid, "s", "three");
+    try testing.expect(laid.page.nodeBox(byId(&laid, "three")) == null);
+    // The keys: Space opens it, an arrow chooses, Enter closes it.
+    _ = try laid.page.key(' ');
+    try testing.expectEqual(s, laid.page.forms.picker.?);
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    try expectValue(&laid, "s", "two");
+    _ = try laid.page.key(html_api.HTMLKEY_ENTER);
+    try testing.expect(laid.page.forms.picker == null);
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN | html_api.HTMLKEYF_ALT);
+    try testing.expect(laid.page.forms.picker != null);
+    _ = try laid.page.key(html_api.HTMLKEY_ESCAPE);
+    try testing.expect(laid.page.forms.picker == null);
+    // A press elsewhere closes it, and does what it does.
+    _ = try pressOn(&laid, "s");
+    _ = try pressOn(&laid, "out");
+    try testing.expect(laid.page.forms.picker == null);
+    try testing.expect(laid.page.user.focus == null);
+}

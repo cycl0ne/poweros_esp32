@@ -22,9 +22,13 @@
 //!
 //! The page is styled and laid out again where anything changed.
 //!
-//! Not yet: a select's list opened, a field's text scrolled to keep its
-//! caret in sight, a caret on an empty line of a text field of lines,
-//! a hint popover kept apart from auto ones.
+//! A select of one line opens its list by a press, Space or Alt and an
+//! arrow; a press on an option there chooses it and closes the list,
+//! Enter, Space, Escape and a press elsewhere close it.
+//!
+//! Not yet: a field's text scrolled to keep its caret in sight, a caret
+//! on an empty line of a text field of lines, a hint popover kept apart
+//! from auto ones.
 
 const std = @import("std");
 const mem = std.mem;
@@ -69,12 +73,33 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     if (start) |s| if (s.kind != tree.ELEMENT) {
         start = s.parent;
     };
+    // A select's list open: a press on one of its options chooses it,
+    // one on the select closes the list, one on the list's frame does
+    // nothing; any other closes it, and does what it does.
+    var changed = false;
+    if (page.forms.picker) |select| {
+        if (start) |s| {
+            if (pickedOption(select, s)) |picked| {
+                const option = picked orelse return NONE;
+                try page.forms.choose(option, true);
+                page.forms.picker = null;
+                return finish(page, true, NONE);
+            }
+            if (s == select) {
+                if (!within(page, select, x, y)) return NONE;
+                page.forms.picker = null;
+                return finish(page, true, NONE);
+            }
+        }
+        page.forms.picker = null;
+        changed = true;
+    }
     // A press on the backdrop of an element of the top layer - outside
     // its box - is on nothing of it.
     if (start) |s| if (page.top.has(s) and !within(page, s, x, y)) {
         start = null;
     };
-    var changed = try lightDismiss(page, start);
+    if (try lightDismiss(page, start)) changed = true;
     // Under a modal dialog the page is inert: a press there does nothing
     // more.
     if (start) |s| if (inert(page, s)) {
@@ -122,7 +147,12 @@ const Pressed = struct { changed: bool = false, answer: u32 = NONE };
 /// A field or a button pressed (or its label).
 fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!Pressed {
     if (isHtml(node, .button)) return pressButton(page, node, buttonType(node), 0, 0);
-    if (isHtml(node, .select)) return .{};
+    if (isHtml(node, .select)) {
+        // A select of one line: its list opened.
+        if (fields.isList(node) or labelled) return .{};
+        page.forms.picker = node;
+        return .{ .changed = true };
+    }
     if (isHtml(node, .textarea)) {
         if (!labelled) placeCaret(page, node, x, y);
         return .{ .changed = true };
@@ -396,6 +426,10 @@ fn focusableAncestor(start: *const Node) ?*const Node {
 fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
     if (page.user.focus == node) return false;
     page.user.focus = node;
+    // A select's list closes as it loses the focus.
+    if (page.forms.picker) |p| if (node != p) {
+        page.forms.picker = null;
+    };
     if (node) |n| if (isTextField(n) or isHtml(n, .textarea)) {
         var value: List(u8) = .{};
         defer value.deinit(page.memory);
@@ -463,6 +497,10 @@ pub fn key(page: *Page, k: u32) Error!u32 {
     const control_held = k & sdk_html.HTMLKEYF_CONTROL != 0;
     if (code == sdk_html.HTMLKEY_TAB) return finish(page, try moveFocus(page, shift), NONE);
     if (code == sdk_html.HTMLKEY_ESCAPE) {
+        if (page.forms.picker != null) {
+            page.forms.picker = null;
+            return finish(page, true, NONE);
+        }
         const closed = try closeRequest(page);
         return if (closed) finish(page, true, NONE) else NONE;
     }
@@ -493,7 +531,24 @@ pub fn key(page: *Page, k: u32) Error!u32 {
         const r = try pressButton(page, focus, buttonType(focus), 0, 0);
         return finish(page, r.changed, r.answer);
     }
-    if (isHtml(focus, .select)) return finish(page, try chooseNext(page, focus, code), NONE);
+    if (isHtml(focus, .select)) {
+        if (!fields.isList(focus)) {
+            const open = page.forms.picker == focus;
+            const alt = k & sdk_html.HTMLKEYF_ALT != 0;
+            const arrow = code == sdk_html.HTMLKEY_UP or code == sdk_html.HTMLKEY_DOWN;
+            // Its list opened by Space, or Alt and an arrow; closed by
+            // Space or Enter, the option chosen kept.
+            if (!open and (space or (alt and arrow))) {
+                page.forms.picker = focus;
+                return finish(page, true, NONE);
+            }
+            if (open and (space or enter)) {
+                page.forms.picker = null;
+                return finish(page, true, NONE);
+            }
+        }
+        return finish(page, try chooseNext(page, focus, code), NONE);
+    }
     if (!isHtml(focus, .input)) return NONE;
     const t = states.inputType(focus);
     if (mem.eql(u8, t, "radio")) {
@@ -929,6 +984,23 @@ pub fn setFieldValue(page: *Page, node: *const Node, value: []const u8) Error!bo
     }
     _ = try finish(page, true, NONE);
     return true;
+}
+
+/// What a press at `node` in the open list of `select` is on: an
+/// option of it - null for one disabled, or a group's label -; none
+/// where it is on no option of it.
+fn pickedOption(select: *const Node, node: *const Node) ??*const Node {
+    var at: ?*const Node = node;
+    while (at) |a| : (at = a.parent) {
+        if (a == select) return null;
+        if (isHtml(a, .option)) {
+            if (selectOf(a) != select) return null;
+            if (states.of(a).disabled) return @as(?*const Node, null);
+            return a;
+        }
+        if (isHtml(a, .optgroup) and a.parent == select) return @as(?*const Node, null);
+    }
+    return null;
 }
 
 // --- dialogs and popovers -------------------------------------------------------------

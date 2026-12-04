@@ -205,6 +205,8 @@ pub const Builder = struct {
     /// last, each after its `::backdrop` (`tops`).
     top: ?*const top_mod.TopLayer = null,
     tops: List(TopBox) = .{},
+    /// Where an open select's list goes (`Page.picker_place`).
+    picker_place: ?[3]i32 = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -485,7 +487,7 @@ pub const Builder = struct {
             box.flags.hidden = style.text.visibility != .visible;
         }
 
-        const into: *Box = if (made) |box| box else if (parent) |p| p.into else {
+        var into: *Box = if (made) |box| box else if (parent) |p| p.into else {
             // A root with no box of its own: nothing is drawn.
             return false;
         };
@@ -516,7 +518,15 @@ pub const Builder = struct {
         const own_content = if (made) |box| !box.flags.replaced and fields.ownContent(box.field, node) else false;
         // An option in a list with a label shows its label.
         const label: ?[]const u8 = if (made != null and tag == .option and node.space == tree.NS_HTML) listLabel(node) else null;
-        const walks_children = if (made) |box| !(box.flags.replaced or box.kind == .line_break or box.kind == .text or own_content or label != null) else true;
+        // A select whose list is open: its own look, and what it holds
+        // walked into its list, in the top layer.
+        const picker: ?*Box = if (made != null and made.?.field == .menu and b.forms != null and b.forms.?.picker == node) try b.pickerOf(node, style) else null;
+        const walks_children = if (picker != null) true else if (made) |box| !(box.flags.replaced or box.kind == .line_break or box.kind == .text or own_content or label != null) else true;
+        if (picker) |list| {
+            try b.fieldContent(made.?, node, style);
+            made = list;
+            into = list;
+        }
 
         if (!walks_children) {
             if (own_content) try b.fieldContent(made.?, node, style);
@@ -559,7 +569,7 @@ pub const Builder = struct {
                 try b.placed(c);
             }
         }
-        if (tag == .optgroup and node.space == tree.NS_HTML and inList(node)) try b.groupLabel(into, node, style);
+        if (tag == .optgroup and node.space == tree.NS_HTML and (inList(node) or b.pickerHolds(node))) try b.groupLabel(into, node, style);
         if (alt_text) |words| {
             // Its content, between its `::before` and its `::after`.
             const run = try b.newBox(.text, node, style);
@@ -850,6 +860,67 @@ pub const Builder = struct {
         try b.tops.append(b.memory, .{ .box = box, .backdrop = backdrop, .order = order });
     }
 
+    /// An open select's list (`Pseudo.picker`): a box of the library's
+    /// own, as a browser's list is no box of the page's, under the
+    /// select - at least as wide, at most twenty lines high, scrolled
+    /// past that -, in the system's `Field` with a grey frame, above all
+    /// the page.
+    fn pickerOf(b: *Builder, node: *const Node, select: *const css.Style) Error!*Box {
+        const style: *css.Style = @constCast(try b.plainStyle(select, 0));
+        const place = b.picker_place orelse [3]i32{ 0, 0, 0 };
+        const px = struct {
+            fn of(v: f32) css.Size {
+                return .{ .kind = .length_percentage, .value = .{ .px = v } };
+            }
+        }.of;
+        const unit: f32 = @floatFromInt(seam.unit);
+        const lines: f32 = @max(1, select.font.size * 1.2 + 1) * 20 + 2;
+        const box = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        box.* = .{
+            .display = .{ .outside = .block },
+            .box_sizing = .border_box,
+            .min_width = px(@as(f32, @floatFromInt(place[2])) / unit),
+            .max_height = px(lines),
+            .overflow_x = .hidden,
+            .overflow_y = .auto,
+        };
+        style.box = box;
+        const grey = css.Colour{ .argb = 0xFF767676 };
+        const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+        edges.* = .{
+            .border_width = .{ 1, 1, 1, 1 },
+            .border_style = .{ .solid, .solid, .solid, .solid },
+            .border_color = .{ grey, grey, grey, grey },
+        };
+        style.edges = edges;
+        const position = b.pool.create(css.Position) orelse return error.OutOfMemory;
+        position.* = .{ .inset = .{ px(@as(f32, @floatFromInt(place[1])) / unit), .{}, .{}, px(@as(f32, @floatFromInt(place[0])) / unit) } };
+        style.position = position;
+        const layout = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        layout.* = .{ .position = .absolute };
+        style.layout = layout;
+        const s = b.styler;
+        const background = b.pool.create(css.Background) orelse return error.OutOfMemory;
+        background.* = .{ .color = .{ .argb = s.vtable.systemColour(s.context, b.cascade, select, .field) } };
+        style.background = background;
+        const list = try b.newBox(.block, node, style);
+        list.pseudo = .picker;
+        layerFlags(list, style, false, true);
+        list.out = .absolute;
+        list.flags.flow_root = true;
+        list.flags.stacking = true;
+        list.flags.top_layer = true;
+        try b.tops.append(b.memory, .{ .box = list, .backdrop = null, .order = std.math.maxInt(usize) });
+        return list;
+    }
+
+    /// Whether `group` is in a select whose list is open.
+    fn pickerHolds(b: *const Builder, group: *const Node) bool {
+        const f = b.forms orelse return false;
+        const select = group.parent orelse return false;
+        return f.picker == select;
+    }
+
     /// The top layer's boxes put last into the root's, in the order they
     /// were shown.
     fn attachTops(b: *Builder, root: *Box) Error!void {
@@ -950,9 +1021,10 @@ pub const Builder = struct {
         const top = &b.open.items()[b.open.len - 1];
         if (top.box) |box| {
             if (box.part == .column or box.part == .column_group) return;
-            // A list shows its options and their groups' labels alone.
-            if (box.field == .list) return;
-            if (top.node.space == tree.NS_HTML and tree.tagIn(top.node) == .optgroup and inList(top.node)) return;
+            // A list shows its options and their groups' labels alone,
+            // an open select's list too.
+            if (box.field == .list or box.pseudo == .picker) return;
+            if (top.node.space == tree.NS_HTML and tree.tagIn(top.node) == .optgroup and (inList(top.node) or b.pickerHolds(top.node))) return;
         }
         const box = try b.newBox(.text, node, top.style);
         box.flags.anonymous = true;

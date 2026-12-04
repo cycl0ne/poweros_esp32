@@ -84,7 +84,9 @@ pub const Part = enum(u8) {
 /// placeholder (`::placeholder`), a file field's button
 /// (`::file-selector-button`) and what a `<details>` shows below its
 /// summary (`::details-content`).
-pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter, value, placeholder, file_selector_button, details_content, backdrop };
+/// `picker`: a select's list, open (`ActivateNode`) - the box of its
+/// options, the library's own as a browser's is.
+pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter, value, placeholder, file_selector_button, details_content, backdrop, picker };
 
 /// What kind of form control a box is (HTML's §4.10, its rendering
 /// §15.3.10 and §15.5): a line of text (`text`), a text field of lines

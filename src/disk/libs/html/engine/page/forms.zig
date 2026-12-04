@@ -55,6 +55,8 @@ pub const Forms = struct {
     caret_field: ?*const Node = null,
     caret: u32 = 0,
     anchor: u32 = 0,
+    /// The select whose list is open; none (`:open` matches it).
+    picker: ?*const Node = null,
 
     pub fn init(memory: Memory) Forms {
         return .{ .memory = memory };
@@ -608,6 +610,9 @@ fn hasRange(node: *const Node) bool {
 /// validity and the user's, its range.
 pub fn adjust(forms: ?*const Forms, node: *const Node, state: *css.ElementState, scratch: *List(u8), memory: Memory) Error!void {
     if (node.space != tree.NS_HTML) return;
+    if (forms) |f| if (f.picker == node) {
+        state.open = true;
+    };
     switch (tree.tagIn(node)) {
         .input => {
             const t = states.inputType(node);

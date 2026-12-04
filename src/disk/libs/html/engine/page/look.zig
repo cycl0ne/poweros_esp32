@@ -345,6 +345,11 @@ pub const standard =
     \\  min-block-size: 1.2em;
     \\}
     \\optgroup option::before { content: "\a0\a0\a0\a0"; }
+    \\select:open option:disabled { color: GrayText; }
+    \\select:open option:checked {
+    \\  background-color: SelectedItem;
+    \\  color: SelectedItemText;
+    \\}
     \\select:is([multiple], [size]) option:checked {
     \\  background-color: light-dark(#cecece, #545454);
     \\  color: light-dark(#000, #fff);

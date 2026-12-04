@@ -48,6 +48,9 @@ const _page = @import("_page.zig");
 ///   focus;
 /// - a `<details>`' summary opens it or closes it;
 /// - an option of a list is chosen - one more of a list of several;
+/// - a select of one line opens its list, under it in the top layer,
+///   `:open` matching the select; a press on an option there chooses
+///   it and closes the list, a press elsewhere closes it too;
 /// - a submit button sends its form: its fields are checked first, as
 ///   their `required`, `pattern`, `min`, `max`, `step`, `minlength` and
 ///   types ask, unless the form says `novalidate` or the button
@@ -91,8 +94,7 @@ const _page = @import("_page.zig");
 /// A file field's `multiple` and `accept` say how many files, and of
 /// what kind, the program asks for (`GetHTMLAttribute`). Without the
 /// memory to lay the page out again, it has nothing to draw until the
-/// next `LayoutPage`, and the answer is `HTMLACT_CHANGED`. A select's
-/// list opened is not yet done.
+/// next `LayoutPage`, and the answer is `HTMLACT_CHANGED`.
 ///
 /// BUGS:
 /// None known.

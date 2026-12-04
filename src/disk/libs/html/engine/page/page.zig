@@ -140,6 +140,12 @@ pub const Page = struct {
     pending: submit_mod.Pending = .{},
     /// Its top layer: the modal dialogs and popovers showing.
     top: top_mod.TopLayer = .{},
+    /// Where the list of the select whose list is open goes: under the
+    /// select's border box, at least as wide - left, top and width, in
+    /// 64ths on the page.
+    picker_place: ?[3]i32 = null,
+    /// Laid out again for the list's place: no more than once.
+    placing: bool = false,
     /// The viewport it was last laid out for, in pixels; null before
     /// the first time.
     viewport: ?[2]u32 = null,
@@ -312,6 +318,7 @@ pub const Page = struct {
         b.forms = &page.forms;
         b.describer.top = &page.top;
         b.top = &page.top;
+        b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
         page.root = try b.build(page.document.node);
@@ -338,6 +345,24 @@ pub const Page = struct {
             return;
         };
         try flow.layoutRoot(&page.layout, root, w, h);
+        // A select's list under it: laid out once more where the select
+        // is not where the list was put.
+        if (page.forms.picker) |select| {
+            var f = Finder{ .node = select };
+            f.visit(root, root.x, root.y);
+            if (f.found) |r| {
+                const want = [3]i32{ r.x, r.y + r.height, r.width };
+                const had = page.picker_place;
+                if (had == null or !std.mem.eql(i32, &had.?, &want)) {
+                    page.picker_place = want;
+                    if (!page.placing) {
+                        page.placing = true;
+                        defer page.placing = false;
+                        return page.layOut(width, height);
+                    }
+                }
+            }
+        }
         page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
         page.restoreScrolls(root);
@@ -947,8 +972,9 @@ const Finder = struct {
 fn elementOf(box: *const Box) ?*const Node {
     var at: ?*const Box = box;
     while (at) |b| : (at = b.parent) {
-        // A `::backdrop` is its element's, which it is not in.
-        if (b.pseudo == .backdrop) return b.node;
+        // A `::backdrop` is its element's, which it is not in; so is a
+        // select's list.
+        if (b.pseudo == .backdrop or b.pseudo == .picker) return b.node;
         if (!b.flags.anonymous and b.pseudo == .none) {
             if (b.node) |n| {
                 if (n.kind == tree.ELEMENT) return n;

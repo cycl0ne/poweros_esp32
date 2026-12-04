@@ -48,10 +48,12 @@ const _page = @import("_page.zig");
 ///   Space does what a press does, Enter too but on a checkbox.
 /// - On a link, Enter follows it.
 /// - The arrows go round a radio button's group, choosing as they go,
-///   step a range, and choose a select's next option or the one before.
-/// - Escape hides the `auto` popover shown last, or closes the modal
-///   dialog shown last, unless it says `closedby=none`; a `manual`
-///   popover stays.
+///   step a range, and choose a select's next option or the one before;
+///   Space or Alt and an arrow opens a select's list, Space or Enter
+///   closes it.
+/// - Escape closes a select's list open, else hides the `auto` popover
+///   shown last, or closes the modal dialog shown last, unless it says
+///   `closedby=none`; a `manual` popover stays.
 ///
 /// Where the page changed it is styled and laid out again, and `damage`
 /// is the whole page.
