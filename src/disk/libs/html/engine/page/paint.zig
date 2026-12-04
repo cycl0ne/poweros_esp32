@@ -210,8 +210,15 @@ pub const Shifts = struct {
                 s.stack[s.depth] = .{ s.x, s.y };
                 s.depth += 1;
                 const d = shiftOf(item.kind, item.box, s.viewport);
-                s.x += d[0];
-                s.y += d[1];
+                // What is fixed to the viewport is where it is in it,
+                // whatever scrolls what it is drawn in.
+                if (item.kind == .fixed) {
+                    s.x = d[0];
+                    s.y = d[1];
+                } else {
+                    s.x += d[0];
+                    s.y += d[1];
+                }
                 return true;
             },
             .unshift => {
@@ -285,6 +292,15 @@ pub const Area = struct {
             .width = a.width - cut[left] - cut[right],
             .height = a.height - cut[top] - cut[bottom],
         };
+    }
+
+    /// The box `which` names in a scroll container's content, `a` being
+    /// what that takes (`scrolledArea`): less its padding for the content
+    /// box, as it is for the others.
+    fn scrolledInner(a: Area, box: *const Box, which: css.VisualBox) Area {
+        if (which != .content_box) return a;
+        const pad = box.padding;
+        return .{ .x = a.x + pad[left], .y = a.y + pad[top], .width = a.width - pad[left] - pad[right], .height = a.height - pad[top] - pad[bottom] };
     }
 
     /// What two areas share; null where they share nothing.
@@ -376,6 +392,21 @@ fn isAncestorOrSelf(a: *const Box, b: *const Box) bool {
 /// its scrollport - its padding box less its scroll bars -, or the box
 /// `overflow-clip-margin` names, grown by it, along a side it is `clip`;
 /// along a side it lets show, nothing.
+/// A background's layer `i`'s `background-attachment`.
+fn attachmentOf(bg: *const css.Background, i: u32) css.Attachment {
+    return itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll);
+}
+
+/// What a scroll container's content takes - its border box's corner at
+/// (`x`, `y`) -, as it is when not scrolled: its scrollport's corner, as
+/// wide and as tall as that or as far as what it holds reaches; where a
+/// layer `local` to it is placed and drawn.
+fn scrolledArea(box: *const Box, x: i32, y: i32) Area {
+    const port = box.scrollport();
+    const s = box.scroll.?;
+    return .{ .x = x + port[0], .y = y + port[1], .width = @max(port[2], s.width), .height = @max(port[3], s.height) };
+}
+
 pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
     const st = box.style;
     const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
@@ -1118,17 +1149,28 @@ pub const Painter = struct {
 
     /// A box's transform (CSS Transforms 1 and 2), in pixels from its
     /// border box's corner: `translate`, `rotate` and `scale`, then
-    /// `transform`'s functions, about its `transform-origin`. Null for
-    /// none, or one that leaves it where it is. Only what is flat is
-    /// taken: a rotation about another axis than z is none.
+    /// `transform`'s functions, about its `transform-origin`, in the box
+    /// its `transform-box` names - for an HTML box its content box for
+    /// `content-box` and `fill-box`, else its border box -, whose size
+    /// its percentages are of. Null for none, or one that leaves it
+    /// where it is. Only what is flat is taken: a rotation about another
+    /// axis than z is none.
     fn transformOf(p: *Painter, box: *const Box) ?vector.Matrix {
         const b = box.style.box;
         const e = box.style.effects;
         if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none) return null;
-        const w = box.width;
-        const h = box.height;
-        const ox = toPx(p.layout.length(b.transform_origin.x, w));
-        const oy = toPx(p.layout.length(b.transform_origin.y, h));
+        var w = box.width;
+        var h = box.height;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
+            bx = box.border[left] + box.padding[left];
+            by = box.border[top] + box.padding[top];
+            w = @max(0, w - bx - box.border[right] - box.padding[right]);
+            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
+        }
+        const ox = toPx(bx + p.layout.length(b.transform_origin.x, w));
+        const oy = toPx(by + p.layout.length(b.transform_origin.y, h));
         var m = vector.Matrix.translate(ox, oy);
         if (!e.translate.none) m = m.then(vector.Matrix.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h))));
         if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0 and e.rotate.axis[2] != 0) {
@@ -1222,7 +1264,28 @@ pub const Painter = struct {
             try p.openTextClip(box, own);
             clipped = true;
         }
-        if (rounded) |r| {
+        // A scroll container's layers `local` to its content (CSS
+        // Backgrounds 3's 3.5) are drawn as what it holds is: within its
+        // scrollport and its rounded clip, moved as it is scrolled, placed
+        // in and clipped to what its content takes (`scrolledArea`) - the
+        // colour too where the bottom layer is, which fills its padding
+        // box as it is but for the content box.
+        const scroller = canvas == null and box.flags.clips and box.flags.scrolls and box.scroll != null;
+        const scrolled: ?Area = if (scroller) scrolledArea(box, whole.x, whole.y) else null;
+        const local_colour = scroller and attachmentOf(bg, layers - 1) == .local;
+        if (local_colour and clip_box != .content_box) {
+            if (rounded) |r| {
+                try p.roundFill(box, r, r.of(.padding_box), null, .{ colour, colour, colour, colour });
+            } else {
+                const under = own.inner(box, sides, .padding_box);
+                try p.rect(box, under.x, under.y, under.width, under.height, colour);
+            }
+        } else if (local_colour) {
+            const opened = try p.openLinksOf(box, whole.x, whole.y);
+            const under = scrolled.?.scrolledInner(box, clip_box);
+            try p.rect(box, under.x, under.y, under.width, under.height, colour);
+            try p.closeLinks(opened);
+        } else if (rounded) |r| {
             try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour });
         } else {
             const under = canvas orelse own.inner(box, sides, clip_box);
@@ -1243,11 +1306,15 @@ pub const Painter = struct {
             var image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
             if (image.kind == .none and bg.images != null) image = .{ .kind = .url, .url = bg.images.?[at].url, .base = bg.images.?[at].base };
             if (sources.ofImageSet(image)) |chosen| {
+                const local = scroller and attachmentOf(bg, at) == .local;
+                const opened = if (local) try p.openLinksOf(box, whole.x, whole.y) else 0;
+                const in: ?Area = if (local) scrolled else null;
                 if (chosen.image.kind == .gradient) {
-                    if (chosen.image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, rounded);
+                    if (chosen.image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, if (local) null else rounded, in);
                 } else if (chosen.image.kind == .url) {
-                    if (p.pictures) |pictures| try p.picture(box, style, pictures, at, chosen, own, sides, whole, canvas);
+                    if (p.pictures) |pictures| try p.picture(box, style, pictures, at, chosen, own, sides, whole, canvas, if (local) null else rounded, in);
                 }
+                try p.closeLinks(opened);
             }
             if (mode != vector.BLEND_NORMAL) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         }
@@ -1310,19 +1377,19 @@ pub const Painter = struct {
 
     /// A background layer's gradient, `i`: as its picture would be, the
     /// size of the room it is placed in where its size is `auto`, within
-    /// the box its clip names - rounded where the box is (`rounded`).
-    fn gradient(p: *Painter, box: *const Box, style: *const css.Style, g: *const css.Gradient, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded) Error!void {
+    /// the box its clip names - rounded where the box is (`rounded`) -,
+    /// or in a scroll container's content (`scrolled`) for `local`.
+    fn gradient(p: *Painter, box: *const Box, style: *const css.Style, g: *const css.Gradient, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area) Error!void {
         const store = p.fx orelse return;
         const bg = style.background;
         const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
-        const clip = canvas orelse own.inner(box, sides, clip_box);
+        var clip = canvas orelse if (scrolled) |a| a.scrolledInner(box, clip_box) else own.inner(box, sides, clip_box);
         if (clip.width <= 0 or clip.height <= 0) return;
-        // `fixed` as `scroll` under a transform (CSS Transforms 1's 6).
-        const fixed = itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed and !underTransform(box);
+        const fixed = p.isFixed(box, bg, i);
+        const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
         const room = if (fixed)
-            Area{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height }
-        else
-            whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
+            p.viewportArea()
+        else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
         const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{}, room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
@@ -1331,12 +1398,17 @@ pub const Painter = struct {
         const y = p.layout.length(itemOf(css.LengthPercentage, bg.positions_y, bg.position_y_count, i, initial), room.height - size[1]);
         const across = along(repeat.x, room.x, room.width, size[0], x);
         const down = along(repeat.y, room.y, room.height, size[1], y);
+        if (fx_mod.pixels(clip.x + clip.width) <= fx_mod.pixels(clip.x) or fx_mod.pixels(clip.y + clip.height) <= fx_mod.pixels(clip.y)) return;
+        const resolved = try fx_mod.resolveGradient(p.memory, store, g, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+        // Fixed: drawn in the viewport, within its clip.
+        if (fixed) {
+            try p.openFixed(box, clip, own, rounded, clip_box);
+            clip = p.viewportArea();
+        }
         const l = fx_mod.pixels(clip.x);
         const t = fx_mod.pixels(clip.y);
         const r = fx_mod.pixels(clip.x + clip.width);
         const b = fx_mod.pixels(clip.y + clip.height);
-        if (r <= l or b <= t) return;
-        const resolved = try fx_mod.resolveGradient(p.memory, store, g, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
         var tiles = fx_mod.Tiles{
             .gradient = resolved,
             .x = toPx(across[0]) - @as(f32, @floatFromInt(l)),
@@ -1344,13 +1416,57 @@ pub const Painter = struct {
             .step_x = toPx(across[1]),
             .step_y = toPx(down[1]),
         };
-        if (rounded) |rd| tiles.clip = rd.of(clip_box).moved(@floatFromInt(rd.left - l), @floatFromInt(rd.top - t));
+        if (!fixed) {
+            if (rounded) |rd| tiles.clip = rd.of(clip_box).moved(@floatFromInt(rd.left - l), @floatFromInt(rd.top - t));
+        }
         const index = try store.add(p.memory, .{ .tiles = tiles });
         try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
+        if (fixed) try p.closeFixed(box, rounded != null);
     }
 
-    /// The picture of a background's layer `i`, where it is had.
-    fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: *pictures_mod.Pictures, i: u32, chosen: sources.Chosen, own: Area, sides: [4]bool, whole: Area, canvas: ?Area) Error!void {
+    /// Whether a background's layer `i` is `fixed` to the viewport: as
+    /// `scroll` under a transform (CSS Transforms 1's 6).
+    fn isFixed(p: *const Painter, box: *const Box, bg: *const css.Background, i: u32) bool {
+        _ = p;
+        return attachmentOf(bg, i) == .fixed and !underTransform(box);
+    }
+
+    /// The viewport, as the page is at its top: where what is fixed to it
+    /// is drawn, the viewport's shift (`fixed`) moving it as the page is
+    /// scrolled.
+    fn viewportArea(p: *const Painter) Area {
+        return .{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height };
+    }
+
+    /// What follows, to `closeFixed`, is drawn in the viewport as it is
+    /// scrolled, within `clip` and the rounded edge of the box `clip_box`
+    /// names (`rounded`), which stay with the box: a background's layer
+    /// `fixed` to the viewport.
+    fn openFixed(p: *Painter, box: *const Box, clip: Area, own: Area, rounded: ?Rounded, clip_box: css.VisualBox) Error!void {
+        try p.pushClip(box, clip);
+        if (rounded) |rd| try p.openRounded(box, rd, own, clip_box);
+        try p.add(.{ .kind = .fixed, .box = box, .x = 0, .y = 0 });
+    }
+
+    /// What follows, to an `ungroup`, is drawn within the rounded edge of
+    /// the box `clip_box` names: a group that clips it. Only where there
+    /// are effects.
+    fn openRounded(p: *Painter, box: *const Box, rd: Rounded, own: Area, clip_box: css.VisualBox) Error!void {
+        const store = p.fx.?;
+        const index = try store.add(p.memory, .{ .group = .{ .clip = rd.of(clip_box) } });
+        try p.add(.{ .kind = .group, .box = box, .x = rd.left * seam.unit, .y = rd.top * seam.unit, .width = own.width, .height = own.height, .effect = index });
+    }
+
+    fn closeFixed(p: *Painter, box: *const Box, rounded: bool) Error!void {
+        try p.add(.{ .kind = .unshift, .box = box, .x = 0, .y = 0 });
+        if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        try p.popClip(box);
+    }
+
+    /// The picture of a background's layer `i`, where it is had: within
+    /// the box its clip names, rounded where the box is (`rounded`); in a
+    /// scroll container's content (`scrolled`) for `local`.
+    fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: *pictures_mod.Pictures, i: u32, chosen: sources.Chosen, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area) Error!void {
         const bg = style.background;
         const image = chosen.image;
         const address = mem.span(image.url orelse return);
@@ -1359,14 +1475,14 @@ pub const Painter = struct {
         const had = try pictures.find(address, sheet) orelse return;
         // Drawn within its clip; placed in its origin's box, or in the
         // viewport where it is fixed to it.
-        const clip = canvas orelse own.inner(box, sides, itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box));
+        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+        var clip = canvas orelse if (scrolled) |a| a.scrolledInner(box, clip_box) else own.inner(box, sides, clip_box);
         if (clip.width <= 0 or clip.height <= 0) return;
-        // `fixed` as `scroll` under a transform (CSS Transforms 1's 6).
-        const fixed = itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed and !underTransform(box);
+        const fixed = p.isFixed(box, bg, i);
+        const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
         const room = if (fixed)
-            Area{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height }
-        else
-            whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
+            p.viewportArea()
+        else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
         const as_file = style.effects.image_orientation_none;
         const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.naturalAt(as_file, chosen.density), room, repeat);
@@ -1380,6 +1496,13 @@ pub const Painter = struct {
         // snaps its rectangle - as it snaps an `<img>`'s.
         if (across[1] == 0) across[0] = snapped(across[0]);
         if (down[1] == 0) down[0] = snapped(down[0]);
+        // Fixed: drawn in the viewport, within its clip. Rounded: in a
+        // group that clips it, where there are groups.
+        const shape: ?Rounded = if (p.fx != null) rounded else null;
+        if (fixed) {
+            try p.openFixed(box, clip, own, shape, clip_box);
+            clip = p.viewportArea();
+        } else if (shape) |rd| try p.openRounded(box, rd, own, clip_box);
         try p.add(.{
             .kind = .tiles,
             .box = box,
@@ -1392,6 +1515,9 @@ pub const Painter = struct {
             .turn = had.turnAs(as_file),
             .tile = .{ .x = across[0], .y = down[0], .width = size[0], .height = size[1], .step_x = across[1], .step_y = down[1] },
         });
+        if (fixed) {
+            try p.closeFixed(box, shape != null);
+        } else if (shape != null) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
     }
 
     /// A picture's size, in 64ths, as `background-size` gives it in
@@ -2310,7 +2436,7 @@ pub const Painter = struct {
             .y = y + marker.y,
             .width = marker.width,
             .height = marker.height,
-            .colour = colourOf(marker.style, marker.style.text.color),
+            .colour = textColourOf(marker.style),
             .font = f.font,
             .text = run.text,
             .baseline = y + marker.y + (marker.first_baseline orelse 0),
@@ -2400,7 +2526,7 @@ pub const Painter = struct {
                         const st = item.style;
                         if (b.flags.hidden or textHidden(st)) continue;
                         const face = item.face.?;
-                        const colour = colourOf(st, st.text.color);
+                        const colour = textColourOf(st);
                         var spacing = spacingOf(p.layout, st);
                         spacing.word += f.word_spacing;
                         const text = Item{
@@ -2529,7 +2655,7 @@ pub const Painter = struct {
             .y = baseline - c.face.metrics.ascent,
             .width = c.width,
             .height = c.face.metrics.ascent + c.face.metrics.descent,
-            .colour = colourOf(st, st.text.color),
+            .colour = textColourOf(st),
             .font = c.face.font,
             .text = c.text,
             .baseline = baseline,
@@ -3010,6 +3136,13 @@ pub fn spacingOf(l: *flow.Layout, style: *const css.Style) seam.Spacing {
         .letter = if (t.letter_spacing.normal) 0 else l.length(t.letter_spacing.value, size),
         .word = l.length(t.word_spacing, size),
     };
+}
+
+/// What a text's glyphs are filled with: `-webkit-text-fill-color`,
+/// its `color` unless it names another (CSS Text 4's compatibility
+/// properties); its decorations keep `color`.
+fn textColourOf(style: *const css.Style) u32 {
+    return colourOf(style, style.effects.text_fill_color);
 }
 
 /// A colour as drawn: `currentcolor` the element's own.

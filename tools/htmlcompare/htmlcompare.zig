@@ -1025,7 +1025,7 @@ fn pixels(v: i32) i32 {
 }
 
 /// The page's display list drawn as `DrawPage` draws it.
-fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *const effects.Store) void {
+fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *const effects.Store, view: [2]i32) void {
     base.depth = 0;
     base.beyond = 0;
     base.clip = .{ 0, 0, @intCast(base.width), @intCast(base.height) };
@@ -1048,8 +1048,9 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         groups[group_depth].raster.deinit();
     };
     var r = base;
-    // The viewport is never scrolled here.
-    var shifts = paint.Shifts{ .viewport = .{ 0, 0, @as(i32, @intCast(base.width)) * unit, @as(i32, @intCast(base.height)) * unit } };
+    // The viewport scrolled to `view`: the page drawn moved up and to
+    // the left by it, what is fixed to the viewport not.
+    var shifts = paint.Shifts{ .viewport = .{ view[0], view[1], @as(i32, @intCast(base.width)) * unit, @as(i32, @intCast(base.height)) * unit } };
     for (items) |item_in| {
         if (shifts.take(&item_in)) continue;
         if (hidden > 0) {
@@ -1058,8 +1059,8 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             continue;
         }
         var item = item_in;
-        const dx = shifts.x +| ox * unit;
-        const dy = shifts.y +| oy * unit;
+        const dx = shifts.x +| ox * unit -| view[0];
+        const dy = shifts.y +| oy * unit -| view[1];
         item.x +|= dx;
         item.y +|= dy;
         item.baseline +|= dy;
@@ -1675,8 +1676,9 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     });
     defer page.destroy();
     try page.layOut(r.width, r.height);
+    try marksOf(doc).scrolls.apply(doc, page);
     @memset(r.pens, 0xFFFFFFFF);
-    drawList(r, &ctx.fonts, page.display.items(), &page.fx);
+    drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view);
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
     }
@@ -1729,6 +1731,8 @@ const Marks = struct {
     waits: bool = false,
     /// What its scripts say, as a check-layout test's.
     calls: Calls = .{},
+    /// What its scripts scroll, where that is all they do.
+    scrolls: Scrolls = .{},
 };
 
 /// The node after `n` in the tree under `top`, in document order.
@@ -1758,14 +1762,19 @@ fn marksOf(doc: *tree.Doc) Marks {
         if (n.kind != tree.ELEMENT) continue;
         const name = if (n.name) |nm| mem.span(nm) else "";
         if (ascii.eqlIgnoreCase(name, "script")) {
-            m.scripted = true;
+            // One that does nothing but scroll is done as it is drawn.
+            const scrolls = tree.attributeValue(n, "src") == null and if (scriptText(n)) |text| m.scrolls.read(text) else false;
+            if (!scrolls) m.scripted = true;
             if (tree.attributeValue(n, "src")) |src| {
                 m.calls.source(src);
             } else if (scriptText(n)) |text| {
                 m.calls.read(text, false);
             } else m.calls.foreign = true;
         }
-        if (tree.attributeValue(n, "onload")) |handler| m.calls.read(handler, true);
+        if (tree.attributeValue(n, "onload")) |handler| {
+            m.calls.read(handler, true);
+            _ = m.scrolls.read(handler);
+        }
         if (tree.isHtml(n, .link)) {
             const rel = tree.attributeValue(n, "rel") orelse continue;
             const href = tree.attributeValue(n, "href") orelse continue;
@@ -2326,6 +2335,161 @@ const Calls = struct {
         return true;
     }
 };
+
+/// What a script that does nothing but scroll asks, in its order: a box
+/// scrolled by its element's id, the viewport by none - `scrollTop`,
+/// `scrollLeft`, `scrollTo()` and `scroll()` of numbers as written, of
+/// `getElementById()`'s element, `querySelector('#id')`'s, a name bound
+/// to one, or an id as a name (the window's named properties); the
+/// viewport `window`'s, the root's or the scrolling element's.
+const Scrolls = struct {
+    const Step = struct { id: []const u8, x: ?f32 = null, y: ?f32 = null };
+    steps: [8]Step = undefined,
+    count: usize = 0,
+    names: [4][2][]const u8 = undefined,
+    name_count: usize = 0,
+
+    /// Whether `text` does nothing but scroll: its steps added where it
+    /// does, none where it does not.
+    fn read(s: *Scrolls, text: []const u8) bool {
+        const kept = s.*;
+        if (s.readAll(text)) return true;
+        s.* = kept;
+        return false;
+    }
+
+    fn readAll(s: *Scrolls, text: []const u8) bool {
+        var any = false;
+        var i: usize = 0;
+        while (i < text.len) {
+            if (mem.startsWith(u8, text[i..], "//")) {
+                i = mem.indexOfScalarPos(u8, text, i, '\n') orelse text.len;
+                continue;
+            }
+            if (mem.startsWith(u8, text[i..], "/*")) {
+                i = if (mem.indexOfPos(u8, text, i + 2, "*/")) |end| end + 2 else text.len;
+                continue;
+            }
+            if (ascii.isWhitespace(text[i]) or text[i] == ';') {
+                i += 1;
+                continue;
+            }
+            const end = mem.indexOfAnyPos(u8, text, i, ";\n") orelse text.len;
+            if (!s.statement(mem.trim(u8, text[i..end], " \t\r"))) return false;
+            any = true;
+            i = end;
+        }
+        return any;
+    }
+
+    /// One statement: a name bound, or a box scrolled.
+    fn statement(s: *Scrolls, written: []const u8) bool {
+        var bind = false;
+        var rest = written;
+        for ([_][]const u8{ "var ", "let ", "const " }) |word| {
+            if (mem.startsWith(u8, rest, word)) {
+                bind = true;
+                rest = rest[word.len..];
+            }
+        }
+        var room: [160]u8 = undefined;
+        var n: usize = 0;
+        for (rest) |c| {
+            if (ascii.isWhitespace(c)) continue;
+            if (n == room.len) return false;
+            room[n] = c;
+            n += 1;
+        }
+        const st = room[0..n];
+        if (bind) {
+            const eq = mem.indexOfScalar(u8, st, '=') orelse return false;
+            const name = st[0..eq];
+            if (!Calls.isIdentifier(name) or s.name_count == s.names.len) return false;
+            const id = s.target(st[eq + 1 ..], written) orelse return false;
+            s.names[s.name_count] = .{ Calls.nameIn(written, name), id };
+            s.name_count += 1;
+            return true;
+        }
+        if (s.count == s.steps.len) return false;
+        for ([_][]const u8{ ".scrollTop=", ".scrollLeft=" }, 0..) |property, along| {
+            const at = mem.lastIndexOf(u8, st, property) orelse continue;
+            const id = s.target(st[0..at], written) orelse return false;
+            const v = std.fmt.parseFloat(f32, st[at + property.len ..]) catch return false;
+            s.steps[s.count] = if (along == 0) .{ .id = id, .y = v } else .{ .id = id, .x = v };
+            s.count += 1;
+            return true;
+        }
+        if (!mem.endsWith(u8, st, ")")) return false;
+        const open = mem.lastIndexOfScalar(u8, st, '(') orelse return false;
+        const call = st[0..open];
+        var id: []const u8 = "";
+        if (!mem.eql(u8, call, "scrollTo") and !mem.eql(u8, call, "scroll")) {
+            const dot = mem.lastIndexOfScalar(u8, call, '.') orelse return false;
+            const method = call[dot + 1 ..];
+            if (!mem.eql(u8, method, "scrollTo") and !mem.eql(u8, method, "scroll")) return false;
+            id = s.target(call[0..dot], written) orelse return false;
+        }
+        const args = st[open + 1 .. st.len - 1];
+        const comma = mem.indexOfScalar(u8, args, ',') orelse return false;
+        const x = std.fmt.parseFloat(f32, args[0..comma]) catch return false;
+        const y = std.fmt.parseFloat(f32, args[comma + 1 ..]) catch return false;
+        s.steps[s.count] = .{ .id = id, .x = x, .y = y };
+        s.count += 1;
+        return true;
+    }
+
+    /// The id of the element `expression` names, as the page's text
+    /// holds it; "" for the viewport; null for what is not read.
+    fn target(s: *const Scrolls, expression: []const u8, written: []const u8) ?[]const u8 {
+        for ([_][]const u8{ "window", "document.documentElement", "document.scrollingElement" }) |viewport| {
+            if (mem.eql(u8, expression, viewport)) return "";
+        }
+        for ([_][]const u8{ "document.getElementById(", "document.querySelector(" }, 0..) |call, i| {
+            if (!mem.startsWith(u8, expression, call) or !mem.endsWith(u8, expression, ")")) continue;
+            var quoted = expression[call.len .. expression.len - 1];
+            if (quoted.len < 2 or (quoted[0] != '\'' and quoted[0] != '"') or quoted[quoted.len - 1] != quoted[0]) return null;
+            quoted = quoted[1 .. quoted.len - 1];
+            if (i == 1) {
+                if (quoted.len < 2 or quoted[0] != '#') return null;
+                quoted = quoted[1..];
+            }
+            if (quoted.len == 0) return null;
+            for (quoted) |c| {
+                if (!ascii.isAlphanumeric(c) and c != '_' and c != '-') return null;
+            }
+            return Calls.nameIn(written, quoted);
+        }
+        if (!Calls.isIdentifier(expression)) return null;
+        for (s.names[0..s.name_count]) |bound| {
+            if (mem.eql(u8, bound[0], expression)) return bound[1];
+        }
+        return Calls.nameIn(written, expression);
+    }
+
+    /// The steps taken on `page`, laid out: each box scrolled as far as
+    /// it may be.
+    fn apply(s: *const Scrolls, doc: *tree.Doc, page: *page_mod.Page) !void {
+        for (s.steps[0..s.count]) |step| {
+            const node: ?*const Node = if (step.id.len == 0) null else elementById(doc, step.id) orelse continue;
+            const now = page.nodeScroll(node) orelse continue;
+            const x = if (step.x) |v| @as(i32, @intFromFloat(@round(v * unit))) else now.x;
+            const y = if (step.y) |v| @as(i32, @intFromFloat(@round(v * unit))) else now.y;
+            _ = try page.scrollNode(node, x, y);
+        }
+    }
+};
+
+/// The first element in `doc` whose id is `id`.
+fn elementById(doc: *tree.Doc, id: []const u8) ?*const Node {
+    const top = doc.public.node;
+    var at = nextNode(top, top);
+    while (at) |n| : (at = nextNode(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        const own = tree.attributeValue(n, "id") orelse continue;
+        if (mem.eql(u8, own, id)) return n;
+    }
+    return null;
+}
 
 /// A script element's text: its one text node's; null for one written
 /// in pieces.

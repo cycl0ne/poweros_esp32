@@ -1490,8 +1490,16 @@ test "the canvas takes the body's pictures, placed as the root's; an inline box'
     // The canvas, all of it; the body draws none of its own.
     try expectTiles(tiles[0], "square.png", .{ 0, 0, u(300), u(200) }, .{ u(5), u(7), u(40), u(40), u(40), u(40) });
     try testing.expect(tiles[0].box == laid.page.root.?);
-    // Placed as if the viewport were the box, drawn within the box.
-    try expectTiles(tiles[1], "square.png", .{ 0, u(50), u(300), u(20) }, .{ 0, 0, u(40), u(40), u(40), u(40) });
+    // Placed in the viewport and drawn over it, under the viewport's
+    // shift, within the box's clip before it.
+    try expectTiles(tiles[1], "square.png", .{ 0, 0, u(300), u(200) }, .{ 0, 0, u(40), u(40), u(40), u(40) });
+    const listed = laid.page.display.items();
+    for (listed, 0..) |item, i| {
+        if (item.kind != .tiles or item.box != tiles[1].box) continue;
+        try testing.expectEqual(paint.Kind.fixed, listed[i - 1].kind);
+        try testing.expectEqual(paint.Kind.clip, listed[i - 2].kind);
+        try testing.expectEqual([4]i32{ 0, u(50), u(300), u(20) }, [4]i32{ listed[i - 2].x, listed[i - 2].y, listed[i - 2].width, listed[i - 2].height });
+    }
     // Two parts on two lines: the second's copies go on where the
     // first's stop.
     try testing.expectEqual(tiles[2].x, tiles[2].tile.x);
@@ -2179,6 +2187,57 @@ test "what is under a point: the box on top, one passed through, a scroll box's 
     try testing.expectEqual(@as(i32, (16 + 50 + 1000 - 300) * 64), viewport.most_y);
     try testing.expectEqual(id(doc, "fix"), laid.page.hit(210 * 64, 110 * 64).?.node);
     try testing.expect(laid.page.hit(210 * 64, 10 * 64).?.node != id(doc, "fix"));
+}
+
+test "backgrounds local to a scroll container's content, in its scroll, and fixed to the viewport, under its shift whatever scrolls" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=s style="overflow: hidden; width: 100px; height: 50px; padding: 5px; background: linear-gradient(red, blue) local content-box"><div style="height: 200px"></div></div>
+        \\<div id=f style="height: 40px; background: linear-gradient(red, blue) fixed"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    const s = tree.findId(doc, "s").?;
+    const f = tree.findId(doc, "f").?;
+    const items = laid.page.display.items();
+    var local: ?usize = null;
+    var fixed: ?usize = null;
+    for (items, 0..) |item, i| {
+        if (item.kind != .effect) continue;
+        if (item.box.node == s) local = i;
+        if (item.box.node == f) fixed = i;
+    }
+    // Local: within its clip, in its scroll; over what its content
+    // takes less its padding, 200 pixels high, not its scrollport's 50.
+    const l = local.?;
+    try testing.expectEqual(paint.Kind.clip, items[l - 2].kind);
+    try testing.expectEqual(paint.Kind.scroll, items[l - 1].kind);
+    try testing.expectEqual(paint.Kind.unshift, items[l + 1].kind);
+    try testing.expectEqual(paint.Kind.unclip, items[l + 2].kind);
+    try testing.expectEqual(@as(i32, 5 * 64), items[l].y);
+    try testing.expectEqual(@as(i32, 200 * 64), items[l].height);
+    // Fixed: within the box's clip, the viewport's shift after it, over
+    // the viewport.
+    const x = fixed.?;
+    try testing.expectEqual(paint.Kind.clip, items[x - 2].kind);
+    try testing.expectEqual(@as(i32, 60 * 64), items[x - 2].y);
+    try testing.expectEqual(@as(i32, 40 * 64), items[x - 2].height);
+    try testing.expectEqual(paint.Kind.fixed, items[x - 1].kind);
+    try testing.expectEqual(paint.Kind.unshift, items[x + 1].kind);
+    try testing.expectEqual(paint.Kind.unclip, items[x + 2].kind);
+    try testing.expectEqual(@as(i32, 0), items[x].y);
+    try testing.expectEqual(@as(i32, 300 * 64), items[x].height);
+    // The viewport's shift is where the viewport is scrolled to, also in
+    // a box that scrolls.
+    _ = try laid.page.scrollNode(s, 0, 30 * 64);
+    var shifts = paint.Shifts{ .viewport = .{ 0, 100 * 64, 400 * 64, 300 * 64 } };
+    try testing.expect(shifts.take(&items[l - 1]));
+    try testing.expectEqual(@as(i32, -30 * 64), shifts.y);
+    try testing.expect(shifts.take(&items[x - 1]));
+    try testing.expectEqual(@as(i32, 100 * 64), shifts.y);
+    try testing.expect(shifts.take(&items[x + 1]));
+    try testing.expectEqual(@as(i32, -30 * 64), shifts.y);
 }
 
 test "flex rows: items grown and shrunk by their factors, wrapped onto lines, put along by justify-content and across by align-items" {

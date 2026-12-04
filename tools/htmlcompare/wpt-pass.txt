@@ -3,6 +3,7 @@
 # wpt-reftests` fails on a test here that no longer passes, and names
 # the ones that pass and are not here yet. `zig build wpt-reftests --
 # --write` writes the list again from what passes now.
+css/CSS2/abspos/abspos-containing-block-initial-001.xht
 css/CSS2/abspos/abspos-containing-block-initial-005a.xht
 css/CSS2/abspos/abspos-containing-block-initial-005b.xht
 css/CSS2/abspos/abspos-containing-block-initial-005c.xht
@@ -167,6 +168,7 @@ css/CSS2/floats-clear/clear-initial-001.xht
 css/CSS2/floats-clear/clear-inline-001.xht
 css/CSS2/floats-clear/clear-on-child-with-margins-2.html
 css/CSS2/floats-clear/clear-on-child-with-margins.html
+css/CSS2/floats-clear/clear-on-parent-and-child.html
 css/CSS2/floats-clear/clear-on-parent-with-margins.html
 css/CSS2/floats-clear/clear-on-parent.html
 css/CSS2/floats-clear/clear-on-replaced-element.html
@@ -3573,8 +3575,19 @@ css/css-backgrounds/animations/background-color-animation-with-table4.html
 css/css-backgrounds/animations/background-color-transparent-animation-in-body.html
 css/css-backgrounds/animations/invalidation/background-color-animation-with-zero-alpha.html
 css/css-backgrounds/background-334.html
+css/css-backgrounds/background-attachment-350.html
 css/css-backgrounds/background-attachment-fixed-border-radius-offset.html
 css/css-backgrounds/background-attachment-fixed-inside-transform-1.html
+css/css-backgrounds/background-attachment-local-hidden.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-1.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-2.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-3.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-5.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-1.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-2.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-3.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-5.html
+css/css-backgrounds/background-attachment-local/attachment-local-positioning-2.html
 css/css-backgrounds/background-attachment-margin-root-001.html
 css/css-backgrounds/background-attachment-margin-root-002.html
 css/css-backgrounds/background-clip-002.html
@@ -3630,6 +3643,8 @@ css/css-backgrounds/background-color-clip.html
 css/css-backgrounds/background-color-root-propagation-001.html
 css/css-backgrounds/background-color-root-propagation-003.html
 css/css-backgrounds/background-gradient-interpolation-001.html
+css/css-backgrounds/background-gradient-interpolation-002.html
+css/css-backgrounds/background-gradient-interpolation-003.html
 css/css-backgrounds/background-image-001.html
 css/css-backgrounds/background-image-002.html
 css/css-backgrounds/background-image-003.html
@@ -3658,6 +3673,7 @@ css/css-backgrounds/background-origin-006.html
 css/css-backgrounds/background-origin-007.html
 css/css-backgrounds/background-origin-008.html
 css/css-backgrounds/background-origin/origin-border-box.html
+css/css-backgrounds/background-origin/origin-border-box_with_radius.html
 css/css-backgrounds/background-origin/origin-border-box_with_size.html
 css/css-backgrounds/background-origin/origin-content-box.html
 css/css-backgrounds/background-origin/origin-content-box_with_position.html
@@ -3665,7 +3681,6 @@ css/css-backgrounds/background-origin/origin-content-box_with_radius.html
 css/css-backgrounds/background-origin/origin-content-box_with_size.html
 css/css-backgrounds/background-origin/origin-padding-box.html
 css/css-backgrounds/background-origin/origin-padding-box_with_position.html
-css/css-backgrounds/background-origin/origin-padding-box_with_radius.html
 css/css-backgrounds/background-origin/origin-padding-box_with_size.html
 css/css-backgrounds/background-paint-order-001.html
 css/css-backgrounds/background-position-subpixel-at-border.tentative.html
@@ -3991,6 +4006,10 @@ css/css-backgrounds/inset-box-shadow-scroll.html
 css/css-backgrounds/inset-box-shadow-stacking-context-scroll.html
 css/css-backgrounds/linear-gradient-currentcolor-first-line.html
 css/css-backgrounds/order-of-images.htm
+css/css-backgrounds/scroll-positioned-multiple-background-images.html
+css/css-backgrounds/table-cell-background-local-002.html
+css/css-backgrounds/table-cell-background-local-003.html
+css/css-backgrounds/table-cell-background-local.html
 css/css-borders/border-bottom-left-radius-001.xht
 css/css-borders/border-bottom-left-radius-004.xht
 css/css-borders/border-bottom-left-radius-005.xht
@@ -4137,6 +4156,7 @@ css/css-borders/borders-on-sub-unit-sized-elements.html
 css/css-borders/corner-shape/corner-shape-backdrop-filter-overflow.html
 css/css-borders/corner-shape/corner-shape-border-side-colors.html
 css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
+css/css-borders/corner-shape/corner-shape-img.html
 css/css-borders/corner-shape/corner-shape-noop-keyframe.html
 css/css-borders/css-border-radius-001.html
 css/css-borders/css3-border-image-repeat-repeat.html
@@ -5752,6 +5772,7 @@ css/css-lists/list-style-type-string-006.html
 css/css-lists/list-type-none-style-image.html
 css/css-lists/marker-direction-does-not-move-box.html
 css/css-lists/marker-quotes.html
+css/css-lists/marker-webkit-text-fill-color.html
 css/css-lists/outside-marker-after-empty-writing-mode-root.html
 css/css-lists/outside-marker-alignment-with-block-content.html
 css/css-lists/outside-marker-covered-by-relpos-block-link.html
@@ -6311,17 +6332,27 @@ css/css-position/static-position/inline-level-absolute-in-block-level-context-01
 css/css-position/static-position/inline-level-absolute-in-block-level-context-012.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-013.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-014.html
+css/css-position/sticky/position-sticky-bottom-002.html
+css/css-position/sticky/position-sticky-bottom-003.html
 css/css-position/sticky/position-sticky-bottom-004.html
 css/css-position/sticky/position-sticky-bottom-005.html
 css/css-position/sticky/position-sticky-bottom-006.html
+css/css-position/sticky/position-sticky-bottom-007.html
+css/css-position/sticky/position-sticky-escape-scroller-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
+css/css-position/sticky/position-sticky-left-002.html
+css/css-position/sticky/position-sticky-left-003.html
 css/css-position/sticky/position-sticky-margins-002.html
 css/css-position/sticky/position-sticky-margins-003.html
+css/css-position/sticky/position-sticky-right-002.html
+css/css-position/sticky/position-sticky-right-003.html
 css/css-position/sticky/position-sticky-rtl.html
 css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-position/sticky/position-sticky-table-pixel-rounding.html
 css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
+css/css-position/sticky/position-sticky-top-002.html
+css/css-position/sticky/position-sticky-top-003.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/first-letter-003.html
 css/css-pseudo/first-letter-004.html
@@ -8242,6 +8273,7 @@ css/css-transforms/transform-background-005.html
 css/css-transforms/transform-background-006.html
 css/css-transforms/transform-background-007.html
 css/css-transforms/transform-background-008.html
+css/css-transforms/transform-box/cssbox-content-box-002.html
 css/css-transforms/transform-box/fill-box-001.html
 css/css-transforms/transform-box/fill-box-002.html
 css/css-transforms/transform-box/svgbox-stroke-box-002.html
@@ -8250,11 +8282,14 @@ css/css-transforms/transform-box/view-box-viewbox-nested.html
 css/css-transforms/transform-box/view-box-viewbox.html
 css/css-transforms/transform-box/view-box.html
 css/css-transforms/transform-clip-001.html
+css/css-transforms/transform-containing-block-and-scrolling-area-for-fixed.html
 css/css-transforms/transform-descendant-001.html
 css/css-transforms/transform-display-001.html
 css/css-transforms/transform-display-004.html
 css/css-transforms/transform-fixed-bg-001.html
+css/css-transforms/transform-fixed-bg-002.html
 css/css-transforms/transform-fixed-bg-003.html
+css/css-transforms/transform-fixed-bg-004.html
 css/css-transforms/transform-fixed-bg-005.html
 css/css-transforms/transform-fixed-bg-006.html
 css/css-transforms/transform-fixed-bg-007.html
@@ -8615,6 +8650,7 @@ css/filter-effects/backdrop-filter-basic.html
 css/filter-effects/backdrop-filter-box-shadow.html
 css/filter-effects/backdrop-filter-clip-radius-zoom.html
 css/filter-effects/backdrop-filter-clip-rect-2.html
+css/filter-effects/backdrop-filter-clip-rect-zoom.html
 css/filter-effects/backdrop-filter-clip-rect.html
 css/filter-effects/backdrop-filter-clipped.html
 css/filter-effects/backdrop-filter-edge-clipping.html
