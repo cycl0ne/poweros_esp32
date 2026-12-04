@@ -71,6 +71,12 @@
 //! (`GlyphPicture`, from `sbix` or `CBDT`), or the SVG document that
 //! draws it (`GlyphDocument`, from `SVG `).
 //!
+//! Since 1.19 an outline is opened in a palette of its `CPAL` table
+//! other than the first (`TTA_Palette`) - by its number, or the first
+//! the font says is for a light or a dark ground - with colours of it
+//! replaced (`TTA_PaletteColours`), as CSS's `font-palette` and
+//! `@font-palette-values` ask: `GlyphPaints` paints in it.
+//!
 //! Open it with OpenLibrary(TRUETYPENAME, 1); its functions are in
 //! sdk/interface/truetype.zig.
 
@@ -253,6 +259,36 @@ pub const TTA_AxisCount = TTA_Dummy + 3;
 /// that holds the pixels against the outline itself. Default false.
 /// Since 1.10.
 pub const TTA_Plain = TTA_Dummy + 4;
+/// (u32) The palette of the font's `CPAL` table `GlyphPaints` paints in:
+/// its number, from 0, or `PALETTE_LIGHT` or `PALETTE_DARK` - the first
+/// the font marks for a light or a dark ground. A number the font has
+/// no palette of, and a kind it marks none for, is palette 0. Default 0.
+/// Since 1.19.
+pub const TTA_Palette = TTA_Dummy + 5;
+/// ([*]const PaletteColour) Colours of the palette replaced:
+/// `TTA_PaletteColourCount` of them, each an entry of the palette by its
+/// number and the colour it is instead; of two for one entry the later
+/// counts, and one for an entry the palette has not is passed over. The
+/// colours are copied: the array is the caller's again once
+/// `OpenOutline` returns. Since 1.19.
+pub const TTA_PaletteColours = TTA_Dummy + 6;
+/// (u32) How many colours `TTA_PaletteColours` points at. Default 0.
+/// Since 1.19.
+pub const TTA_PaletteColourCount = TTA_Dummy + 7;
+
+/// `TTA_Palette`: the first palette the font marks as for a light
+/// ground, or for a dark one (`CPAL` version 1's palette types).
+pub const PALETTE_LIGHT: u32 = 0x1_0000;
+pub const PALETTE_DARK: u32 = 0x1_0001;
+
+/// An entry of a palette and the colour it is instead
+/// (`TTA_PaletteColours`). Since 1.19.
+pub const PaletteColour = extern struct {
+    /// The entry's number in the palette, from 0.
+    index: u32,
+    /// The colour, 0xRRGGBBAA.
+    rgba: u32,
+};
 
 /// A place on one axis of a variable font: the axis by its tag
 /// (`tableTag("wght")`) and a value in the axis' own units - a weight of

@@ -101,6 +101,11 @@ pub const Font = struct {
     /// Whether the outline is rendered as it is drawn, no height fitted
     /// to the rows (`TTA_Plain`, since 1.10).
     plain: bool,
+    /// The palette `GlyphPaints` paints in, and the colours of it
+    /// replaced, kept behind the Font in its memory (`TTA_Palette` and
+    /// `TTA_PaletteColours`, since 1.19).
+    palette: u16,
+    overrides: []const sdk.truetype.PaletteColour,
     underline_position: i32,
     underline_thickness: i32,
     strikeout_position: i32,
@@ -296,6 +301,8 @@ pub fn open(font: *Font, data: [*]const u8, size: u32, index: u32, axes: ?[*]con
     font.kern = findTable(font, "kern") orelse .{};
     if (font.units_per_em == 0 or font.hmetric_count == 0 or font.ascender <= font.descender) return false;
     font.plain = false;
+    font.palette = 0;
+    font.overrides = &.{};
     font.fit_x_height = 0;
     font.fit_cap_height = 0;
     if (!pickCmap(font, cmap)) return false;

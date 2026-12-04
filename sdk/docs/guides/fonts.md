@@ -760,7 +760,11 @@ and hands out how - for a program that draws vector shapes, as
 svg.datatype does; `RenderGlyph` draws the outline.
 
 - `GlyphPaints`: the glyph's layers of the `COLR` table, coloured from
-  the first palette of `CPAL`, as steps (`STEP_*`, a `PaintStep` each)
+  a palette of `CPAL` - the first, or the one `OpenOutline` was given
+  (`TTA_Palette`, 1.19: a number, or the first the font marks for a
+  light or a dark ground, `PALETTE_LIGHT` and `PALETTE_DARK`), with
+  colours of it replaced (`TTA_PaletteColours`) as CSS's
+  `@font-palette-values` replaces them -, as steps (`STEP_*`, a `PaintStep` each)
   in the font's units, y up: other glyphs' outlines filled with a
   colour or a linear, radial or sweeping gradient, inside clips of
   outlines and of boxes, through transforms, on layers put down in one

@@ -31,8 +31,10 @@ const Font = _outline.Font;
 /// colour, and for one whose drawing cannot be read.
 ///
 /// BEHAVIOR:
-/// The font's `COLR` table draws a glyph in layers of colour, from the
-/// first palette of its `CPAL` table. The steps are that drawing, in
+/// The font's `COLR` table draws a glyph in layers of colour, from a
+/// palette of its `CPAL` table: the one the outline was opened in
+/// (`TTA_Palette`, since 1.19; the first by default), its colours as
+/// `TTA_PaletteColours` replaced them. The steps are that drawing, in
 /// the font's units, y up, from the glyph's point (`STEP_*`): outlines
 /// of glyphs filled with a colour or a gradient, inside clips of other
 /// outlines and of boxes, through transforms, on layers put down in one

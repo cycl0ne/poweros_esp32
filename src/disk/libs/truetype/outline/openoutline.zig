@@ -9,6 +9,7 @@ const utility = sdk.utility;
 const _base = @import("../truetype_base.zig");
 const TrueTypeBase = _base.TrueTypeBase;
 const _outline = @import("_outline.zig");
+const _colr = @import("../colour/_colr.zig");
 
 /// A font of a TrueType or OpenType file, opened for rendering.
 ///
@@ -19,7 +20,8 @@ const _outline = @import("_outline.zig");
 ///
 /// SINCE: 1.0, the tags and collections since 1.4, fonts of cubic curves
 /// since 1.6, fonts of pictures since 1.7, variable fonts since 1.8,
-/// those of cubic curves since 1.9, `TTA_Plain` since 1.10. LVO -20.
+/// those of cubic curves since 1.9, `TTA_Plain` since 1.10, the
+/// palettes since 1.19. LVO -20.
 ///
 /// INPUTS:
 /// - `file` - the whole file, as read.
@@ -36,6 +38,12 @@ const _outline = @import("_outline.zig");
 ///     Default 0.
 ///   - `TTA_Plain` (bool) - render the outline as it is drawn, no
 ///     height fitted to the rows. Default false.
+///   - `TTA_Palette` (u32) - the palette `GlyphPaints` paints in: a
+///     number, or `PALETTE_LIGHT` or `PALETTE_DARK` for the first the
+///     font marks for that ground. Default 0, the first.
+///   - `TTA_PaletteColours` ([*]const truetype.PaletteColour) and
+///     `TTA_PaletteColourCount` (u32) - colours of the palette replaced,
+///     the later of two for one entry counting; copied.
 ///
 /// RESULT:
 /// The outline, or null if the file has no font of that number, the
@@ -176,7 +184,11 @@ pub fn OpenOutline(tb: *TrueTypeBase, file: [*]const u8, size: u32, tags: ?[*]co
     const asked = tb.utility_base.GetTagData(truetype.TTA_FontIndex, 0, tags);
     // A number no collection holds, whatever the tag's width.
     const index: u32 = if (asked > 0xFFFF_FFFF) 0xFFFF_FFFF else @intCast(asked);
-    const memory = tb.sys_base.AllocVec(@sizeOf(_outline.Font), exec.MEMF_ANY) orelse return null;
+    // The colours of the palette replaced are kept behind the Font.
+    const colours_stated = tb.utility_base.GetTagData(truetype.TTA_PaletteColourCount, 0, tags);
+    const colours: ?[*]const truetype.PaletteColour = if (colours_stated == 0) null else @ptrFromInt(tb.utility_base.GetTagData(truetype.TTA_PaletteColours, 0, tags));
+    const colour_count: usize = if (colours == null) 0 else @min(colours_stated, 0xFFFF);
+    const memory = tb.sys_base.AllocVec(@sizeOf(_outline.Font) + colour_count * @sizeOf(truetype.PaletteColour), exec.MEMF_ANY) orelse return null;
     const font: *_outline.Font = @ptrCast(@alignCast(memory));
     // Where on its axes: the values are read here and not kept. With
     // none stated the address is not looked at, whatever it is.
@@ -188,6 +200,12 @@ pub fn OpenOutline(tb: *TrueTypeBase, file: [*]const u8, size: u32, tags: ?[*]co
         return null;
     }
     font.plain = tb.utility_base.GetTagData(truetype.TTA_Plain, 0, tags) != 0;
+    font.palette = _colr.paletteOf(font, tb.utility_base.GetTagData(truetype.TTA_Palette, 0, tags));
+    if (colours) |given| {
+        const kept: [*]truetype.PaletteColour = @ptrCast(@alignCast(@as([*]u8, @ptrCast(memory)) + @sizeOf(_outline.Font)));
+        @memcpy(kept[0..colour_count], given[0..colour_count]);
+        font.overrides = kept[0..colour_count];
+    }
     // Pictures that are PNG files are unpacked by compression.library:
     // opened here, where a file may be read, and never while a glyph is
     // rendered.
