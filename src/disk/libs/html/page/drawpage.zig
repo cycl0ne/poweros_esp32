@@ -187,6 +187,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     var word: i32 = 0;
     var smooth: u32 = 0;
     var direction: u32 = graphics.TEXTDIR_LEFT_TO_RIGHT;
+    var style: u32 = 0;
     const get = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_APen, .data = @intFromPtr(&pen) },
         .{ .tag = graphics.RPTAG_DrMd, .data = @intFromPtr(&mode) },
@@ -196,6 +197,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
         .{ .tag = graphics.RPTAG_WordSpacing, .data = @intFromPtr(&word) },
         .{ .tag = graphics.RPTAG_Smooth, .data = @intFromPtr(&smooth) },
         .{ .tag = graphics.RPTAG_TextDirection, .data = @intFromPtr(&direction) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = @intFromPtr(&style) },
         .{},
     };
     gb.GetRPAttrs(rp, &get);
@@ -209,6 +211,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
             .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, word)) },
             .{ .tag = graphics.RPTAG_Smooth, .data = smooth },
             .{ .tag = graphics.RPTAG_TextDirection, .data = direction },
+            .{ .tag = graphics.RPTAG_TextStyle, .data = style },
             .{},
         };
         gb.SetRPAttrs(rp, &back);
@@ -351,6 +354,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 const text_tags = [_]utility.TagItem{
                     .{ .tag = graphics.RPTAG_APen, .data = item.colour },
                     .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+                    .{ .tag = graphics.RPTAG_TextStyle, .data = face.soft },
                     .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
                     .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
                     .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
@@ -452,6 +456,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) continue;
                 gb.SetRPAttrs(to, &[_]utility.TagItem{
                     .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+                    .{ .tag = graphics.RPTAG_TextStyle, .data = face.soft },
                     .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
                     .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
                     .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
@@ -468,8 +473,8 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 var shift: i32 = 0;
                 var runs = _runs.runs(h, face, item.text);
                 while (runs.next()) |run| {
-                    defer shift += @divTrunc(_page.measureIn(h, run.font, run.text, item.spacing, item.rtl), unit);
-                    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{} });
+                    defer shift += @divTrunc(_page.measureIn(h, run.font, run.soft, run.text, item.spacing, item.rtl), unit);
+                    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
                     const glyphs = strokes.glyphsOf(gb, to, run.text) orelse continue;
                     const run_x = point_x + @as(f32, @floatFromInt(if (item.rtl) -shift else shift));
                     for (glyphs) |g| {
@@ -782,8 +787,8 @@ const InFace = struct {
         var at = x;
         var it = _runs.runs(f.h, f.face, bytes);
         while (it.next()) |run| {
-            gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{} });
-            const width = @divTrunc(_page.measureIn(f.h, run.font, run.text, f.spacing, f.rtl), unit);
+            gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
+            const width = @divTrunc(_page.measureIn(f.h, run.font, run.soft, run.text, f.spacing, f.rtl), unit);
             if (!run.colour or !f.painted(gb, to, run, at, baseline, width)) {
                 gb.Move(to, at, baseline);
                 gb.Text(to, run.text.ptr, @intCast(run.text.len));

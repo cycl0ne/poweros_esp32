@@ -649,7 +649,14 @@ size in pixels unless `font-optical-sizing` is `none`, then the face's
 own `font-variation-settings`, then the property's. Where
 a font has no small capitals of its own (`smcp`, `c2sc`, `pcap`, `c2pc`
 in its `GSUB`), they are made of its capitals at 70% of the size, unless
-`font-synthesis-small-caps` is `none`. A font with glyphs in colour
+`font-synthesis-small-caps` is `none`. Where a family has no face as
+heavy or as slanted as asked, graphics' soft styles draw the rest over
+the face it has (html.library 1.7), as Blink makes them: a bold where
+the face is more than 200 lighter than asked - a page's own font where
+600 or more is asked of a rule under 600 -, an italic where the face is
+upright and a slant is asked, unless `font-synthesis-weight` or
+`font-synthesis-style` is `none`. A bold made is a pixel wider a
+character. A font with glyphs in colour
 (`COLR`) has them painted from `GlyphPaints` by vector.library, in the
 palette it was opened in.
 

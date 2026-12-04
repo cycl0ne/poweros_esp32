@@ -592,6 +592,7 @@ pub const Found = struct {
         for (found.faces[0..found.face_count]) |f| {
             if (f.key.em == key.em and f.key.none == key.none and f.key.weight == key.weight and
                 f.key.stretch == key.stretch and f.key.italic == key.italic and f.key.look == key.look and
+                f.key.synthesis == key.synthesis and
                 mem.eql(u8, f.file[0..f.file_len], key.file)) return f;
         }
         return null;
@@ -654,6 +655,10 @@ pub const Face = struct {
     /// Its font has glyphs in colour (`COLR`, 1.7), which `DrawPage`
     /// paints.
     colour: bool = false,
+    /// The bold and the italic graphics draws over its font (1.7), where
+    /// the family has no face as heavy or as slanted as asked and
+    /// `font-synthesis` lets them be made (`softOf`).
+    soft: graphics.FontStyle = 0,
 
     /// A face as `openFace` asks for it: the contents file, the em in
     /// 64ths, and the weight, width and slant diskfont is given.
@@ -666,6 +671,8 @@ pub const Face = struct {
         italic: usize = 0,
         /// Its features, language, palette and axes (`_look.Look.key`).
         look: u64 = 0,
+        /// What `font-synthesis` lets be made (`synthesisOf`).
+        synthesis: graphics.FontStyle = 0,
     };
 };
 
@@ -744,6 +751,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         .stretch = dfa[1].data,
         .italic = dfa[2].data,
         .look = look.key(),
+        .synthesis = synthesisOf(font),
     };
     if (h.found.faceOf(key)) |kept| {
         metrics.* = kept.metrics;
@@ -760,6 +768,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         return null;
     };
     face.* = .{ .font = tf, .none = none };
+    face.soft = softOf(h, tf, key.synthesis, dfa[0].data, dfa[2].data != 0);
     const image = tf.image;
     metrics.* = .{
         .ascent = @as(i32, image.baseline) * seam.unit,
@@ -779,6 +788,30 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     metrics.ideograph = measure(h, face, "\u{6C34}", .{}, false);
     h.found.keep(face, key, metrics.*);
     return face;
+}
+
+/// What `font-synthesis` lets be made of `font`: `FSF_BOLD` where
+/// `font-synthesis-weight` is `auto`, `FSF_ITALIC` where
+/// `font-synthesis-style` is.
+pub fn synthesisOf(font: *const css.Font) graphics.FontStyle {
+    var allowed: graphics.FontStyle = 0;
+    if (font.synthesis_weight == .auto) allowed |= graphics.FSF_BOLD;
+    if (font.synthesis_style == .auto) allowed |= graphics.FSF_ITALIC;
+    return allowed;
+}
+
+/// The bold and the italic to draw over `tf`, a face asked `weight`
+/// heavy and `italic` or not, of the styles `allowed`: as Blink makes
+/// them for a system's font - a bold where the face drawn is more than
+/// 200 lighter than asked, an italic where it is upright and a slant is
+/// asked (`font_cache_skia.cc`). The face drawn is what its tags say
+/// (`TextFont.tags`, diskfont.library 1.17).
+pub fn softOf(h: *Held, tf: *const graphics.TextFont, allowed: graphics.FontStyle, weight: usize, italic: bool) graphics.FontStyle {
+    const tags = tf.tags orelse return 0;
+    var soft: graphics.FontStyle = 0;
+    if (weight > h.ub.GetTagData(diskfont.DFA_Weight, weight, tags) + 200) soft |= graphics.FSF_BOLD;
+    if (italic and h.ub.GetTagData(diskfont.DFA_Italic, 1, tags) == 0) soft |= graphics.FSF_ITALIC;
+    return soft & allowed;
 }
 
 /// Whether an outline has glyphs of colour layers (`COLR`).
@@ -862,14 +895,16 @@ fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: sea
 pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.none or text.len == 0) return 0;
     if (_runs.split(face)) return _runs.measure(h, face, text, spacing, rtl);
-    return measureIn(h, face.font, text, spacing, rtl);
+    return measureIn(h, face.font, face.soft, text, spacing, rtl);
 }
 
-/// How far `text` moves the point in the font `tf`, in 64ths.
-pub fn measureIn(h: *Held, tf: *graphics.TextFont, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+/// How far `text` moves the point in the font `tf` with the bold and
+/// italic `soft` drawn over it, in 64ths.
+pub fn measureIn(h: *Held, tf: *graphics.TextFont, soft: graphics.FontStyle, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (text.len == 0) return 0;
     const tags = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(tf) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = soft },
         .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, spacing.letter)) },
         .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, spacing.word)) },
         .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },

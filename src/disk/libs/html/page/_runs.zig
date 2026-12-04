@@ -43,6 +43,8 @@ pub const Run = struct {
     text: []const u8,
     /// The font has glyphs in colour (`COLR`), to be painted.
     colour: bool = false,
+    /// The bold and italic drawn over the font (`Face.soft`).
+    soft: graphics.FontStyle = 0,
 };
 
 /// What a stretch of a text is drawn in: a font, or a face split again.
@@ -146,7 +148,7 @@ pub const Runs = struct {
         while (r.depth > 0) {
             const top = &r.stack[r.depth - 1];
             const step: Step = switch (top.*) {
-                .pieces => |*p| if (p.next()) |piece| (if (piece.font) |tf| Step{ .run = .{ .font = tf, .text = piece.text, .colour = piece.colour } } else Step{ .face = .{ .face = piece.rest.?, .text = piece.text } }) else null,
+                .pieces => |*p| if (p.next()) |piece| (if (piece.font) |tf| Step{ .run = .{ .font = tf, .text = piece.text, .colour = piece.colour, .soft = piece.soft } } else Step{ .face = .{ .face = piece.rest.?, .text = piece.text } }) else null,
                 .caps => |*c| c.next(),
             } orelse {
                 r.depth -= 1;
@@ -178,7 +180,7 @@ pub const Runs = struct {
                 return null;
             }
         }
-        return .{ .font = face.font, .text = text, .colour = face.colour };
+        return .{ .font = face.font, .text = text, .colour = face.colour, .soft = face.soft };
     }
 };
 
@@ -198,7 +200,7 @@ pub fn runs(h: *Held, face: *const Face, text: []const u8) Runs {
 pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     var total: i32 = 0;
     var it = runs(h, face, text);
-    while (it.next()) |run| total += _page.measureIn(h, run.font, run.text, spacing, rtl);
+    while (it.next()) |run| total += _page.measureIn(h, run.font, run.soft, run.text, spacing, rtl);
     return total;
 }
 

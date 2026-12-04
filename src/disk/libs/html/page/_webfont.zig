@@ -83,6 +83,9 @@ const Part = struct {
     colour: bool = false,
     font: ?*graphics.TextFont = null,
     state: enum(u8) { waiting, open, failed } = .waiting,
+    /// The bold and italic drawn over its font (1.7), where the face the
+    /// rule describes is lighter or more upright than asked (`softOf`).
+    soft: graphics.FontStyle = 0,
 };
 
 /// A page's own font: the faces of its family taken for a font group,
@@ -411,6 +414,7 @@ fn openPart(h: *Held, c: *Composite, part: *Part) bool {
         const tf = h.db.OpenDiskFont(&attr) orelse continue;
         part.font = tf;
         part.state = .open;
+        part.soft = softOf(h, c, f, tf);
         if (h.tb) |tb| {
             if (h.db.OpenOutlineFontTagList(name, list.ptr)) |held| {
                 defer h.db.CloseOutlineFont(held);
@@ -420,6 +424,32 @@ fn openPart(h: *Held, c: *Composite, part: *Part) bool {
         return true;
     }
     return false;
+}
+
+/// The bold and italic drawn over a part's font `tf`, as Blink makes
+/// them for a page's own font (`CSSSegmentedFontFace::GetFontData`): a
+/// bold where 600 or more is asked of a rule whose weight stays under
+/// it, an italic where a slant is asked of a rule that is upright. A
+/// rule's `auto` is the font's own: what its tags say it is drawn as.
+fn softOf(h: *Held, c: *const Composite, f: *const css.FontFace, tf: *const graphics.TextFont) graphics.FontStyle {
+    const allowed = _page.synthesisOf(&c.font);
+    if (f.auto.weight or f.auto.style) {
+        const drawn = _page.softOf(h, tf, allowed, @intFromFloat(c.weight), c.italic);
+        if (f.auto.weight and f.auto.style) return drawn;
+        if (f.auto.weight) return (drawn & graphics.FSF_BOLD) | (ruleSoft(c, f) & allowed & graphics.FSF_ITALIC);
+        return (drawn & graphics.FSF_ITALIC) | (ruleSoft(c, f) & allowed & graphics.FSF_BOLD);
+    }
+    return ruleSoft(c, f) & allowed;
+}
+
+/// What the rule `f` says is to be made for the font group: a bold where
+/// it is lighter than 600 and that is asked, an italic where it is
+/// upright and a slant is asked.
+fn ruleSoft(c: *const Composite, f: *const css.FontFace) graphics.FontStyle {
+    var soft: graphics.FontStyle = 0;
+    if (c.weight >= 600 and f.weight[1] < 600) soft |= graphics.FSF_BOLD;
+    if (c.italic and f.style == .normal) soft |= graphics.FSF_ITALIC;
+    return soft;
 }
 
 /// What a part of a system's font (`local()`) is opened with: no font
@@ -485,6 +515,8 @@ pub const Piece = struct {
     font: ?*graphics.TextFont,
     /// The part's font has glyphs in colour.
     colour: bool = false,
+    /// The bold and italic drawn over the part's font.
+    soft: graphics.FontStyle = 0,
     rest: ?*Face,
     text: []const u8,
 };
@@ -513,7 +545,7 @@ pub const Pieces = struct {
             }
         }
         const text = p.text[start..p.at];
-        if (owner < p.c.count) return .{ .font = p.c.parts[owner].font.?, .colour = p.c.parts[owner].colour, .rest = null, .text = text };
+        if (owner < p.c.count) return .{ .font = p.c.parts[owner].font.?, .colour = p.c.parts[owner].colour, .soft = p.c.parts[owner].soft, .rest = null, .text = text };
         return .{ .font = null, .rest = p.c.rest, .text = text };
     }
 

@@ -775,9 +775,10 @@ test "html: a page's own fonts (1.7): @font-face's faces fetched through the hoo
         // The first source not had, the second taken.
         .{ "missing", 30 },
         // The face of the weight asked: the bold one is not had, and its
-        // text is in the serif - not in the face of another weight.
+        // text is in the serif - not in the face of another weight -,
+        // which has no bold: made bold, a pixel wider a character.
         .{ "normal", 30 + 30 },
-        .{ "bold", 12 + 12 },
+        .{ "bold", 13 + 13 },
         // At half the em.
         .{ "half", 15 + 15 },
         .{ "serif", 12 + 12 },
@@ -1081,4 +1082,97 @@ test "html: a variable font's axes (1.7): its weight, then a rule's font-variati
 test {
     _ = @import("../page/_look.zig");
     _ = @import("../page/_runs.zig");
+}
+
+test "html: a bold and an italic made where the family has none (1.7): as Blink makes them, unless font-synthesis says not" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // The serif is one face, upright and of 400: 'B' 600 units of 1000,
+    // 12 pixels at 20. A bold made is a pixel wider a character, an
+    // italic made no wider.
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>
+        \\body { margin: 0; font: 20px serif } span { display: inline-block } div { height: 30px }
+        \\</style>
+        \\<div><span id=plain>BB</span></div>
+        \\<div><span id=semi style="font-weight: 600">BB</span></div>
+        \\<div><span id=bold style="font-weight: 700">BB</span></div>
+        \\<div><span id=italic style="font-style: italic">BB</span></div>
+        \\<div><span id=both style="font-weight: bold; font-style: oblique">BB</span></div>
+        \\<div><span id=none style="font-weight: bold; font-synthesis: none">BB</span></div>
+        \\<div><span id=style style="font-weight: bold; font-synthesis: style">BB</span></div>
+        \\<div><span id=upright style="font-style: italic; font-synthesis: weight">BB</span></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 200, 300));
+    const widths = [_]struct { [*:0]const u8, i32 }{
+        .{ "plain", 12 + 12 },
+        // Not more than 200 heavier than the face: as it is.
+        .{ "semi", 12 + 12 },
+        .{ "bold", 13 + 13 },
+        .{ "italic", 12 + 12 },
+        .{ "both", 13 + 13 },
+        .{ "none", 12 + 12 },
+        .{ "style", 12 + 12 },
+        .{ "upright", 12 + 12 },
+    };
+    var box: graphics.Rect = .{};
+    for (widths) |w| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, w[0]).?, &box));
+        testing.expectEqual(w[1], box.max_x - box.min_x) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(w[0])});
+            return err;
+        };
+    }
+
+    // Drawn: the bold with more ink than the plain, the italic leaning
+    // (its ink placed otherwise), the one font-synthesis forbids as the
+    // plain; the RastPort's own style as it was.
+    var canvas: Canvas(200, 300) = .{};
+    try canvas.up(gb, 0xFFFFFFFF);
+    defer canvas.down(gb);
+    _ = gb.SetSoftStyle(canvas.rp, graphics.FSF_UNDERLINED, 0xFF);
+    var before: u32 = 0;
+    gb.GetRPAttrs(canvas.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_TextStyle, .data = @intFromPtr(&before) }, .{} });
+    hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 200, .max_y = 300 });
+    var after: u32 = 0;
+    gb.GetRPAttrs(canvas.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_TextStyle, .data = @intFromPtr(&after) }, .{} });
+    try testing.expectEqual(before, after);
+    const ink = struct {
+        fn of(c: anytype, g: *GraphicsBase, p: *html.Page, d: *html.Document, b: *HTMLBase, id: [*:0]const u8) !u32 {
+            var r: graphics.Rect = .{};
+            try testing.expect(b.NodeBox(p, b.FindHTMLElement(d, id).?, &r));
+            // Room for what a bold or a lean draws past the box.
+            const all = (r.max_x + 4 - r.min_x) * (r.max_y - r.min_y);
+            return @as(u32, @intCast(all)) - c.count(g, r.min_x, r.min_y, r.max_x + 4, r.max_y, 0xFFFFFFFF);
+        }
+    }.of;
+    const plain = try ink(&canvas, gb, page, document, hb, "plain");
+    try testing.expect(plain > 20);
+    try testing.expect(try ink(&canvas, gb, page, document, hb, "bold") > plain);
+    try testing.expectEqual(plain, try ink(&canvas, gb, page, document, hb, "none"));
+    try testing.expectEqual(plain, try ink(&canvas, gb, page, document, hb, "upright"));
+    // The italic leaning: the ink of its upper half starts further
+    // right than the plain's.
+    const left = struct {
+        fn of(c: anytype, g: *GraphicsBase, p: *html.Page, d: *html.Document, b: *HTMLBase, id: [*:0]const u8) !i32 {
+            var r: graphics.Rect = .{};
+            try testing.expect(b.NodeBox(p, b.FindHTMLElement(d, id).?, &r));
+            var x = r.min_x;
+            while (x < r.max_x + 4) : (x += 1) {
+                var y = r.min_y;
+                while (y < r.min_y + @divTrunc(r.max_y - r.min_y, 2)) : (y += 1) {
+                    if (c.at(g, x, y) != 0xFFFFFFFF) return x - r.min_x;
+                }
+            }
+            return error.NoInk;
+        }
+    }.of;
+    try testing.expect(try left(&canvas, gb, page, document, hb, "italic") > try left(&canvas, gb, page, document, hb, "plain"));
+    try testing.expectEqual(try left(&canvas, gb, page, document, hb, "plain"), try left(&canvas, gb, page, document, hb, "upright"));
 }
