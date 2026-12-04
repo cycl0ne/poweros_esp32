@@ -396,8 +396,24 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
     htmlcompare.root_module.addImport("pictures", pictures);
     htmlcompare.root_module.addImport("svgdraw", svgdraw);
-    // truetypeshaping's bidirectional algorithm, html.library's levels.
+    // truetypeshaping's code, html.library's levels and its shaping.
     htmlcompare.root_module.addImport("shaping", svgcompare_shaping);
+    // A page's own fonts as html.library 1.7 has them: its look of a
+    // font, its colour glyphs; WOFF and WOFF2 unpacked by diskfont's and
+    // compression.library's code.
+    const htmlcompare_look = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/page/_look.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_look.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("look", htmlcompare_look);
+    const htmlcompare_colour = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/page/colourglyph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_colour.addImport("sdk", sdk);
+    htmlcompare_colour.addImport("html", htmlcompare_html);
+    htmlcompare.root_module.addImport("colourglyph", htmlcompare_colour);
+    const htmlcompare_fontfiles = b.createModule(.{ .root_source_file = disk_dep.path("libs/diskfont/data/fontfiles.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_fontfiles.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("fontfiles", htmlcompare_fontfiles);
+    const htmlcompare_brotli = b.createModule(.{ .root_source_file = disk_dep.path("libs/compression/brotli/_brotli.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_brotli.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("brotli", htmlcompare_brotli);
     const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
     const run_htmlcompare = b.addRunArtifact(htmlcompare);
     run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
