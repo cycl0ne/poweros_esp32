@@ -903,6 +903,10 @@ pub const Picture = struct {
     /// (`image-orientation: none`, since 1.4).
     turned: ?[]u32 = null,
     turned_as: u8 = 1,
+    /// A drawn picture's file, kept to make it again at the sizes it is
+    /// shown at (`openPictureIn`, since 1.4); null for the picture made
+    /// at a size, and for one of pixels.
+    bytes: ?[]u8 = null,
 
     pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
 
@@ -940,7 +944,7 @@ pub fn pictures(h: *Held) ?seam.Pictures {
     return .{ .context = h, .vtable = &pictures_vtable };
 }
 
-const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture };
+const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn };
 
 /// datatypes.library, opened the first time a page wants it.
 fn datatypesOf(h: *Held) ?*DataTypesBase {
@@ -958,36 +962,97 @@ fn datatypesOf(h: *Held) ?*DataTypesBase {
 
 fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
     const h: *Held = @ptrCast(@alignCast(context));
-    const dt = datatypesOf(h) orelse return null;
+    // Nothing fetched without datatypes.library to make it.
+    _ = datatypesOf(h) orelse return null;
     const bytes = fetch(context, address, base) orelse return null;
     defer release(context, bytes);
     if (bytes.len == 0) return null;
+    const picture = made(h, bytes, null) orelse return null;
+    // A drawn picture's natural size and ratio are the class's to say
+    // (svg.datatype 1.10's PDTA_NaturalWidth ...); a picture of pixels
+    // has the file's, a CSS pixel for each of its own.
+    var natural_width: usize = 0;
+    var natural_height: usize = 0;
+    var natural_ratio: usize = 0;
+    const natural_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_NaturalWidth, .data = @intFromPtr(&natural_width) },
+        .{ .tag = pic.PDTA_NaturalHeight, .data = @intFromPtr(&natural_height) },
+        .{ .tag = pic.PDTA_NaturalRatio, .data = @intFromPtr(&natural_ratio) },
+        .{},
+    };
+    // Answered, all three, by a class that draws its pictures.
+    if (h.dt.?.GetDTAttrsA(picture.object, &natural_tags) == 3) {
+        // In 16.16 pixels: to 64ths.
+        size.* = .{
+            .width = @intCast(@min(natural_width >> 10, 1 << 26)),
+            .height = @intCast(@min(natural_height >> 10, 1 << 26)),
+            .ratio = @intCast(@min(natural_ratio, std.math.maxInt(u32))),
+            .drawn = true,
+        };
+        // Kept to make it again at the sizes it is shown at.
+        const memory = _base.memoryOf(h.hb);
+        if (memory.alloc(u8, bytes.len)) |copy| {
+            @memcpy(copy, bytes);
+            picture.bytes = copy;
+        }
+        return picture;
+    }
+    var source_width: usize = 0;
+    var source_height: usize = 0;
+    const source_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_SourceWidth, .data = @intFromPtr(&source_width) },
+        .{ .tag = pic.PDTA_SourceHeight, .data = @intFromPtr(&source_height) },
+        .{},
+    };
+    _ = h.dt.?.GetDTAttrsA(picture.object, &source_tags);
+    const w: i32 = @intCast(@min(if (source_width != 0) source_width else picture.width, 1 << 20));
+    const ht: i32 = @intCast(@min(if (source_height != 0) source_height else picture.height, 1 << 20));
+    size.* = .{ .width = w * seam.unit, .height = ht * seam.unit, .orientation = picture.orientation };
+    return picture;
+}
+
+/// A drawn picture `openPicture` made, made again from its file drawn
+/// into a box `width` by `height`, in 64ths of a pixel (svg.datatype
+/// 1.10's PDTA_ViewportWidth and -Height, in 16.16).
+fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i32) ?*anyopaque {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const from: *Picture = @ptrCast(@alignCast(handle));
+    const bytes = from.bytes orelse return null;
+    if (width <= 0 or height <= 0) return null;
+    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 });
+}
+
+/// The picture datatypes.library makes of a file's `bytes`, as a page's
+/// picture is made (`PDTA_AsImage`: an SVG file reads no file it names);
+/// drawn into a box `box` pixels, 16.16, where given; null where it
+/// cannot.
+fn made(h: *Held, bytes: []const u8, box: ?[2]u32) ?*Picture {
+    const dt = datatypesOf(h) orelse return null;
     // datatypes.library copies the bytes as it makes the object.
     const made_tags = [_]utility.TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
         .{ .tag = dtc.DTA_GroupID, .data = datatypes.GID_PICTURE },
+        .{ .tag = pic.PDTA_AsImage, .data = 1 },
+        if (box) |b| .{ .tag = pic.PDTA_ViewportWidth, .data = b[0] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        if (box) |b| .{ .tag = pic.PDTA_ViewportHeight, .data = b[1] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{},
     };
     const object = dt.NewDTObjectA(null, &made_tags) orelse return null;
     var header: usize = 0;
     var pixels_at: usize = 0;
     var pitch: usize = 0;
-    var source_width: usize = 0;
-    var source_height: usize = 0;
     var orientation: usize = 1;
     const get_tags = [_]utility.TagItem{
         .{ .tag = pic.PDTA_Orientation, .data = @intFromPtr(&orientation) },
         .{ .tag = pic.PDTA_BitMapHeader, .data = @intFromPtr(&header) },
         .{ .tag = pic.PDTA_Pixels, .data = @intFromPtr(&pixels_at) },
         .{ .tag = pic.PDTA_BytesPerRow, .data = @intFromPtr(&pitch) },
-        .{ .tag = pic.PDTA_SourceWidth, .data = @intFromPtr(&source_width) },
-        .{ .tag = pic.PDTA_SourceHeight, .data = @intFromPtr(&source_height) },
         .{},
     };
     _ = dt.GetDTAttrsA(object, &get_tags);
-    const picture: *Picture = made: {
+    return made: {
         if (header == 0 or pixels_at == 0) break :made null;
         const kept: *const pic.BitMapHeader = @ptrFromInt(header);
         if (kept.width == 0 or kept.height == 0) break :made null;
@@ -1005,11 +1070,6 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
         dt.DisposeDTObject(object);
         return null;
     };
-    // Its natural size is the file's, a CSS pixel for each of its own.
-    const w: i32 = @intCast(@min(if (source_width != 0) source_width else picture.width, 1 << 20));
-    const ht: i32 = @intCast(@min(if (source_height != 0) source_height else picture.height, 1 << 20));
-    size.* = .{ .width = w * seam.unit, .height = ht * seam.unit, .orientation = picture.orientation };
-    return picture;
 }
 
 fn closePicture(context: *anyopaque, handle: *anyopaque) void {
@@ -1017,6 +1077,7 @@ fn closePicture(context: *anyopaque, handle: *anyopaque) void {
     const picture: *Picture = @ptrCast(@alignCast(handle));
     if (h.dt) |dt| dt.DisposeDTObject(picture.object);
     if (picture.turned) |copy| _base.memoryOf(h.hb).free(u32, copy);
+    if (picture.bytes) |copy| _base.memoryOf(h.hb).free(u8, copy);
     _base.memoryOf(h.hb).destroy(Picture, picture);
 }
 

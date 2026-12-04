@@ -109,6 +109,7 @@ const utf8 = @import("sdk").utility.utf8;
 const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
 const seam = @import("seam.zig");
+const pictures_mod = @import("pictures.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const counters = @import("counters.zig");
@@ -2830,7 +2831,10 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
         // A picture - `list-style-image`'s, or the marker's `content` -:
         // its natural size, its bottom on the first line's baseline;
         // `list-style-image`'s 7 pixels from the text, as Blink sets it.
-        const size = picture.sizeAt(run.style.effects.image_orientation_none, run.density);
+        // A drawn picture without a size an em square by default (CSS
+        // Lists 3's 3.1).
+        const em = seam.fromPx(run.style.font.size);
+        const size = pictures_mod.concrete(picture.naturalAt(run.style.effects.image_orientation_none, run.density), null, null, .{ em, em });
         run.x = 0;
         run.y = 0;
         run.width = size[0];

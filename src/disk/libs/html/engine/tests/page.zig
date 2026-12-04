@@ -165,19 +165,39 @@ pub const HostPictures = struct {
     /// The first pictures asked for, and what each was read against.
     log: [8]Asked = undefined,
 
-    const Asked = struct { address: []const u8, base: ?[]const u8 };
+    /// The drawn pictures made again at a size (`openIn`), in order.
+    sized: [8]Sized = undefined,
+    sized_count: usize = 0,
 
-    const Known = struct { address: []const u8, width: i32, height: i32, orientation: u8 = 1 };
+    const Asked = struct { address: []const u8, base: ?[]const u8 };
+    const Sized = struct { from: *anyopaque, width: i32, height: i32 };
+
+    const Known = struct { address: []const u8, width: i32, height: i32, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false };
     const known = [_]Known{
         .{ .address = "wide.png", .width = 120, .height = 80 },
         .{ .address = "square.png", .width = 40, .height = 40 },
         .{ .address = "big.png", .width = 1000, .height = 500 },
         // 80 by 120 in the file, turned a quarter clockwise to stand up.
         .{ .address = "turned.jpg", .width = 120, .height = 80, .orientation = 6 },
+        // SVG files' pictures: a ratio of 2 alone, no size nor ratio, a
+        // width alone.
+        .{ .address = "ratio.svg", .width = 0, .height = 0, .ratio = 2 << 16, .drawn = true },
+        .{ .address = "free.svg", .width = 0, .height = 0, .drawn = true },
+        .{ .address = "side.svg", .width = 50, .height = 0, .drawn = true },
     };
 
     pub fn pictures(h: *HostPictures) seam.Pictures {
-        return .{ .context = h, .vtable = &.{ .open = open, .close = close } };
+        return .{ .context = h, .vtable = &.{ .open = open, .close = close, .openIn = openIn } };
+    }
+
+    fn openIn(context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque {
+        const h: *HostPictures = @ptrCast(@alignCast(context));
+        if (h.sized_count == h.sized.len) return null;
+        h.sized[h.sized_count] = .{ .from = picture, .width = width, .height = height };
+        h.sized_count += 1;
+        // Given back with `close` as the others.
+        h.made += 1;
+        return &h.sized[h.sized_count - 1];
     }
 
     fn open(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
@@ -187,7 +207,7 @@ pub const HostPictures = struct {
         h.base = base;
         for (&known) |*k| {
             if (!mem.eql(u8, k.address, address)) continue;
-            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit, .orientation = k.orientation };
+            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit, .orientation = k.orientation, .ratio = k.ratio, .drawn = k.drawn };
             h.made += 1;
             return @ptrCast(@constCast(k));
         }
@@ -1424,10 +1444,11 @@ test "backgrounds' pictures: sized, placed and repeated as their properties say,
     try expectTiles(tiles[4], "square.png", .{ 0, u(360), u(220), u(120) }, .{ u(4), u(364), 13568 / 7, u(28), 13568 / 7, u(28) });
     // Contained: as high as the room, centred across.
     try expectTiles(tiles[5], "wide.png", .{ 0, u(480), u(220), u(120) }, .{ u(26), u(484), u(168), u(112), 0, 0 });
-    // Covering: as wide as the room, centred down.
+    // Covering: as wide as the room, centred down - at a whole pixel, as
+    // Blink snaps a picture drawn once.
     try testing.expectEqual(@as(i32, u(212)), tiles[6].tile.width);
     try testing.expectEqual(@as(i32, 9045), tiles[6].tile.height);
-    try testing.expectEqual(@as(i32, u(604) - 938), tiles[6].tile.y);
+    try testing.expectEqual(@as(i32, u(589)), tiles[6].tile.y);
     // A layer 0 across is not drawn; one placed in the padding box drawn
     // within the content box.
     try expectTiles(tiles[7], "square.png", .{ u(10), u(730), u(200), u(100) }, .{ u(4), u(724), u(40), u(50), 0, 0 });
@@ -1770,6 +1791,61 @@ test "srcset, <picture>, image-set(), <object>, content and list-style-image: th
     const eight = try laid.rectOf("eight");
     try testing.expectEqual(@as(i32, 500), eight[2]);
     try testing.expectEqual(@as(i32, 250), eight[3]);
+}
+
+test "SVG pictures: sized by a ratio alone, by no size, by a side; made again at the size each is shown at" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img, div { display: block }</style>
+        \\<img id=r src="ratio.svg">
+        \\<img id=f src="free.svg">
+        \\<img id=s src="side.svg">
+        \\<img id=c src="ratio.svg" style="width: 100px; height: 100px; object-fit: contain">
+        \\<div style="width: 200px; height: 100px; background: url(free.svg) no-repeat"></div>
+        \\<div style="width: 200px; height: 100px; background: url(ratio.svg) 0 0 / contain no-repeat"></div>
+        \\<img id=again src="ratio.svg" style="width: 100px; height: 100px; object-fit: contain">
+    , 400, 2000);
+    defer laid.deinit();
+    // A ratio alone: as wide as the room. Neither: 300 by 150. A width
+    // alone: the default height.
+    try expectRect(&laid, "r", .{ 0, 0, 400, 200 });
+    try expectRect(&laid, "f", .{ 0, 200, 300, 150 });
+    try expectRect(&laid, "s", .{ 0, 350, 50, 150 });
+    try expectRect(&laid, "c", .{ 0, 500, 100, 100 });
+    var room: [8]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 5), items.len);
+    // Contained in the box by its ratio: 100 by 50, made at that size.
+    try testing.expectEqual(u(100), items[3].width);
+    try testing.expectEqual(u(50), items[3].height);
+    var tiles_room: [4]paint.Item = undefined;
+    const tiles = laid.tilesOf(&tiles_room);
+    try testing.expectEqual(@as(usize, 2), tiles.len);
+    // No size nor ratio: the room; a ratio: contained in it.
+    try testing.expectEqual(u(200), tiles[0].tile.width);
+    try testing.expectEqual(u(100), tiles[0].tile.height);
+    try testing.expectEqual(u(200), tiles[1].tile.width);
+    try testing.expectEqual(u(100), tiles[1].tile.height);
+    // Each drawn picture made at the size it is shown at - once for the
+    // two of one picture alike -, and that is what is drawn.
+    const h = &laid.pictures;
+    try testing.expectEqual(@as(usize, 6), h.sized_count);
+    const Want = struct { address: []const u8, width: i32, height: i32, item: ?usize };
+    const wants = [_]Want{
+        .{ .address = "ratio.svg", .width = 400, .height = 200, .item = 0 },
+        .{ .address = "free.svg", .width = 300, .height = 150, .item = 1 },
+        .{ .address = "side.svg", .width = 50, .height = 150, .item = 2 },
+        .{ .address = "ratio.svg", .width = 100, .height = 50, .item = 3 },
+        .{ .address = "free.svg", .width = 200, .height = 100, .item = null },
+        .{ .address = "ratio.svg", .width = 200, .height = 100, .item = null },
+    };
+    for (wants) |want| {
+        const got = for (h.sized[0..h.sized_count]) |*one| {
+            if (one.from == HostPictures.handleOf(want.address).? and one.width == u(want.width) and one.height == u(want.height)) break one;
+        } else return error.TestUnexpectedResult;
+        if (want.item) |i| try testing.expectEqual(@as(?*anyopaque, @ptrCast(got)), items[i].picture);
+    }
+    try testing.expectEqual(items[3].picture, items[4].picture);
 }
 
 test "image-orientation: each of Exif's eight turns undone by the turn a picture is drawn with under none" {

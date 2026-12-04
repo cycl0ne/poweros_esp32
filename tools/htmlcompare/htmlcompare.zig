@@ -1288,6 +1288,10 @@ const Layer = struct {
 /// the first time it is drawn.
 const TurnedCopy = struct { handle: *anyopaque, turn: u8, picture: pictures.Picture };
 var turned_copies: std.ArrayList(TurnedCopy) = .empty;
+/// The SVG files of the drawn pictures opened, by their handles: what
+/// `openIn` draws them again from, as html.library keeps them.
+const DrawnFile = struct { handle: *anyopaque, bytes: []u8 };
+var drawn_files: std.ArrayList(DrawnFile) = .empty;
 
 /// The picture `handle` as an item draws it, turned by `turn`.
 fn turnedPicture(handle: *anyopaque, turn: u8) ?*const pictures.Picture {
@@ -1437,7 +1441,7 @@ const Context = struct {
     }
 
     fn pictureSeam(ctx: *Context) seam.Pictures {
-        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture } };
+        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn } };
     }
 
     fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
@@ -1452,14 +1456,64 @@ const Context = struct {
             break :blk ctx.read(path) orelse return null;
         };
         defer gpa.free(bytes);
-        // A PNG, GIF, JPEG or WebP; else an SVG file, drawn at its size.
-        const picture = pictures.read(gpa, bytes) orelse svg: {
-            if (ctx.svg_sources) |*sources| {
-                sources.directory = directory;
-                break :svg svgdraw.pictureOf(gpa, sources, bytes);
-            }
-            break :svg null;
-        } orelse return null;
+        // A PNG, GIF, JPEG or WebP, its size its natural one.
+        if (pictures.read(gpa, bytes)) |picture| {
+            const held = heldOf(picture) orelse return null;
+            size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit, .orientation = @intCast(picture.orientation) };
+            return held;
+        }
+        // Else an SVG file as svg.datatype 1.10 makes a page's picture of
+        // it: reading no file it names, its natural size and ratio its
+        // own, drawn again at each size it is shown at.
+        if (ctx.svg_sources == null) return null;
+        const sources = &ctx.svg_sources.?;
+        sources.directory = directory;
+        sources.as_image = true;
+        const natural = svgdraw.naturalOf(gpa, bytes) orelse return null;
+        const held = heldOf(svgdraw.pictureOf(gpa, sources, bytes) orelse return null) orelse return null;
+        const copy = gpa.dupe(u8, bytes) catch {
+            closePicture(context, held);
+            return null;
+        };
+        drawn_files.append(gpa, .{ .handle = held, .bytes = copy }) catch {
+            gpa.free(copy);
+            closePicture(context, held);
+            return null;
+        };
+        size.* = .{ .width = sixtyFourths(natural.width), .height = sixtyFourths(natural.height), .ratio = fixed16(natural.ratio), .drawn = true };
+        return held;
+    }
+
+    /// A natural side in 64ths; 0 for none.
+    fn sixtyFourths(side: ?f32) i32 {
+        const v: f64 = side orelse return 0;
+        return @intFromFloat(@round(@min(v, 1 << 20) * 64));
+    }
+
+    /// A natural ratio in 16.16 fixed point; 0 for none.
+    fn fixed16(ratio: ?f32) u32 {
+        const v: f64 = ratio orelse return 0;
+        return @max(1, @as(u32, @intFromFloat(@min(v * 65536, 1 << 31))));
+    }
+
+    /// A drawn picture made again, drawn into a box `width` by `height`,
+    /// in 64ths.
+    fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i32) ?*anyopaque {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        if (ctx.svg_sources == null) return null;
+        const sources = &ctx.svg_sources.?;
+        for (drawn_files.items) |file| {
+            if (file.handle != handle) continue;
+            sources.as_image = true;
+            const box = [2]f32{ @as(f32, @floatFromInt(width)) / unit, @as(f32, @floatFromInt(height)) / unit };
+            return heldOf(svgdraw.pictureIn(gpa, sources, file.bytes, box) orelse return null);
+        }
+        return null;
+    }
+
+    /// A picture read kept where a page's picture is; null for one of no
+    /// pixels.
+    fn heldOf(picture: pictures.Picture) ?*pictures.Picture {
         if (picture.width == 0 or picture.height == 0) {
             gpa.free(picture.rgba);
             return null;
@@ -1469,7 +1523,6 @@ const Context = struct {
             return null;
         };
         held.* = picture;
-        size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit, .orientation = @intCast(picture.orientation) };
         return held;
     }
 
@@ -1484,6 +1537,12 @@ const Context = struct {
             }
             gpa.free(t.picture.rgba);
             _ = turned_copies.swapRemove(i);
+        }
+        for (drawn_files.items, 0..) |file, at| {
+            if (file.handle != handle) continue;
+            gpa.free(file.bytes);
+            _ = drawn_files.swapRemove(at);
+            break;
         }
         gpa.free(held.rgba);
         gpa.destroy(held);

@@ -29,8 +29,9 @@
 //! 10.6.2 say: a size its style gives, the other side from it by its
 //! ratio, else its natural size; held in by its least and greatest
 //! sizes, by the table of 10.4 where both sides are its own; 300 by 150
-//! pixels where it has no natural size. Its `aspect-ratio`, where not
-//! `auto`, is its ratio in place of its own.
+//! pixels where it has no natural size. A drawn picture - an SVG
+//! file's - may have a ratio and no size, or a side alone. Its
+//! `aspect-ratio`, where not `auto`, is its ratio in place of its own.
 //!
 //! In the flow's own directions: a box's start side is the left one
 //! where its containing block runs left to right, the right one where
@@ -519,10 +520,12 @@ fn naturalOf(box: *const Box) Natural {
     var n = Natural{};
     if (box.picture) |p| {
         n.defaults = true;
-        // The file's own under `image-orientation: none`.
-        const size = p.sizeAt(box.style.effects.image_orientation_none, box.density);
-        if (size[0] > 0) n.width = size[0];
-        if (size[1] > 0) n.height = size[1];
+        // The file's own under `image-orientation: none`; a drawn
+        // picture's ratio its own, which it may have without a size.
+        const own = p.naturalAt(box.style.effects.image_orientation_none, box.density);
+        if (own.width > 0) n.width = own.width;
+        if (own.height > 0) n.height = own.height;
+        n.ratio = own.ratio;
     } else if (box.node) |node| {
         switch (tree.tagIn(node)) {
             .canvas => {
@@ -538,9 +541,11 @@ fn naturalOf(box: *const Box) Natural {
             else => {},
         }
     }
-    if (n.width) |w| {
-        if (n.height) |h| {
-            if (w > 0 and h > 0) n.ratio = .{ w, h };
+    if (n.ratio == null) {
+        if (n.width) |w| {
+            if (n.height) |h| {
+                if (w > 0 and h > 0) n.ratio = .{ w, h };
+            }
         }
     }
     const ar = box.style.box.aspect_ratio;

@@ -489,6 +489,10 @@ pub const Painter = struct {
     viewport_height: i32 = 0,
     /// The box whose background the canvas took: it draws none itself.
     canvas_from: ?*const Box = null,
+    /// The root's opacity is the root element group's, laid over its
+    /// background and its content together: its own group then fades
+    /// nothing.
+    root_faded: bool = false,
     /// The layers' chains, end to end (`Layer.chain`), and the chain to
     /// where a walk has come.
     links: List(Link) = .{},
@@ -839,7 +843,7 @@ pub const Painter = struct {
     fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool) Error!bool {
         const store = p.fx orelse return false;
         const st = box.style;
-        const opacity = std.math.clamp(st.box.opacity, 0, 1);
+        const opacity = if (box.parent == null and p.root_faded) 1 else std.math.clamp(st.box.opacity, 0, 1);
         const matrix = if (@"inline") null else p.transformOf(box);
         const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
         // The root's has nothing under it within the root element group.
@@ -1003,9 +1007,11 @@ pub const Painter = struct {
         const start: u32 = @intCast(store.masks.len);
         const visual = struct {
             fn of(g: css.GeometryBox) css.VisualBox {
+                // An HTML box's fill box is its content box, its stroke
+                // and view boxes its border box (CSS Masking 1's 7.1).
                 return switch (g) {
                     .padding_box => .padding_box,
-                    .content_box => .content_box,
+                    .content_box, .fill_box => .content_box,
                     else => .border_box,
                 };
             }
@@ -1021,7 +1027,8 @@ pub const Painter = struct {
                 .luminance = itemOf(css.MaskMode, e.mask_modes, e.mask_mode_count, at, .match_source) == .luminance,
             };
             // The size it is had at, where it is a picture.
-            var natural = [2]i32{ 0, 0 };
+            var natural = pictures_mod.Natural{};
+            var had_picture: ?*const pictures_mod.Picture = null;
             switch (image.kind) {
                 .url => {
                     const address = mem.span(image.url orelse "");
@@ -1033,7 +1040,8 @@ pub const Painter = struct {
                         const as_file = box.style.effects.image_orientation_none;
                         layer.tiles.picture = had.handle;
                         layer.tiles.turn = had.turnAs(as_file);
-                        natural = had.sizeAt(as_file, chosen.density);
+                        natural = had.naturalAt(as_file, chosen.density);
+                        had_picture = had;
                     } else layer.none = true;
                 },
                 .gradient => if (image.gradient == null) {
@@ -1058,6 +1066,8 @@ pub const Painter = struct {
                     if (layer.tiles.picture != null) {
                         layer.tiles.width = toPx(size[0]);
                         layer.tiles.height = toPx(size[1]);
+                        // A drawn picture made at that size.
+                        if (had_picture) |had| layer.tiles.picture = p.pictures.?.in(had, size[0], size[1]);
                     } else {
                         layer.tiles.gradient = try fx_mod.resolveGradient(p.memory, store, image.gradient.?, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
                     }
@@ -1160,14 +1170,24 @@ pub const Painter = struct {
         // root's background in it, the canvas's own ground not.
         const mark = p.list.len;
         const unbounded = p.blending();
+        // The root's opacity over its background and its content as one,
+        // as Blink paints the root element group.
+        const opacity = std.math.clamp(root.style.box.opacity, 0, 1);
+        p.root_faded = opacity < 1 and p.fx != null;
+        defer p.root_faded = false;
+        if (p.root_faded) {
+            const index = try p.fx.?.add(p.memory, .{ .group = .{ .opacity = opacity } });
+            try p.add(.{ .kind = .group, .box = root, .x = 0, .y = 0, .width = width, .height = height, .effect = index });
+        }
         const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
         try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
         try p.unit(root, root.x, root.y, null, &.{});
-        // Its opacity, transform and filter over what is on the canvas,
-        // not the canvas's background.
+        // Its transform and filter over what is on the canvas, not the
+        // canvas's background.
         const grouped = try p.openGroup(root, root.x, root.y, false);
         try p.context(root, root.x, root.y, null);
         if (grouped) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
+        if (p.root_faded) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
         try p.isolate(root, root.x, root.y, mark, unbounded, unbounded);
     }
 
@@ -1297,12 +1317,14 @@ pub const Painter = struct {
         const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
         const clip = canvas orelse own.inner(box, sides, clip_box);
         if (clip.width <= 0 or clip.height <= 0) return;
-        const room = if (itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed)
+        // `fixed` as `scroll` under a transform (CSS Transforms 1's 6).
+        const fixed = itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed and !underTransform(box);
+        const room = if (fixed)
             Area{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height }
         else
             whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
-        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{ 0, 0 }, room, repeat);
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{}, room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
         const initial = css.LengthPercentage{ .kind = .percentage };
         const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
@@ -1339,19 +1361,25 @@ pub const Painter = struct {
         // viewport where it is fixed to it.
         const clip = canvas orelse own.inner(box, sides, itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box));
         if (clip.width <= 0 or clip.height <= 0) return;
-        const room = if (itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed)
+        // `fixed` as `scroll` under a transform (CSS Transforms 1's 6).
+        const fixed = itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed and !underTransform(box);
+        const room = if (fixed)
             Area{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height }
         else
             whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
         const as_file = style.effects.image_orientation_none;
-        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.sizeAt(as_file, chosen.density), room, repeat);
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.naturalAt(as_file, chosen.density), room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
         const initial = css.LengthPercentage{ .kind = .percentage };
         const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
         const y = p.layout.length(itemOf(css.LengthPercentage, bg.positions_y, bg.position_y_count, i, initial), room.height - size[1]);
-        const across = along(repeat.x, room.x, room.width, size[0], x);
-        const down = along(repeat.y, room.y, room.height, size[1], y);
+        var across = along(repeat.x, room.x, room.width, size[0], x);
+        var down = along(repeat.y, room.y, room.height, size[1], y);
+        // A picture drawn once along a side at a whole pixel, as Blink
+        // snaps its rectangle - as it snaps an `<img>`'s.
+        if (across[1] == 0) across[0] = snapped(across[0]);
+        if (down[1] == 0) down[0] = snapped(down[0]);
         try p.add(.{
             .kind = .tiles,
             .box = box,
@@ -1359,7 +1387,7 @@ pub const Painter = struct {
             .y = clip.y,
             .width = clip.width,
             .height = clip.height,
-            .picture = had.handle,
+            .picture = pictures.in(had, size[0], size[1]),
             .smooth = smoothOf(style),
             .turn = had.turnAs(as_file),
             .tile = .{ .x = across[0], .y = down[0], .width = size[0], .height = size[1], .step_x = across[1], .step_y = down[1] },
@@ -1368,11 +1396,12 @@ pub const Painter = struct {
 
     /// A picture's size, in 64ths, as `background-size` gives it in
     /// `room`, and as `round` then makes a whole number of it fit; its
-    /// natural size `natural`, 0 for a side it has none of - a
-    /// gradient's two.
-    fn tileSize(p: *Painter, size: css.BackgroundSize, natural: [2]i32, room: Area, repeat: css.BackgroundRepeat) [2]i32 {
-        const nw = natural[0];
-        const nh = natural[1];
+    /// natural size and ratio `natural`, 0 for a side it has none of - a
+    /// gradient's two, and no ratio -, the room its default size (CSS
+    /// Images 4's 5.3).
+    fn tileSize(p: *Painter, size: css.BackgroundSize, natural: pictures_mod.Natural, room: Area, repeat: css.BackgroundRepeat) [2]i32 {
+        const nw = natural.width;
+        const nh = natural.height;
         var w: i32 = room.width;
         var h: i32 = room.height;
         // A side given a length, the other `auto`: its share by the
@@ -1389,21 +1418,32 @@ pub const Painter = struct {
                 } else {
                     w = scaled(nw, sy);
                 }
+            } else if (natural.ratio) |r| {
+                // A ratio alone: fitted to it; with none, the room.
+                const f = pictures_mod.fitted(r, .{ room.width, room.height }, size.kind == .cover);
+                w = f[0];
+                h = f[1];
             },
             .size => {
                 width_auto = size.width.kind == .auto;
                 height_auto = size.height.kind == .auto;
                 if (!width_auto) w = @max(0, p.layout.length(size.width.value, room.width));
                 if (!height_auto) h = @max(0, p.layout.length(size.height.value, room.height));
-                if (width_auto and height_auto) {
-                    if (nw > 0 and nh > 0) {
+                if (nw > 0 and nh > 0) {
+                    if (width_auto and height_auto) {
                         w = nw;
                         h = nh;
+                    } else if (width_auto) {
+                        w = byRatio(nw, h, nh);
+                    } else if (height_auto) {
+                        h = byRatio(nh, w, nw);
                     }
-                } else if (width_auto) {
-                    if (nh > 0) w = byRatio(nw, h, nh);
-                } else if (height_auto) {
-                    if (nw > 0) h = byRatio(nh, w, nw);
+                } else {
+                    // A side or the ratio missing: CSS Images 4's default
+                    // sizing, the room the default size.
+                    const c = pictures_mod.concrete(natural, if (width_auto) null else w, if (height_auto) null else h, .{ room.width, room.height });
+                    w = c[0];
+                    h = c[1];
                 }
             },
         }
@@ -2016,10 +2056,7 @@ pub const Painter = struct {
         // The picture's size, its natural one; a gradient's the area's.
         const as_file = st.effects.image_orientation_none;
         var size = [2]i32{ area.width, area.height };
-        if (had) |h| {
-            const natural = h.sizeAt(as_file, chosen.density);
-            if (natural[0] > 0 and natural[1] > 0) size = natural;
-        }
+        if (had) |h| size = pictures_mod.concrete(h.naturalAt(as_file, chosen.density), null, null, size);
         // The slices, in the picture's pixels (64ths), none past its side.
         var slice: [4]i32 = undefined;
         for (0..4) |i| {
@@ -2095,7 +2132,7 @@ pub const Painter = struct {
                         .y = clip.y,
                         .width = clip.width,
                         .height = clip.height,
-                        .picture = h.handle,
+                        .picture = if (p.pictures) |pictures| pictures.in(h, size[0], size[1]) else h.handle,
                         .smooth = smoothOf(st),
                         .turn = h.turnAs(as_file),
                         .tile = .{ .x = across.start, .y = down.start, .width = across.size, .height = down.size, .step_x = across.step, .step_y = down.step },
@@ -2176,8 +2213,9 @@ pub const Painter = struct {
         const e = st.effects;
         var size = [2]i32{ w, h };
         const as_file = e.image_orientation_none;
-        const nw = shown.sizeAt(as_file, box.density)[0];
-        const nh = shown.sizeAt(as_file, box.density)[1];
+        const n = shown.naturalAt(as_file, box.density);
+        const nw = n.width;
+        const nh = n.height;
         if (nw > 0 and nh > 0) {
             const natural = [2]i32{ nw, nh };
             const sx = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(nw));
@@ -2192,6 +2230,21 @@ pub const Painter = struct {
                 // The smaller of `none` and the other.
                 .scale_down => if (nw <= contain[0]) natural else contain,
                 .cover_scale_down => if (nw <= cover[0]) natural else cover,
+            };
+        } else {
+            // A side or the ratio missing (a drawn picture's): CSS Images
+            // 4's default sizing, the content box the default size.
+            const room = [2]i32{ w, h };
+            const contain = if (n.ratio) |r| pictures_mod.fitted(r, room, false) else room;
+            const cover = if (n.ratio) |r| pictures_mod.fitted(r, room, true) else room;
+            const natural = pictures_mod.concrete(n, null, null, room);
+            size = switch (e.object_fit) {
+                .fill => size,
+                .contain => contain,
+                .cover => cover,
+                .none => natural,
+                .scale_down => if (natural[0] <= contain[0]) natural else contain,
+                .cover_scale_down => if (natural[0] <= cover[0]) natural else cover,
             };
         }
         const px = cx + p.layout.length(e.object_position.x, w - size[0]);
@@ -2236,7 +2289,7 @@ pub const Painter = struct {
             .y = py,
             .width = size[0],
             .height = size[1],
-            .picture = shown.handle,
+            .picture = if (p.pictures) |pictures| pictures.in(shown, size[0], size[1]) else shown.handle,
             .smooth = smoothOf(st),
             .turn = shown.turnAs(as_file),
         });
@@ -2911,6 +2964,30 @@ fn laidAlong(repeat: css.BorderImageRepeat, start: i32, length: i32, copy: i32) 
 /// room from `start` `length` long and the picture `tile` long: the
 /// place of one and the step to the next, 0 where there is no other.
 /// `offset` is where `background-position` puts it in the room.
+/// Whether a transform is given a box or a box it is in - one that
+/// changes nothing too, and one `will-change` names, as Blink has it.
+fn underTransform(box: *const Box) bool {
+    var at: ?*const Box = box;
+    while (at) |b| : (at = b.parent) {
+        const e = b.style.effects;
+        if (b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none) return true;
+        if (b.style.layout.will_change.names) |names| {
+            var words = mem.tokenizeAny(u8, mem.span(names), " ,\t\n");
+            while (words.next()) |word| {
+                for ([_][]const u8{ "transform", "translate", "rotate", "scale" }) |name| {
+                    if (std.ascii.eqlIgnoreCase(word, name)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// `v`, in 64ths, at the nearest whole pixel, the half up.
+fn snapped(v: i32) i32 {
+    return @divFloor(v + seam.unit / 2, seam.unit) * seam.unit;
+}
+
 fn along(repeat: css.Repeat, start: i32, length: i32, tile: i32, offset: i32) [2]i32 {
     switch (repeat) {
         .repeat, .round => return .{ start + offset, tile },

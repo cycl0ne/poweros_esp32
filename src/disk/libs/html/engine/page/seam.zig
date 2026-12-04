@@ -146,10 +146,14 @@ pub const Pictures = struct {
     vtable: *const VTable,
 
     /// A picture's natural size, in 64ths of a pixel: 0 for a side it
-    /// has none of; and how its pixels were turned from the file's to
-    /// stand up as its Exif says (`PDTA_Orientation`, 1 to 8): 1 as the
-    /// file has them.
-    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1 };
+    /// has none of; its natural ratio, its width over its height as
+    /// 16.16 fixed point - 0 for its width over its height where it has
+    /// both, for none where it has not (`PDTA_NaturalRatio`); and how its
+    /// pixels were turned from the file's to stand up as its Exif says
+    /// (`PDTA_Orientation`, 1 to 8): 1 as the file has them. `drawn` for
+    /// a picture drawn from a description - an SVG file's -, which
+    /// `openIn` makes again at each size it is shown at.
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false };
 
     pub const VTable = struct {
         /// The picture at `address` - read against the page's own
@@ -158,6 +162,12 @@ pub const Pictures = struct {
         /// `size`; null where it cannot be had.
         open: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, size: *Size) ?*anyopaque,
         close: *const fn (context: *anyopaque, picture: *anyopaque) void,
+        /// A drawn picture `open` made, made again: drawn into a box
+        /// `width` by `height`, in 64ths of a pixel (`PDTA_ViewportWidth`,
+        /// `-Height`), to be shown at that size; closed with `close`.
+        /// Null where it cannot be: the picture `open` made is shown,
+        /// scaled.
+        openIn: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque = null,
     };
 };
 
