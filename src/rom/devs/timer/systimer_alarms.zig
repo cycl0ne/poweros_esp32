@@ -14,7 +14,8 @@ pub const eclock_hz: u32 = systimer.SYSTIMER_HZ;
 /// ETS_SYSTIMER_TARGET0_INTR_SOURCE (57) and TARGET1 (58).
 pub const micro_source: u32 = sdk.hardware.intbits.INTB_SYSTIMER_TARGET0;
 pub const vblank_source: u32 = sdk.hardware.intbits.INTB_SYSTIMER_TARGET1;
-/// Where the micro timer waits while nothing does.
+/// Where the micro timer waits while nothing does: the counter's last
+/// value, which it reaches after some 8.9 years.
 pub const parked: u64 = (1 << 52) - 1;
 /// How far ahead a micro timer target that is already past gets moved.
 const min_ahead_ticks: u64 = 2 * (eclock_hz / 1_000_000);
@@ -28,14 +29,21 @@ pub fn uptimeUs(sys: *ExecBase) u64 {
     return sys.UptimeUs();
 }
 
-/// Set the micro timer to `ticks`. An alarm that is already past doesn't
-/// fire on the chip, so it moves to just after now (as ESP-IDF does).
+/// Set the micro timer to `ticks`.
 pub fn armMicro(_: *ExecBase, ticks: u64) void {
     arm(ticks);
 }
 
+/// The comparator holds 52 bits: a target past them - more than 8.9 years
+/// ahead, a request that means "forever" - is parked. Cut to its low bits
+/// it would be a wrong time: one already past, which these chips raise at
+/// once on loading, so that the micro timer's server, finding nothing due,
+/// would load it again and again; or one years off that comes due for
+/// nothing, and the same from then on. A target already past raises its
+/// interrupt as it is loaded; should it not have, it moves to just after
+/// now.
 fn arm(ticks: u64) void {
-    var target = ticks;
+    var target: u64 = @min(ticks, parked);
     while (true) {
         reg(systimer.TARGET0_HI).* = @as(u32, @truncate(target >> 32)) & systimer.VALUE_HI_MASK;
         reg(systimer.TARGET0_LO).* = @truncate(target);

@@ -36,7 +36,7 @@ pub const EClockVal = timeval.EClockVal;
 
 pub const DEVICE_NAME = sdk.devices.timer.TIMERNAME;
 const DEVICE_VERSION = 0;
-const DEVICE_REVISION = 2;
+const DEVICE_REVISION = 3;
 const BUILD_DATE = "03.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
