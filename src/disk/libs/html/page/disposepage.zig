@@ -60,6 +60,7 @@ pub fn DisposePage(hb: *HTMLBase, page: ?*html.Page) void {
     h.page.destroy();
     _page.closeFaces(h);
     _page.freeWebFonts(h);
+    h.heap.deinit();
     h.gb.FreeRastPort(h.rp);
     if (h.user_sheet) |copy| memory.free(u8, copy);
     _page.closeLibraries(h);

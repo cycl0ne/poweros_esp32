@@ -223,6 +223,7 @@ const inner_modules = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "vector", .source = "libs/vector/draw/draw.zig" },
     .{ .name = "css", .source = "libs/css/style/style.zig" },
     .{ .name = "html", .source = "libs/html/engine/engine.zig" },
+    .{ .name = "heap", .source = "libs/heap/heap.zig" },
     .{ .name = "v3d", .source = "libs/facet/driver/v3d/v3d.zig" },
     .{ .name = "jpegdecode", .source = "classes/datatypes/jpeg/decode.zig" },
     .{ .name = "filmsound", .source = "libs/videocodec/filmsound.zig" },
@@ -414,8 +415,8 @@ const modules = [_]Program{
     .{ .disk = "libs/truetypeshaping.library", .source = "libs/truetypeshaping/truetypeshaping.zig", .name = "truetypeshaping.library", .set = .gui },
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
     // Beside svg.datatype, which styles through it (E26).
-    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{"css"} },
-    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{"html"} },
+    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{ "css", "heap" } },
+    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{ "html", "heap" } },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },

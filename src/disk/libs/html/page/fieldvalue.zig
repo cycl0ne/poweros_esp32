@@ -64,7 +64,9 @@ const _page = @import("_page.zig");
 /// ```
 pub fn FieldValue(hb: *HTMLBase, page: *html.Page, node: *const html.Node, buffer: ?[*]u8, size: usize) usize {
     const h = _page.heldOf(page);
-    const memory = _base.memoryOf(hb);
+    _ = hb;
+    // What the engine fills, in its page's memory.
+    const memory = h.page.memory;
     if (buffer) |b| {
         if (size > 0) b[0] = 0;
     }

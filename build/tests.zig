@@ -193,6 +193,12 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     html_mod.addImport("css", css_mod);
     disk_test_mod.addImport("html", html_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);
+    // The heap an html.library page and a css.library cascade hold their
+    // memory in.
+    const heap_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/heap/heap.zig"), .target = b.graph.host });
+    heap_mod.addImport("sdk", sdk);
+    disk_test_mod.addImport("heap", heap_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = heap_mod })).step);
     // The V3D's control list packets and QPU instructions, on their own: the
     // rest of the driver is only of use on the board.
     const v3d_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/facet/driver/v3d/v3d.zig"), .target = b.graph.host });

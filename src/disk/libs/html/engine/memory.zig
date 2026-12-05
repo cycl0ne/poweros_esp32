@@ -186,7 +186,10 @@ pub const Pool = struct {
     chunk: ?*Chunk = null,
     used: usize = 0,
 
-    const chunk_bytes = 32 * 1024;
+    /// A chunk's room: with its head, 32 KB - the largest block of a
+    /// class of the heap html.library gives a page (libs/heap's
+    /// `most_class`).
+    const chunk_bytes = 32 * 1024 - @sizeOf(Chunk);
 
     const Chunk = extern struct {
         next: ?*Chunk,

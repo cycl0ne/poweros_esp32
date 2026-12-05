@@ -63,6 +63,8 @@ const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _webfont = @import("_webfont.zig");
 const _runs = @import("_runs.zig");
+const _measures = @import("_measures.zig");
+const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
 /// The first revisions with what a page takes: css.library's own fonts
@@ -136,7 +138,17 @@ pub const Held = struct {
     /// where it cannot be.
     vb: ?*VectorBase = null,
     vb_tried: bool = false,
+    /// What its texts measured in the faces it keeps (`measure`).
+    measures: _measures.Measures = .{},
+    /// The memory of its page in the engine: all it holds, given back
+    /// with it (1.8).
+    heap: heap_mod.Heap = undefined,
 };
+
+/// The memory of the page in the engine: its heap (1.8).
+pub fn pageMemoryOf(h: *Held) engine.memory.Memory {
+    return .{ .context = &h.heap, .allocFn = heap_mod.Heap.alloc, .freeFn = heap_mod.Heap.free };
+}
 
 pub fn heldOf(page: *html.Page) *Held {
     return @ptrCast(@alignCast(page));
@@ -624,6 +636,7 @@ pub fn freeWebFonts(h: *Held) void {
 /// layout has let them go.
 pub fn closeFaces(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
+    h.measures.deinit(memory);
     for (h.found.faces[0..h.found.face_count]) |f| {
         h.gb.CloseFont(f.font);
         memory.destroy(Face, f);
@@ -894,8 +907,14 @@ fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: sea
 /// each piece in its face.
 pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.none or text.len == 0) return 0;
-    if (_runs.split(face)) return _runs.measure(h, face, text, spacing, rtl);
-    return measureIn(h, face.font, face.soft, text, spacing, rtl);
+    // Measured before in a face the page keeps: as it was (1.8).
+    const keyed = face.kept and text.len <= _measures.most_bytes;
+    if (keyed) {
+        if (h.measures.get(face, text, spacing, rtl)) |width| return width;
+    }
+    const width = if (_runs.split(face)) _runs.measure(h, face, text, spacing, rtl) else measureIn(h, face.font, face.soft, text, spacing, rtl);
+    if (keyed) h.measures.put(_base.memoryOf(h.hb), face, text, spacing, rtl, width);
+    return width;
 }
 
 /// How far `text` moves the point in the font `tf` with the bold and

@@ -191,6 +191,7 @@ test {
     _ = @import("libs/css/tests/css.zig");
     _ = @import("libs/html/tests/html.zig");
     _ = @import("libs/html/tests/page.zig");
+    _ = @import("libs/html/page/_measures.zig");
     _ = @import("libs/asl/tests/asl.zig");
     _ = @import("libs/iffparse/tests/iffparse.zig");
     _ = @import("libs/locale/tests/locale.zig");

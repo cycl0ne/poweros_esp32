@@ -121,7 +121,7 @@ const Held = _page.Held;
 pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page {
     const memory = _base.memoryOf(hb);
     const h = memory.create(Held) orelse return null;
-    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined };
+    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined, .heap = .{ .sys = hb.sys_base } };
     var user: ?[*:0]const u8 = null;
     var walk = _base.Tags{ .at = tags };
     while (walk.next()) |t| switch (t.tag) {
@@ -157,7 +157,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
     const b = ground & 0xFF;
     // How bright, as the eye has it: green counts most, blue least.
     const dark = r * 299 + g * 587 + b * 114 < 128 * 1000;
-    h.page = engine.page.Page.create(memory, document, .{
+    h.page = engine.page.Page.create(_page.pageMemoryOf(h), document, .{
         .styler = _page.styler(h),
         .fonts = _page.fonts(h),
         .settings = .{
@@ -185,6 +185,7 @@ fn undo(h: *Held) void {
     if (h.user_sheet) |copy| memory.free(u8, copy);
     _page.closeFaces(h);
     _page.freeWebFonts(h);
+    h.heap.deinit();
     h.gb.FreeRastPort(h.rp);
     _page.closeLibraries(h);
     memory.destroy(Held, h);
