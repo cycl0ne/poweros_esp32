@@ -629,6 +629,14 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     continue;
                 }
                 const g = h.page.fx.effects.items()[item.effect].group;
+                // One with nothing of its own to do, where nothing on the
+                // page blends: what it holds drawn as it comes (row 12:
+                // GitHub's page in one, drawn twice over).
+                if (!h.page.fx.backdrops and fx.isBare(g)) {
+                    open[open_count] = .{ .rp = to, .surface = surface, .x = ox, .y = oy, .current = current, .cull = cull, .layer = undefined, .layer_rp = undefined, .left = left, .top = top, .source = undefined, .effect = item.effect, .bare = true };
+                    open_count += 1;
+                    continue;
+                }
                 const within_clip = fx.Span{ current.min_x - (ox + left), current.min_y - (oy + top), current.max_x - (ox + left), current.max_y - (oy + top) };
                 const source = fx.groupSource(g, within_clip, reachOf(left, top, page_width, page_height), fx.filterReach(&h.page.fx, g)) orelse {
                     hidden += 1;
@@ -694,6 +702,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 if (open_count == 0) continue;
                 open_count -= 1;
                 const o = open[open_count];
+                if (o.bare) continue;
                 const group = h.page.fx.effects.items()[o.effect].group;
                 const e = &effects.?;
                 defer {
@@ -732,11 +741,20 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                         continue;
                     }
                 }
-                const layer = Layer.make(e, width, height) orelse continue;
-                defer layer.free(e);
-                fx.drawGroup(e.vb, layer.canvas, path, &h.page.fx, Images{ .h = h }, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
-                const r = graphics.Rect{ .min_x = ox + o.left + dest[0], .min_y = oy + o.top + dest[1], .max_x = ox + o.left + dest[2], .max_y = oy + o.top + dest[3] };
-                layer.lay(e, to, &r);
+                // Its pens as they are, cut to its rounded box at most:
+                // what the box holds whole laid down from its layer, only
+                // its edges through a canvas (row 12: GitHub's rounded
+                // boxes, each drawn over in full).
+                if (fx.laidAsItIs(group)) {
+                    const pieces = fx.Pieces.of(group.clip, dest);
+                    for (pieces.whole[0..pieces.whole_count]) |s| {
+                        const r = graphics.Rect{ .min_x = ox + o.left + s[0], .min_y = oy + o.top + s[1], .max_x = ox + o.left + s[2], .max_y = oy + o.top + s[3] };
+                        e.gb.BlendPixelArray(to, o.layer.surface.pixels.?, o.layer.surface.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), s[0] - o.source[0], s[1] - o.source[1], &r);
+                    }
+                    for (pieces.edges[0..pieces.edge_count]) |s| layThrough(e, h, o, group, path, to, s);
+                    continue;
+                }
+                layThrough(e, h, o, group, path, to, dest);
             },
             // Taken by the shifts.
             .scroll, .fixed, .sticky, .unshift => {},
@@ -1023,6 +1041,17 @@ const Effects = struct {
     }
 };
 
+/// The span `s` of a group, from its corner, drawn through a canvas -
+/// cut, moved, faded as it says (`fx.drawGroup`) - and laid over `to`.
+fn layThrough(e: *Effects, h: *_page.Held, o: Open, group: fx.Group, path: *vector.Path, to: *graphics.RastPort, s: fx.Span) void {
+    const layer = Layer.make(e, @intCast(s[2] - s[0]), @intCast(s[3] - s[1])) orelse return;
+    defer layer.free(e);
+    const pens: [*]const graphics.Pen = @ptrCast(@alignCast(o.layer.surface.pixels.?));
+    fx.drawGroup(e.vb, layer.canvas, path, &h.page.fx, Images{ .h = h }, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(s[0]), @floatFromInt(s[1]));
+    const r = graphics.Rect{ .min_x = o.x + o.left + s[0], .min_y = o.y + o.top + s[1], .max_x = o.x + o.left + s[2], .max_y = o.y + o.top + s[3] };
+    layer.lay(e, to, &r);
+}
+
 /// Pens of their own, clear, with a canvas over them: what an effect is
 /// drawn on, or a group, before it is laid down.
 const Layer = struct {
@@ -1117,4 +1146,7 @@ const Open = struct {
     /// Its group's entry in the page's effects: named, not copied, so
     /// the stack of them stays small.
     effect: u32,
+    /// Drawn as if it were none (`fx.isBare`): no layer, nothing to put
+    /// back.
+    bare: bool = false,
 };

@@ -1095,6 +1095,103 @@ pub fn drawBlurred(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, sour
 
 // --- groups -------------------------------------------------------------------------------
 
+/// Whether a group has nothing of its own to do to what it holds: one
+/// isolated (`isolation: isolate`), or a backdrop's root (`will-change`),
+/// that is all. Where nothing on the page blends or filters what is
+/// under it (`Store.backdrops`), it is drawn as if it were none.
+pub fn isBare(g: Group) bool {
+    return g.opacity >= 1 and g.matrix == null and g.clip == null and g.filters[1] == 0 and
+        g.blend == vector.BLEND_NORMAL and g.backdrop[1] == 0 and g.shape == null and
+        g.clip_path == null and g.masks[1] == 0;
+}
+
+/// Whether a group's pens go down as they are, cut at most to its
+/// rounded box (`Group.clip`): opaque, not moved, blended normally, no
+/// clip path or mask. What its rounded box holds of whole pixels is
+/// then laid down from its layer itself, and only its edges and
+/// corners are drawn through a canvas (`drawGroup`).
+pub fn laidAsItIs(g: Group) bool {
+    return g.opacity >= 1 and g.matrix == null and g.blend == vector.BLEND_NORMAL and
+        g.clip_path == null and g.masks[1] == 0;
+}
+
+/// The pieces of `dest` - a span of a group from its corner - where its
+/// pens go down as they are (`laidAsItIs`): those its rounded box `clip`
+/// holds whole, in `whole`; those along its edges and in its corners,
+/// which a canvas cuts to it, in `edges`. Their counts.
+pub const Pieces = struct {
+    whole: [3]Span = undefined,
+    whole_count: usize = 0,
+    edges: [8]Span = undefined,
+    edge_count: usize = 0,
+
+    pub fn of(clip: ?Round, dest: Span) Pieces {
+        var p = Pieces{};
+        const c = clip orelse {
+            p.whole[0] = dest;
+            p.whole_count = 1;
+            return p;
+        };
+        // What the box touches at all; nothing beyond it shows.
+        const o = Span{
+            @max(dest[0], floorOf(c.x)),
+            @max(dest[1], floorOf(c.y)),
+            @min(dest[2], ceilOf(c.x + c.width)),
+            @min(dest[3], ceilOf(c.y + c.height)),
+        };
+        if (o[2] <= o[0] or o[3] <= o[1]) return p;
+        const r = if (c.isSquare()) square else c.radii;
+        // The rows of its top corners, between them, and of its bottom
+        // corners: from each, the columns it holds whole.
+        const top_rows = @max(r[0][1], r[1][1]);
+        const bottom_rows = @max(r[2][1], r[3][1]);
+        const ys = [4]i32{ ceilOf(c.y), ceilOf(c.y + top_rows), floorOf(c.y + c.height - bottom_rows), floorOf(c.y + c.height) };
+        if (ys[1] > ys[2] or ys[0] > ys[3]) {
+            p.edges[0] = o;
+            p.edge_count = 1;
+            return p;
+        }
+        const xs = [3][2]i32{
+            .{ ceilOf(c.x + r[0][0]), floorOf(c.x + c.width - r[1][0]) },
+            .{ ceilOf(c.x), floorOf(c.x + c.width) },
+            .{ ceilOf(c.x + r[3][0]), floorOf(c.x + c.width - r[2][0]) },
+        };
+        // Above the top's whole rows, and below the bottom's: all edge.
+        p.edge(.{ o[0], o[1], o[2], @min(o[3], ys[0]) });
+        for (0..3) |band| {
+            const top = std.math.clamp(ys[band], o[1], o[3]);
+            const bottom = std.math.clamp(ys[band + 1], o[1], o[3]);
+            if (bottom <= top) continue;
+            const left = std.math.clamp(xs[band][0], o[0], o[2]);
+            const right = std.math.clamp(xs[band][1], o[0], o[2]);
+            if (right <= left) {
+                p.edge(.{ o[0], top, o[2], bottom });
+                continue;
+            }
+            p.whole[p.whole_count] = .{ left, top, right, bottom };
+            p.whole_count += 1;
+            p.edge(.{ o[0], top, left, bottom });
+            p.edge(.{ right, top, o[2], bottom });
+        }
+        p.edge(.{ o[0], @max(o[1], ys[3]), o[2], o[3] });
+        return p;
+    }
+
+    fn edge(p: *Pieces, s: Span) void {
+        if (s[2] <= s[0] or s[3] <= s[1]) return;
+        p.edges[p.edge_count] = s;
+        p.edge_count += 1;
+    }
+
+    fn floorOf(v: f32) i32 {
+        return @intFromFloat(std.math.clamp(@floor(v), -(1 << 24), 1 << 24));
+    }
+
+    fn ceilOf(v: f32) i32 {
+        return @intFromFloat(std.math.clamp(@ceil(v), -(1 << 24), 1 << 24));
+    }
+};
+
 /// A group's pens - `width` by `height`, `bytes_per_row` from one row
 /// to the next, their (0, 0) at (`sx`, `sy`) from the group's corner -
 /// laid onto `canvas`, whose (0, 0) is at (`ox`, `oy`) from it: cut to
@@ -1571,4 +1668,71 @@ test "a group's pixels within the clip, through its transform and back" {
     try testing.expectEqual(Span{ 10, 10, 30, 30 }, groupSource(cut, .{ 0, 0, 100, 100 }, .{ -1000, -1000, 1000, 1000 }, 0).?);
     // One that flattens the plane shows nothing.
     try testing.expectEqual(@as(?Span, null), groupSource(.{ .matrix = vector.Matrix.scale(0, 1) }, .{ 0, 0, 10, 10 }, .{ -100, -100, 100, 100 }, 0));
+}
+
+test "a group's pieces: each pixel its rounded box touches in one, those laid as they are within it whole" {
+    const rounds = [_]Round{
+        .{ .x = 10, .y = 10, .width = 80, .height = 60, .radii = .{ .{ 6, 6 }, .{ 6, 6 }, .{ 6, 6 }, .{ 6, 6 } } },
+        .{ .x = 10.5, .y = 3.25, .width = 70.5, .height = 50.75, .radii = .{ .{ 12, 4 }, .{ 3, 9 }, .{ 0, 0 }, .{ 7.5, 7.5 } } },
+        .{ .x = 0, .y = 0, .width = 40, .height = 20, .radii = .{ .{ 10, 10 }, .{ 10, 10 }, .{ 10, 10 }, .{ 10, 10 } } },
+        .{ .x = 5, .y = 5, .width = 30, .height = 30 },
+    };
+    const dests = [_]Span{ .{ 0, 0, 100, 100 }, .{ 20, 15, 60, 40 }, .{ -5, -5, 12, 12 }, .{ 50, 50, 55, 55 } };
+    for (rounds) |c| for (dests) |dest| {
+        const p = Pieces.of(c, dest);
+        var counts: [110 * 110]u8 = @splat(0);
+        for (p.whole[0..p.whole_count]) |s| {
+            var y = s[1];
+            while (y < s[3]) : (y += 1) {
+                var x = s[0];
+                while (x < s[2]) : (x += 1) {
+                    counts[@intCast((y + 5) * 110 + x + 5)] += 1;
+                    // Its corners within the rounded box.
+                    for ([_][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } }) |d| try testing.expect(holds(c, @as(f32, @floatFromInt(x)) + d[0], @as(f32, @floatFromInt(y)) + d[1]));
+                }
+            }
+        }
+        for (p.edges[0..p.edge_count]) |s| {
+            var y = s[1];
+            while (y < s[3]) : (y += 1) {
+                var x = s[0];
+                while (x < s[2]) : (x += 1) counts[@intCast((y + 5) * 110 + x + 5)] += 1;
+            }
+        }
+        // Each pixel of `dest` the box touches in exactly one piece; none
+        // beyond it.
+        var y: i32 = -5;
+        while (y < 105) : (y += 1) {
+            var x: i32 = -5;
+            while (x < 105) : (x += 1) {
+                const in_dest = x >= dest[0] and x < dest[2] and y >= dest[1] and y < dest[3];
+                const touched = @as(f32, @floatFromInt(x + 1)) > c.x and @as(f32, @floatFromInt(x)) < c.x + c.width and
+                    @as(f32, @floatFromInt(y + 1)) > c.y and @as(f32, @floatFromInt(y)) < c.y + c.height;
+                try testing.expectEqual(@as(u8, if (in_dest and touched) 1 else 0), counts[@intCast((y + 5) * 110 + x + 5)]);
+            }
+        }
+    };
+    // None: `dest` laid as it is, whole.
+    const p = Pieces.of(null, .{ 1, 2, 3, 4 });
+    try testing.expectEqual(@as(usize, 1), p.whole_count);
+    try testing.expectEqual(@as(usize, 0), p.edge_count);
+}
+
+/// Whether (`x`, `y`) is within `c`, its corners rounded.
+fn holds(c: Round, x: f32, y: f32) bool {
+    if (x < c.x or x > c.x + c.width or y < c.y or y > c.y + c.height) return false;
+    const corners = [4][2]f32{ .{ c.x, c.y }, .{ c.x + c.width, c.y }, .{ c.x + c.width, c.y + c.height }, .{ c.x, c.y + c.height } };
+    for (corners, c.radii, 0..) |at, r, i| {
+        if (r[0] <= 0 or r[1] <= 0) continue;
+        const cx = if (i == 0 or i == 3) at[0] + r[0] else at[0] - r[0];
+        const cy = if (i < 2) at[1] + r[1] else at[1] - r[1];
+        const beyond_x = if (i == 0 or i == 3) x < cx else x > cx;
+        const beyond_y = if (i < 2) y < cy else y > cy;
+        if (beyond_x and beyond_y) {
+            const dx = (x - cx) / r[0];
+            const dy = (y - cy) / r[1];
+            if (dx * dx + dy * dy > 1.0001) return false;
+        }
+    }
+    return true;
 }
