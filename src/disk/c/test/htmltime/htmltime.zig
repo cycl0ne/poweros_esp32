@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! HTMLTime: how long html.library takes to read a page into a document.
-//! Built against the SDK only.
+//! HTMLTime: how long html.library takes to read a page into a document,
+//! and with PAGE to show it. Built against the SDK only.
 //!
-//!   HTMLTime FILE/M/A,ROUNDS/K/N,XML/S
+//!   HTMLTime FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N
 //!
 //! Each file is read into memory once, then read into a document ROUNDS
 //! times (5 if not given) by `ParseHTMLTagList` - as XML with XML -, and
@@ -13,27 +13,67 @@
 //! apart, so a page on a share or a slow disk times html.library alone.
 //! The host's measure of the same pages is the plan's (docs/html-css-plan
 //! row 3), made with the `html` module built as the disk builds it.
+//!
+//! **PAGE** (1.1) goes on to what a reader waits for, as the html and
+//! css plan's row 12 measures it on each machine: the last document made
+//! a page in the system's look (`CreatePageTagList`), its style sheets
+//! and pictures read from the files beside it as HTMLView reads them,
+//! on a stack of 512 KB as html.datatype lays a page out on;
+//! laid out for a viewport of WIDTH by HEIGHT pixels (1280 by 720 unless
+//! they say: the width the corpus is laid out at against Chrome); its
+//! first view drawn off screen, into a bitmap of the default public
+//! screen's format; then every view down to its end, as a reader
+//! scrolling through it draws them; a scroll of a cursor key's 40 pixels
+//! and a wheel notch's 120 drawn at eight places down it; the page laid
+//! out again as it is, ROUNDS times, and once 200 pixels narrower; and
+//! the first link hovered and left (`SetNodeState`), which lays the
+//! whole page out again. With each the time, and what the page keeps:
+//! the memory free before it was made less the memory free after - its
+//! sheets, styles, boxes, display list, fonts and pictures - and,
+//! once it is disposed of, what it did not give back.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const dos = sdk.dos;
 const exec = sdk.exec;
+const graphics = sdk.graphics;
+const intuition = sdk.intuition;
 const html = sdk.html;
+const rtg = sdk.rtg;
+const address = sdk.http.address;
 const timer = sdk.devices.timer;
+const screens = intuition.screens;
 const TagItem = sdk.utility.TagItem;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
+const GraphicsBase = sdk.interface.graphics.GraphicsBase;
+const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const HTMLBase = sdk.interface.html.HTMLBase;
 const TimerBase = timer.TimerBase;
+const RastPort = graphics.RastPort;
+const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLTime";
-const VERSION_STRING = "\x00$VER: HTMLTime 1.0 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLTime 1.1 (04.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FILE/M/A,ROUNDS/K/N,XML/S";
+const template = "FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N";
 const arg_file = 0;
 const arg_rounds = 1;
 const arg_xml = 2;
+const arg_page = 3;
+const arg_width = 4;
+const arg_height = 5;
+
+const default_width = 1280;
+const default_height = 720;
+/// How far a cursor key scrolls, and a notch of the wheel, in pixels: as
+/// far as a browser's, and HTMLView's.
+const key_step = 40;
+const wheel_step = 120;
+/// How many places down the page a scroll is drawn at.
+const scroll_places = 8;
 
 const MSG_NOLIBRARY = "%s: no %s\n";
 const MSG_NOFILE = "%s: not read - ";
@@ -42,6 +82,19 @@ const MSG_NOTMADE = "%s: no memory for its document\n";
 const MSG_READ = "%s: %lu bytes from the file in %lu us\n";
 const MSG_MADE = "  %lu nodes, %s, %s: read in %lu us (mean %lu of %lu), keeps %lu KB\n";
 const MSG_XML = "  XML error %lu at line %lu, column %lu\n";
+const MSG_TOOLONG = "%s: the name is too long\n";
+const MSG_NOPAGE = "  no memory for its page\n";
+const MSG_NOSTAGE = "  no room for a %lux%lu picture to draw it in\n";
+const MSG_MADEPAGE = "  page made in %lu us: %lu files read, %lu bytes; keeps %lu KB\n";
+const MSG_NOLAYOUT = "  no memory to lay it out for %lux%lu\n";
+const MSG_LAID = "  laid out for %lux%lu in %lu us: %lux%lu pixels; the page keeps %lu KB\n";
+const MSG_FIRST = "  first view drawn in %lu us: %lu us from the file\n";
+const MSG_WHOLE = "  all %lu views drawn in %lu us: %lu us from the file; %lu files read in all, the page keeps %lu KB\n";
+const MSG_SCROLL = "  a scroll drawn: %lu pixels in %lu us, %lu in %lu us (mean of %lu places)\n";
+const MSG_AGAIN = "  laid out again in %lu us (mean %lu of %lu); %lu pixels narrower in %lu us\n";
+const MSG_HOVER = "  a link hovered and left: laid out again in %lu and %lu us\n";
+const MSG_NOLINK = "  no link to hover\n";
+const MSG_GONE = "  disposed of: %lu KB not given back\n";
 
 /// Microseconds of timer.device's E-clock.
 fn now(tb: *TimerBase) u64 {
@@ -110,15 +163,87 @@ fn readFile(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, length: *usize) ?
     return bytes;
 }
 
-fn time(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, name: [*:0]const u8, rounds: u32, tags: [*]const TagItem) void {
+/// What a page is measured with beyond the document: the libraries that
+/// draw it, the screen whose format it is drawn in, and the viewport.
+const Show = struct {
+    gb: *GraphicsBase,
+    friend: ?*RastPort,
+    screen: html.Screen,
+    width: u32,
+    height: u32,
+};
+
+/// What the page names, read from the file it names: nothing from the
+/// web. How many files and bytes are counted.
+const Fetcher = struct {
+    hook: html.FetchHook,
+    sys: *ExecBase,
+    dl: *DosBase,
+    files: u64 = 0,
+    bytes: u64 = 0,
+
+    fn fetch(hook: *const html.FetchHook, name: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+        const f: *Fetcher = @ptrCast(@alignCast(hook.data.?));
+        if (address.isWeb(std.mem.span(name))) return null;
+        const file = f.dl.Open(name, dos.MODE_OLDFILE) orelse return null;
+        defer _ = f.dl.Close(file);
+        _ = f.dl.Seek(file, 0, dos.OFFSET_END);
+        const size = f.dl.Seek(file, 0, dos.OFFSET_BEGINNING);
+        if (size < 0) return null;
+        const bytes: [*]u8 = @ptrCast(f.sys.AllocVec(@intCast(@max(size, 1)), exec.MEMF_ANY) orelse return null);
+        if (f.dl.Read(file, bytes, @intCast(size)) != size) {
+            f.sys.FreeVec(bytes);
+            return null;
+        }
+        f.files += 1;
+        f.bytes += @intCast(size);
+        length.* = @intCast(size);
+        return bytes;
+    }
+
+    fn release(hook: *const html.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+        _ = length;
+        const f: *Fetcher = @ptrCast(@alignCast(hook.data.?));
+        f.sys.FreeVec(@constCast(bytes));
+    }
+};
+
+/// `name` as dos names it from its volume on - so that what the page
+/// names is found beside it wherever the shell stands - into `into`; as
+/// it is given where dos does not know it. False when it is too long.
+fn wholeName(dl: *DosBase, name: []const u8, into: *Location) bool {
+    var given: Location = .{};
+    if (!given.take(name)) return false;
+    if (dl.Lock(given.name(), dos.SHARED_LOCK)) |lock| {
+        defer dl.UnLock(lock);
+        var buffer: [address.location_most + 1]u8 = undefined;
+        if (dl.NameFromLock(lock, &buffer, buffer.len)) return into.take(std.mem.sliceTo(&buffer, 0));
+    }
+    into.* = given;
+    return true;
+}
+
+fn time(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, name: [*:0]const u8, rounds: u32, xml: bool, show: ?*const Show) void {
+    var where: Location = .{};
+    if (!wholeName(dl, std.mem.span(name), &where)) {
+        _ = Printf(dl, MSG_TOOLONG, .{name});
+        return;
+    }
+    const tags = [_]TagItem{
+        .{ .tag = html.HTMLA_XML, .data = @intFromBool(xml) },
+        .{ .tag = html.HTMLA_Address, .data = @intFromPtr(where.name()) },
+        .{},
+    };
     var length: usize = 0;
     const started = now(tb);
     const bytes = readFile(sys, dl, name, &length) orelse return;
     defer sys.FreeVec(bytes);
-    _ = Printf(dl, MSG_READ, .{ name, @as(u64, length), now(tb) - started });
+    const read_us = now(tb) - started;
+    _ = Printf(dl, MSG_READ, .{ name, @as(u64, length), read_us });
 
     var best: u64 = ~@as(u64, 0);
     var total: u64 = 0;
+    var last: u64 = 0;
     var kept: usize = 0;
     var document: ?*html.Document = null;
     var round: u32 = 0;
@@ -126,11 +251,12 @@ fn time(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, name: [*:0]
         if (document) |previous| hb.DisposeHTMLDocument(previous);
         const before = sys.AvailMem(exec.MEMF_ANY);
         const start = now(tb);
-        document = hb.ParseHTMLTagList(bytes, length, tags) orelse {
+        document = hb.ParseHTMLTagList(bytes, length, &tags) orelse {
             _ = Printf(dl, MSG_NOTMADE, .{name});
             return;
         };
         const took = now(tb) - start;
+        last = took;
         kept = before -| sys.AvailMem(exec.MEMF_ANY);
         best = @min(best, took);
         total += took;
@@ -149,6 +275,191 @@ fn time(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, name: [*:0]
     if (made.xml_error != html.HTMLXE_OK) {
         _ = Printf(dl, MSG_XML, .{ @as(u64, made.xml_error), @as(u64, made.error_line), @as(u64, made.error_column) });
     }
+    if (show) |s| {
+        var work: PageWork = .{ .sys = sys, .dl = dl, .hb = hb, .tb = tb, .document = made, .rounds = rounds, .show = s, .so_far = read_us + last };
+        if (sys.NewStackRun(&PageWork.run, &work, page_stack) < 0) _ = Printf(dl, MSG_NOPAGE, .{});
+    }
+}
+
+/// A page is laid out and drawn on a stack as large as html.datatype
+/// lays one out on: its boxes are laid out by calls as deep as they are
+/// in each other, deeper than a command's stack goes.
+const page_stack = 512 * 1024;
+
+const PageWork = struct {
+    sys: *ExecBase,
+    dl: *DosBase,
+    hb: *HTMLBase,
+    tb: *TimerBase,
+    document: *html.Document,
+    rounds: u32,
+    show: *const Show,
+    so_far: u64,
+
+    fn run(arg: ?*anyopaque) callconv(.c) i32 {
+        const w: *PageWork = @ptrCast(@alignCast(arg.?));
+        timePage(w.sys, w.dl, w.hb, w.tb, w.document, w.rounds, w.show, w.so_far);
+        return 0;
+    }
+};
+
+/// A picture of the viewport's size, drawn into off screen.
+const Stage = struct {
+    surface: *rtg.Surface,
+    rp: *RastPort,
+
+    fn make(gb: *GraphicsBase, show: *const Show) ?Stage {
+        const tags = [_]TagItem{
+            .{ .tag = graphics.BMTAG_Width, .data = show.width },
+            .{ .tag = graphics.BMTAG_Height, .data = show.height },
+            if (show.friend) |f| .{ .tag = graphics.BMTAG_Friend, .data = @intFromPtr(f) } else .{ .tag = graphics.BMTAG_Format, .data = @intFromEnum(rtg.PixelFormat.bgra32) },
+            .{},
+        };
+        const surface = gb.AllocBitMapTagList(&tags) orelse return null;
+        const on = [_]TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(surface) }, .{} };
+        const rp = gb.CreateRastPortTagList(&on) orelse {
+            gb.FreeBitMap(surface);
+            return null;
+        };
+        return .{ .surface = surface, .rp = rp };
+    }
+
+    fn free(stage: Stage, gb: *GraphicsBase) void {
+        gb.FreeRastPort(stage.rp);
+        gb.FreeBitMap(stage.surface);
+    }
+};
+
+/// The view of the page from `y` down `height` pixels drawn on the stage
+/// - the page's viewport moved there first, as a reader's scroll moves
+/// it -, on the screen's ground.
+fn drawView(hb: *HTMLBase, show: *const Show, stage: Stage, page: *html.Page, y: i32, from: i32, height: i32) void {
+    const gb = show.gb;
+    const ground = [_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = show.screen.ground }, .{} };
+    gb.SetRPAttrs(stage.rp, &ground);
+    gb.RectFill(stage.rp, &.{ .min_y = from, .max_x = @intCast(show.width), .max_y = from + height });
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, y, &damage);
+    const area = graphics.Rect{ .min_y = y + from, .max_x = @intCast(show.width), .max_y = y + from + height };
+    hb.DrawPage(page, stage.rp, 0, -y, &area);
+}
+
+fn kb(before: usize, after: usize) u64 {
+    return @as(u64, before -| after) / 1024;
+}
+
+fn timePage(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, document: *html.Document, rounds: u32, show: *const Show, so_far: u64) void {
+    var fetcher = Fetcher{ .hook = .{ .fetch = Fetcher.fetch, .release = Fetcher.release }, .sys = sys, .dl = dl };
+    fetcher.hook.data = &fetcher;
+    const page_tags = [_]TagItem{
+        .{ .tag = html.HPA_Screen, .data = @intFromPtr(&show.screen) },
+        .{ .tag = html.HPA_Fetch, .data = @intFromPtr(&fetcher.hook) },
+        .{ .tag = html.HPA_Look, .data = html.HTMLLOOK_SYSTEM },
+        .{},
+    };
+    const free_before = sys.AvailMem(exec.MEMF_ANY);
+    var start = now(tb);
+    const page = hb.CreatePageTagList(document, &page_tags) orelse {
+        _ = Printf(dl, MSG_NOPAGE, .{});
+        return;
+    };
+    const made_us = now(tb) - start;
+    _ = Printf(dl, MSG_MADEPAGE, .{ made_us, fetcher.files, fetcher.bytes, kb(free_before, sys.AvailMem(exec.MEMF_ANY)) });
+    var disposed = false;
+    defer if (!disposed) hb.DisposePage(page);
+
+    const w = show.width;
+    const h = show.height;
+    start = now(tb);
+    if (hb.LayoutPage(page, w, h) != html.HTML_OK) {
+        _ = Printf(dl, MSG_NOLAYOUT, .{ @as(u64, w), @as(u64, h) });
+        return;
+    }
+    const laid_us = now(tb) - start;
+    var page_w: u32 = 0;
+    var page_h: u32 = 0;
+    hb.PageSize(page, &page_w, &page_h);
+    _ = Printf(dl, MSG_LAID, .{ @as(u64, w), @as(u64, h), laid_us, @as(u64, page_w), @as(u64, page_h), kb(free_before, sys.AvailMem(exec.MEMF_ANY)) });
+
+    const stage = Stage.make(show.gb, show) orelse {
+        _ = Printf(dl, MSG_NOSTAGE, .{ @as(u64, w), @as(u64, h) });
+        return;
+    };
+    // Given back before the page is disposed of, so what is not given
+    // back is the page's alone.
+    var staged = true;
+    defer if (staged) stage.free(show.gb);
+    const view: i32 = @intCast(h);
+    start = now(tb);
+    drawView(hb, show, stage, page, 0, 0, view);
+    const first_us = now(tb) - start;
+    const to_first = so_far + made_us + laid_us + first_us;
+    _ = Printf(dl, MSG_FIRST, .{ first_us, to_first });
+
+    // Every view after the first, down to the end.
+    const most: i32 = @intCast(@max(page_h, h) - h);
+    var views: u64 = 1;
+    var y: i32 = view;
+    start = now(tb);
+    while (y < most + view) : (y += view) {
+        drawView(hb, show, stage, page, @min(y, most), 0, view);
+        views += 1;
+    }
+    const rest_us = now(tb) - start;
+    _ = Printf(dl, MSG_WHOLE, .{ views, first_us + rest_us, to_first + rest_us, fetcher.files, kb(free_before, sys.AvailMem(exec.MEMF_ANY)) });
+
+    // A scroll: the strip it uncovers at the bottom drawn, at places down
+    // the page.
+    var key_total: u64 = 0;
+    var wheel_total: u64 = 0;
+    var place: i32 = 0;
+    while (place < scroll_places) : (place += 1) {
+        const at = @divTrunc(most * place, scroll_places);
+        start = now(tb);
+        drawView(hb, show, stage, page, at, view - key_step, key_step);
+        key_total += now(tb) - start;
+        start = now(tb);
+        drawView(hb, show, stage, page, at, view - wheel_step, wheel_step);
+        wheel_total += now(tb) - start;
+    }
+    _ = Printf(dl, MSG_SCROLL, .{ @as(u64, key_step), key_total / scroll_places, @as(u64, wheel_step), wheel_total / scroll_places, @as(u64, scroll_places) });
+
+    // Laid out again: as it is, and narrower.
+    var best: u64 = ~@as(u64, 0);
+    var total: u64 = 0;
+    var round: u32 = 0;
+    while (round < rounds) : (round += 1) {
+        start = now(tb);
+        _ = hb.LayoutPage(page, w, h);
+        const took = now(tb) - start;
+        best = @min(best, took);
+        total += took;
+    }
+    const narrower: u32 = @min(200, w / 2);
+    start = now(tb);
+    _ = hb.LayoutPage(page, w - narrower, h);
+    const narrow_us = now(tb) - start;
+    _ = hb.LayoutPage(page, w, h);
+    _ = Printf(dl, MSG_AGAIN, .{ best, total / rounds, @as(u64, rounds), @as(u64, narrower), narrow_us });
+
+    // A link hovered and left.
+    if (hb.QueryHTML(document.node, "a[href]")) |link| {
+        var damage: graphics.Rect = .{};
+        start = now(tb);
+        _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, &damage);
+        const over_us = now(tb) - start;
+        start = now(tb);
+        _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, 0, &damage);
+        _ = Printf(dl, MSG_HOVER, .{ over_us, now(tb) - start });
+    } else {
+        _ = Printf(dl, MSG_NOLINK, .{});
+    }
+
+    stage.free(show.gb);
+    staged = false;
+    hb.DisposePage(page);
+    disposed = true;
+    _ = Printf(dl, MSG_GONE, .{kb(free_before, sys.AvailMem(exec.MEMF_ANY))});
 }
 
 export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
@@ -157,7 +468,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
-    var argv: [3]usize = @splat(0);
+    var argv: [6]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_ERROR;
@@ -177,15 +488,54 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseDevice(&timer_req.node);
     const tb: *TimerBase = @ptrCast(timer_req.node.device.?);
 
-    const tags = [_]TagItem{
-        .{ .tag = html.HTMLA_XML, .data = @intFromBool(argv[arg_xml] != 0) },
-        .{},
-    };
+    // With PAGE, what a page is drawn with: graphics, and the default
+    // public screen's format and ground where there is a screen.
+    var show_room: Show = undefined;
+    var show: ?*const Show = null;
+    var gfx_lib: ?*exec.Library = null;
+    defer if (gfx_lib) |l| sys.CloseLibrary(l);
+    if (argv[arg_page] != 0) {
+        gfx_lib = sys.OpenLibrary(graphics.GRAPHICSNAME, graphics.GRAPHICS_VERSION) orelse {
+            _ = Printf(dl, MSG_NOLIBRARY, .{ COMMAND_NAME, graphics.GRAPHICSNAME });
+            return dos.RETURN_FAIL;
+        };
+        const want_w: i32 = if (argv[arg_width] != 0) @as(*const i32, @ptrFromInt(argv[arg_width])).* else default_width;
+        const want_h: i32 = if (argv[arg_height] != 0) @as(*const i32, @ptrFromInt(argv[arg_height])).* else default_height;
+        show_room = .{
+            .gb = @ptrCast(gfx_lib.?),
+            .friend = null,
+            .screen = .{ .ground = 0xFFFFFFFF },
+            .width = @intCast(std.math.clamp(want_w, 160, 8192)),
+            .height = @intCast(std.math.clamp(want_h, 100, 8192)),
+        };
+        show = &show_room;
+    }
+    var int_lib: ?*exec.Library = null;
+    defer if (int_lib) |l| sys.CloseLibrary(l);
+    var public: ?*screens.Screen = null;
+    if (show != null) {
+        int_lib = sys.OpenLibrary(intuition.INTUITIONNAME, intuition.INTUITION_VERSION);
+        if (int_lib) |l| {
+            const ib: *IntuitionBase = @ptrCast(l);
+            public = ib.LockPubScreen(null);
+            if (public) |screen| {
+                var rp: usize = 0;
+                const ask = [_]TagItem{ .{ .tag = screens.SA_RastPort, .data = @intFromPtr(&rp) }, .{} };
+                ib.GetScreenAttrs(screen, &ask);
+                show_room.friend = @ptrFromInt(rp);
+                const draw_info = ib.GetScreenDrawInfo(screen);
+                show_room.screen.ground = draw_info.pens[screens.BACKGROUNDPEN] | 0xFF00_0000;
+                ib.FreeScreenDrawInfo(screen, draw_info);
+            }
+        }
+    }
+    defer if (public) |screen| @as(*IntuitionBase, @ptrCast(int_lib.?)).UnlockPubScreen(null, screen);
+
     const names: [*]const usize = @ptrFromInt(argv[arg_file]);
     var i: usize = 0;
     while (names[i] != 0) : (i += 1) {
         if (sys.SetSignal(0, exec.SIGBREAKF_CTRL_C) & exec.SIGBREAKF_CTRL_C != 0) break;
-        time(sys, dl, hb, tb, @ptrFromInt(names[i]), rounds, &tags);
+        time(sys, dl, hb, tb, @ptrFromInt(names[i]), rounds, argv[arg_xml] != 0, show);
     }
     return dos.RETURN_OK;
 }

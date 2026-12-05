@@ -98,6 +98,9 @@ pub const Options = struct {
     /// What reads the files a file field holds, for a form sent with
     /// them; none, and they are sent empty.
     files: ?submit_mod.Files = null,
+    /// What tells the time, in nanoseconds, for `Page.took`; none, and
+    /// nothing is timed.
+    clock: ?*const fn () u64 = null,
     /// What measures the paths boxes are moved along (`offset-path`);
     /// none, and they are moved along a ray alone.
     paths: ?seam.Paths = null,
@@ -172,6 +175,10 @@ pub const Page = struct {
     /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
     /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
     view: [2]i32 = .{ 0, 0 },
+    /// How long the last layout took to style the page and make its
+    /// boxes, to lay them out, and to paint them, in `Options.clock`'s
+    /// nanoseconds: what htmlcompare's `--memory` prints.
+    took: [3]u64 = .{ 0, 0, 0 },
 
     pub fn create(memory: Memory, document: *const sdk_html.Document, options: Options) Error!*Page {
         const page = memory.create(Page) orelse return error.OutOfMemory;
@@ -345,7 +352,10 @@ pub const Page = struct {
         page.unit_links.clear();
         errdefer page.display.clear();
         page.viewport = .{ width, height };
+        const clock = page.options.clock;
+        const started = if (clock) |c| c() else 0;
         try page.style(width, height);
+        const styled = if (clock) |c| c() else 0;
         const w = @as(i32, @intCast(@min(width, 1 << 20))) * seam.unit;
         const h = @as(i32, @intCast(@min(height, 1 << 20))) * seam.unit;
         page.width = w;
@@ -355,6 +365,7 @@ pub const Page = struct {
             return;
         };
         try flow.layoutRoot(&page.layout, root, w, h);
+        const laid = if (clock) |c| c() else 0;
         // A select's list under it: laid out once more where the select
         // is not where the list was put.
         if (page.forms.picker) |select| {
@@ -399,6 +410,7 @@ pub const Page = struct {
         defer p.deinit();
         try p.page(root, page.width, page.height, ground);
         page.reachOfDisplay();
+        if (clock) |c| page.took = .{ styled - started, laid - styled, c() - laid };
         // The viewport held to the page as large as it is now.
         page.view = .{
             std.math.clamp(page.view[0], 0, @max(0, page.width - w)),

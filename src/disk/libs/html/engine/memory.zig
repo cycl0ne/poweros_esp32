@@ -198,6 +198,14 @@ pub const Pool = struct {
         return .{ .memory = memory };
     }
 
+    /// The bytes its chunks take of the caller's memory.
+    pub fn held(pool: *const Pool) usize {
+        var sum: usize = 0;
+        var chunk = pool.chunk;
+        while (chunk) |c| : (chunk = c.next) sum += @sizeOf(Chunk) + c.size;
+        return sum;
+    }
+
     /// Every block given back.
     pub fn deinit(pool: *Pool) void {
         var chunk = pool.chunk;

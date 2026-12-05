@@ -116,7 +116,11 @@
 //!   grid, tables - the page uses. With `--detail`, the first boxes that
 //!   are not, and where the trees part, if they do; with `--sizes` too,
 //!   the first whose size is not - not merely moved with what came
-//!   before them.
+//!   before them. With `--memory`, in place of the boxes, what each
+//!   page holds part by part - its tree, its style sheets, its styles,
+//!   its boxes, what layout leaves, its display list, its pictures - and
+//!   how long each step takes, laid out once and again: the html and css
+//!   plan's row 12.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -175,20 +179,29 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
 
 const gpa = std.heap.smp_allocator;
 
-fn alloc8(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+/// The bytes each module holds of the host's memory now: what
+/// `--memory` prints.
+var page_live: usize = 0;
+var css_live: usize = 0;
+var draw_live: usize = 0;
+
+fn alloc8(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
     const block = gpa.alignedAlloc(u8, .@"8", bytes) catch return null;
+    if (context) |c| @as(*usize, @ptrCast(@alignCast(c))).* += bytes;
     return block.ptr;
 }
 
-fn free8(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+fn free8(context: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+    if (context) |c| @as(*usize, @ptrCast(@alignCast(c))).* -= bytes;
     gpa.free(block[0..bytes]);
 }
 
-/// The three modules' memory, the host's; the css module's sort the
-/// heap sort its host tests sort with, as utility.library's SortArray.
-const page_memory = html.memory.Memory{ .allocFn = alloc8, .freeFn = free8 };
-const css_memory = style_.memory.Memory{ .allocFn = alloc8, .freeFn = free8, .sorter = .{ .sortFn = heapSort } };
-const draw_memory = module.Memory{ .allocFn = alloc8, .freeFn = free8 };
+/// The three modules' memory, the host's, each counted; the css
+/// module's sort the heap sort its host tests sort with, as
+/// utility.library's SortArray.
+const page_memory = html.memory.Memory{ .context = &page_live, .allocFn = alloc8, .freeFn = free8 };
+const css_memory = style_.memory.Memory{ .context = &css_live, .allocFn = alloc8, .freeFn = free8, .sorter = .{ .sortFn = heapSort } };
+const draw_memory = module.Memory{ .context = &draw_live, .allocFn = alloc8, .freeFn = free8 };
 
 fn heapSort(_: ?*anyopaque, array: [*]u8, count: usize, size: usize, hook: *Hook) void {
     const Heap = struct {
@@ -4531,6 +4544,102 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
 /// --corpus: every page of the corpus in `dir` that Chrome laid out, a
 /// line each: its boxes within a pixel of Chrome's, and what it uses
 /// that a later row lays out.
+/// `--memory`: what a page holds and how long it takes, part by part,
+/// in place of its boxes against Chrome's.
+var corpus_memory = false;
+
+/// The time for the engine's `Options.clock`.
+var clock_io: Io = undefined;
+
+fn hostClock() u64 {
+    return @intCast(Io.Timestamp.now(clock_io, .awake).nanoseconds);
+}
+
+fn kib(bytes: usize) f64 {
+    return @as(f64, @floatFromInt(bytes)) / 1024;
+}
+
+fn ms(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / 1e6;
+}
+
+/// The bytes a list's room takes.
+fn roomOf(list: anytype) usize {
+    return list.room.len * @sizeOf(@typeInfo(@TypeOf(list.room)).pointer.child);
+}
+
+/// A corpus page read, made a page and laid out at the size Chrome laid
+/// it out at, twice: the memory each part holds - the document's tree,
+/// the style sheets, the styles, the boxes, what layout leaves, the
+/// display list, the pictures - and the time each step takes. The host's
+/// fonts are not counted.
+fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    const boxes_path = try std.fs.path.join(arena, &.{ dir, "boxes.txt" });
+    const text = try cwd.readFileAlloc(ctx.io, boxes_path, arena, .limited(64 << 20));
+    var size = [2]u32{ 1280, 1000 };
+    if (mem.startsWith(u8, text, "# ")) {
+        var fields = mem.tokenizeAny(u8, text[2..], " \n");
+        size[0] = std.fmt.parseInt(u32, fields.next() orelse "1280", 10) catch 1280;
+        size[1] = std.fmt.parseInt(u32, fields.next() orelse "1000", 10) catch 1000;
+    }
+    ctx.root = dir;
+    ctx.page = "/page.html";
+    const bytes = ctx.read("/page.html") orelse fatal("{s}/page.html: not read", .{dir});
+    defer gpa.free(bytes);
+    const base = [3]usize{ page_live, css_live, draw_live };
+
+    var t = hostClock();
+    const parsed = try parse.parse(page_memory, bytes, .{});
+    const parse_ns = hostClock() - t;
+    const doc = parsed.doc;
+    defer doc.destroy();
+    const in_tree = page_live - base[0];
+
+    var styler = Styler{};
+    t = hostClock();
+    const page = try page_mod.Page.create(page_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = ctx.fonts.fonts(),
+        .settings = .{ .font_hook = &ctx.fonts.hook },
+        .fetch = ctx.fetcher(),
+        .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
+        .clock = hostClock,
+    });
+    const create_ns = hostClock() - t;
+    defer page.destroy();
+    const sheets = css_live - base[1];
+    const made = page_live - base[0] - in_tree;
+    ctx.fonts.enter(page);
+    defer ctx.fonts.enter(null);
+
+    t = hostClock();
+    try page.layOut(size[0], size[1]);
+    const first_ns = hostClock() - t;
+    const first = page.took;
+    t = hostClock();
+    try page.layOut(size[0], size[1]);
+    const again_ns = hostClock() - t;
+    const again = page.took;
+
+    const styles = css_live - base[1] - sheets;
+    const boxes = page.boxes.held();
+    const results = page.results.held();
+    const display = roomOf(page.display) + roomOf(page.fx.effects) + roomOf(page.fx.stops) + roomOf(page.fx.filters) + roomOf(page.fx.points) + roomOf(page.fx.masks) + roomOf(page.units) + roomOf(page.unit_links);
+    const laid = page_live - base[0] - in_tree - made;
+    const other = laid -| (boxes + results + display);
+    std.debug.print("  {s:<18} {d}x{d}: {d} bytes, {d} items in the display list\n", .{ name, size[0], size[1], bytes.len, page.display.len });
+    std.debug.print("    memory, KB: tree {d:.0}, sheets {d:.0} (page {d:.0}), styles {d:.0}, boxes {d:.0}, layout's {d:.0}, display list {d:.0}, else {d:.0}, pictures {d:.0}; in all {d:.0}\n", .{
+        kib(in_tree),             kib(sheets),                                                         kib(made), kib(styles), kib(boxes), kib(results), kib(display), kib(other),
+        kib(draw_live - base[2]), kib(page_live - base[0] + css_live - base[1] + draw_live - base[2]),
+    });
+    std.debug.print("    time, ms: parsed {d:.1}, page made {d:.1}; laid out {d:.1} (styled {d:.1}, laid out {d:.1}, painted {d:.1}), again {d:.1} ({d:.1}, {d:.1}, {d:.1})\n", .{
+        ms(parse_ns), ms(create_ns), ms(first_ns), ms(first[0]), ms(first[1]), ms(first[2]),
+        ms(again_ns), ms(again[0]),  ms(again[1]), ms(again[2]),
+    });
+}
+
 fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {
     ctx.fonts.fractional = true;
     const cwd = Io.Dir.cwd();
@@ -4545,6 +4654,11 @@ fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, deta
         try names.append(arena, try arena.dupe(u8, entry.name));
     }
     mem.sort([]const u8, names.items, {}, earlierName);
+    if (corpus_memory) {
+        clock_io = ctx.io;
+        for (names.items) |name| try memoryOf(ctx, arena, try std.fs.path.join(arena, &.{ dir_path, name }), name);
+        return;
+    }
     var total = Near{};
     for (names.items) |name| {
         const near = try nearOf(ctx, arena, try std.fs.path.join(arena, &.{ dir_path, name }), detail);
@@ -4613,6 +4727,8 @@ pub fn main(init: std.process.Init) !void {
             detail = true;
         } else if (mem.eql(u8, arg, "--sizes")) {
             detail_sizes = true;
+        } else if (mem.eql(u8, arg, "--memory")) {
+            corpus_memory = true;
         } else if (mem.eql(u8, arg, "--boxes")) {
             ctx.boxes = true;
         } else if (mem.eql(u8, arg, "--write")) {
