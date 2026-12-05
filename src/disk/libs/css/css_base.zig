@@ -10,6 +10,7 @@ const utility = sdk.utility;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const style = @import("css");
+const heap_mod = @import("heap");
 
 pub const CSSBase = extern struct {
     lib: exec.Library,
@@ -77,7 +78,38 @@ pub fn declarationsOf(declarations: *sdk.css.Declarations) *style.sheet.Declarat
 pub const Held = struct {
     cascade: *style.cascade.Cascade,
     stack: *anyopaque,
+    /// The cascade's memory: all it holds - its order of the sheets, its
+    /// walk, every style it made -, given back with it (1.13).
+    heap: heap_mod.Heap,
 };
+
+/// A sheet's memory: a heap of its own, given back when the sheet is
+/// disposed of (`Memory.releaseFn`); null without memory for it (1.13).
+pub fn sheetMemoryOf(cb: *const CSSBase) ?style.memory.Memory {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(cb.sys_base.AllocVec(@sizeOf(heap_mod.Heap), exec.MEMF_ANY) orelse return null));
+    heap.* = .{ .sys = cb.sys_base };
+    var memory = heapMemoryOf(cb, heap);
+    memory.releaseFn = releaseHeap;
+    return memory;
+}
+
+/// A sheet's heap given back, and with it all the sheet held.
+pub fn releaseHeap(context: ?*anyopaque) void {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(context.?));
+    const sys = heap.sys;
+    heap.deinit();
+    sys.FreeVec(heap);
+}
+
+/// The memory of a cascade: its heap; the sort utility.library's.
+pub fn heapMemoryOf(cb: *const CSSBase, heap: *heap_mod.Heap) style.memory.Memory {
+    return .{
+        .context = heap,
+        .allocFn = heap_mod.Heap.alloc,
+        .freeFn = heap_mod.Heap.free,
+        .sorter = .{ .context = cb.utility_base, .sortFn = sortArray },
+    };
+}
 
 /// The stack a cascade's calls run on, and the one the calls that read
 /// run on: twice the most the deepest the library's limits let

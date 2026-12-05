@@ -99,11 +99,14 @@ pub fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css
         return null;
     };
     const settings = _base.settingsOf(tags, .{});
-    const cascade = style.cascade.Cascade.init(memory, settings) catch {
+    held.heap = .{ .sys = cb.sys_base };
+    const cascade = style.cascade.Cascade.init(_base.heapMemoryOf(cb, &held.heap), settings) catch {
+        held.heap.deinit();
         cb.sys_base.FreeVec(stack);
         memory.destroy(_base.Held, held);
         return null;
     };
-    held.* = .{ .cascade = cascade, .stack = stack };
+    held.cascade = cascade;
+    held.stack = stack;
     return @ptrCast(held);
 }

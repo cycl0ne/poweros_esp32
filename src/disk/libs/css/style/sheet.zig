@@ -382,6 +382,7 @@ pub fn dispose(sheet: *Sheet) void {
     const m = sheet.memory();
     sheet.deinit();
     m.destroy(Sheet, sheet);
+    if (m.releaseFn) |release| release(m.context);
 }
 
 /// The text the sheet's own selectors are read from: `&` (values 0 to

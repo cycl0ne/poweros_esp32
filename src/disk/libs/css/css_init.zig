@@ -93,8 +93,8 @@ pub const LIBRARY_VERSION = 1;
 /// `font-language-override` and `font-palette`, a `@font-palette-values`
 /// it names read. `@supports font-format()` answers for WOFF and WOFF2,
 /// `font-tech()` for palettes.
-pub const LIBRARY_REVISION = 12;
-const BUILD_DATE = "04.12.2026";
+pub const LIBRARY_REVISION = 13;
+const BUILD_DATE = "05.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

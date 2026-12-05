@@ -102,7 +102,12 @@ pub fn ParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?
         css.CSSA_DocumentCharset => options.document_charset = _base.textOf(item.data),
         else => {},
     };
-    return _base.onReadStack(cb, parse, .{ _base.memoryOf(cb), text[0..length], options }, null);
+    // Its memory a heap of its own (1.13).
+    const memory = _base.sheetMemoryOf(cb) orelse return null;
+    return _base.onReadStack(cb, parse, .{ memory, text[0..length], options }, null) orelse {
+        _base.releaseHeap(memory.context);
+        return null;
+    };
 }
 
 fn parse(memory: style.memory.Memory, text: []const u8, options: style.sheet.Options) ?*css.Sheet {
