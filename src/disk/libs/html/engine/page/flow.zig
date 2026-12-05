@@ -833,6 +833,112 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
 /// the boxes positioned absolutely whose containing block it is are
 /// laid out once it is.
 pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    // A flex or grid item laid out again within what it was laid out in
+    // last, nothing in it laid out since: as it was. A flex in a flex
+    // measures its items, and they theirs, as many times over as they
+    // are deep (the html and css plan's row 12: GitHub's page was laid
+    // out ten times for each of its boxes).
+    if (box.laid) |was| {
+        if (was.holds(l, cb)) {
+            was.give(box);
+            return was.outcome;
+        }
+    }
+    // What holds it is laid out otherwise now.
+    var up: ?*Box = box;
+    while (up) |b| : (up = b.parent) {
+        if (b.laid) |was| was.valid = false;
+    }
+    if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutFresh(l, box, cb);
+    const waiting_mark = l.waiting.len;
+    const out = try layoutFresh(l, box, cb);
+    // Not where it left boxes positioned for a containing block outside
+    // it: given again, they would not be laid out.
+    if (l.waiting.len == waiting_mark) {
+        const laid = box.laid orelse (l.pool.create(Laid) orelse return out);
+        laid.* = .{ .cb = cb, .outcome = out, .left = .of(box) };
+        box.laid = laid;
+    }
+    return out;
+}
+
+/// A box's last layout (`Box.laid`): what it was laid out within, what
+/// it gave, and what it left on the box.
+pub const Laid = struct {
+    cb: Containing,
+    outcome: Outcome,
+    left: Left,
+    /// Nothing in it laid out since.
+    valid: bool = true,
+
+    const Left = struct {
+        width: i32,
+        height: i32,
+        margin: box_mod.Sides,
+        border: box_mod.Sides,
+        padding: box_mod.Sides,
+        lines: ?*box_mod.Lines,
+        first_baseline: ?i32,
+        last_baseline: ?i32,
+        grid: ?*box_mod.Grid,
+        cell: box_mod.Cell,
+        scroll: ?*box_mod.Scroll,
+        sticky: ?*box_mod.Sticky,
+        clamp_lines: u32,
+        clamp_ellipsis: ?[]const u8,
+
+        fn of(b: *const Box) Left {
+            return .{
+                .width = b.width,
+                .height = b.height,
+                .margin = b.margin,
+                .border = b.border,
+                .padding = b.padding,
+                .lines = b.lines,
+                .first_baseline = b.first_baseline,
+                .last_baseline = b.last_baseline,
+                .grid = b.grid,
+                .cell = b.cell,
+                .scroll = b.scroll,
+                .sticky = b.sticky,
+                .clamp_lines = b.clamp_lines,
+                .clamp_ellipsis = b.clamp_ellipsis,
+            };
+        }
+    };
+
+    fn holds(laid: *const Laid, l: *const Layout, cb: Containing) bool {
+        return laid.valid and l.subgrid == null and std.meta.eql(laid.cb, cb);
+    }
+
+    fn give(laid: *const Laid, b: *Box) void {
+        const e = laid.left;
+        b.width = e.width;
+        b.height = e.height;
+        b.margin = e.margin;
+        b.border = e.border;
+        b.padding = e.padding;
+        b.lines = e.lines;
+        b.first_baseline = e.first_baseline;
+        b.last_baseline = e.last_baseline;
+        b.grid = e.grid;
+        b.cell = e.cell;
+        b.scroll = e.scroll;
+        b.sticky = e.sticky;
+        b.clamp_lines = e.clamp_lines;
+        b.clamp_ellipsis = e.clamp_ellipsis;
+    }
+};
+
+/// A grid whose columns or rows are its grid's: laid out with its
+/// grid's tracks.
+fn isSubgrid(box: *const Box) bool {
+    if (!box_mod.isGridContainer(box)) return false;
+    const gs = box.style.grid;
+    return gs.template_columns.kind == .subgrid or gs.template_rows.kind == .subgrid;
+}
+
+fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     if (box.part == .wrapper) {
         // The boxes positioned in the table laid out once it is.
         const waiting_mark = l.waiting.len;

@@ -353,6 +353,10 @@ pub const Box = struct {
     /// for nothing.
     clamp_lines: u32 = std.math.maxInt(u32),
     clamp_ellipsis: ?[]const u8 = null,
+    /// A flex or grid item's last layout, given again where it is laid
+    /// out once more within the same before anything in it is laid out
+    /// otherwise (`flow.layoutBlock`); in the layout's pool.
+    laid: ?*@import("flow.zig").Laid = null,
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;
