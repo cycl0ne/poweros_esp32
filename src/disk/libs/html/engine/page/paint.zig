@@ -580,6 +580,16 @@ fn toPx(v: i32) f32 {
     return @as(f32, @floatFromInt(v)) / seam.unit;
 }
 
+/// How a border, an outline or a rule of `style` is drawn: in dashes,
+/// in dots, else whole (since html.library 1.14).
+fn lineStroke(style: anytype) fx_mod.Stroke {
+    return switch (style) {
+        .dashed => .dashed,
+        .dotted => .dotted,
+        else => .solid,
+    };
+}
+
 pub const Painter = struct {
     memory: Memory,
     layout: *flow.Layout,
@@ -691,11 +701,34 @@ pub const Painter = struct {
         try p.add(.{ .kind = .rect, .box = box, .x = x, .y = y, .width = w, .height = h, .colour = colour });
     }
 
+    /// A rule `w` by `h` - a table's collapsed border, a column rule -
+    /// along its length, down for `down`: whole, or in dashes or dots
+    /// (`fx.Line`) where the painter draws effects.
+    fn rule(p: *Painter, box: *const Box, x: i32, y: i32, w: i32, h: i32, colour: u32, stroke: fx_mod.Stroke, down: bool) Error!void {
+        const store = p.fx orelse return p.rect(box, x, y, w, h, colour);
+        if (stroke == .solid or colour >> 24 == 0 or w <= 0 or h <= 0) return p.rect(box, x, y, w, h, colour);
+        // The item on whole pixels, the line within it where it is.
+        const l = @divFloor(x, seam.unit);
+        const t = @divFloor(y, seam.unit);
+        const r = @divFloor(x + w + seam.unit - 1, seam.unit);
+        const b = @divFloor(y + h + seam.unit - 1, seam.unit);
+        const index = try store.add(p.memory, .{ .line = .{
+            .x = toPx(x - l * seam.unit),
+            .y = toPx(y - t * seam.unit),
+            .length = toPx(if (down) h else w),
+            .width = toPx(if (down) w else h),
+            .down = down,
+            .stroke = stroke,
+            .colour = colour,
+        } });
+        try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
+    }
+
     /// The outlines of the boxes painted since `mark` (CSS UI 4's §4),
     /// over what they hold: round the border box, `outline-offset` out
     /// from it, its corners rounded as the box's are spread so far.
-    /// `double` is two lines a third as wide each; the other styles are
-    /// drawn solid.
+    /// `double` is two lines a third as wide each, `dashed` and `dotted`
+    /// dashes and dots; the other styles are drawn solid.
     fn drawOutlines(p: *Painter, mark: usize) Error!void {
         defer p.outlines.len = mark;
         var i = mark;
@@ -711,13 +744,14 @@ pub const Painter = struct {
                 &.{ .{ 0, @divTrunc(width, 3) }, .{ width - @divTrunc(width, 3), width } }
             else
                 &.{.{ 0, width }};
+            const stroke = lineStroke(e.outline_style);
             for (bands) |band| {
                 // From `band[0]` out of the edge `offset` out, to
                 // `band[1]`.
                 const in = offset + band[0];
                 const out = offset + band[1];
-                if (p.roundOf(o.box, o.style, o.area, all_sides, false)) |r| {
-                    try p.ring(o.box, r, r.outer.spread(toPx(out)), r.outer.spread(toPx(in)), colour);
+                if (p.roundOf(o.box, o.style, o.area, all_sides, stroke != .solid)) |r| {
+                    try p.ring(o.box, r, r.outer.spread(toPx(out)), r.outer.spread(toPx(in)), colour, stroke);
                     continue;
                 }
                 const a = o.area;
@@ -736,8 +770,9 @@ pub const Painter = struct {
     }
 
     /// What is between two rounded shapes, `r`'s box's corner their
-    /// (0, 0), in one colour: an item as large as the outer one.
-    fn ring(p: *Painter, box: *const Box, r: Rounded, outer: fx_mod.Round, inner: fx_mod.Round, colour: u32) Error!void {
+    /// (0, 0), in one colour, whole or in dashes or dots: an item as
+    /// large as the outer one.
+    fn ring(p: *Painter, box: *const Box, r: Rounded, outer: fx_mod.Round, inner: fx_mod.Round, colour: u32, stroke: fx_mod.Stroke) Error!void {
         const store = p.fx orelse return;
         if (outer.width <= 0 or outer.height <= 0) return;
         const dx = @floor(outer.x);
@@ -746,6 +781,7 @@ pub const Painter = struct {
             .outer = outer.moved(-dx, -dy).fitted(),
             .inner = if (inner.width > 0 and inner.height > 0) inner.moved(-dx, -dy).fitted() else null,
             .colours = @splat(colour),
+            .strokes = @splat(stroke),
         } });
         try p.add(.{
             .kind = .effect,
@@ -838,14 +874,14 @@ pub const Painter = struct {
         r.outer = r.outer.fitted();
         const ground = colourOf(st, st.background.color);
         const frame = colourOf(st, st.edges.border_color[top]);
-        try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground });
+        try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground }, @splat(.solid));
         var inner = r.outer;
         inner.x += 1;
         inner.y += 1;
         inner.width -= 2;
         inner.height -= 2;
         inner.radii = .{ .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } };
-        if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame });
+        if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame }, @splat(.solid));
     }
 
     /// A select's arrow, in the room its inner block keeps at its end
@@ -961,7 +997,12 @@ pub const Painter = struct {
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
         if (shadows) try p.boxShadows(box, st, own, sides, true);
         if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
-        if (p.roundOf(box, st, own, sides, false)) |r| return p.roundBorders(box, st, r);
+        // Dashes and dots are drawn as a border with rounded corners is.
+        var dashes = false;
+        for (0..4) |side| {
+            if (sides[side] and box.border[side] > 0 and lineStroke(st.edges.border_style[side]) != .solid) dashes = true;
+        }
+        if (p.roundOf(box, st, own, sides, dashes)) |r| return p.roundBorders(box, st, r);
         const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
@@ -1020,13 +1061,13 @@ pub const Painter = struct {
 
     /// A rounded box filled, less `hole` where there is one: each side in
     /// its own colour of `colours`, top, right, bottom, left.
-    fn roundFill(p: *Painter, box: *const Box, r: Rounded, shape: fx_mod.Round, hole: ?fx_mod.Round, colours: [4]u32) Error!void {
+    fn roundFill(p: *Painter, box: *const Box, r: Rounded, shape: fx_mod.Round, hole: ?fx_mod.Round, colours: [4]u32, strokes: [4]fx_mod.Stroke) Error!void {
         const store = p.fx orelse return;
         const seen = for (colours) |c| {
             if (c >> 24 != 0) break true;
         } else false;
         if (!seen or shape.width <= 0 or shape.height <= 0) return;
-        const index = try store.add(p.memory, .{ .round = .{ .outer = shape, .inner = hole, .colours = colours } });
+        const index = try store.add(p.memory, .{ .round = .{ .outer = shape, .inner = hole, .colours = colours, .strokes = strokes } });
         try p.add(.{
             .kind = .effect,
             .box = box,
@@ -1039,13 +1080,18 @@ pub const Painter = struct {
     }
 
     /// A box's borders, rounded: the ring between its border box and
-    /// its padding box, each side in its colour.
+    /// its padding box, each side in its colour, whole or in dashes or
+    /// dots.
     fn roundBorders(p: *Painter, box: *const Box, st: *const css.Style, r: Rounded) Error!void {
         if (r.border[0] == 0 and r.border[1] == 0 and r.border[2] == 0 and r.border[3] == 0) return;
         const e = st.edges;
         var colours: [4]u32 = undefined;
-        for (&colours, 0..) |*c, side| c.* = if (r.border[side] > 0) colourOf(st, e.border_color[side]) else 0;
-        try p.roundFill(box, r, r.outer, r.of(.padding_box), colours);
+        var strokes: [4]fx_mod.Stroke = undefined;
+        for (&colours, &strokes, 0..) |*c, *k, side| {
+            c.* = if (r.border[side] > 0) colourOf(st, e.border_color[side]) else 0;
+            k.* = lineStroke(e.border_style[side]);
+        }
+        try p.roundFill(box, r, r.outer, r.of(.padding_box), colours, strokes);
     }
 
     /// A box's shadows (`box-shadow`), those `inset` or those not: the
@@ -1516,7 +1562,7 @@ pub const Painter = struct {
         const local_colour = scroller and attachmentOf(bg, layers - 1) == .local;
         if (local_colour and clip_box != .content_box) {
             if (rounded) |r| {
-                try p.roundFill(box, r, r.of(.padding_box), null, .{ colour, colour, colour, colour });
+                try p.roundFill(box, r, r.of(.padding_box), null, .{ colour, colour, colour, colour }, @splat(.solid));
             } else {
                 const under = own.inner(box, sides, .padding_box);
                 try p.rect(box, under.x, under.y, under.width, under.height, colour);
@@ -1527,7 +1573,7 @@ pub const Painter = struct {
             try p.rect(box, under.x, under.y, under.width, under.height, colour);
             try p.closeLinks(opened);
         } else if (rounded) |r| {
-            try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour });
+            try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour }, @splat(.solid));
         } else {
             const under = canvas orelse own.inner(box, sides, clip_box);
             try p.rect(box, under.x, under.y, under.width, under.height, colour);
@@ -1927,7 +1973,7 @@ pub const Painter = struct {
                     const third = @divTrunc(r.width, 3);
                     try p.rect(box, x + r.x, y + r.y, third, r.height, colour);
                     try p.rect(box, x + r.x + r.width - third, y + r.y, third, r.height, colour);
-                } else try p.rect(box, x + r.x, y + r.y, r.width, r.height, colour);
+                } else try p.rule(box, x + r.x, y + r.y, r.width, r.height, colour, lineStroke(c.rule_style), true);
             }
         }
         for (m.pieces, 0..) |piece, i| {
@@ -2727,7 +2773,7 @@ pub const Painter = struct {
                 const e = g.down[r * (cols + 1) + c];
                 if (e.width == 0) continue;
                 const lx = lineX(g, @intCast(c));
-                try p.rect(box, x + lx - (e.width - @divTrunc(e.width, 2)), y + g.row_y[r], e.width, g.row_height[r], e.colour);
+                try p.rule(box, x + lx - (e.width - @divTrunc(e.width, 2)), y + g.row_y[r], e.width, g.row_height[r], e.colour, lineStroke(e.style), true);
             }
         }
         for (0..rows + 1) |r| {
@@ -2744,7 +2790,7 @@ pub const Painter = struct {
                 }
                 const x0 = g.column_x[c] - (before - @divTrunc(before, 2));
                 const x1 = g.column_x[c] + g.column_width[c] + @divTrunc(after, 2);
-                try p.rect(box, x + x0, y + ly - (e.width - @divTrunc(e.width, 2)), x1 - x0, e.width, e.colour);
+                try p.rule(box, x + x0, y + ly - (e.width - @divTrunc(e.width, 2)), x1 - x0, e.width, e.colour, lineStroke(e.style), false);
             }
         }
     }

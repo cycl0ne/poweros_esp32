@@ -18,6 +18,18 @@
 //! inside the borders has them less the borders' widths. A border goes
 //! round between the two, each side within the corners it shares.
 //!
+//! **Dashes and dots** (CSS Backgrounds 3 §4.2, since html.library
+//! 1.14): a side of a border `dashed` or `dotted` is drawn along the line
+//! half way through it, from the middle of one corner to the middle of
+//! the next - round the corners where they are rounded -, a dash or a dot
+//! on each corner and the rest spread evenly between: a dash three times
+//! as long as the side is wide, two widths between them; a dot as wide
+//! as the side, a width between them, square where it is less than three
+//! pixels wide. Where the side beside it has no border, the first or the
+//! last is a whole one at the side's end. A rule or a table's collapsed
+//! border is a line of them (`Line`), the first at its start and the
+//! last at its end.
+//!
 //! **Gradients** (CSS Images 3 §3, 4 §3): drawn the size of the tile a
 //! background has for them. The stops are placed as §3.5.3 says - the
 //! first at 0 and the last at the end where they have no place, none
@@ -203,6 +215,24 @@ pub const RoundFill = struct {
     outer: Round,
     inner: ?Round = null,
     colours: [4]Pen,
+    /// How each side of a border is drawn.
+    strokes: [4]Stroke = @splat(.solid),
+};
+
+/// How a border's side, an outline or a rule is drawn: whole, in dashes
+/// or in dots.
+pub const Stroke = enum(u8) { solid, dashed, dotted };
+
+/// A straight rule of dashes or dots: from its corner (`x`, `y`),
+/// `length` along - down for `down` - and `width` wide, in pixels.
+pub const Line = struct {
+    x: f32,
+    y: f32,
+    length: f32,
+    width: f32,
+    down: bool,
+    stroke: Stroke,
+    colour: Pen,
 };
 
 /// A box's shadow (`box-shadow`): `box` its border box, or its padding
@@ -369,6 +399,7 @@ pub const Widget = struct {
 
 pub const Effect = union(enum) {
     round: RoundFill,
+    line: Line,
     tiles: Tiles,
     shadow: Shadow,
     group: Group,
@@ -809,6 +840,7 @@ fn copies(start: f32, step: f32, size: f32, from: f32, length: f32) [2]i32 {
 pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, e: Effect, ox: f32, oy: f32, width: u32, height: u32) void {
     switch (e) {
         .round => |f| drawRound(vb, canvas, path, f, ox, oy),
+        .line => |l| drawLine(vb, canvas, path, l, ox, oy),
         .tiles => |t| drawTiles(vb, canvas, path, store, images, t, ox, oy, width, height),
         .shadow => |s| drawShadow(vb, canvas, path, s, ox, oy, width, height),
         .group => {},
@@ -1005,7 +1037,10 @@ pub fn drawRound(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Rou
     const same = for (f.colours[1..]) |c| {
         if (c != f.colours[0]) break false;
     } else true;
-    if (!ring or same) {
+    const solid = for (f.strokes) |k| {
+        if (k != .solid) break false;
+    } else true;
+    if (!ring or (same and solid)) {
         vb.ClearPath(path);
         addRound(vb, path, f.outer, ox, oy);
         if (f.inner) |in| addRound(vb, path, in, ox, oy);
@@ -1017,6 +1052,18 @@ pub fn drawRound(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Rou
     // Each side's part: between the outer and inner corners' points.
     const outer_pts = [4][2]f32{ .{ o.x, o.y }, .{ o.x + o.width, o.y }, .{ o.x + o.width, o.y + o.height }, .{ o.x, o.y + o.height } };
     const inner_pts = [4][2]f32{ .{ in.x, in.y }, .{ in.x + in.width, in.y }, .{ in.x + in.width, in.y + in.height }, .{ in.x, in.y + in.height } };
+    // Where each corner's two sides part: on the line from its outer
+    // corner through its inner one, carried on inwards to the edge of
+    // the corner's curve - a radius larger than the borders bends the
+    // border in past the inner corner.
+    var parts: [4][2]f32 = undefined;
+    for (&parts, 0..) |*q, c| {
+        const d = [2]f32{ inner_pts[c][0] - outer_pts[c][0], inner_pts[c][1] - outer_pts[c][1] };
+        const reach = [2]f32{ @max(o.radii[c][0], @abs(d[0])), @max(o.radii[c][1], @abs(d[1])) };
+        var t: f32 = 1;
+        if (d[0] != 0 and d[1] != 0) t = @max(1, @min(reach[0] / @abs(d[0]), reach[1] / @abs(d[1])));
+        q.* = .{ outer_pts[c][0] + d[0] * t, outer_pts[c][1] + d[1] * t };
+    }
     for (0..4) |side| {
         if (f.colours[side] >> 24 == 0) continue;
         const a = side;
@@ -1026,19 +1073,241 @@ pub fn drawRound(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Rou
         const ca = extend(inner_pts[a], outer_pts[a]);
         const cb = extend(inner_pts[b], outer_pts[b]);
         vb.ClearPath(path);
-        vb.MoveTo(path, inner_pts[a][0] - ox, inner_pts[a][1] - oy);
+        vb.MoveTo(path, parts[a][0] - ox, parts[a][1] - oy);
         vb.LineTo(path, ca[0] - ox, ca[1] - oy);
         vb.LineTo(path, cb[0] - ox, cb[1] - oy);
-        vb.LineTo(path, inner_pts[b][0] - ox, inner_pts[b][1] - oy);
+        vb.LineTo(path, parts[b][0] - ox, parts[b][1] - oy);
         vb.ClosePath(path);
         if (vb.PushClip(canvas, path, null, vector.RULE_NONZERO) != 0) continue;
+        defer vb.PopClip(canvas);
+        const pen = colourOf(f.colours[side]);
+        var gaps = false;
+        defer if (gaps) vb.PopClip(canvas);
+        switch (f.strokes[side]) {
+            .solid => {},
+            // Less the gaps between its dashes: what is on the corners
+            // is left whole.
+            .dashed => {
+                vb.ClearPath(path);
+                const reach = alongReach(o, in);
+                vb.AddRect(path, &.{ .x = o.x - reach - ox, .y = o.y - reach - oy, .width = o.width + 2 * reach, .height = o.height + 2 * reach }, 0, 0);
+                const along = Along.of(o, in, side);
+                const ends = along.ends(.dashed, side);
+                const p = pattern(.dashed, ends[1] - ends[0], along.width);
+                for (0..p.count) |i| {
+                    const at = ends[0] + @as(f32, @floatFromInt(i)) * p.step;
+                    along.addSpan(vb, path, at + p.dash / 2, at + p.step - p.dash / 2, reach, ox, oy);
+                }
+                if (vb.PushClip(canvas, path, null, vector.RULE_EVENODD) != 0) continue;
+                gaps = true;
+            },
+            // Its dots alone.
+            .dotted => {
+                vb.ClearPath(path);
+                const along = Along.of(o, in, side);
+                const ends = along.ends(.dotted, side);
+                const p = pattern(.dotted, ends[1] - ends[0], along.width);
+                for (0..p.count + 1) |i| {
+                    const c = along.at(ends[0] + @as(f32, @floatFromInt(i)) * p.step);
+                    addDot(vb, path, c.point[0], c.point[1], along.width, ox, oy);
+                }
+                _ = vb.FillPath(canvas, path, null, &.{ .colour = pen }, vector.RULE_NONZERO);
+                continue;
+            },
+        }
         vb.ClearPath(path);
         addRound(vb, path, o, ox, oy);
         addRound(vb, path, in, ox, oy);
-        _ = vb.FillPath(canvas, path, null, &.{ .colour = colourOf(f.colours[side]) }, vector.RULE_EVENODD);
-        vb.PopClip(canvas);
+        _ = vb.FillPath(canvas, path, null, &.{ .colour = pen }, vector.RULE_EVENODD);
     }
 }
+
+/// Where dashes or dots go along a stretch `length` long between the
+/// middles of the first and the last, `width` wide: how long a dash is,
+/// how far apart their middles are, and how many steps there are - one
+/// more of them.
+const Pattern = struct { dash: f32, step: f32, count: usize };
+
+fn pattern(stroke: Stroke, length: f32, width: f32) Pattern {
+    const dash = dashOf(stroke, width);
+    const gap = if (stroke == .dotted) width else width * 2;
+    if (!(length > 0) or !(dash + gap > 0)) return .{ .dash = dash, .step = 0, .count = 0 };
+    const n = @max(1, @round(@min(length / (dash + gap), 1e5)));
+    return .{ .dash = dash, .step = length / n, .count = @intFromFloat(n) };
+}
+
+/// How long a dash or a dot is, `width` wide.
+fn dashOf(stroke: Stroke, width: f32) f32 {
+    return if (stroke == .dotted) width else width * 3;
+}
+
+/// How far a gap reaches past the middle line of a border between `o`
+/// and `in`: past its widest side, whose width a corner may take.
+fn alongReach(o: Round, in: Round) f32 {
+    const widths = [4]f32{ in.y - o.y, (o.x + o.width) - (in.x + in.width), (o.y + o.height) - (in.y + in.height), in.x - o.x };
+    return @max(@max(widths[0], widths[1]), @max(widths[2], widths[3])) / 2 + 1;
+}
+
+/// A dot `size` wide, its middle at (`x`, `y`): round, or square where
+/// it is less than three pixels wide.
+fn addDot(vb: anytype, path: *vector.Path, x: f32, y: f32, size: f32, ox: f32, oy: f32) void {
+    if (size <= 0) return;
+    const h = size / 2;
+    const r: f32 = if (size < 3) 0 else h;
+    addRound(vb, path, .{ .x = x - h, .y = y - h, .width = size, .height = size, .radii = @splat(.{ r, r }) }, ox, oy);
+}
+
+/// A rule of dashes or dots (`Line`) on a canvas whose pen (0, 0) is
+/// the page's pixel (`ox`, `oy`).
+pub fn drawLine(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, l: Line, ox: f32, oy: f32) void {
+    if (l.length <= 0 or l.width <= 0) return;
+    vb.ClearPath(path);
+    const k = l.stroke;
+    const p = pattern(if (k == .solid) .dashed else k, @max(0, l.length - (if (k == .dotted) l.width else l.width * 3)), l.width);
+    const first = p.dash / 2;
+    for (0..p.count + 1) |i| {
+        const mid = @min(l.length - p.dash / 2, first + @as(f32, @floatFromInt(i)) * p.step);
+        const along = [2]f32{ @max(0, mid - p.dash / 2), @min(l.length, mid + p.dash / 2) };
+        if (k == .dotted) {
+            const c = if (l.down) [2]f32{ l.x + l.width / 2, l.y + mid } else [2]f32{ l.x + mid, l.y + l.width / 2 };
+            addDot(vb, path, c[0], c[1], l.width, ox, oy);
+        } else if (l.down) {
+            vb.AddRect(path, &.{ .x = l.x - ox, .y = l.y + along[0] - oy, .width = l.width, .height = along[1] - along[0] }, 0, 0);
+        } else {
+            vb.AddRect(path, &.{ .x = l.x + along[0] - ox, .y = l.y - oy, .width = along[1] - along[0], .height = l.width }, 0, 0);
+        }
+    }
+    _ = vb.FillPath(canvas, path, null, &.{ .colour = colourOf(l.colour) }, vector.RULE_NONZERO);
+}
+
+/// A side of a border, along the line half way through it: from the
+/// start of the corner it begins at round to the end of the one it ends
+/// at, in points no further apart than a pixel or two on the corners.
+/// `start` and `end` are the corners' middles along it; `width` the
+/// side's.
+const Along = struct {
+    points: [2 * corner_points + 2][2]f32 = undefined,
+    /// Each point's way out of the box.
+    normals: [2 * corner_points + 2][2]f32 = undefined,
+    /// How far along each is.
+    dist: [2 * corner_points + 2]f32 = undefined,
+    count: usize = 0,
+    start: f32 = 0,
+    end: f32 = 0,
+    width: f32 = 0,
+    /// The border's sides' widths.
+    widths: [4]f32 = .{ 0, 0, 0, 0 },
+
+    const corner_points = 16;
+
+    fn length(a: *const Along) f32 {
+        return a.dist[a.count - 1];
+    }
+
+    /// Where the first and the last dash or dot of side `side` have
+    /// their middles: on the corners' middles, or a whole one in from
+    /// a corner where the side beside it has no border - as a rule
+    /// begins and ends.
+    fn ends(a: *const Along, stroke: Stroke, side: usize) [2]f32 {
+        const d = dashOf(stroke, a.width) / 2;
+        return .{
+            a.start + (if (a.widths[(side + 3) % 4] == 0) d else 0),
+            a.end - (if (a.widths[(side + 1) % 4] == 0) d else 0),
+        };
+    }
+
+    /// Side `side` (top, right, bottom, left) of the border between
+    /// `o` and `in`.
+    fn of(o: Round, in: Round, side: usize) Along {
+        const widths = [4]f32{ in.y - o.y, (o.x + o.width) - (in.x + in.width), (o.y + o.height) - (in.y + in.height), in.x - o.x };
+        const half = [4]f32{ widths[0] / 2, widths[1] / 2, widths[2] / 2, widths[3] / 2 };
+        const m = o.inner(half);
+        var a = Along{ .width = widths[side], .widths = widths };
+        // Corner `side` from its start to its end, then corner `side +
+        // 1` likewise: each a quarter of an ellipse round its middle.
+        for ([2]usize{ side, (side + 1) % 4 }, 0..) |corner, k| {
+            const r = m.radii[corner];
+            const cx = if (corner == 0 or corner == 3) m.x + r[0] else m.x + m.width - r[0];
+            const cy = if (corner < 2) m.y + r[1] else m.y + m.height - r[1];
+            const from = std.math.pi * (1 + @as(f32, @floatFromInt(corner)) / 2);
+            for (0..corner_points + 1) |i| {
+                const t = from + @as(f32, std.math.pi / 2.0) * @as(f32, @floatFromInt(i)) / @as(f32, corner_points);
+                const cos = @cos(t);
+                const sin = @sin(t);
+                const p = [2]f32{ cx + r[0] * cos, cy + r[1] * sin };
+                var n = if (r[0] > 0 and r[1] > 0) [2]f32{ r[1] * cos, r[0] * sin } else [2]f32{ cos, sin };
+                const size = @sqrt(n[0] * n[0] + n[1] * n[1]);
+                if (size > 0) n = .{ n[0] / size, n[1] / size };
+                // A corner's middle; a square one's start, middle and end
+                // alone, which turn its way out.
+                const middle = i == corner_points / 2;
+                if (r[0] == 0 and r[1] == 0 and i != 0 and !middle and i != corner_points) continue;
+                const last = if (a.count > 0) a.points[a.count - 1] else p;
+                const run = @sqrt((p[0] - last[0]) * (p[0] - last[0]) + (p[1] - last[1]) * (p[1] - last[1]));
+                if (a.count == a.points.len) break;
+                a.points[a.count] = p;
+                a.normals[a.count] = n;
+                a.dist[a.count] = (if (a.count > 0) a.dist[a.count - 1] else 0) + run;
+                if (middle) {
+                    if (k == 0) a.start = a.dist[a.count] else a.end = a.dist[a.count];
+                }
+                a.count += 1;
+            }
+        }
+        return a;
+    }
+
+    const Place = struct { point: [2]f32, normal: [2]f32 };
+
+    /// Where `s` along it is, and its way out there.
+    fn at(a: *const Along, s: f32) Place {
+        var i: usize = 1;
+        while (i < a.count - 1 and a.dist[i] < s) i += 1;
+        const s0 = a.dist[i - 1];
+        const s1 = a.dist[i];
+        const t = if (s1 > s0) std.math.clamp((s - s0) / (s1 - s0), 0, 1) else 0;
+        const p0 = a.points[i - 1];
+        const p1 = a.points[i];
+        const n0 = a.normals[i - 1];
+        const n1 = a.normals[i];
+        var n = [2]f32{ n0[0] + (n1[0] - n0[0]) * t, n0[1] + (n1[1] - n0[1]) * t };
+        const size = @sqrt(n[0] * n[0] + n[1] * n[1]);
+        if (size > 0) n = .{ n[0] / size, n[1] / size };
+        return .{ .point = .{ p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t }, .normal = n };
+    }
+
+    /// The part of the border from `from` to `to` along it - between its
+    /// corners' middles -, as a shape reaching `reach` past its middle
+    /// line on both sides.
+    fn addSpan(a: *const Along, vb: anytype, path: *vector.Path, from: f32, to: f32, reach: f32, ox: f32, oy: f32) void {
+        if (!(to > from)) return;
+        const most = 2 * corner_points + 4;
+        var outer: [most][2]f32 = undefined;
+        var inner: [most][2]f32 = undefined;
+        var n: usize = 0;
+        const put = struct {
+            fn put(o: *[most][2]f32, i: *[most][2]f32, count: *usize, place: Place, r: f32) void {
+                if (count.* == o.len) return;
+                o[count.*] = .{ place.point[0] + place.normal[0] * r, place.point[1] + place.normal[1] * r };
+                i[count.*] = .{ place.point[0] - place.normal[0] * r, place.point[1] - place.normal[1] * r };
+                count.* += 1;
+            }
+        }.put;
+        put(&outer, &inner, &n, a.at(from), reach);
+        for (0..a.count) |i| {
+            if (a.dist[i] > from and a.dist[i] < to) put(&outer, &inner, &n, .{ .point = a.points[i], .normal = a.normals[i] }, reach);
+        }
+        put(&outer, &inner, &n, a.at(to), reach);
+        vb.MoveTo(path, outer[0][0] - ox, outer[0][1] - oy);
+        for (1..n) |i| vb.LineTo(path, outer[i][0] - ox, outer[i][1] - oy);
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            vb.LineTo(path, inner[i][0] - ox, inner[i][1] - oy);
+        }
+        vb.ClosePath(path);
+    }
+};
 
 /// From `from` through `to` and as far again.
 fn extend(from: [2]f32, to: [2]f32) [2]f32 {

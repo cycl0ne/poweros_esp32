@@ -610,6 +610,12 @@ html.library/TargetText
 	as `scrollbar-width` says, its thumb as long and as far along as
 	what is seen of what it holds -, and a box `fixed` to the viewport
 	where the viewport is scrolled to.
+	Since 1.14 a border, an outline, a column rule and a table's
+	collapsed border `dashed` or `dotted` is drawn in dashes or dots -
+	a dash or a dot on each corner, round ones where the corners are
+	round -, by vector.library as the other effects are; without it,
+	whole. A side of a border with rounded corners in a colour or a
+	style of its own reaches in to the middle of its corners' curves.
 	Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 	pen, mode, font, clip, spacing, smoothing and text direction are as
 	they were after the call. A page not laid out, or whose last layout ran out of

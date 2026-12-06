@@ -3588,3 +3588,44 @@ test "scroll timelines (1.14): view() of an element in a box that scrolls - cove
     try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "t").box.opacity, 1e-5);
 }
 
+test "dashed and dotted borders, outlines and rules (1.14): a border's sides drawn in their strokes as a rounded border is, a rule and a collapsed border as a line of them; solid ones as squares of colour still" {
+    const fx = @import("../page/fx.zig");
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px; margin: 10px }</style>
+        \\<div id=a style="border: 2px dashed red; border-right-style: dotted; border-left-style: solid"></div>
+        \\<div id=b style="outline: 1px dotted blue"></div>
+        \\<div id=c style="columns: 2; column-rule: 3px dotted green; height: auto">a<br>b<br>c<br>d</div>
+        \\<table style="border-collapse: collapse"><tr><td style="border: 2px dashed black">x</td></tr></table>
+        \\<div id=d style="border: 2px solid red"></div>
+    , 400, 600);
+    defer laid.deinit();
+    const effects = laid.page.fx.effects.items();
+    var ring: ?[4]fx.Stroke = null;
+    var outline: ?[4]fx.Stroke = null;
+    var dotted_lines: usize = 0;
+    var dashed_lines: usize = 0;
+    var solid_red: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFFFF0000) solid_red += 1;
+        if (item.kind != .effect) continue;
+        switch (effects[item.effect]) {
+            .round => |r| {
+                if (r.colours[0] == 0xFFFF0000) ring = r.strokes;
+                if (r.colours[0] == 0xFF0000FF) outline = r.strokes;
+            },
+            .line => |l| {
+                if (l.stroke == .dotted and l.colour == 0xFF008000 and l.down) dotted_lines += 1;
+                if (l.stroke == .dashed and l.colour == 0xFF000000) dashed_lines += 1;
+            },
+            else => {},
+        }
+    }
+    try testing.expectEqual([4]fx.Stroke{ .dashed, .dotted, .dashed, .solid }, ring.?);
+    try testing.expectEqual([4]fx.Stroke{ .dotted, .dotted, .dotted, .dotted }, outline.?);
+    // One rule between the two columns; the cell's four edges.
+    try testing.expectEqual(@as(usize, 1), dotted_lines);
+    try testing.expectEqual(@as(usize, 4), dashed_lines);
+    // The solid border: four squares of red.
+    try testing.expectEqual(@as(usize, 4), solid_red);
+}
