@@ -81,3 +81,8 @@ f32 SourceSizeA(*css.Cascade cascade, [*:0]const u8 sizes)
 // Since 1.12: a page's own fonts
 /// The `index`th face of the cascade's `@font-face` rules that hold, in their order, with a family and a source the library answers for; null past the last, and without the memory to put the sheets in order. The cascade's until its sheets are put in order again.
 ?*const css.FontFace FontFace(*css.Cascade cascade, u32 index)
+// Since 1.14: what a state reaches
+/// The elements whose styles a change of `states` of the element `element` describes may change, as `css.CSSSE_*` or'd: itself, those inside it, its later siblings, any; 0 for none. The element's own states are not read.
+u32 StateEffects(*css.Cascade cascade, *const css.Element element, *const css.ElementState states)
+/// The walk begun again, the styles the cascade answered kept: an element styled as before is answered the same style. Kept until `ResetCascade`.
+void RestartCascade(*css.Cascade cascade)

@@ -156,6 +156,20 @@ pub const Attribute = extern struct {
     value: [*:0]const u8,
 };
 
+/// What a change of an element's states reaches (`StateEffects`, since
+/// 1.14): the elements whose styles may change with it. Or'd together;
+/// 0 for none.
+///
+/// The element itself, and its pseudo-elements.
+pub const CSSSE_SELF: u32 = 1 << 0;
+/// The elements inside it.
+pub const CSSSE_DESCENDANTS: u32 = 1 << 1;
+/// Its later siblings and the elements inside them.
+pub const CSSSE_SIBLINGS: u32 = 1 << 2;
+/// Elements above it or before it - a rule's `:has()`, `@scope`'s roots
+/// and limits -: any element of the tree may be styled otherwise.
+pub const CSSSE_ANCESTORS: u32 = 1 << 3;
+
 /// The states selectors ask about. `:visited` is never matched.
 pub const ElementState = packed struct(u64) {
     link: bool = false,

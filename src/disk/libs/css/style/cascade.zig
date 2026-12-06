@@ -210,8 +210,17 @@ const Index = struct {
     registry: selectors.Registry = .{},
     /// The element names rules are filed under, in lower case.
     tag_keys: List([]u8) = .{},
+    /// What `stateEffects` reads (1.14), made the first time it is
+    /// asked: the compounds that test a state, and the states tested
+    /// where an element above or before the one that has them may be
+    /// styled by them - in `:has()`, in `@scope`'s roots and limits, in
+    /// `::slotted()` and `::cue()`.
+    state_sites: List(StateSite) = .{},
+    states_anywhere: u64 = 0,
+    states_built: bool = false,
 
     fn deinit(index: *Index, m: Memory) void {
+        index.state_sites.deinit(m);
         for (index.tag_keys.items()) |key| m.free(u8, key);
         index.tag_keys.deinit(m);
         index.occurrences.deinit(m);
@@ -228,6 +237,89 @@ const Index = struct {
         index.* = .{};
     }
 };
+
+/// A compound of a rule's selector that tests a state given an element
+/// (`stateEffects`), and what an element it may match reaches when
+/// such a state of it changes: `css.CSSSE_*`.
+const StateSite = struct {
+    list: *const selectors.SelectorList,
+    /// Its index among the list's compounds.
+    compound: u32,
+    /// The `css.ElementState` bits it tests, in it or in a list it holds.
+    states: u64,
+    reach: u32,
+};
+
+/// The bit of `css.ElementState` a pseudo-class tests; null for one that
+/// tests none (`stateEffects`).
+fn stateBit(class: selectors.PseudoClass) ?u6 {
+    const name: []const u8 = switch (class) {
+        .any_link => "link",
+        .read_only => "read_write",
+        .webkit_autofill => "autofill",
+        .host, .visited => return null,
+        inline else => |c| @tagName(c),
+    };
+    inline for (@typeInfo(css.ElementState).@"struct".fields, 0..) |field, bit| {
+        if (std.mem.eql(u8, field.name, name)) return @intCast(bit);
+    }
+    return null;
+}
+
+/// The states tested anywhere in a list's complex selectors `span`,
+/// through the lists they hold and `&`.
+fn statesIn(list: *const selectors.SelectorList, span: selectors.Span) u64 {
+    var states: u64 = 0;
+    for (list.listOf(span)) |*complex| {
+        if (complex.invalid) continue;
+        for (list.compoundsOf(complex)) |*compound| {
+            for (list.simplesOf(compound)) |simple| switch (simple) {
+                .pseudo_class => |pc| {
+                    if (stateBit(pc.class)) |bit| states |= @as(u64, 1) << bit;
+                    if (pc.list.count > 0) states |= statesIn(list, pc.list);
+                },
+                .pseudo_element => |pe| if (pe.list.count > 0) {
+                    states |= statesIn(list, pe.list);
+                },
+                .nesting => if (list.parent) |parent| {
+                    states |= statesIn(parent, parent.top);
+                },
+                else => {},
+            };
+        }
+    }
+    return states;
+}
+
+/// Whether an element may be matched by a compound, its pseudo-classes
+/// aside: its name, id, classes and attributes' names, in any case - so
+/// that it may answer yes where the compound would not match, never no
+/// where it would.
+fn mayMatchCompound(list: *const selectors.SelectorList, compound: *const selectors.Compound, e: *const css.Element) bool {
+    for (list.simplesOf(compound)) |simple| switch (simple) {
+        .type => |t| if (!std.ascii.eqlIgnoreCase(list.string(t.name), std.mem.span(e.name))) return false,
+        .id => |piece| {
+            const id = e.id orelse return false;
+            if (!std.ascii.eqlIgnoreCase(list.string(piece), std.mem.span(id))) return false;
+        },
+        .class => |piece| {
+            const want = list.string(piece);
+            const classes = if (e.classes) |c| c[0..e.class_count] else &.{};
+            for (classes) |class| {
+                if (std.ascii.eqlIgnoreCase(want, std.mem.span(class))) break;
+            } else return false;
+        },
+        .attribute => |a| {
+            const want = list.string(a.name);
+            const attributes = if (e.attributes) |at| at[0..e.attribute_count] else &.{};
+            for (attributes) |attribute| {
+                if (std.ascii.eqlIgnoreCase(want, std.mem.span(attribute.name))) break;
+            } else return false;
+        },
+        else => {},
+    };
+    return true;
+}
 
 // --- the walk -------------------------------------------------------------------------
 
@@ -769,15 +861,7 @@ pub const Cascade = struct {
 
     /// The styles given back and the walk begun again with new settings.
     pub fn reset(c: *Cascade, settings: Settings) void {
-        while (c.depth > 0) c.leave();
-        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
-            // The walk that marked is over: the roots' level is closed,
-            // for `:nth-last-child(... of S)` among them.
-            const roots = [_][]const *const element.Element{c.roots.items()};
-            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
-            c.index.registry.close(&t);
-        }
-        c.resetWalk();
+        c.endWalk();
         c.groups.clear();
         c.kept.clear();
         c.arena.reset();
@@ -788,6 +872,27 @@ pub const Cascade = struct {
         // are worked out again when they changed.
         if (!sameMedia(c.settings, settings) or settings.quirks != c.settings.quirks) c.index.built = false;
         c.settings = settings;
+    }
+
+    /// The walk begun again, the styles answered kept (1.14's
+    /// `RestartCascade`): the next element entered begins a tree.
+    pub fn restart(c: *Cascade) void {
+        c.endWalk();
+        c.settings.mark_walk = false;
+    }
+
+    /// Any walk still open closed; one that marked, its roots' level
+    /// closed too.
+    fn endWalk(c: *Cascade) void {
+        while (c.depth > 0) c.leave();
+        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
+            // The walk that marked is over: the roots' level is closed,
+            // for `:nth-last-child(... of S)` among them.
+            const roots = [_][]const *const element.Element{c.roots.items()};
+            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
+            c.index.registry.close(&t);
+        }
+        c.resetWalk();
     }
 
     fn sameMedia(a: Settings, b: Settings) bool {
@@ -864,6 +969,87 @@ pub const Cascade = struct {
                 if (!c.conditionsHold(occurrence, rule.condition)) continue;
                 try c.font_rules.add(occurrence.sheet, rule, c.memory);
             }
+        }
+    }
+
+    /// What a change of the states `states` of the element `given`
+    /// describes - its name, id, classes and attributes; its own states
+    /// are not read - reaches of the rules that hold: `css.CSSSE_*`
+    /// (1.14's `StateEffects`).
+    pub fn stateEffects(c: *Cascade, given: *const css.Element, states: css.ElementState) Error!u32 {
+        try c.buildStates();
+        const bits: u64 = @bitCast(states);
+        if (bits & c.index.states_anywhere != 0) return css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS;
+        var reach: u32 = 0;
+        for (c.index.state_sites.items()) |site| {
+            if (site.states & bits == 0 or reach & site.reach == site.reach) continue;
+            if (mayMatchCompound(site.list, &site.list.compounds[site.compound], given)) reach |= site.reach;
+        }
+        return reach;
+    }
+
+    /// The compounds of the rules that hold which test a state, found
+    /// once for the rules as they are filed.
+    fn buildStates(c: *Cascade) Error!void {
+        try c.build();
+        if (c.index.states_built) return;
+        c.index.state_sites.clear();
+        c.index.states_anywhere = 0;
+        for (c.index.entries.items()) |entry| {
+            const occurrence = &c.index.occurrences.items()[entry.occurrence];
+            const list = occurrence.sheet.rules.items()[entry.rule].selectors;
+            try c.statesOf(list, &list.items()[entry.complex], null);
+        }
+        for (c.index.occurrences.items()) |occurrence| {
+            if (!occurrence.active) continue;
+            for (occurrence.sheet.scopes.items()) |scope| {
+                if (scope.start) |list| c.index.states_anywhere |= statesIn(list, list.top);
+                if (scope.end) |list| c.index.states_anywhere |= statesIn(list, list.top);
+            }
+        }
+        c.index.states_built = true;
+    }
+
+    /// A complex selector's compounds that test a state filed, with what
+    /// an element each matches reaches: itself where the compound is the
+    /// subject - or, for a selector in a list a compound holds (`outer`),
+    /// what that compound reaches -, what it holds where a descendant or
+    /// child combinator follows, its later siblings where a sibling one
+    /// does. A state in `:has()` or `:nth-last-child(... of S)` reaches
+    /// anything.
+    fn statesOf(c: *Cascade, list: *const selectors.SelectorList, complex: *const selectors.Complex, outer: ?u32) Error!void {
+        if (complex.invalid) return;
+        const compounds = list.compoundsOf(complex);
+        for (compounds, 0..) |*compound, i| {
+            const reach: u32 = if (i + 1 == compounds.len) outer orelse css.CSSSE_SELF else switch (compounds[i + 1].combinator) {
+                .descendant, .child => css.CSSSE_DESCENDANTS,
+                else => css.CSSSE_SIBLINGS,
+            };
+            var states: u64 = 0;
+            for (list.simplesOf(compound)) |simple| switch (simple) {
+                .pseudo_class => |pc| {
+                    if (stateBit(pc.class)) |bit| states |= @as(u64, 1) << bit;
+                    if (pc.list.count == 0) continue;
+                    // `:nth-child(An+B of S)` counts the earlier
+                    // siblings that match S: their states reach the later
+                    // ones; `:nth-last-child()` the later: the earlier.
+                    switch (pc.class) {
+                        .has, .nth_last_child => c.index.states_anywhere |= statesIn(list, pc.list),
+                        .nth_child => for (list.listOf(pc.list)) |*inner| try c.statesOf(list, inner, reach | css.CSSSE_SIBLINGS),
+                        else => for (list.listOf(pc.list)) |*inner| try c.statesOf(list, inner, reach),
+                    }
+                },
+                .pseudo_element => |pe| if (pe.list.count > 0) {
+                    c.index.states_anywhere |= statesIn(list, pe.list);
+                },
+                .nesting => if (list.parent) |parent| {
+                    for (parent.items()) |*inner| try c.statesOf(parent, inner, reach);
+                },
+                else => {},
+            };
+            if (states == 0) continue;
+            const site = StateSite{ .list = list, .compound = complex.compounds.first + @as(u32, @intCast(i)), .states = states, .reach = reach };
+            if (!c.index.state_sites.append(c.memory, site)) return error.OutOfMemory;
         }
     }
 

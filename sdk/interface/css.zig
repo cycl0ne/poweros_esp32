@@ -46,6 +46,8 @@ pub const LVO = struct {
     pub const MatchMediaA = libraries.lvo(32);
     pub const SourceSizeA = libraries.lvo(33);
     pub const FontFace = libraries.lvo(34);
+    pub const StateEffects = libraries.lvo(35);
+    pub const RestartCascade = libraries.lvo(36);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -82,6 +84,8 @@ pub const Fn = struct {
     pub const MatchMediaA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) bool;
     pub const SourceSizeA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) f32;
     pub const FontFace = *const fn (*CSSBase, *css.Cascade, u32) callconv(.c) ?*const css.FontFace;
+    pub const StateEffects = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.ElementState) callconv(.c) u32;
+    pub const RestartCascade = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -245,5 +249,15 @@ pub const CSSBase = opaque {
     /// The `index`th face of the cascade's `@font-face` rules that hold, in their order, with a family and a source the library answers for; null past the last, and without the memory to put the sheets in order. The cascade's until its sheets are put in order again.
     pub fn FontFace(self: *CSSBase, cascade: *css.Cascade, index: u32) ?*const css.FontFace {
         return libraries.call(self, LVO.FontFace, Fn.FontFace, .{ cascade, index });
+    }
+
+    /// The elements whose styles a change of `states` of the element `element` describes may change, as `css.CSSSE_*` or'd: itself, those inside it, its later siblings, any; 0 for none. The element's own states are not read.
+    pub fn StateEffects(self: *CSSBase, cascade: *css.Cascade, element: *const css.Element, states: *const css.ElementState) u32 {
+        return libraries.call(self, LVO.StateEffects, Fn.StateEffects, .{ cascade, element, states });
+    }
+
+    /// The walk begun again, the styles the cascade answered kept: an element styled as before is answered the same style. Kept until `ResetCascade`.
+    pub fn RestartCascade(self: *CSSBase, cascade: *css.Cascade) void {
+        return libraries.call(self, LVO.RestartCascade, Fn.RestartCascade, .{cascade});
     }
 };

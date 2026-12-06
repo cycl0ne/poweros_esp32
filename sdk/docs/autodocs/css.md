@@ -32,9 +32,11 @@ Generated from the source by `./zig build autodoc`.
 - [ParseSelector](#parseselector) - A selector list read on its own; null when it is none or without the memory.
 - [ParseSheetTagList](#parsesheettaglist) - `length` bytes of CSS read into a sheet; null without the memory.
 - [ResetCascade](#resetcascade) - The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
+- [RestartCascade](#restartcascade) - The walk begun again, the styles the cascade answered kept: for a program that styles some elements of a tree again - those a state reaches (`StateEffects`) - while what it made of the old styles still holds them.
 - [ScopeElement](#scopeelement) - The element entered last made `:scope` to `MatchSelector` until it is left.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
 - [SourceSizeA](#sourcesizea) - The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
+- [StateEffects](#stateeffects) - The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
@@ -1740,6 +1742,77 @@ cb.ResetCascade(cascade, &tags);
 styleTree(cascade, root);
 ```
 
+## RestartCascade
+
+The walk begun again, the styles the cascade answered kept: for a program that styles some elements of a tree again - those a state reaches (`StateEffects`) - while what it made of the old styles still holds them.
+
+**SYNOPSIS**
+
+```zig
+fn RestartCascade(cb: *CSSBase, cascade: *css.Cascade) void
+```
+
+**SINCE**
+
+1.14. LVO -148.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+Any walk still open is closed, as `ResetCascade` closes it - one that
+looks ahead (`MarkElement`) with its roots' questions answered -, and
+the next `StyleElement` begins a tree: its elements are entered from
+the root down, each after the siblings before it, as in the first
+walk. The settings, the sheets and every style answered stay: an
+element styled as it was before is answered the same style, the same
+pointer, so that a program sees what changed by comparing them. The
+marks of the walk that looked ahead last are the caller's, to be
+handed in again (`css.Element.marks`).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The styles answered before stay the cascade's, and valid, until
+`ResetCascade` or `DisposeCascade`. The styles a walk after it makes
+that are not among them are kept with them: a program that restarts
+often resets now and then, when it styles the whole tree again.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`.
+html.library 1.9 restarts its page's cascade where `SetNodeState`
+styles again only what a state reaches.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ResetCascade`, `StateEffects`, `StyleElement`
+
+**EXAMPLES**
+
+```zig
+const was = styleOf(link);
+cb.RestartCascade(cascade);
+const now = styleAgain(link); // its ancestors and the siblings before them entered first
+if (now != was) repaint(link, now);
+```
+
 ## ScopeElement
 
 The element entered last made `:scope` to `MatchSelector` until it is left.
@@ -1945,6 +2018,98 @@ None known.
 // 1024 pixels wide: 50vw is 512.
 const width = cb.SourceSizeA(cascade, "(max-width: 600px) 100vw, 50vw");
 const shown = if (width >= 0) width else viewport_width;
+```
+
+## StateEffects
+
+The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
+
+**SYNOPSIS**
+
+```zig
+fn StateEffects(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element, states: *const css.ElementState) u32
+```
+
+**SINCE**
+
+1.14. LVO -144.
+
+**INPUTS**
+
+- `cascade` - the cascade, with its sheets added.
+- `element` - the element whose states change, described as for
+  `StyleElement`: its name, id, classes and attributes are read, its
+  own states not.
+- `states` - the states that change, each set: `hover`, `focus` ...
+
+**RESULT**
+
+`css.CSSSE_*` or'd: `CSSSE_SELF` the element and its
+pseudo-elements, `CSSSE_DESCENDANTS` the elements inside it,
+`CSSSE_SIBLINGS` its later siblings and those inside them,
+`CSSSE_ANCESTORS` elements above it or before it - any element of the
+tree. 0 where no rule's style can change with them. All four without
+the memory to put the sheets in order.
+
+**BEHAVIOR**
+
+The sheets are put in order here if they were not yet, and the first
+call finds, among the selectors of the rules that hold, each compound
+that tests one of the states with a pseudo-class (`:hover`,
+`:focus-within`, `:checked` ...; `:read-only` and `:any-link` test
+`read_write` and `link`), in the selector itself, in a list one of
+its compounds holds (`:is()`, `:not()`, `:nth-child(... of S)`) or
+through `&` in the rule it is nested in. A compound answers when the
+element may match it - its name, id, classes and attributes' names
+are those the compound names, in any case; its other pseudo-classes
+are taken to match - with what an element it matches reaches: itself
+where it is the selector's subject, what is inside it where a
+descendant or child combinator follows it, its later siblings where a
+sibling combinator does; in a list a compound holds, what that
+compound reaches where it is the list's subject, and in
+`:nth-child(... of S)` the later siblings too. A state tested in
+`:has()`, in `:nth-last-child(... of S)`, in `@scope`'s roots and
+limits or in `::slotted()` and `::cue()` reaches any element:
+`CSSSE_ANCESTORS` and the rest.
+
+The answer may name more than changes - a rule whose other
+conditions do not hold for the element -, never less, for the rules
+that hold now: added sheets, or a screen of other media
+(`ResetCascade`), are asked about again.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing the caller gives is kept. What the first call finds is the
+cascade's until its sheets are put in order again.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`; it may
+be called between walks, or in one. html.library 1.9 styles again,
+for a state the user gives an element, only the elements this
+answers for - `CSSSE_ANCESTORS` the whole page.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StyleElement`, `css.ElementState`
+
+**EXAMPLES**
+
+```zig
+const link = css.Element{ .name = "a", .attribute_count = 1, .attributes = &.{.{ .name = "href", .value = "/" }} };
+const reach = cb.StateEffects(cascade, &link, &.{ .hover = true });
+if (reach & css.CSSSE_ANCESTORS != 0) restyleAll() else if (reach != 0) restyleFrom(link, reach);
 ```
 
 ## StyleElement

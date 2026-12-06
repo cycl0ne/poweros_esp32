@@ -93,7 +93,15 @@ pub const LIBRARY_VERSION = 1;
 /// `font-language-override` and `font-palette`, a `@font-palette-values`
 /// it names read. `@supports font-format()` answers for WOFF and WOFF2,
 /// `font-tech()` for palettes.
-pub const LIBRARY_REVISION = 13;
+/// 13: a cascade's memory and each sheet's a heap of their own
+/// (libs/heap), given back with them: the html and css plan's row 12.
+/// 14: what a change of an element's states reaches (E50):
+/// `StateEffects` answers whose styles may change - the element, those
+/// inside it, its later siblings, any - from the compounds of the rules
+/// that test the states, found once for the rules as they are filed;
+/// `RestartCascade` begins a walk again with the styles kept, so that an
+/// element styled as before is answered the same style.
+pub const LIBRARY_REVISION = 14;
 const BUILD_DATE = "05.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

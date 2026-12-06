@@ -44,6 +44,8 @@ const StyleOver = @import("cascade/styleover.zig").StyleOver;
 const MatchMediaA = @import("cascade/matchmedia.zig").MatchMediaA;
 const SourceSizeA = @import("cascade/sourcesize.zig").SourceSizeA;
 const FontFace = @import("cascade/fontface.zig").FontFace;
+const StateEffects = @import("cascade/stateeffects.zig").StateEffects;
+const RestartCascade = @import("cascade/restartcascade.zig").RestartCascade;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -98,6 +100,8 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/matchmedia.zig"),
     @embedFile("cascade/sourcesize.zig"),
     @embedFile("cascade/fontface.zig"),
+    @embedFile("cascade/stateeffects.zig"),
+    @embedFile("cascade/restartcascade.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -193,6 +197,12 @@ fn lvoSourceSizeA(cb: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) cal
 fn lvoFontFace(cb: *CSSBase, cascade: *css.Cascade, index: u32) callconv(.c) ?*const css.FontFace {
     return FontFace(cb, cascade, index);
 }
+fn lvoStateEffects(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element, states: *const css.ElementState) callconv(.c) u32 {
+    return StateEffects(cb, cascade, element, states);
+}
+fn lvoRestartCascade(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
+    return RestartCascade(cb, cascade);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -230,6 +240,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoMatchMediaA),
     vec(lvoSourceSizeA),
     vec(lvoFontFace),
+    vec(lvoStateEffects),
+    vec(lvoRestartCascade),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
