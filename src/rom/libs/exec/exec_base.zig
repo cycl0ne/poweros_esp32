@@ -24,6 +24,7 @@ const _log = @import("log/_log.zig");
 const _waitable = @import("waitable/_waitable.zig");
 const _workers = @import("task/_workers.zig");
 const _memory = @import("memory/_memory.zig");
+const _spares = @import("memory/_spares.zig");
 const _failure = @import("failure/_failure.zig");
 
 const interface = sdk.interface.exec;
@@ -216,6 +217,12 @@ pub const CpuState = extern struct {
     /// core's lists.
     peeking: ?*Task = null,
     peek_into: ?*sdk.exec.TaskSpot = null,
+    /// The core's spares (memory/_spares.zig, since 1.51): small blocks
+    /// given back on it, kept to hand out again without the memory lock;
+    /// null until multitasking starts. Their lock, 1 while held: taken by
+    /// the core with its interrupts masked, and by `flush` from any core.
+    spares: ?*_spares.Spares = null,
+    spares_lock: u32 = 0,
 };
 
 /// A core's state is a whole number of cache lines and starts on one:
@@ -279,6 +286,11 @@ pub const ExecBase = extern struct {
     /// Memory debugging (`MemDebug`): off until switched on, as the
     /// base is made cleared.
     mem_debug: _memory.Debug,
+    /// The cores' spares (memory/_spares.zig): 1 once multitasking
+    /// started and each core has them; the region they come from, the
+    /// first on `mem_list`, set under the memory lock.
+    spares_on: u32 = 0,
+    spare_region: ?*sdk.exec.MemHeader = null,
     /// The Software Failure requester (failure/_failure.zig): its helper
     /// task and the failure it asks about. Cleared with the base: no
     /// helper until the kernel starts it.

@@ -147,7 +147,7 @@ pub const LIBRARY_VERSION = 1;
 /// when a task was moving between cores meanwhile: a caller switched out
 /// while it held a core's lists left them held for good, and every core
 /// then waited for them.
-pub const LIBRARY_REVISION = 50;
+pub const LIBRARY_REVISION = 51;
 const BUILD_DATE = "03.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

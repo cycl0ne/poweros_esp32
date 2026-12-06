@@ -50,7 +50,7 @@ pub fn bootStrap(regions: []const exec.MemRegion, cores: u32) Error!*exec.ExecBa
     var cpus: ?*anyopaque = null;
     const kept = @max(cores, 1);
     for (regions) |r| {
-        const mh = exec.CreateMemHeader(no_base, r.size, r.attributes, r.pri, r.base, r.name) orelse continue;
+        const mh = exec.createRegion(r.size, r.attributes, r.pri, r.base, r.name) orelse continue;
         if (block == null) {
             block = exec.allocateExecBlock(mh, sizes.neg + sizes.pos);
             if (block != null) cpus = exec.allocateExecBlock(mh, exec.coresStateSize(kept));

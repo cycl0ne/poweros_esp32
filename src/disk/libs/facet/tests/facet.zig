@@ -137,8 +137,8 @@ test "an instance lists one physical device: the cores, its memory made from exe
     try testing.expectEqual(@as(u32, 2), memory.memory_heap_count);
     try testing.expectEqual(@as(u32, 3), memory.memory_type_count);
     try testing.expectEqual(region_attributes, memory.memory_heaps[0].attributes);
-    // The region less exec's header at its start.
-    try testing.expect(memory.memory_heaps[0].size <= region_bytes and memory.memory_heaps[0].size > region_bytes - 256);
+    // The region less exec's header and index at its start.
+    try testing.expect(memory.memory_heaps[0].size <= region_bytes and memory.memory_heaps[0].size > region_bytes - 4096);
     try testing.expectEqual(@as(u32, 0), memory.memory_heaps[1].attributes);
     const everywhere = facet.MEMORY_PROPERTY_DEVICE_LOCAL | facet.MEMORY_PROPERTY_HOST_VISIBLE | facet.MEMORY_PROPERTY_HOST_COHERENT;
     try testing.expectEqual(everywhere | facet.MEMORY_PROPERTY_HOST_CACHED | facet.MEMORY_PROPERTY_DMA, memory.memory_types[0].property_flags);

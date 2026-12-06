@@ -61,6 +61,10 @@ pub fn Tally(comptime max_owners: usize) type {
         /// Free space, and in how many chunks.
         free_bytes: usize = 0,
         free_chunks: u32 = 0,
+        /// Of the free space, the blocks the cores keep to hand out again
+        /// (MEMOWNER_SPARE, since exec 1.51): free memory, as AvailMem
+        /// counts them, though each is a block to the region.
+        spare_blocks: u32 = 0,
         /// Blocks in all, and regions walked.
         blocks: u32 = 0,
         regions: u32 = 0,
@@ -96,6 +100,11 @@ pub fn Tally(comptime max_owners: usize) type {
             if (stretch.free) {
                 tally.free_bytes += stretch.bytes;
                 tally.free_chunks += 1;
+                return null;
+            }
+            if (stretch.owner == memory.MEMOWNER_SPARE) {
+                tally.free_bytes += stretch.bytes;
+                tally.spare_blocks += 1;
                 return null;
             }
             tally.blocks += 1;

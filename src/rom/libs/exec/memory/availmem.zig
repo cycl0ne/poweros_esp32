@@ -5,6 +5,8 @@
 
 const sdk = @import("sdk");
 const _memory = @import("_memory.zig");
+const _index = @import("_index.zig");
+const _spares = @import("_spares.zig");
 
 const ExecBase = @import("../exec.zig").ExecBase;
 const MemHeader = sdk.exec.MemHeader;
@@ -36,7 +38,10 @@ const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 /// Free and largest differ by fragmentation, and the gap between them is
 /// the only measure of it the system offers. The free bytes are the
 /// regions' own count, MemBlocks of blocks to come included, so a block of
-/// N bytes takes N rounded up and `MEM_BLOCKSIZE` from it.
+/// N bytes takes N rounded up and `MEM_BLOCKSIZE` from it - and, since
+/// 1.51, the blocks the cores keep to hand out again (`MEMOWNER_SPARE`),
+/// counted with the first region. The largest is found in the region's
+/// index: the last of its lists that has a chunk.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -78,15 +83,14 @@ pub fn AvailMem(base: *ExecBase, requirements: u32) usize {
         if (requirements & sdk.exec.MEMF_TOTAL != 0) {
             result += @intFromPtr(mh.upper) - @intFromPtr(mh.lower);
         } else if (requirements & sdk.exec.MEMF_LARGEST != 0) {
-            var chunk = mh.first;
             // A block carries its MemBlock, and while memory debugging is on
             // its wall as well.
             const extra: usize = MEM_BLOCKSIZE + if (base.mem_debug.on) @as(usize, sdk.exec.MEM_WALLSIZE) else 0;
-            while (chunk) |free_chunk| : (chunk = free_chunk.next) {
-                if (free_chunk.bytes > extra) result = @max(result, free_chunk.bytes - extra);
-            }
+            const most = _index.largest(mh);
+            if (most > extra) result = @max(result, most - extra);
         } else {
             result += mh.free;
+            if (mh == base.spare_region) result += _spares.held(base);
         }
     }
     return result;

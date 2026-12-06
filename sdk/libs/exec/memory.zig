@@ -1,23 +1,35 @@
 // SPDX-License-Identifier: MIT
 //! Memory (exec/memory.h): the MEMF_* attributes and requirements, memory
 //! headers and memory handlers. A memory region carries its own MemHeader
-//! at its start; the free space behind it is a chain of MemChunks, and
-//! every block AllocMem has handed out from it starts with a MemBlock:
-//! who owns the block, its size, whether it is private.
+//! at its start; every block AllocMem has handed out from it starts with a
+//! MemBlock: who owns the block, its size, whether it is private; and its
+//! free space is in chunks, each starting with a MemChunk.
 //!
 //!   base ────► ┌──────────────────────┐
 //!              │ MemHeader            │  mh_Node (NT_MEMORY), mh_Attributes
+//!              ├──────────────────────┤
+//!              │ exec's index         │  a region on exec's list (1.51)
 //!              ├──────────────────────┤  mh_Lower
 //!              │ MemBlock: owner, size│  a block: what AllocMem answered
 //!              │ the block ...        │  is the address past its MemBlock
 //!              ├──────────────────────┤
-//!              │ MemChunk: next, bytes│  free space (mh_First)
+//!              │ MemChunk: next, bytes│  free space
 //!              │ free ...             │
 //!              └──────────────────────┘  mh_Upper
 //!
 //! Block and free chunk follow one another without a gap, so a region can
-//! be walked from mh_Lower to mh_Upper (`RegionWalk`): what is not on the
-//! free chain is a block, and its MemBlock says how far it goes.
+//! be walked from mh_Lower to mh_Upper (`RegionWalk`). A MemBlock's size
+//! and a MemChunk's are the same word, the machine word right below the
+//! block: a block says MEMBF_INUSE there, free space does not.
+//!
+//! **A region on exec's memory list** (since exec 1.51) has its free space
+//! kept by size, in an index exec puts behind its MemHeader: a free chunk
+//! of each size is found at once, and one given back is joined with the
+//! free space beside it without a walk, which the block after it tells by
+//! MEMBF_PREVFREE. Its mh_First is null: what is free is found by walking
+//! it. A region of a caller's own - `CreateMemHeader`, a pool's puddle -
+//! keeps its free chunks chained through mh_First in address order, as
+//! `Allocate` and `Deallocate` keep them.
 
 const std = @import("std");
 const Node = @import("nodes.zig").Node;
@@ -65,7 +77,8 @@ pub const MEMF_NO_EXPUNGE: u32 = 1 << 31;
 
 /// struct MemChunk: a free block inside a MemHeader's region.
 pub const MemChunk = extern struct {
-    /// mc_Next: the next free chunk, in address order.
+    /// mc_Next: the next free chunk, in address order in a region of a
+    /// caller's own; in a region on exec's list, exec's link.
     next: ?*MemChunk = null,
     /// mc_Bytes: size of this free chunk - a machine word, so a chunk is
     /// as large as the region it is in.
@@ -80,6 +93,12 @@ pub const MEM_BLOCKMASK = MEM_BLOCKSIZE - 1;
 /// The owner of a block that is no task's: the system's (MEMF_SYSTEM), and
 /// what exec's own tasks allocate. A task's own number is never this.
 pub const MEMOWNER_SYSTEM: u32 = 0;
+/// The owner of a block exec keeps on a core to hand out again (since exec
+/// 1.51): one given back that the core keeps rather than give to its
+/// region, so the next of its size is had without exec's memory lock.
+/// Free memory to `AvailMem`; a block in use to `RegionWalk`. A task's own
+/// number is never this.
+pub const MEMOWNER_SPARE: u32 = 0xFFFF_FFFF;
 
 /// In MemBlock.size, below the size: the block is private (MEMF_PRIVATE).
 pub const MEMBF_PRIVATE: u32 = MEMF_PRIVATE;
@@ -91,6 +110,11 @@ pub const MEMBF_INUSE: u32 = 1 << 1;
 /// the block - it was allocated while memory debugging was on (`s3>
 /// memdebug`), and FreeMem checks that nothing ran past its end.
 pub const MEMBF_WALLED: u32 = 1 << 2;
+/// In MemBlock.size, its top bit (since exec 1.51): the stretch right
+/// before the block is free space, whose size is the last machine word
+/// before the MemBlock. Kept by exec in the regions on its list, so a
+/// block given back is joined with the free space below it at once.
+pub const MEMBF_PREVFREE: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
 
 /// The wall behind a block allocated while memory debugging is on. Its
 /// first machine word holds the size that was asked for, as `size ^
@@ -166,7 +190,12 @@ pub const MemBlock = extern struct {
 
     /// The block's bytes, without the MemBlock.
     pub fn bytes(header: *const MemBlock) usize {
-        return header.size & ~@as(usize, MEM_BLOCKMASK);
+        return header.size & ~(@as(usize, MEM_BLOCKMASK) | MEMBF_PREVFREE);
+    }
+
+    /// The stretch right before the block is free space (MEMBF_PREVFREE).
+    pub fn prevFree(header: *const MemBlock) bool {
+        return header.size & MEMBF_PREVFREE != 0;
     }
 
     pub fn private(header: *const MemBlock) bool {
@@ -239,8 +268,10 @@ pub const Stretch = struct {
     walled: bool = false,
 };
 
-/// The blocks and the free space of one region, in address order, read
-/// from their MemBlocks and MemChunks.
+/// The blocks and the free space of one region on exec's memory list, in
+/// address order, read from their MemBlocks and MemChunks: the word right
+/// below a block says MEMBF_INUSE and how far it goes, the same word of a
+/// free chunk says only how far (since exec 1.51; the free chain before).
 ///
 /// Only with the region held still: exec's memory list locked
 /// (`LockExecList(EXECLIST_MEMORY)`), which a spinlock does - so the walk
@@ -249,18 +280,20 @@ pub const Stretch = struct {
 /// walk that stops early is as short as that.
 ///
 /// A place that is neither free space nor the start of a block in use -
-/// a MemBlock overwritten, by a block below running past its end, or a
-/// free chain out of order - ends the walk there, with `damaged` set to
+/// a MemBlock overwritten, by a block below running past its end; free
+/// space right after free space; a block whose MEMBF_PREVFREE does not
+/// say what came before it - ends the walk there, with `damaged` set to
 /// it.
 pub const RegionWalk = struct {
     region: *const MemHeader,
     at: usize,
-    free: ?*const MemChunk,
+    /// The stretch before `at` was free space.
+    after_free: bool = false,
     /// Where the walk met something that is neither, or null.
     damaged: ?usize = null,
 
     pub fn init(region: *const MemHeader) RegionWalk {
-        return .{ .region = region, .at = @intFromPtr(region.lower), .free = region.first };
+        return .{ .region = region, .at = @intFromPtr(region.lower) };
     }
 
     /// The next stretch, or null at the region's end and where it is
@@ -268,24 +301,22 @@ pub const RegionWalk = struct {
     pub fn next(walk: *RegionWalk) ?Stretch {
         const upper = @intFromPtr(walk.region.upper);
         if (walk.damaged != null or walk.at >= upper) return null;
-        var limit = upper;
-        if (walk.free) |chunk| {
-            const chunk_at = @intFromPtr(chunk);
-            if (chunk_at == walk.at) {
-                if (chunk.bytes == 0 or chunk_at + chunk.bytes > upper) return walk.fail();
-                walk.free = chunk.next;
-                walk.at += chunk.bytes;
-                return .{ .start = chunk_at, .bytes = chunk.bytes, .free = true };
-            }
-            if (chunk_at < walk.at) return walk.fail();
-            limit = chunk_at;
-        }
-        if (walk.at + MEM_BLOCKSIZE > limit) return walk.fail();
+        if (upper - walk.at < MEM_BLOCKSIZE) return walk.fail();
         const header: *const MemBlock = @ptrFromInt(walk.at);
-        const whole = header.extent() + MEM_BLOCKSIZE;
-        if (!header.inUse() or header.bytes() == 0 or whole > limit - walk.at) return walk.fail();
         const start = walk.at;
+        if (!header.inUse()) {
+            // Free space: its MemChunk's size, a whole number of blocks,
+            // never right after other free space.
+            const bytes = header.size;
+            if (walk.after_free or bytes == 0 or bytes & MEM_BLOCKMASK != 0 or bytes > upper - walk.at) return walk.fail();
+            walk.at += bytes;
+            walk.after_free = true;
+            return .{ .start = start, .bytes = bytes, .free = true };
+        }
+        const whole = header.extent() + MEM_BLOCKSIZE;
+        if (header.bytes() == 0 or whole > upper - walk.at or header.prevFree() != walk.after_free) return walk.fail();
         walk.at += whole;
+        walk.after_free = false;
         return .{ .start = start, .bytes = whole, .free = false, .owner = header.owner, .private = header.private(), .walled = header.walled() };
     }
 
@@ -301,7 +332,9 @@ pub const MemHeader = extern struct {
     node: Node = .{ .type = .memory },
     /// mh_Attributes: MEMF_* flags describing this region.
     attributes: u16 = 0,
-    /// mh_First: first free chunk.
+    /// mh_First: the first free chunk, in a region of a caller's own;
+    /// null in one on exec's list, whose free space exec keeps by size
+    /// (since exec 1.51).
     first: ?*MemChunk = null,
     /// mh_Lower: lowest address the chunks can cover.
     lower: ?*anyopaque = null,

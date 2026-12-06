@@ -2,11 +2,15 @@
 //! FreeMem: gives a block back to the system's memory. The region it came
 //! from is found by its address, so the caller names only the block and
 //! its size - which the block's MemBlock is checked against before
-//! anything is given back.
+//! anything is given back. Since 1.51 the region joins it with the free
+//! space beside it at once (`_index.zig`), and a small block is kept by
+//! the core first (`_spares.zig`), without exec's memory lock.
 
 const sdk = @import("sdk");
 const exec = @import("../exec.zig");
 const _memory = @import("_memory.zig");
+const _index = @import("_index.zig");
+const _spares = @import("_spares.zig");
 
 const ExecBase = exec.ExecBase;
 const MemBlock = sdk.exec.MemBlock;
@@ -34,9 +38,17 @@ const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 /// BEHAVIOR:
 /// The region holding that address is found on the memory list, the
 /// block's MemBlock is checked, and the block goes back to the region with
-/// its MemBlock. A block in no region at all is fatal: it is either an
-/// address that was never allocated or one already freed and handed to
-/// someone else, and both are worth stopping for.
+/// its MemBlock, joined with the free space on either side at once (since
+/// 1.51). A block in no region at all is fatal: it is either an address
+/// that was never allocated or one already freed and handed to someone
+/// else, and both are worth stopping for.
+///
+/// **A small block is kept by the core** it is given back on (since 1.51):
+/// up to 1 KiB on a 64-bit chip, 248 bytes on a 32-bit one, of the first
+/// region on the list, not private and not walled, while neither memory
+/// debugging nor the trace is on. It stays in use to the region, its owner
+/// `MEMOWNER_SPARE`, until AllocMem hands it out again - free memory to
+/// `AvailMem` meanwhile. Freed once more, it is refused as not in use.
 ///
 /// **A block with a wall** - allocated while memory debugging was on - has
 /// it checked first: one written past its end is freed all the same, and
@@ -86,6 +98,13 @@ pub fn FreeMem(base: *ExecBase, memory_block: ?*anyopaque, byte_size: usize) voi
     const caller = @returnAddress();
     const sys = base.iface();
     const header = MemBlock.of(block);
+    // A small block kept by the core, without the lock: one whose MemBlock
+    // says what it should. Anything else goes the long way, which tells.
+    if (_spares.usable(base, 0) and header.inUse() and header.owner != sdk.exec.MEMOWNER_SPARE and
+        header.bytes() == _memory.alignUp(byte_size, MEM_BLOCKSIZE))
+    {
+        if (_spares.keeps(base, header) != null) return _spares.put(base, header);
+    }
     // What the MemBlock said, for the report, read while the lock still
     // keeps the block where it is.
     var held: usize = 0;
@@ -99,7 +118,7 @@ pub fn FreeMem(base: *ExecBase, memory_block: ?*anyopaque, byte_size: usize) voi
             @panic("FreeMem: block is not in any memory region");
         held = header.bytes();
         owner = header.owner;
-        if (!header.inUse()) break :refuse sdk.exec.AN_FreeTwice;
+        if (!header.inUse() or owner == sdk.exec.MEMOWNER_SPARE) break :refuse sdk.exec.AN_FreeTwice;
         if (held != _memory.alignUp(byte_size, MEM_BLOCKSIZE)) break :refuse sdk.exec.AN_BadFreeSize;
         // A wall is checked before the memory goes: what wrote past the
         // block's end is told, and the block freed all the same.
@@ -109,9 +128,8 @@ pub fn FreeMem(base: *ExecBase, memory_block: ?*anyopaque, byte_size: usize) voi
         if (base.mem_trace.on) _memory.traceEvent(base, 'F', whole, block, caller);
         // Not in use from here: a second FreeMem of it is refused, even
         // where the MemBlock is left inside a free chunk.
-        header.size = 0;
-        sys.Deallocate(region, header, whole);
-        if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), whole);
+        header.size &= sdk.exec.MEMBF_PREVFREE;
+        _index.give(region, @intFromPtr(header), whole, base.mem_debug.on);
         break :refuse 0;
     };
     if (wall_damage) |offset| {

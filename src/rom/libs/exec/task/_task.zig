@@ -99,7 +99,8 @@ const Enqueue = @import("../list/enqueue.zig").Enqueue;
 const RemHead = @import("../list/remhead.zig").RemHead;
 const Remove = @import("../list/remove.zig").Remove;
 const AddTail = @import("../list/addtail.zig").AddTail;
-const Deallocate = @import("../memory/deallocate.zig").Deallocate;
+const _index = @import("../memory/_index.zig");
+const _spares = @import("../memory/_spares.zig");
 const _locks = @import("../locks/_locks.zig");
 const _waitable = @import("../waitable/_waitable.zig");
 const _memory = @import("../memory/_memory.zig");
@@ -543,6 +544,9 @@ pub fn newTask(base: *ExecBase, name: [*:0]const u8, pri: i8, stack_size: usize)
 /// - `base` - exec: the last number given.
 pub fn nextTaskId(base: *ExecBase) u32 {
     base.task_ids +%= 1;
+    // Never the system's number, nor the one a core's spares are marked
+    // with: one past the other.
+    if (base.task_ids == sdk.exec.MEMOWNER_SPARE) base.task_ids +%= 1;
     if (base.task_ids == sdk.exec.MEMOWNER_SYSTEM) base.task_ids +%= 1;
     return base.task_ids;
 }
@@ -833,8 +837,7 @@ pub fn freeTaskMemory(base: *ExecBase, task: *Task) void {
         const header = sdk.exec.MemBlock.of(block);
         const region = _memory.regionOf(base, @intFromPtr(header)) orelse return;
         const cut = _memory.splitFront(header, keep);
-        sys.Deallocate(region, header, cut);
-        if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), cut);
+        _index.give(region, @intFromPtr(header), cut, base.mem_debug.on);
         return;
     }
     sys.FreeMem(block, task.mem_size);
@@ -915,14 +918,12 @@ fn giveBackTaskMemory(base: *ExecBase, task: *Task) bool {
     // A killed task's: its stack only (`keptFrom`).
     if (keptFrom(task, block)) |keep| {
         const cut = _memory.splitFront(header, keep);
-        Deallocate(base, region, header, cut);
-        if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), cut);
+        _index.give(region, @intFromPtr(header), cut, base.mem_debug.on);
         return true;
     }
     const whole = header.extent() + sdk.exec.MEM_BLOCKSIZE;
-    header.size = 0;
-    Deallocate(base, region, header, whole);
-    if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), whole);
+    header.size &= sdk.exec.MEMBF_PREVFREE;
+    _index.give(region, @intFromPtr(header), whole, base.mem_debug.on);
     return true;
 }
 
@@ -1397,11 +1398,14 @@ pub fn switchDue(base: *ExecBase) bool {
 /// task as its priority and its slice say. The kernel's, once, when the
 /// system is up - before, the boot runs on as the one task that matters,
 /// and the exec task it made waits for this. A switch that came due
-/// meanwhile is taken here.
+/// meanwhile is taken here. Each core gets its spares here (since 1.51,
+/// memory/_spares.zig).
 ///
 /// INPUTS:
 /// - `base` - exec: the flag, and this core's state.
 pub fn startMultitasking(base: *ExecBase) void {
+    // Each core's spares, from here on (memory/_spares.zig).
+    _spares.start(base);
     const hardware = _interrupt.interrupt_hardware;
     const state = hardware.disable();
     @atomicStore(u32, &base.multitasking, 1, .release);

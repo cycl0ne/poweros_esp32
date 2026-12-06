@@ -26,7 +26,9 @@ const CreateMemHeader = @import("creatememheader.zig").CreateMemHeader;
 /// SINCE: 1.0. LVO -104.
 ///
 /// INPUTS:
-/// - `mh` - the region the block came from. The wrong region is fatal.
+/// - `mh` - the region the block came from. The wrong region is fatal; so
+///   is one on the system list, whose free space is FreeMem's (its index,
+///   since 1.51), and which Allocate hands nothing out of.
 /// - `memory_block` - what `Allocate` answered, or null, which does
 ///   nothing.
 /// - `byte_size` - the size that was allocated. 0 does nothing.

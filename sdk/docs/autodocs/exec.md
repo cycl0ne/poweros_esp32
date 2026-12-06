@@ -659,7 +659,10 @@ small.
 **BEHAVIOR**
 
 The region is enqueued by priority, and from that moment any `AllocMem`
-whose requirements it satisfies may take memory from it.
+whose requirements it satisfies may take memory from it. Since 1.51 its
+free space is kept by size, in an index exec puts behind the MemHeader
+- some 1.5 KiB for 128 KiB, under 4 KiB for 8 GiB - and its mh_First
+is null: a region of a caller's own is `CreateMemHeader`'s.
 
 **CONTEXT**
 
@@ -1267,7 +1270,9 @@ fn AllocMem(base: *ExecBase, byte_size: usize,
     A private block its owner has not freed is freed when the owner
     ends.
   - `MEMF_CLEAR` - zero the block before answering.
-  - `MEMF_REVERSE` - take it from the top of the region.
+  - `MEMF_REVERSE` - take it from the top of the highest free chunk
+    that is large enough. It looks through every chunk that is: for
+    a block kept long, out of the way, not for many.
   - `MEMF_SYSTEM` - the block is the system's, not the calling task's.
   - `MEMF_NO_EXPUNGE` - fail rather than ask the low-memory handlers.
 
@@ -1294,9 +1299,19 @@ allocation is retried after each one that says it did something. One
 handler is exec's own, which expunges libraries and devices nobody has
 open - one per call, so only as much goes as the allocation needed.
 
-The regions are searched under exec's memory lock, a few hundred
-cycles; the handlers run outside it, under the memory handlers'
+**A region finds a free chunk by its size** (since 1.51): a list for
+each size class and a bitmap of the lists that have one, so a block
+takes as long however many a region holds; exec's memory lock is held
+for that. The handlers run outside it, under the memory handlers'
 semaphore, so that what they free goes straight back.
+
+**A small block comes from the core's spares** (since 1.51): blocks of
+that size given back on the core, kept to hand out again without the
+memory lock - up to 1 KiB asked for on a 64-bit chip, 248 bytes on a
+32-bit one, of the first region on the list, when no attribute,
+MEMF_PRIVATE or MEMF_REVERSE is asked for and neither memory debugging
+nor the trace is on. The spares are given back to the region before
+the low-memory handlers are asked.
 
 **CONTEXT**
 
@@ -1552,7 +1567,8 @@ fn Allocate(_: *ExecBase, mh: *MemHeader, byte_size: usize) ?*anyopaque
 **INPUTS**
 
 - `mh` - the region to take from. The caller's own; one on the system
-  list is AllocMem's.
+  list is AllocMem's - since 1.51 it keeps its free space in an index,
+  its chain (`mh_First`) empty, and Allocate finds nothing there.
 - `byte_size` - bytes wanted. Rounded up to `MEM_BLOCKSIZE`, so the
   block that is actually spent may be larger than what was asked for.
 
@@ -1826,7 +1842,10 @@ The number of bytes. 0 if no region has the attributes asked for.
 Free and largest differ by fragmentation, and the gap between them is
 the only measure of it the system offers. The free bytes are the
 regions' own count, MemBlocks of blocks to come included, so a block of
-N bytes takes N rounded up and `MEM_BLOCKSIZE` from it.
+N bytes takes N rounded up and `MEM_BLOCKSIZE` from it - and, since
+1.51, the blocks the cores keep to hand out again (`MEMOWNER_SPARE`),
+counted with the first region. The largest is found in the region's
+index: the last of its lists that has a chunk.
 
 **CONTEXT**
 
@@ -3303,7 +3322,9 @@ fn Deallocate(_: *ExecBase, mh: *MemHeader, memory_block: ?*anyopaque,
 
 **INPUTS**
 
-- `mh` - the region the block came from. The wrong region is fatal.
+- `mh` - the region the block came from. The wrong region is fatal; so
+  is one on the system list, whose free space is FreeMem's (its index,
+  since 1.51), and which Allocate hands nothing out of.
 - `memory_block` - what `Allocate` answered, or null, which does
   nothing.
 - `byte_size` - the size that was allocated. 0 does nothing.
@@ -4514,9 +4535,17 @@ Nothing.
 
 The region holding that address is found on the memory list, the
 block's MemBlock is checked, and the block goes back to the region with
-its MemBlock. A block in no region at all is fatal: it is either an
-address that was never allocated or one already freed and handed to
-someone else, and both are worth stopping for.
+its MemBlock, joined with the free space on either side at once (since
+1.51). A block in no region at all is fatal: it is either an address
+that was never allocated or one already freed and handed to someone
+else, and both are worth stopping for.
+
+**A small block is kept by the core** it is given back on (since 1.51):
+up to 1 KiB on a 64-bit chip, 248 bytes on a 32-bit one, of the first
+region on the list, not private and not walled, while neither memory
+debugging nor the trace is on. It stays in use to the region, its owner
+`MEMOWNER_SPARE`, until AllocMem hands it out again - free memory to
+`AvailMem` meanwhile. Freed once more, it is refused as not in use.
 
 **A block with a wall** - allocated while memory debugging was on - has
 it checked first: one written past its end is freed all the same, and
