@@ -70,6 +70,19 @@
 //! -; the page's size and the view told again, the view as the page
 //! kept it on what it shows where parts above it grew.
 //!
+//! **Pages that move** (since 2.4, with html.library 1.12). A page's
+//! CSS animations and transitions run. The layout process shows a frame
+//! (`AnimatePage`) after each layout and each piece of the reader's
+//! work - a transition `:hover` starts runs from there -, and tells the
+//! program to draw it (`DTA_Sync`), as after any layout. While something
+//! runs, the drawing of a frame hands the next to the layout process
+//! (`DoAsyncLayout`), which waits a tick (a fiftieth of a second) and
+//! shows it: one frame at a time, as fast as the page is laid out and
+//! drawn and fifty a second at most, and none for a window that is not
+//! drawn. Where `ENV:Sys/ReducedMotion` is set, and not to `0`, the page
+//! is made for a user who wants less motion (`HPA_ReducedMotion`): its
+//! `prefers-reduced-motion: reduce` rules hold.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -143,7 +156,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 3,
+    .revision = 4,
     .date = "06.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -184,6 +197,16 @@ const RESTYLE_REVISION = 9;
 /// (`content-visibility: auto`) and says when one came near
 /// (`PageStale`).
 const STALE_REVISION = 10;
+/// The first that runs a page's animations and transitions
+/// (`AnimatePage`, `HPA_ReducedMotion`).
+const ANIMATE_REVISION = 12;
+
+/// How long the layout process waits before a frame, in ticks of a
+/// fiftieth of a second: fifty frames a second at most.
+const frame_wait = 1;
+/// The variable that says the user wants less motion: set, and not to
+/// `0`.
+const reduced_motion_var = "Sys/ReducedMotion";
 
 /// The stack a page is laid out on: a page's boxes are laid out by
 /// calls in calls, as deep as its elements are in each other.
@@ -319,6 +342,14 @@ pub const Data = extern struct {
     keymap: ?*exec.Library = null,
     /// What the reader did, for the layout process to do.
     work: Work = .{},
+    /// Whether html.library runs the page's animations (1.12).
+    animates: bool = false,
+    /// Something on the page runs: the drawing asks for the next frame
+    /// (`AnimatePage` answered more than 0), set by the layout process.
+    moving: bool = false,
+    /// The next frame was handed to the layout process, which has not
+    /// yet shown it.
+    frame_asked: bool = false,
 };
 
 /// What the gadget is doing while it is active: a press held, a box's
@@ -356,6 +387,8 @@ fn htmlOf(base: *Base) *HTMLBase {
     return @ptrCast(base.opened[opened_html].?);
 }
 
+
+
 /// datatypes.library's question, asked once the name has matched or when
 /// there is none: whether the bytes are a page. 1.4's, as it was.
 fn recognise(_: *Base, context: *datatypes.DTHookContext) callconv(.c) bool {
@@ -381,6 +414,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.forms = hb.lib().revision >= FORMS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.restyles = hb.lib().revision >= RESTYLE_REVISION or hb.lib().version > html.HTML_VERSION;
     own.stales = hb.lib().revision >= STALE_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.animates = hb.lib().revision >= ANIMATE_REVISION or hb.lib().version > html.HTML_VERSION;
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.123; an older one does not look).
     if (own.forms) {
@@ -417,6 +451,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     const page_tags = [_]TagItem{
         .{ .tag = html.HPA_Screen, .data = @intFromPtr(&own.screen) },
         .{ .tag = if (hook != null) html.HPA_Fetch else utility.TAG_IGNORE, .data = @intFromPtr(hook) },
+        .{ .tag = if (own.animates) html.HPA_ReducedMotion else utility.TAG_IGNORE, .data = @intFromBool(reducedMotion(dl)) },
         .{},
     };
     own.page = hb.CreatePageTagList(document, &page_tags) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
@@ -472,6 +507,15 @@ fn titleOf(hb: *HTMLBase, document: *html.Document, into: *[title_most + 1]u8) b
     return n > 0;
 }
 
+/// Whether the user wants less motion: `ENV:Sys/ReducedMotion` set, and
+/// not to `0`.
+fn reducedMotion(dl: *DosBase) bool {
+    var value: [8]u8 = undefined;
+    const length = dl.GetVar(reduced_motion_var, &value, value.len, dos.GVF_GLOBAL_ONLY);
+    if (length < 0) return false;
+    return !(length == 1 and value[0] == '0');
+}
+
 fn dispose(base: *Base, own: *Data) void {
     const sys = base.sys_base;
     const hb = htmlOf(base);
@@ -513,6 +557,14 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
     const box = gc.boxFor(gc.gadget(o), info);
     const width = @max(box.width, 1);
     const height = @max(box.height, 1);
+    // A frame the drawing asked for: shown a tick from now, so that a
+    // page that moves leaves the machine time between its frames.
+    const frame_asked = @atomicLoad(bool, &own.frame_asked, .acquire);
+    defer @atomicStore(bool, &own.frame_asked, false, .release);
+    if (frame_asked) {
+        const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
+        dl.Delay(frame_wait);
+    }
     var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own };
     if (own.forms) takeWork(sys, own, &work);
     defer if (own.forms) workDone(sys, own, &work);
@@ -546,6 +598,14 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         _ = sys.NewStackRun(&workOn, &work, layout_stack);
         measure(htmlOf(base), own, page);
     }
+    // The page's animations and transitions at the time now, and
+    // whether the drawing asks for the next frame.
+    if (own.animates and own.laid_width != 0) {
+        var frame = FrameJob{ .hb = htmlOf(base), .page = page };
+        _ = sys.NewStackRun(&frameOn, &frame, layout_stack);
+        own.moving = frame.next != 0;
+        if (frame.redrawn) measure(htmlOf(base), own, page);
+    }
     var total_w = own.width;
     var total_h = own.height;
     sys.ReleaseSemaphore(&own.lock);
@@ -560,6 +620,24 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         }
     }
     tellSize(base, cl, o, box, total_w, total_h, kept_view);
+}
+
+/// What `frameOn` is handed on its stack, and what came of it.
+const FrameJob = struct {
+    hb: *HTMLBase,
+    page: *html.Page,
+    next: u32 = 0,
+    redrawn: bool = false,
+};
+
+/// A frame of the page's animations and transitions (`AnimatePage`), on
+/// a stack as large as a layout needs: it may lay the page out again.
+fn frameOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *FrameJob = @ptrCast(@alignCast(arg.?));
+    var damage: graphics.Rect = .{};
+    job.next = job.hb.AnimatePage(job.page, &damage);
+    job.redrawn = damage.max_x > damage.min_x and damage.max_y > damage.min_y;
+    return 0;
 }
 
 /// How large the page came out, kept in pixels. Under the lock.
@@ -600,16 +678,18 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
     if (box.width <= 0 or box.height <= 0) return;
     const saved = support.Saved.of(gb, rp);
     defer saved.restore(gb, rp);
-    // The ground first: where the page does not reach, and all of it
-    // while the page is being laid out.
-    support.fill(gb, rp, box, own.screen.ground);
     const top_horiz = askSuper(base, cl, o, dtc.DTA_TopHoriz);
     const top_vert = askSuper(base, cl, o, dtc.DTA_TopVert);
     if (top_horiz != own.view_x or top_vert != own.view_y) viewAt(base, own, top_horiz, top_vert);
-    if (!sys.AttemptSemaphoreShared(&own.lock)) return;
+    // The ground alone while the page is being laid out; else where the
+    // page does not reach, not under it: drawn in place, a page that
+    // moves would flicker.
+    if (!sys.AttemptSemaphoreShared(&own.lock)) return support.fill(gb, rp, box, own.screen.ground);
     defer sys.ReleaseSemaphore(&own.lock);
-    const page = own.page orelse return;
-    if (own.laid_width == 0) return;
+    const page = own.page orelse return support.fill(gb, rp, box, own.screen.ground);
+    if (own.laid_width == 0) return support.fill(gb, rp, box, own.screen.ground);
+    // The ground where the page does not reach.
+    groundBeyond(gb, rp, box, own.width - top_horiz, own.height - top_vert, own.screen.ground);
     // The view, or a box in the page, scrolled so that a part skipped
     // came near (`content-visibility: auto`): the layout process asked
     // to lay it out, once; it is drawn as large as it was skipped till
@@ -637,6 +717,18 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
         .max_y = top_vert + box.height,
     };
     htmlOf(base).DrawPage(page, rp, box.left - top_horiz, box.top - top_vert, &area);
+    // A frame drawn while the page moves: the next handed to the layout
+    // process, once till it is shown.
+    if (own.moving and !@atomicRmw(bool, &own.frame_asked, .Xchg, true, .acq_rel)) kick(base, o, info);
+}
+
+/// The ground in `box` right of `across` and below `down` pixels from
+/// its corner: where the page does not reach.
+fn groundBeyond(gb: *sdk.interface.graphics.GraphicsBase, rp: *graphics.RastPort, box: gc.Box, across: i32, down: i32, ground: u32) void {
+    const x = std.math.clamp(across, 0, box.width);
+    const y = std.math.clamp(down, 0, box.height);
+    if (x < box.width) support.fill(gb, rp, .{ .left = box.left + x, .top = box.top, .width = box.width - x, .height = box.height }, ground);
+    if (y < box.height and x > 0) support.fill(gb, rp, .{ .left = box.left, .top = box.top + y, .width = x, .height = box.height - y }, ground);
 }
 
 /// The page's viewport scrolled to where the view is (`ScrollNode` for
