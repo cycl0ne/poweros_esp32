@@ -45,13 +45,15 @@ const MEMOWNER_SPARE = sdk.exec.MEMOWNER_SPARE;
 
 const wide = @sizeOf(usize) == 8;
 /// The sizes kept: a block of 2 to `classes + 1` MEM_BLOCKSIZEs, its
-/// MemBlock included - up to 1 KiB asked for on a 64-bit chip, 248 bytes
-/// on a 32-bit one.
-pub const classes = if (wide) 64 else 32;
+/// MemBlock included - up to 4 KiB asked for on a 64-bit chip (since
+/// 1.52; 1 KiB before), 248 bytes on a 32-bit one.
+pub const classes = if (wide) 256 else 32;
 /// The most of one size a core keeps.
 pub const depth = if (wide) 16 else 8;
-/// The most a core keeps in all.
-pub const cap: usize = if (wide) 256 * 1024 else 16 * 1024;
+/// The most a core keeps in all: on a 64-bit chip 1 MiB (since 1.52;
+/// 256 KiB before) - a core that hands out every size up to 4 KiB finds
+/// one of the size asked for only with that many kept.
+pub const cap: usize = if (wide) 1024 * 1024 else 16 * 1024;
 /// Taken from the region at once, and given back at once.
 pub const batch = depth / 2;
 
@@ -116,7 +118,8 @@ pub fn keeps(base: *const ExecBase, header: *const MemBlock) ?usize {
 }
 
 /// A block of `whole` bytes from this core's spares, or a batch from the
-/// region: the first for the caller, the rest kept. Its MemBlock says
+/// region: the first for the caller, the rest kept - no more than the
+/// core has room for (`cap`), which it would give back at once. Its MemBlock says
 /// MEMOWNER_SPARE still: the caller gives it its owner. Null when there
 /// is none and the region has no room - AllocMem goes the long way then.
 pub fn take(base: *ExecBase, whole: usize) ?*MemBlock {
@@ -124,6 +127,7 @@ pub fn take(base: *ExecBase, whole: usize) ?*MemBlock {
     const state = _interrupt.mask();
     const cpu = base.cpu();
     var got: ?*MemBlock = null;
+    var wanted: usize = 1;
     if (cpu.spares) |spares| {
         if (_locks.compareAndSet(base, &cpu.spares_lock, 0, 1)) {
             if (spares.counts[class] > 0) {
@@ -131,6 +135,8 @@ pub fn take(base: *ExecBase, whole: usize) ?*MemBlock {
                 got = spares.blocks[class][spares.counts[class]];
                 spares.bytes -= whole;
             }
+            const room = if (spares.bytes >= cap) 0 else (cap - spares.bytes) / whole;
+            wanted = @min(batch, room + 1);
             @atomicStore(u32, &cpu.spares_lock, 0, .release);
         }
     }
@@ -145,7 +151,7 @@ pub fn take(base: *ExecBase, whole: usize) ?*MemBlock {
         sys.AcquireLock(&base.lock_memory);
         defer sys.ReleaseLock(&base.lock_memory);
         const region = base.spare_region orelse return null;
-        while (count < batch) : (count += 1) {
+        while (count < wanted) : (count += 1) {
             const at = _index.take(region, whole, false) orelse break;
             const block = _memory.markBlock(@ptrFromInt(at), whole, MEMOWNER_SPARE, 0, false, false);
             taken[count] = MemBlock.of(block);

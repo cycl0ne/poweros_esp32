@@ -218,8 +218,11 @@ exec.library/WaitPort
 	Task switching on this core stops first - on this core only: the other
 	core goes on - and a `LOCKF_INTERRUPT` lock is taken inside `Disable`
 	as well, which masks this core's interrupts and holds off the other
-	core's; both last until `ReleaseLock`. Then the lock is
-	taken, or tried again until it is free. A lock this very core holds
+	core's; both last until `ReleaseLock`. Then the lock is taken, or
+	tried again once it is seen free: a core waiting for it reads it, and
+	only a lock that reads free is tried (since exec 1.52) - a try takes
+	the lock's cache line from the core that holds it, and many cores
+	trying at once made each hand-over slow. A lock this very core holds
 	already - taken by the code an interrupt interrupted, or by a task
 	that waited while holding it - would never come free: that is a dead
 	end (`AN_LockDeadlock`), not a spin.
@@ -1056,10 +1059,10 @@ exec.library/WaitPort
 
 	**A small block comes from the core's spares** (since 1.51): blocks of
 	that size given back on the core, kept to hand out again without the
-	memory lock - up to 1 KiB asked for on a 64-bit chip, 248 bytes on a
-	32-bit one, of the first region on the list, when no attribute,
-	MEMF_PRIVATE or MEMF_REVERSE is asked for and neither memory debugging
-	nor the trace is on. The spares are given back to the region before
+	memory lock - up to 4 KiB asked for on a 64-bit chip (1 KiB in 1.51),
+	248 bytes on a 32-bit one, of the first region on the list, when no
+	attribute, MEMF_PRIVATE or MEMF_REVERSE is asked for and neither
+	memory debugging nor the trace is on. The spares are given back to the region before
 	the low-memory handlers are asked.
 
    CONTEXT
@@ -3594,11 +3597,11 @@ exec.library/WaitPort
 	else, and both are worth stopping for.
 
 	**A small block is kept by the core** it is given back on (since 1.51):
-	up to 1 KiB on a 64-bit chip, 248 bytes on a 32-bit one, of the first
-	region on the list, not private and not walled, while neither memory
-	debugging nor the trace is on. It stays in use to the region, its owner
-	`MEMOWNER_SPARE`, until AllocMem hands it out again - free memory to
-	`AvailMem` meanwhile. Freed once more, it is refused as not in use.
+	up to 4 KiB on a 64-bit chip (1 KiB in 1.51), 248 bytes on a 32-bit
+	one, of the first region on the list, not private and not walled,
+	while neither memory debugging nor the trace is on. It stays in use
+	to the region, its owner `MEMOWNER_SPARE`, until AllocMem hands it
+	out again - free memory to `AvailMem` meanwhile. Freed once more, it is refused as not in use.
 
 	**A block with a wall** - allocated while memory debugging was on - has
 	it checked first: one written past its end is freed all the same, and

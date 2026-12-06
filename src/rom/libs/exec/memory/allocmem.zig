@@ -81,10 +81,10 @@ const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 ///
 /// **A small block comes from the core's spares** (since 1.51): blocks of
 /// that size given back on the core, kept to hand out again without the
-/// memory lock - up to 1 KiB asked for on a 64-bit chip, 248 bytes on a
-/// 32-bit one, of the first region on the list, when no attribute,
-/// MEMF_PRIVATE or MEMF_REVERSE is asked for and neither memory debugging
-/// nor the trace is on. The spares are given back to the region before
+/// memory lock - up to 4 KiB asked for on a 64-bit chip (1 KiB in 1.51),
+/// 248 bytes on a 32-bit one, of the first region on the list, when no
+/// attribute, MEMF_PRIVATE or MEMF_REVERSE is asked for and neither
+/// memory debugging nor the trace is on. The spares are given back to the region before
 /// the low-memory handlers are asked.
 ///
 /// CONTEXT:

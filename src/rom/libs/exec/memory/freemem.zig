@@ -44,11 +44,11 @@ const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 /// else, and both are worth stopping for.
 ///
 /// **A small block is kept by the core** it is given back on (since 1.51):
-/// up to 1 KiB on a 64-bit chip, 248 bytes on a 32-bit one, of the first
-/// region on the list, not private and not walled, while neither memory
-/// debugging nor the trace is on. It stays in use to the region, its owner
-/// `MEMOWNER_SPARE`, until AllocMem hands it out again - free memory to
-/// `AvailMem` meanwhile. Freed once more, it is refused as not in use.
+/// up to 4 KiB on a 64-bit chip (1 KiB in 1.51), 248 bytes on a 32-bit
+/// one, of the first region on the list, not private and not walled,
+/// while neither memory debugging nor the trace is on. It stays in use
+/// to the region, its owner `MEMOWNER_SPARE`, until AllocMem hands it
+/// out again - free memory to `AvailMem` meanwhile. Freed once more, it is refused as not in use.
 ///
 /// **A block with a wall** - allocated while memory debugging was on - has
 /// it checked first: one written past its end is freed all the same, and
