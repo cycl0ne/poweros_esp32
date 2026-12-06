@@ -158,9 +158,10 @@ pub const Flags = packed struct(u32) {
     /// showing or the `::backdrop` of one, a child of the root's box,
     /// drawn above all else in the order shown.
     top_layer: bool = false,
-    /// Its contents skipped (`content-visibility: hidden`, CSS Contain
-    /// 2's 4): it is laid out as size containment makes it, what it
-    /// holds neither laid out, nor drawn, nor found.
+    /// Its contents skipped (`content-visibility: hidden`, and `auto`
+    /// where it is not near the view, CSS Contain 2's 4): it is laid out
+    /// as size containment makes it, what it holds neither laid out, nor
+    /// drawn, nor found.
     skipped: bool = false,
     _: u11 = 0,
 };
@@ -238,9 +239,11 @@ pub fn containmentOf(style: *const css.Style) u32 {
 /// it, nor to a table's internal boxes - but a cell's layout and paint
 /// -; size containment not to a table, its wrapper or its box, but to
 /// its caption. Style containment applies to all (the walk keeps an
-/// element's counters and quotes in it, `counters.zig`).
+/// element's counters and quotes in it, `counters.zig`). A box whose
+/// contents are skipped has size containment too (`content-visibility:
+/// auto` far from the view).
 pub fn containOf(box: *const Box) u32 {
-    const bits = containmentOf(box.style);
+    const bits = containmentOf(box.style) | @as(u32, if (box.flags.skipped) css.CSSCN_SIZE else 0);
     if (bits & ~css.CSSCN_STYLE == 0) return bits;
     if (box.flags.anonymous or box.kind == .text or box.kind == .line_break or box.kind == .@"inline") return bits & css.CSSCN_STYLE;
     switch (box.style.box.display.internal) {

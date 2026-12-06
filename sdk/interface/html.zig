@@ -51,6 +51,7 @@ pub const LVO = struct {
     pub const TargetText = libraries.lvo(35);
     pub const ScrollTarget = libraries.lvo(36);
     pub const RevealNode = libraries.lvo(37);
+    pub const PageStale = libraries.lvo(38);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -90,6 +91,7 @@ pub const Fn = struct {
     pub const TargetText = *const fn (*HTMLBase, *html.Page, ?[*:0]const u8, *graphics.Rect, *graphics.Rect) callconv(.c) u32;
     pub const ScrollTarget = *const fn (*HTMLBase, *html.Page, i32, i32, i32, i32, *html.ScrollTo) callconv(.c) bool;
     pub const RevealNode = *const fn (*HTMLBase, *html.Page, *const html.Node, *html.ScrollTo) callconv(.c) bool;
+    pub const PageStale = *const fn (*HTMLBase, *const html.Page) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -268,5 +270,10 @@ pub const HTMLBase = opaque {
     /// Where to scroll to show an element, with its scroll-margin, its scrollers' scroll-padding and the snap: the boxes inside the viewport scrolled there now, the viewport's place into `to`; false where it makes no box.
     pub fn RevealNode(self: *HTMLBase, page: *html.Page, node: *const html.Node, to: *html.ScrollTo) bool {
         return libraries.call(self, LVO.RevealNode, Fn.RevealNode, .{ page, node, to });
+    }
+
+    /// Whether parts of the page with content-visibility: auto came near the view since it was laid out (ScrollNode) and are still skipped: LayoutPage at the size it has lays them out, not styling the page again.
+    pub fn PageStale(self: *HTMLBase, page: *const html.Page) bool {
+        return libraries.call(self, LVO.PageStale, Fn.PageStale, .{page});
     }
 };

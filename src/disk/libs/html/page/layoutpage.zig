@@ -108,7 +108,14 @@ const _page = @import("_page.zig");
 /// and laid out again, until they stay, four times at most: the sizes
 /// kept with the page for the next layout. A scroll bar a container has
 /// for what it holds does not count against its size; one it always
-/// has does.
+/// has does. `content-visibility: auto` skips what a box holds while it
+/// is far from the view - it is as large as `contain-intrinsic-size`
+/// says -, and lays it out once it is within half the viewport's height
+/// and width of the view, or holds the focus or the target, from then
+/// on; the page is laid out again until none more comes near. Where it
+/// was laid out at the same size and only parts came near since
+/// (`PageStale`), it is laid out again as it was styled, and the view
+/// kept on what it shows where parts above it grew.
 ///
 /// An `<img>` is as large as its picture, a side the page gives the
 /// other by the picture's ratio, held in by `min-width` and `max-width`
@@ -169,6 +176,6 @@ const _page = @import("_page.zig");
 pub fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32 {
     _ = hb;
     const h = _page.heldOf(page);
-    h.page.layOut(width, height) catch return html.HTMLERR_NOMEM;
+    h.page.layOutAsked(width, height) catch return html.HTMLERR_NOMEM;
     return html.HTML_OK;
 }

@@ -61,6 +61,15 @@
 //! html.library, which lays the page out again for each, to the link,
 //! the button, the field or the label under it alone.
 //!
+//! **Parts laid out as they come near** (since 2.3, with html.library
+//! 1.10). A page skips what a box with `content-visibility: auto` holds
+//! while it is far from the view. Where the view or a box in the page
+//! is scrolled so that such a part comes near, the page says so
+//! (`PageStale`) as it is drawn, and the layout process lays it out
+//! (`DoAsyncLayout`) - it is drawn as large as it was skipped till then
+//! -; the page's size and the view told again, the view as the page
+//! kept it on what it shows where parts above it grew.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -134,7 +143,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 2,
+    .revision = 3,
     .date = "06.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -171,6 +180,10 @@ const FORMS_REVISION = 6;
 /// The first that styles again only what a state reaches: `:hover`
 /// given to every element.
 const RESTYLE_REVISION = 9;
+/// The first that skips the parts of a page far from the view
+/// (`content-visibility: auto`) and says when one came near
+/// (`PageStale`).
+const STALE_REVISION = 10;
 
 /// The stack a page is laid out on: a page's boxes are laid out by
 /// calls in calls, as deep as its elements are in each other.
@@ -282,6 +295,11 @@ pub const Data = extern struct {
     forms: bool = false,
     /// Whether it styles again only what a state reaches (1.9).
     restyles: bool = false,
+    /// Whether it says when parts skipped came near the view (1.10).
+    stales: bool = false,
+    /// The layout process was asked to lay out the parts that came near
+    /// the view (`PageStale`), and has not yet.
+    stale_asked: bool = false,
     /// What the gadget is doing while it is active.
     mode: Mode = .none,
     /// The press was on what takes keys: the gadget keeps the keyboard
@@ -362,6 +380,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     if (hb.lib().revision < HTML_REVISION and hb.lib().version <= html.HTML_VERSION) return datatypes.DTERROR_INVALID_DATA;
     own.forms = hb.lib().revision >= FORMS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.restyles = hb.lib().revision >= RESTYLE_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.stales = hb.lib().revision >= STALE_REVISION or hb.lib().version > html.HTML_VERSION;
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.123; an older one does not look).
     if (own.forms) {
@@ -502,12 +521,20 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         sys.ReleaseSemaphore(&own.lock);
         return;
     };
-    if (width != own.laid_width or height != own.laid_height) {
+    // Parts of the page that came near the view laid out, at the size
+    // it has (`PageStale`): the view where the page kept it, on what it
+    // shows.
+    const stale = own.stales and own.laid_width != 0 and htmlOf(base).PageStale(page);
+    own.stale_asked = false;
+    var kept_view: ?[2]i32 = null;
+    if (width != own.laid_width or height != own.laid_height or stale) {
         var job = LayoutJob{ .hb = htmlOf(base), .page = page, .width = @intCast(width), .height = @intCast(height) };
         if (sys.NewStackRun(&layOutOn, &job, layout_stack) == html.HTML_OK) {
             own.laid_width = width;
             own.laid_height = height;
             own.view_x = unknown_view;
+            var view: html.Scroll = .{};
+            if (stale and htmlOf(base).NodeScroll(page, null, &view)) kept_view = .{ view.x, view.y };
         } else {
             own.laid_width = 0;
             own.laid_height = 0;
@@ -532,7 +559,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
             sys.ReleaseSemaphore(&own.lock);
         }
     }
-    tellSize(base, cl, o, box, total_w, total_h);
+    tellSize(base, cl, o, box, total_w, total_h, kept_view);
 }
 
 /// How large the page came out, kept in pixels. Under the lock.
@@ -546,9 +573,9 @@ fn measure(hb: *HTMLBase, own: *Data, page: *html.Page) void {
 
 /// The superclass told how much there is and how much of it shows, the
 /// view kept on the page.
-fn tellSize(base: *Base, cl: *Class, o: *Object, box: gc.Box, total_w: i32, total_h: i32) void {
-    const top_vert = @max(0, @min(askSuper(base, cl, o, dtc.DTA_TopVert), total_h - box.height));
-    const top_horiz = @max(0, @min(askSuper(base, cl, o, dtc.DTA_TopHoriz), total_w - box.width));
+fn tellSize(base: *Base, cl: *Class, o: *Object, box: gc.Box, total_w: i32, total_h: i32, view: ?[2]i32) void {
+    const top_vert = @max(0, @min(if (view) |v| v[1] else askSuper(base, cl, o, dtc.DTA_TopVert), total_h - box.height));
+    const top_horiz = @max(0, @min(if (view) |v| v[0] else askSuper(base, cl, o, dtc.DTA_TopHoriz), total_w - box.width));
     const tags = [_]TagItem{
         .{ .tag = dtc.DTA_TotalHoriz, .data = @bitCast(@as(isize, total_w)) },
         .{ .tag = dtc.DTA_TotalVert, .data = @bitCast(@as(isize, total_h)) },
@@ -583,6 +610,14 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
     defer sys.ReleaseSemaphore(&own.lock);
     const page = own.page orelse return;
     if (own.laid_width == 0) return;
+    // The view, or a box in the page, scrolled so that a part skipped
+    // came near (`content-visibility: auto`): the layout process asked
+    // to lay it out, once; it is drawn as large as it was skipped till
+    // then.
+    if (own.stales and !own.stale_asked and htmlOf(base).PageStale(page)) {
+        own.stale_asked = true;
+        kick(base, o, info);
+    }
     // Within the box and nowhere else.
     var clip: graphics.Rect = .{};
     gb.GetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&clip) }, .{} });

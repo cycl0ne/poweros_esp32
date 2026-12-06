@@ -86,3 +86,5 @@ u32 TargetText(*html.Page page, ?[*:0]const u8 directives, *graphics.Rect box, *
 bool ScrollTarget(*html.Page page, i32 x, i32 y, i32 dx, i32 dy, *html.ScrollTo to)
 /// Where to scroll to show an element, with its scroll-margin, its scrollers' scroll-padding and the snap: the boxes inside the viewport scrolled there now, the viewport's place into `to`; false where it makes no box.
 bool RevealNode(*html.Page page, *const html.Node node, *html.ScrollTo to)
+/// Whether parts of the page with content-visibility: auto came near the view since it was laid out (ScrollNode) and are still skipped: LayoutPage at the size it has lays them out, not styling the page again.
+bool PageStale(*const html.Page page)

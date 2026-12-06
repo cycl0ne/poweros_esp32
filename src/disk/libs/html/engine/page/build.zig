@@ -213,6 +213,10 @@ pub const Builder = struct {
     tops: List(TopBox) = .{},
     /// Where an open select's list goes (`Page.picker_place`).
     picker_place: ?[3]i32 = null,
+    /// The elements whose `content-visibility: auto` the page has shown
+    /// near the view (`Page.near`): what they hold is laid out, what any
+    /// other's holds skipped. None, and all are skipped.
+    near: ?*const memory_mod.PointerMap(u8) = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -528,6 +532,14 @@ pub const Builder = struct {
             const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
             placeOutOfFlow(box, style, parent_style, !to_viewport);
             if (made.? != box) layerFlags(made.?, style, false, true);
+            // `content-visibility: auto` skips what it holds while it is
+            // not near the view (CSS Contain 2's 4.1): where the page has
+            // not shown it so.
+            if (style.containment.content_visibility == .auto and box.part == .none and
+                box_mod.containOf(box) & css.CSSCN_PAINT != 0)
+            {
+                box.flags.skipped = if (b.near) |n| n.get(node) == null else true;
+            }
             const top_order: ?usize = if (parent != null) (if (b.top) |t| t.indexOf(node) else null) else null;
             if (top_order) |order| {
                 try b.toTopLayer(box, node, order);

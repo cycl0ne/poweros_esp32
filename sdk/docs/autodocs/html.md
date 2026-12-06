@@ -30,6 +30,7 @@ Generated from the source by `./zig build autodoc`.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
 - [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
+- [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out.
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
 - [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
 - [QueryHTML](#queryhtml) - The first element at or under `from` that a CSS selector names, as `querySelector()` finds it.
@@ -1370,7 +1371,14 @@ laid out - for `@container` and the `cq` units of what they hold -
 and laid out again, until they stay, four times at most: the sizes
 kept with the page for the next layout. A scroll bar a container has
 for what it holds does not count against its size; one it always
-has does.
+has does. `content-visibility: auto` skips what a box holds while it
+is far from the view - it is as large as `contain-intrinsic-size`
+says -, and lays it out once it is within half the viewport's height
+and width of the view, or holds the focus or the target, from then
+on; the page is laid out again until none more comes near. Where it
+was laid out at the same size and only parts came near since
+(`PageStale`), it is laid out again as it was styled, and the view
+kept on what it shows where parts above it grew.
 
 An `<img>` is as large as its picture, a side the page gives the
 other by the picture's ratio, held in by `min-width` and `max-width`
@@ -1798,6 +1806,82 @@ None known.
 var width: u32 = 0;
 var height: u32 = 0;
 hb.PageSize(page, &width, &height);
+```
+
+## PageStale
+
+Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out.
+
+**SYNOPSIS**
+
+```zig
+fn PageStale(hb: *HTMLBase, page: *const html.Page) bool
+```
+
+**SINCE**
+
+1.10. LVO -156.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+
+**RESULT**
+
+True where `ScrollNode` moved the viewport, or a box that scrolls,
+so that a part skipped came near the view; false where none did,
+and for a page not laid out.
+
+**BEHAVIOR**
+
+A box with `content-visibility: auto` far from the view is laid out
+as its `contain-intrinsic-size` makes it, and what it holds is
+neither laid out, nor drawn, nor found (CSS Contain 2's 4.1). Within
+half the viewport's height and width of the view - and of the
+scrollport of a box that scrolls it -, or holding the element with
+the focus or the target, it is near, and `LayoutPage` lays out what
+it holds; from then on for the page's life. `ScrollNode` lays out
+nothing: it finds where a part skipped comes near, and the page is
+stale. `LayoutPage` at the size the page has lays it out then
+without styling the page again, and keeps the view on what it shows
+where parts above it grew: the program reads `PageSize` and where
+the viewport is (`NodeScroll` for no node) again after it.
+
+A program that lays the page out on a process of its own, and moves
+the view on a task that may not, asks after a scroll, and has the
+page laid out where it is stale - a part shows as large as its
+`contain-intrinsic-size` until then, as in a browser.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+A part once near stays laid out while the page lives; a browser
+skips it again once it is far.
+
+**SEE ALSO**
+
+`ScrollNode`, `LayoutPage`, `PageSize`, `NodeScroll`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+_ = hb.ScrollNode(page, null, 0, top, &damage);
+if (hb.PageStale(page)) _ = hb.LayoutPage(page, width, height);
 ```
 
 ## PageText
@@ -2338,6 +2422,11 @@ viewport stays where it is in it, and one `sticky` to it keeps to it.
 Its `damage` is the whole viewport where it is now. A page laid out
 again keeps the viewport where it was, held to the page as large as
 it is then.
+
+Since 1.10 it lays nothing out: where the viewport or a box moved so
+that a part with `content-visibility: auto` whose contents are
+skipped comes near the view, the page is stale (`PageStale`), and
+`LayoutPage` at the size it has lays that part out.
 
 **CONTEXT**
 

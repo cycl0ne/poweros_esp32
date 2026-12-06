@@ -3294,3 +3294,46 @@ test "container queries (1.10): styled again with the containers' sizes as laid 
     // high as that width makes it.
     try expectRect(&laid, "m", .{ 0, 70, 300, 30 });
 }
+
+test "content-visibility: auto (1.10): parts far from the view skipped, as high as contain-intrinsic-size; those near laid out, after a scroll too, the view kept to what it shows; the focus's part laid out wherever it is" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } section { content-visibility: auto; contain-intrinsic-size: auto 50px }
+        \\section > div { height: 100px }</style>
+        \\<section id=s1><div>Near</div></section><section><div></div></section><section><div></div></section>
+        \\<section><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section id=s7><div></div></section><section id=s8><div>Far</div></section>
+        \\<section id=s9><div><a id=f href=#x>Link</a></div></section><section id=s10><div></div></section>
+        \\<section><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section id=s14><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section id=s20><div></div></section>
+    , 300, 200);
+    defer laid.deinit();
+    // Within half the viewport's height of it: the first seven, the
+    // seventh touching it as they were skipped.
+    try expectRect(&laid, "s1", .{ 0, 0, 300, 100 });
+    try expectRect(&laid, "s7", .{ 0, 600, 300, 100 });
+    try expectRect(&laid, "s8", .{ 0, 700, 300, 50 });
+    try expectRect(&laid, "s20", .{ 0, 1300, 300, 50 });
+    try testing.expect(drawsText(&laid, "Near"));
+    try testing.expect(!drawsText(&laid, "Far"));
+    try testing.expect(!laid.page.stale);
+    // Scrolled down to 1000: the parts from 850 to 1300 near, and the
+    // three above the view grow - the view as far down as they did.
+    _ = try laid.page.scrollNode(null, 0, 1000 * 64);
+    try testing.expect(laid.page.stale);
+    try laid.page.layOutAsked(300, 200);
+    try testing.expect(!laid.page.stale);
+    try testing.expectEqual(@as(i32, 1150 * 64), laid.page.view[1]);
+    try expectRect(&laid, "s10", .{ 0, 800, 300, 50 });
+    try expectRect(&laid, "s14", .{ 0, 1150, 300, 100 });
+    try expectRect(&laid, "s20", .{ 0, 1750, 300, 100 });
+    try testing.expect(!drawsText(&laid, "Link"));
+    // The focus given in a part skipped: laid out, above the view.
+    try testing.expect(try laid.page.setState(byId(&laid, "f"), state_bits.HTMLSTATE_FOCUS, state_bits.HTMLSTATE_FOCUS));
+    try testing.expect(drawsText(&laid, "Link"));
+    try expectRect(&laid, "s9", .{ 0, 750, 300, 100 });
+    try testing.expectEqual(@as(i32, 1200 * 64), laid.page.view[1]);
+    try testing.expect(!drawsText(&laid, "Far"));
+}

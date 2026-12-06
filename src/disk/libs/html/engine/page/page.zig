@@ -193,6 +193,15 @@ pub const Page = struct {
     /// Conditional 5's container queries): each one's content box in
     /// pixels, which what it holds is styled with (`queryContainers`).
     containers: walk.ContainerSizes = .{},
+    /// The elements whose `content-visibility: auto` was shown near the
+    /// view, or held the focus or the target (CSS Contain 2's 4.1): what
+    /// they hold is laid out from then on (`revealNear`).
+    near: memory_mod.PointerMap(u8) = .{},
+    /// A part with `content-visibility: auto` is skipped.
+    lazy: bool = false,
+    /// A part skipped came near the view since the page was laid out
+    /// (`scrollNode`): `layOutAsked` at the size it has lays it out.
+    stale: bool = false,
     has_marks: []u32 = &.{},
     mark_words: u32 = 0,
     /// What the last `setState` that changed a state did to what is
@@ -230,6 +239,7 @@ pub const Page = struct {
         page.kept.deinit(page.memory);
         page.records.deinit(page.memory);
         page.containers.deinit(page.memory);
+        page.near.deinit(page.memory);
         page.memory.free(u32, page.has_marks);
         page.forms.deinit();
         page.pending.deinit(page.memory);
@@ -357,6 +367,7 @@ pub const Page = struct {
         b.describer.top = &page.top;
         b.top = &page.top;
         b.describer.containers = &page.containers;
+        b.near = &page.near;
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
@@ -372,6 +383,19 @@ pub const Page = struct {
     /// Styled - the document may have changed since the last time -,
     /// laid out for a viewport `width` by `height` pixels, and painted.
     pub fn layOut(page: *Page, width: u32, height: u32) Error!void {
+        return page.layOutAs(width, height, true);
+    }
+
+    /// `LayoutPage`'s: as `layOut`, but where the page was laid out at
+    /// that size already and only parts skipped came near the view since
+    /// (`stale`), its boxes laid out again as they are, not styled.
+    pub fn layOutAsked(page: *Page, width: u32, height: u32) Error!void {
+        const same = if (page.viewport) |v| v[0] == width and v[1] == height else false;
+        return page.layOutAs(width, height, !(same and page.stale and page.laid and page.root != null));
+    }
+
+    fn layOutAs(page: *Page, width: u32, height: u32, styled_again: bool) Error!void {
+        page.stale = false;
         page.laid = false;
         page.display.clear();
         page.fx.clear();
@@ -383,7 +407,7 @@ pub const Page = struct {
         page.viewport = .{ width, height };
         const clock = page.options.clock;
         const started = if (clock) |c| c() else 0;
-        try page.style(width, height);
+        if (styled_again) try page.style(width, height) else page.forget();
         const styled = if (clock) |c| c() else 0;
         const w = @as(i32, @intCast(@min(width, 1 << 20))) * seam.unit;
         const h = @as(i32, @intCast(@min(height, 1 << 20))) * seam.unit;
@@ -394,7 +418,7 @@ pub const Page = struct {
             return;
         };
         try flow.layoutRoot(&page.layout, root, w, h);
-        root = (try page.queryContainers(root, width, height)) orelse {
+        root = (try page.settle(root, width, height)) orelse {
             page.laid = true;
             return;
         };
@@ -428,6 +452,82 @@ pub const Page = struct {
         try scrolling.resnap(page);
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
         try page.findTargetMarks();
+    }
+
+    /// The page laid out until it settles: styled again for its size
+    /// containers (`queryContainers`), and laid out again where parts
+    /// with `content-visibility: auto` came near the view (`revealNear`),
+    /// the view kept to what it shows where parts above it grew -
+    /// `max_reveal_rounds` times at most. The root's box as it is then,
+    /// null where none is made.
+    fn settle(page: *Page, laid: *Box, width: u32, height: u32) Error!?*Box {
+        var root = laid;
+        var above: List(Grown) = .{};
+        defer above.deinit(page.memory);
+        var rounds: u32 = 0;
+        while (true) : (rounds += 1) {
+            root = (try page.queryContainers(root, width, height)) orelse return null;
+            page.restoreScrolls(root);
+            if (rounds == max_reveal_rounds) return root;
+            above.clear();
+            if (!try page.revealNear(root, &above)) return root;
+            page.forget();
+            try flow.layoutRoot(&page.layout, root, page.width, page.height);
+            // What the view shows where it was: as far down as the parts
+            // shown above it grew (CSS Scroll Anchoring 1, roughly).
+            var grew: i32 = 0;
+            for (above.items()) |g| {
+                var f = Finder{ .node = g.node };
+                f.visit(root, root.x, root.y);
+                if (f.found) |r| grew += r.height - g.height;
+            }
+            page.view[1] = @max(0, page.view[1] + grew);
+        }
+    }
+
+    /// The parts with `content-visibility: auto` whose contents are
+    /// skipped shown where they are near the view - within half the
+    /// viewport's width and height of it, and of the scrollport of a box
+    /// that scrolls them (CSS Contain 2's 4.1 leaves how near to the
+    /// browser) -, or hold the focus or the target: kept in `near`, their
+    /// contents to be laid out. Those wholly above the view put in
+    /// `above` with their heights. Whether any was shown; `lazy` kept.
+    fn revealNear(page: *Page, root: *Box, above: *List(Grown)) Error!bool {
+        var r = Revealer{
+            .page = page,
+            .area = page.nearArea(),
+            .wanted = .{ page.user.focus, page.user.target },
+            .above = above,
+            .view_top = page.view[1],
+        };
+        try r.visit(root, root.x, root.y, r.area);
+        page.lazy = r.skipped;
+        return r.found;
+    }
+
+    /// Whether a part skipped is near the view as it is now - the page as
+    /// laid out -, or holds `node`.
+    fn anyNear(page: *Page, node: ?*const Node) bool {
+        const root = page.root orelse return false;
+        var r = Revealer{ .page = page, .area = if (node == null) page.nearArea() else nowhere, .wanted = .{ node, null }, .look = true };
+        r.visit(root, root.x, root.y, r.area) catch return true;
+        return r.found;
+    }
+
+    /// The view and how near to it counts, in 64ths: left, top, right,
+    /// bottom.
+    fn nearArea(page: *const Page) [4]i32 {
+        const v = page.viewportRect();
+        const mx = @divTrunc(v[2], 2);
+        const my = @divTrunc(v[3], 2);
+        return .{ v[0] - mx, v[1] - my, v[0] + v[2] + mx, v[1] + v[3] + my };
+    }
+
+    /// What the last layout left on the boxes forgotten and given back,
+    /// for them to be laid out again as they are.
+    fn forget(page: *Page) void {
+        if (page.root) |root| forgetLaid(root);
+        page.results.deinit();
     }
 
     /// Container queries (CSS Conditional 5's 2): where the size
@@ -616,6 +716,7 @@ pub const Page = struct {
             };
             if (to[0] == page.view[0] and to[1] == page.view[1]) return null;
             page.view = to;
+            if (page.lazy and !page.stale) page.stale = page.anyNear(null);
             return .{ .x = to[0], .y = to[1], .width = v[2], .height = v[3] };
         };
         const root = page.root orelse return null;
@@ -631,6 +732,7 @@ pub const Page = struct {
         s.x = to[0];
         s.y = to[1];
         try page.keepScroll(n, to[0], to[1]);
+        if (page.lazy and !page.stale) page.stale = page.anyNear(null);
         return page.drawnArea(box);
     }
 
@@ -741,7 +843,12 @@ pub const Page = struct {
         const v = page.viewport orelse return true;
         const clock = page.options.clock;
         const started = if (clock) |c| c() else 0;
-        switch (restyle.restyle(page, was) catch .whole) {
+        // A focus or a target given in a part skipped: the page laid out
+        // with it shown (CSS Contain 2's 4.1).
+        const shown = page.lazy and page.laid and set & which & (sdk_html.HTMLSTATE_FOCUS | sdk_html.HTMLSTATE_TARGET) != 0 and
+            page.anyNear(node);
+        const outcome: restyle.Outcome = if (shown) .whole else restyle.restyle(page, was) catch .whole;
+        switch (outcome) {
             .unseen => page.redrawn = .nothing,
             .painted => {
                 page.redrawn = .painted;
@@ -1082,6 +1189,115 @@ pub const ScrollState = struct {
 /// How many times a page is styled and laid out again for its size
 /// containers.
 const max_container_rounds = 4;
+
+/// How many times a page is laid out again for the parts with
+/// `content-visibility: auto` that come near the view: once for each
+/// depth of them in each other.
+const max_reveal_rounds = 8;
+
+/// No view at all: nothing is near it.
+const nowhere = [4]i32{ std.math.maxInt(i32), std.math.maxInt(i32), std.math.minInt(i32), std.math.minInt(i32) };
+
+/// A part shown above the view, and how high it was skipped.
+const Grown = struct { node: *const Node, height: i32 };
+
+/// What a layout leaves on a box, and on those in it, forgotten.
+fn forgetLaid(box: *Box) void {
+    box.lines = null;
+    box.laid = null;
+    box.grid = null;
+    box.scroll = null;
+    box.sticky = null;
+    box.first_baseline = null;
+    box.last_baseline = null;
+    box.cell = .{};
+    box.clamp_lines = std.math.maxInt(u32);
+    box.clamp_ellipsis = null;
+    if (box.marker) |m| forgetLaid(m);
+    var child = box.first;
+    while (child) |c| : (child = c.next) forgetLaid(c);
+}
+
+/// The parts with `content-visibility: auto` skipped found near the view,
+/// or holding an element wanted shown (`Page.revealNear`); or only looked
+/// for (`look`).
+const Revealer = struct {
+    page: *Page,
+    /// The view and how near to it counts, in 64ths: left, top, right,
+    /// bottom.
+    area: [4]i32,
+    /// The focus and the target: what holds them is shown wherever it is.
+    wanted: [2]?*const Node,
+    /// Only looked for: none shown, and the first found ends it.
+    look: bool = false,
+    /// The parts shown wholly above the view (`view_top`).
+    above: ?*List(Grown) = null,
+    view_top: i32 = 0,
+    found: bool = false,
+    /// A part was left skipped.
+    skipped: bool = false,
+
+    fn visit(r: *Revealer, box: *Box, x: i32, y: i32, area: [4]i32) Error!void {
+        if (r.look and r.found) return;
+        if (box.flags.skipped) {
+            if (box.style.containment.content_visibility != .auto) return;
+            const n = box.node orelse return;
+            const near = x <= area[2] and x +| box.width >= area[0] and y <= area[3] and y +| box.height >= area[1];
+            if (!near and !r.holds(n)) {
+                r.skipped = true;
+                return;
+            }
+            r.found = true;
+            if (r.look) return;
+            try r.page.near.put(r.page.memory, n, 1);
+            box.flags.skipped = false;
+            if (r.above) |list| {
+                if (y +| box.height <= r.view_top) try list.append(r.page.memory, .{ .node = n, .height = box.height });
+            }
+            return;
+        }
+        // In a box that scrolls: as it scrolls it, and as near to its
+        // scrollport as to the view.
+        var inner = area;
+        var dx: i32 = 0;
+        var dy: i32 = 0;
+        if (box.flags.clips and box.flags.scrolls) {
+            if (box.scroll) |s| {
+                const a = paint.clipArea(box, x, y);
+                const mx = @divTrunc(a.width, 2);
+                const my = @divTrunc(a.height, 2);
+                inner = .{ @max(area[0], a.x -| mx), @max(area[1], a.y -| my), @min(area[2], a.x +| a.width +| mx), @min(area[3], a.y +| a.height +| my) };
+                dx = s.x;
+                dy = s.y;
+            }
+        }
+        if (box.lines) |ls| {
+            for (ls.lines) |ln| {
+                for (ls.fragments[ln.first..][0..ln.count]) |frag| {
+                    const b = ls.items[frag.item].box;
+                    switch (frag.kind) {
+                        .atomic, .out => try r.visit(b, x + b.x - dx, y + b.y - dy, inner),
+                        .box, .text => {},
+                    }
+                }
+            }
+            return;
+        }
+        var child = box.first;
+        while (child) |c| : (child = c.next) {
+            if (c.kind == .block) try r.visit(c, x + c.x - dx, y + c.y - dy, inner);
+        }
+    }
+
+    fn holds(r: *const Revealer, n: *const Node) bool {
+        for (r.wanted) |w| {
+            if (w) |x| {
+                if (tree.isInclusiveAncestor(n, x)) return true;
+            }
+        }
+        return false;
+    }
+};
 
 /// The content boxes of the size containers in `box`, by their elements,
 /// in pixels: an element's principal box whose `container-type` is not

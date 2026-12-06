@@ -48,6 +48,7 @@ const SetFieldValue = @import("page/setfieldvalue.zig").SetFieldValue;
 const TargetText = @import("page/targettext.zig").TargetText;
 const ScrollTarget = @import("page/scrolltarget.zig").ScrollTarget;
 const RevealNode = @import("page/revealnode.zig").RevealNode;
+const PageStale = @import("page/pagestale.zig").PageStale;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -106,6 +107,7 @@ const contract_files = [_][]const u8{
     @embedFile("page/targettext.zig"),
     @embedFile("page/scrolltarget.zig"),
     @embedFile("page/revealnode.zig"),
+    @embedFile("page/pagestale.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -219,6 +221,10 @@ fn lvoRevealNode(base: *HTMLBase, page: *html.Page, node: *const html.Node, to: 
     return RevealNode(base, page, node, to);
 }
 
+fn lvoPageStale(base: *HTMLBase, page: *const html.Page) callconv(.c) bool {
+    return PageStale(base, page);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -260,6 +266,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoTargetText),
     vec(lvoScrollTarget),
     vec(lvoRevealNode),
+    vec(lvoPageStale),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
