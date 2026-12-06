@@ -944,7 +944,9 @@ file's bytes read through dos.library -, or `text/plain`, always in
 UTF-8. Its address is the button's `formaction`, else the form's
 `action`, else the page's own, read against the page's address and
 its `<base>` - as a link's `href` is - where the page has
-`HPA_Fetch`, as it is written where it has not.
+`HPA_Fetch`, as it is written where it has not. A link's address
+keeps the place its `href` names: `/#faq` on `http://host/` is
+`http://host/#faq`, `#faq` stays `#faq` (since 1.13).
 
 **CONTEXT**
 

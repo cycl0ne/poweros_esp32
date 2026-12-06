@@ -88,23 +88,33 @@ pub const Sender = struct {
     /// The page's `<base href>`.
     base: ?[]const u8,
 
-    /// A link followed: its address, read against the page's.
+    /// A link followed: its address, read against the page's, with the
+    /// place on the page it names - `/#faq` on `http://host/` comes to
+    /// `http://host/#faq` -, which reading it leaves off (since 1.13).
+    /// One that names only a place, `#faq`, is kept as it is written.
     pub fn link(s: Sender, anchor: *const Node, out: *Pending) Error!void {
         out.clear();
         out.action = sdk_html.HTMLACT_LINK;
         out.node = anchor;
-        const href = tree.attributeValue(anchor, "href") orelse "";
-        try s.address(mem.trim(u8, href, " \t\n\r\x0C"), &out.address);
+        const href = mem.trim(u8, tree.attributeValue(anchor, "href") orelse "", " \t\n\r\x0C");
+        if (!try s.address(href, &out.address)) return;
+        const hash = mem.indexOfScalar(u8, href, '#') orelse return;
+        // The address read has no place of its own: the NUL after it
+        // gives way to the link's.
+        _ = out.address.pop();
+        try out.address.appendSlice(s.memory, href[hash..]);
+        try out.address.append(s.memory, 0);
     }
 
     /// `text` read against the page's address and `<base>` into `out`,
-    /// with a NUL; as it is where nothing reads it.
-    fn address(s: Sender, text: []const u8, out: *List(u8)) Error!void {
+    /// with a NUL; as it is where nothing reads it. Whether it was read.
+    fn address(s: Sender, text: []const u8, out: *List(u8)) Error!bool {
         out.clear();
         var room: [2048]u8 = undefined;
         const read = if (s.resolve) |r| r.resolve(r.context, text, s.base, &room) else null;
         try out.appendSlice(s.memory, if (read) |a| a else text);
         try out.append(s.memory, 0);
+        return read != null;
     }
 
     /// The form `form` sent by `submitter` (null for one sent by Enter
@@ -144,7 +154,7 @@ pub const Sender = struct {
         out.node = submitter orelse form;
         out.post = post;
         const action = mem.trim(u8, attributeOf(submitter, form, "formaction", "action") orelse "", " \t\n\r\x0C");
-        try s.address(action, &out.address);
+        _ = try s.address(action, &out.address);
         switch (kind) {
             .urlencoded => {
                 var query: List(u8) = .{};

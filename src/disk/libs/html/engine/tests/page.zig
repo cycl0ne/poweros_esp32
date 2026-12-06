@@ -3467,3 +3467,45 @@ test "animations and transitions (1.12): one on a scroll or a view timeline not 
     try testing.expectEqual(@as(u64, 0), try laid.page.animate());
     try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
 }
+
+test "a link followed: its address read against the page's with the place it names kept, one that names only a place as it is written (1.13)" {
+    // As http.address reads an address: the place left off.
+    const Fetched = struct {
+        fn fetch(_: *anyopaque, _: []const u8, _: ?[]const u8) ?[]const u8 {
+            return null;
+        }
+        fn release(_: *anyopaque, _: []const u8) void {}
+        fn resolve(_: *anyopaque, address: []const u8, _: ?[]const u8, into: []u8) ?[:0]const u8 {
+            if (address.len == 0 or address[0] == '#') return null;
+            const path = address[0 .. mem.indexOfScalar(u8, address, '#') orelse address.len];
+            const read = std.fmt.bufPrintZ(into, "http://example.com{s}", .{path}) catch return null;
+            return read;
+        }
+    };
+    var styler = HostStyler{};
+    var fixed = seam.Fixed{};
+    const doc = (try parse.parse(memory_mod.test_memory,
+        \\<!DOCTYPE html><style>body { margin: 0 } a { display: block; height: 20px }</style>
+        \\<a id=there href="/news/">n</a><a id=place href=" /#faq ">f</a><a id=here href="#faq">h</a>
+    , .{})).doc;
+    defer doc.destroy();
+    var context: u8 = 0;
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = fixed.fonts(),
+        .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release, .resolve = Fetched.resolve },
+    });
+    defer page.destroy();
+    try page.layOut(200, 100);
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "there", "http://example.com/news/" },
+        .{ "place", "http://example.com/#faq" },
+        .{ "here", "#faq" },
+    };
+    for (cases) |c| {
+        const node = tree.findId(doc.public.node, c[0]).?;
+        const r = page.nodeBox(node).?;
+        try testing.expectEqual(html_api.HTMLACT_LINK, try page.activate(node, r.x + 1, r.y + 1));
+        try testing.expectEqualStrings(c[1], pendingText(&page.pending.address));
+    }
+}

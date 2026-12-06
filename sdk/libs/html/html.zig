@@ -633,7 +633,9 @@ pub const Submission = extern struct {
     method: [*:0]const u8 = "GET",
     /// Where it goes: the form's action or the link's address read
     /// against the page's own and its `<base>`; a GET's entries its
-    /// query. Null for a file field.
+    /// query. A link's keeps the place it names, `#` and its name
+    /// (since 1.13); one that names only a place is that, `#faq`. Null
+    /// for a file field.
     address: ?[*:0]const u8 = null,
     /// A POST's body and its `Content-Type`:
     /// `application/x-www-form-urlencoded`, `multipart/form-data` with
