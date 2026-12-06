@@ -174,7 +174,9 @@ size from starting a process for every pixel.
 `DTSIF_LAYOUT` is set while the work is going on, and
 `DTSIF_LAYOUTPROC` until the process has let go of the object, which
 `DisposeDTObject` waits for: nothing disposes of an object mid-layout
-(since 1.6).
+(since 1.6). `DTA_LayoutProc` names the process from this call until
+the object is laid out, and is null by the time `DTA_Sync` is told
+(since 1.8).
 
 **CONTEXT**
 

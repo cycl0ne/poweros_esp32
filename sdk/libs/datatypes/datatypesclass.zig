@@ -59,7 +59,11 @@ pub const DTA_Data = DTA_Dummy + 22;
 pub const DTA_TextFont = DTA_Dummy + 23;
 /// A `[*]const MethodID` ending in `~0`: the methods the object answers.
 pub const DTA_Methods = DTA_Dummy + 24;
-/// The process laying the object out, while one is running.
+/// The process laying the object out, while one is running. Null again
+/// by the time the layout is told done (`DTA_Sync`), while the process
+/// is still telling it - a program asking as it hears so is told no
+/// process - and from the first, never naming a process that has gone
+/// (since datatypes.library 1.8).
 pub const DTA_LayoutProc = DTA_Dummy + 27;
 /// Bool: the program's pointer shows that something is going on.
 pub const DTA_Busy = DTA_Dummy + 28;

@@ -42,6 +42,9 @@ const Job = extern struct {
 /// the object: whoever disposes of the object waits for that
 /// (`_class.waitForLayout`), so the object - the class's part of it
 /// first - is not given back while anything here may still touch it.
+/// `DTA_LayoutProc` is cleared before the news is told, not after it:
+/// a program that hears it on another processor asks at once whether
+/// the object is laid out, and is to be told yes (since 1.8).
 fn layoutProcess(sys: *ExecBase) callconv(.c) void {
     const me = sys.FindTask(null).?;
     const job: *Job = @ptrCast(@alignCast(me.user_data orelse return));
@@ -91,18 +94,21 @@ fn layoutProcess(sys: *ExecBase) callconv(.c) void {
         // into a window that is no longer there.
         sys.ObtainSemaphore(&own.special.lock);
         var last = job.info;
+        // Laid out: nothing lays it out any longer, though this process
+        // still holds it until it has told so.
+        own.layout_proc = null;
         sys.ReleaseSemaphore(&own.special.lock);
         sdk.gadgets.support.notify(db.intuition_base, job.object, &last, &told, 0);
         // A size that came while the news was told is laid out for as
-        // well; else the object is let go of.
+        // well, by this process again; else the object is let go of.
         sys.ObtainSemaphore(&own.special.lock);
         if (own.special.flags & dtc.DTSIF_NEWSIZE != 0) {
             own.special.flags &= ~dtc.DTSIF_NEWSIZE;
+            own.layout_proc = @ptrCast(me);
             sys.ReleaseSemaphore(&own.special.lock);
             continue;
         }
         own.special.flags &= ~dtc.DTSIF_LAYOUTPROC;
-        own.layout_proc = null;
         own.layout_job = null;
         sys.ReleaseSemaphore(&own.special.lock);
         break;
@@ -138,7 +144,9 @@ fn layoutProcess(sys: *ExecBase) callconv(.c) void {
 /// `DTSIF_LAYOUT` is set while the work is going on, and
 /// `DTSIF_LAYOUTPROC` until the process has let go of the object, which
 /// `DisposeDTObject` waits for: nothing disposes of an object mid-layout
-/// (since 1.6).
+/// (since 1.6). `DTA_LayoutProc` names the process from this call until
+/// the object is laid out, and is null by the time `DTA_Sync` is told
+/// (since 1.8).
 ///
 /// CONTEXT:
 /// - Waits: for memory and for the object's lock, briefly.
@@ -197,14 +205,18 @@ pub fn DoAsyncLayout(db: *DataTypesBase, object: *classusr.Object, layout: *gc.G
             .{ .tag = dos.NP_UserData, .data = @intFromPtr(job) },
             .{},
         };
+        // The lock is held until the process is named: the process takes
+        // it before anything else, so it cannot have laid the object out
+        // and said that nothing does - on another processor, before
+        // CreateNewProc is back - only to be named as laying it out
+        // after that, for good (since 1.8).
         sys.ObtainSemaphore(&own.special.lock);
         own.layout_job = block;
-        sys.ReleaseSemaphore(&own.special.lock);
         if (db.dos_base.CreateNewProc(&tags)) |process| {
             own.layout_proc = @ptrCast(process);
+            sys.ReleaseSemaphore(&own.special.lock);
             return 1;
         }
-        sys.ObtainSemaphore(&own.special.lock);
         own.layout_job = null;
         sys.ReleaseSemaphore(&own.special.lock);
         sys.FreeVec(block);
