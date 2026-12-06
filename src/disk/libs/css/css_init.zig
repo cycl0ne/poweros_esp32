@@ -100,9 +100,10 @@ pub const LIBRARY_VERSION = 1;
 /// inside it, its later siblings, any - from the compounds of the rules
 /// that test the states, found once for the rules as they are filed;
 /// `RestartCascade` begins a walk again with the styles kept, so that an
-/// element styled as before is answered the same style.
+/// element styled as before is answered the same style - a calculation
+/// kept once for it, as strings and lists are.
 pub const LIBRARY_REVISION = 14;
-const BUILD_DATE = "05.12.2026";
+const BUILD_DATE = "06.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

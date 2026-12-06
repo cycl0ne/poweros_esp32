@@ -141,16 +141,27 @@ pub const Kept = struct {
     // The font group's (1.12).
     features: intern.Lists(css.FeatureSetting) = .{},
     palette_colours: intern.Lists(css.PaletteColour) = .{},
+    // Calculations (1.14): their trees' nodes and children, and the
+    // calculations made of them.
+    calc_nodes: intern.Lists(calc.Node) = .{},
+    calc_kids: intern.Lists(u32) = .{},
+    expressions: intern.Set(Expression) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
         inline for (list_fields) |name| @field(k, name).deinit(k.table);
+        k.calc_nodes.deinit(k.table);
+        k.calc_kids.deinit(k.table);
+        k.expressions.deinit(k.table);
     }
 
     /// Forgets everything (the memory it was in is emptied).
     pub fn clear(k: *Kept) void {
         k.strings.clear();
         inline for (list_fields) |name| @field(k, name).clear();
+        k.calc_nodes.clear();
+        k.calc_kids.clear();
+        k.expressions.clear();
     }
 
     const list_fields = .{
@@ -1112,14 +1123,43 @@ pub fn calcLength(b: *Builder, s: Source, m: Match, env: *const calc.Environment
         return lp;
     }
     // Kept: a copy of the expression in the style's memory.
-    const kept = memory.create(Expression) orelse return error.OutOfMemory;
-    kept.* = .{ .tree = .{}, .root = 0 };
-    kept.root = calc.simplify(&scratch, root, &kept.tree, memory, .{}) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Complex => return .{},
+    var copy: calc.Tree = .{};
+    const top = calc.simplify(&scratch, root, &copy, memory, .{}) catch |err| {
+        copy.deinit(memory);
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Complex => return .{},
+        }
     };
-    kept.depth = calc.depthOf(&kept.tree, kept.root);
-    return .{ .kind = .expression, .expression = @ptrCast(kept) };
+    return .{ .kind = .expression, .expression = @ptrCast(try keepTree(b, &copy, top)) };
+}
+
+/// A calculation's tree, made in the style's memory, kept for the
+/// layout - the tree given up. Where the cascade keeps values once, the
+/// one copy of it (1.14): two groups with the same calculation then
+/// compare the same, and an element styled again is answered the style
+/// it had.
+fn keepTree(b: *Builder, tree: *calc.Tree, root: u32) Error!*const Expression {
+    const memory = b.context.memory;
+    const depth = calc.depthOf(tree, root);
+    if (b.context.kept) |k| {
+        defer tree.deinit(memory);
+        const nodes = try k.calc_nodes.intern(k.table, memory, tree.nodes.items());
+        const kids = try k.calc_kids.intern(k.table, memory, tree.kids.items());
+        // Only read from now on: the lists' room is the kept copies.
+        const e = Expression{
+            .tree = .{ .nodes = .{ .room = @constCast(nodes), .len = nodes.len }, .kids = .{ .room = @constCast(kids), .len = kids.len } },
+            .root = root,
+            .depth = depth,
+        };
+        return k.expressions.intern(k.table, memory, &e);
+    }
+    const kept = memory.create(Expression) orelse {
+        tree.deinit(memory);
+        return error.OutOfMemory;
+    };
+    kept.* = .{ .tree = tree.*, .root = root, .depth = depth };
+    return kept;
 }
 
 /// A length, a percentage, or a sum of the two, as two numbers.
@@ -1866,17 +1906,21 @@ pub fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercen
         .expression => {
             const memory = b.context.memory;
             const e: *const Expression = @ptrCast(@alignCast(lp.expression.?));
-            const kept = memory.create(Expression) orelse return error.OutOfMemory;
-            kept.* = .{ .tree = .{}, .root = 0 };
-            const copied = calc.simplify(&e.tree, e.root, &kept.tree, memory, .{}) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.Complex => return .{},
+            var tree: calc.Tree = .{};
+            const top = made: {
+                errdefer tree.deinit(memory);
+                const copied = calc.simplify(&e.tree, e.root, &tree, memory, .{}) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Complex => {
+                        tree.deinit(memory);
+                        return .{};
+                    },
+                };
+                const hundred = try tree.add(memory, .{ .op = .value, .unit = .percent, .number = 100 }, &.{});
+                const less = try tree.add(memory, .{ .op = .negate }, &.{copied});
+                break :made try tree.add(memory, .{ .op = .sum }, &.{ hundred, less });
             };
-            const hundred = try kept.tree.add(memory, .{ .op = .value, .unit = .percent, .number = 100 }, &.{});
-            const less = try kept.tree.add(memory, .{ .op = .negate }, &.{copied});
-            kept.root = try kept.tree.add(memory, .{ .op = .sum }, &.{ hundred, less });
-            kept.depth = calc.depthOf(&kept.tree, kept.root);
-            return .{ .kind = .expression, .expression = @ptrCast(kept) };
+            return .{ .kind = .expression, .expression = @ptrCast(try keepTree(b, &tree, top)) };
         },
     }
 }
