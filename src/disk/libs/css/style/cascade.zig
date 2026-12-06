@@ -69,8 +69,9 @@ pub const Settings = struct {
     quirks: bool = false,
     /// The document's language where its root names none.
     language: []const u8 = "",
-    /// `prefers-reduced-motion: reduce` until row 15 runs animations.
-    reduced_motion: bool = true,
+    /// The user prefers less motion: `prefers-reduced-motion: reduce`
+    /// (1.17, `CSSA_ReducedMotion`).
+    reduced_motion: bool = false,
     more_contrast: bool = false,
     print: bool = false,
     /// This walk only works out the look-ahead marks (`:has()` ...): no
@@ -551,6 +552,7 @@ const Groups = struct {
     ui: intern.Set(css.UI) = .{},
     containment: intern.Set(css.Containment) = .{},
     columns: intern.Set(css.Columns) = .{},
+    animations: intern.Set(css.Animations) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -2462,6 +2464,7 @@ pub const Cascade = struct {
             .ui = try c.groups.ui.intern(table, values, &b.ui),
             .containment = try c.groups.containment.intern(table, values, &b.containment),
             .columns = try c.groups.columns.intern(table, values, &b.columns),
+            .animations = try c.groups.animations.intern(table, values, &b.animations),
         };
         return c.groups.style.intern(table, values, &style);
     }

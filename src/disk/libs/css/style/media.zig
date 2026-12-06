@@ -133,9 +133,8 @@ pub const Environment = struct {
     /// The ground a page is drawn on: dark where text.datatype draws a
     /// dark page.
     color_scheme: ColorScheme = .light,
-    /// `reduce` until css.library runs animations (the plan's row 15),
-    /// then what the user set.
-    reduced_motion: ReducedMotion = .reduce,
+    /// What the user set (`CSSA_ReducedMotion`, 1.17).
+    reduced_motion: ReducedMotion = .no_preference,
     contrast: Contrast = .no_preference,
     forced_colors: ForcedColors = .none,
     display_mode: DisplayMode = .browser,
@@ -1796,7 +1795,7 @@ test "queries matched, with three-valued logic" {
     try expectMatch("(dynamic-range) and (dynamic-range: standard)", desktop, true);
     try expectMatch("(dynamic-range: high)", desktop, false);
     try expectMatch("(prefers-color-scheme) and (prefers-color-scheme: light)", desktop, true);
-    try expectMatch("(prefers-reduced-motion)", desktop, true);
+    try expectMatch("(prefers-reduced-motion)", desktop, false);
     try expectMatch("(prefers-contrast) or (forced-colors)", desktop, false);
     try expectMatch("(display-mode) and (display-mode: browser)", desktop, true);
 
@@ -1896,14 +1895,14 @@ test "a phone, a wide screen and a printed page" {
         .pointer = .coarse,
         .any_pointer = .coarse,
         .color_scheme = .dark,
-        .reduced_motion = .no_preference,
+        .reduced_motion = .reduce,
     };
     try expectMatch("(max-width: 480px)", phone, true);
     try expectMatch("(orientation: portrait)", phone, true);
     try expectMatch("(hover: none) and (pointer: coarse)", phone, true);
     try expectMatch("(hover)", phone, false);
     try expectMatch("(prefers-color-scheme: dark)", phone, true);
-    try expectMatch("(prefers-reduced-motion)", phone, false);
+    try expectMatch("(prefers-reduced-motion)", phone, true);
     try expectMatch("(resolution: 2x) and (min-resolution: 192dpi)", phone, true);
     try expectMatch("(-webkit-device-pixel-ratio: 2)", phone, true);
     try expectMatch("(width >= 20em)", phone, true);

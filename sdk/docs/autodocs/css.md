@@ -414,7 +414,8 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
 
 **SINCE**
 
-1.0, `CSSA_MonospaceSize` since 1.4. LVO -44.
+1.0, `CSSA_MonospaceSize` since 1.4, `CSSA_ReducedMotion`
+since 1.17. LVO -44.
 
 **INPUTS**
 
@@ -440,6 +441,8 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
   - `CSSA_Language` - the document's language where its root names
     none (`[*:0]const u8`, none), HTTP's `Content-Language`, for
     `:lang()`.
+  - `CSSA_ReducedMotion` - the user prefers less motion (false):
+    `prefers-reduced-motion: reduce`.
 
 **RESULT**
 

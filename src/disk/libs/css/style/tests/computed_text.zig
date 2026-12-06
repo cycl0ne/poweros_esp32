@@ -2079,6 +2079,184 @@ fn outlineOffset(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+// --- the animations group (1.17) -------------------------------------------------------
+
+fn animationList(comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime initial: []const u8, comptime item: fn (*Writer, T) Error!void) Fn {
+    return &struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const a = style.animations;
+            const count = @field(a, count_name);
+            if (count == 0) {
+                try out.writeAll(initial);
+                return .written;
+            }
+            for (@field(a, list_name).?[0..count], 0..) |v, i| {
+                if (i > 0) try out.writeAll(", ");
+                try item(out, v);
+            }
+            return .written;
+        }
+    }.f;
+}
+
+/// A keyframes' name: a name, or a string where a name could not be one
+/// (`"none"`, `"initial"`).
+fn animationName(out: *Writer, name: ?[*:0]const u8) Error!void {
+    const text = std.mem.span(name orelse return out.writeAll("none"));
+    for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule", "default" }) |word| {
+        if (std.ascii.eqlIgnoreCase(text, word)) return serialize.string(out, text);
+    }
+    if (text.len == 0) return serialize.string(out, text);
+    try serialize.identifier(out, text);
+}
+
+fn timelineName(out: *Writer, name: ?[*:0]const u8) Error!void {
+    try serialize.identifier(out, std.mem.span(name orelse return out.writeAll("none")));
+}
+
+fn seconds(out: *Writer, v: f32) Error!void {
+    try number(out, v);
+    try out.writeByte('s');
+}
+
+/// `auto` is resolved as 0s, as the document's timeline takes it.
+fn duration(out: *Writer, v: f32) Error!void {
+    try seconds(out, @max(0, v));
+}
+
+fn iterationCount(out: *Writer, v: f32) Error!void {
+    if (std.math.isInf(v)) return out.writeAll("infinite");
+    try number(out, v);
+}
+
+pub fn easing(out: *Writer, e: css.Easing) Error!void {
+    switch (e.kind) {
+        .cubic_bezier => {
+            try out.writeAll("cubic-bezier(");
+            for ([_]f32{ e.x1, e.y1, e.x2, e.y2 }, 0..) |v, i| {
+                if (i > 0) try out.writeAll(", ");
+                try number(out, v);
+            }
+            try out.writeByte(')');
+        },
+        .steps => {
+            try out.print("steps({d}", .{e.steps});
+            if (e.position != .end and e.position != .jump_end) {
+                try out.writeAll(", ");
+                try keyword(out, e.position);
+            }
+            try out.writeByte(')');
+        },
+        .stops => {
+            try out.writeAll("linear(");
+            for (e.stops.?[0..e.stop_count], 0..) |stop, i| {
+                if (i > 0) try out.writeAll(", ");
+                try number(out, stop.output);
+                try out.writeByte(' ');
+                try number(out, @as(f64, stop.input) * 100);
+                try out.writeByte('%');
+            }
+            try out.writeByte(')');
+        },
+        else => try keyword(out, e.kind),
+    }
+}
+
+fn inset(out: *Writer, i: css.Inset) Error!void {
+    if (i.auto) return out.writeAll("auto");
+    try lengthPercentage(out, i.length);
+}
+
+fn sameInset(a: css.Inset, b: css.Inset) bool {
+    if (a.auto or b.auto) return a.auto == b.auto;
+    return a.length.kind == b.length.kind and a.length.px == b.length.px and a.length.percent == b.length.percent and a.length.expression == b.length.expression;
+}
+
+fn viewInset(out: *Writer, v: css.ViewInset) Error!void {
+    try inset(out, v.start);
+    if (sameInset(v.start, v.end)) return;
+    try out.writeByte(' ');
+    try inset(out, v.end);
+}
+
+fn timeline(out: *Writer, t: css.Timeline) Error!void {
+    switch (t.kind) {
+        .auto, .none => try keyword(out, t.kind),
+        .named => try timelineName(out, t.name),
+        .scroll, .view => {
+            try out.writeAll(if (t.kind == .scroll) "scroll(" else "view(");
+            var space = false;
+            if (t.kind == .scroll and t.scroller != .nearest) {
+                try keyword(out, t.scroller);
+                space = true;
+            }
+            if (t.axis != .block) {
+                if (space) try out.writeByte(' ');
+                try keyword(out, t.axis);
+                space = true;
+            }
+            if (t.kind == .view and !(t.inset.start.auto and t.inset.end.auto)) {
+                if (space) try out.writeByte(' ');
+                try viewInset(out, t.inset);
+            }
+            try out.writeByte(')');
+        },
+    }
+}
+
+/// A range's edge: a name's 0% at the start and 100% at the end left
+/// out.
+fn rangeEdge(comptime end: bool) fn (*Writer, css.RangeEdge) Error!void {
+    return struct {
+        fn f(out: *Writer, e: css.RangeEdge) Error!void {
+            if (e.name == .normal) {
+                if (e.given) return lengthPercentage(out, e.offset);
+                return out.writeAll("normal");
+            }
+            try keyword(out, e.name);
+            if (!e.given) return;
+            const plain = e.offset.kind == .percentage and e.offset.percent == (if (end) @as(f32, 100) else 0);
+            if (plain) return;
+            try out.writeByte(' ');
+            try lengthPercentage(out, e.offset);
+        }
+    }.f;
+}
+
+fn transitionProperty(out: *Writer, style: *const css.Style) Error!Written {
+    const a = style.animations;
+    if (a.transition_none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    if (a.transition_property_count == 0) {
+        try out.writeAll("all");
+        return .written;
+    }
+    for (a.transition_properties.?[0..a.transition_property_count], 0..) |name, i| {
+        if (i > 0) try out.writeAll(", ");
+        if (name) |n| try serialize.identifier(out, std.mem.span(n)) else try out.writeAll("all");
+    }
+    return .written;
+}
+
+fn timelineScope(out: *Writer, style: *const css.Style) Error!Written {
+    const a = style.animations;
+    if (a.timeline_scope_all) {
+        try out.writeAll("all");
+        return .written;
+    }
+    const list = a.timeline_scope orelse {
+        try out.writeAll("none");
+        return .written;
+    };
+    for (list[0..a.timeline_scope_count], 0..) |name, i| {
+        if (i > 0) try out.writeAll(", ");
+        try serialize.identifier(out, std.mem.span(name));
+    }
+    return .written;
+}
+
 const writers = std.StaticStringMap(Fn).initComptime(.{
     // The font.
     .{ "font-family", &fontFamily },
@@ -2324,6 +2502,30 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "widows", &widowsText },
     .{ "orphans", &orphansText },
     .{ "box-decoration-break", &decorationBreak },
+    // Animations and transitions (1.17).
+    .{ "animation-name", animationList(?[*:0]const u8, "name_count", "names", "none", animationName) },
+    .{ "animation-duration", animationList(f32, "duration_count", "durations", "0s", duration) },
+    .{ "animation-timing-function", animationList(css.Easing, "easing_count", "easings", "ease", easing) },
+    .{ "animation-iteration-count", animationList(f32, "iteration_count", "iterations", "1", iterationCount) },
+    .{ "animation-direction", animationList(css.AnimationDirection, "direction_count", "directions", "normal", keywordItem(css.AnimationDirection)) },
+    .{ "animation-play-state", animationList(css.PlayState, "play_state_count", "play_states", "running", keywordItem(css.PlayState)) },
+    .{ "animation-delay", animationList(f32, "delay_count", "delays", "0s", seconds) },
+    .{ "animation-fill-mode", animationList(css.FillMode, "fill_mode_count", "fill_modes", "none", keywordItem(css.FillMode)) },
+    .{ "animation-composition", animationList(css.Composition, "composition_count", "compositions", "replace", keywordItem(css.Composition)) },
+    .{ "animation-timeline", animationList(css.Timeline, "timeline_count", "timelines", "auto", timeline) },
+    .{ "animation-range-start", animationList(css.RangeEdge, "range_start_count", "range_starts", "normal", rangeEdge(false)) },
+    .{ "animation-range-end", animationList(css.RangeEdge, "range_end_count", "range_ends", "normal", rangeEdge(true)) },
+    .{ "transition-property", &transitionProperty },
+    .{ "transition-duration", animationList(f32, "transition_duration_count", "transition_durations", "0s", seconds) },
+    .{ "transition-timing-function", animationList(css.Easing, "transition_easing_count", "transition_easings", "ease", easing) },
+    .{ "transition-delay", animationList(f32, "transition_delay_count", "transition_delays", "0s", seconds) },
+    .{ "transition-behavior", animationList(css.TransitionBehavior, "transition_behavior_count", "transition_behaviors", "normal", keywordItem(css.TransitionBehavior)) },
+    .{ "scroll-timeline-name", animationList(?[*:0]const u8, "scroll_timeline_name_count", "scroll_timeline_names", "none", timelineName) },
+    .{ "scroll-timeline-axis", animationList(css.TimelineAxis, "scroll_timeline_axis_count", "scroll_timeline_axes", "block", keywordItem(css.TimelineAxis)) },
+    .{ "view-timeline-name", animationList(?[*:0]const u8, "view_timeline_name_count", "view_timeline_names", "none", timelineName) },
+    .{ "view-timeline-axis", animationList(css.TimelineAxis, "view_timeline_axis_count", "view_timeline_axes", "block", keywordItem(css.TimelineAxis)) },
+    .{ "view-timeline-inset", animationList(css.ViewInset, "view_timeline_inset_count", "view_timeline_insets", "auto", viewInset) },
+    .{ "timeline-scope", &timelineScope },
     .{ "-webkit-box-orient", &boxOrient },
     .{ "text-overflow", &textOverflow },
     .{ "max-lines", &maxLines },

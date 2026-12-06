@@ -117,7 +117,14 @@ pub const LIBRARY_VERSION = 1;
 /// `column-span`, `column-fill`, `break-before`, `break-after` and
 /// `break-inside` with CSS 2's `page-break-*`, `widows`, `orphans` and
 /// `box-decoration-break`, and the `-webkit-` names of the columns'.
-pub const LIBRARY_REVISION = 16;
+/// 17: animations and transitions (E52): `css.Animations`, a group of
+/// its own at the end of `css.Style` - `animation-*` and `animation`,
+/// `transition-*` and `transition`, `animation-timeline`,
+/// `animation-range` and the scroll and view timelines with
+/// `timeline-scope`, every easing function of CSS Easing 2, and their
+/// `-webkit-` names -, and `CSSA_ReducedMotion`, the user's
+/// `prefers-reduced-motion` (no preference at first).
+pub const LIBRARY_REVISION = 17;
 const BUILD_DATE = "06.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

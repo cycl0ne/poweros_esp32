@@ -108,6 +108,9 @@ pub const CSSA_Language = CSSA_Dummy + 14;
 /// text whose `font-family` is `monospace` alone (13), which browsers
 /// keep apart from `CSSA_FontSize`. Since 1.4.
 pub const CSSA_MonospaceSize = CSSA_Dummy + 15;
+/// CreateCascadeTagList, ResetCascade: the user prefers less motion
+/// (bool): `prefers-reduced-motion: reduce`. Since 1.17.
+pub const CSSA_ReducedMotion = CSSA_Dummy + 16;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
 /// page's (the author's).
@@ -2068,6 +2071,189 @@ pub const Columns = extern struct {
     decoration_clone: bool = false,
 };
 
+// --- animations and transitions (1.17) ------------------------------------------------
+
+/// What an easing function is (CSS Easing 2): one of the keywords'
+/// curves, `cubic-bezier()`, `steps()`, or `linear()` with its stops.
+/// `step-start` and `step-end` are `steps(1, start)` and `steps(1)`.
+/// Since 1.17.
+pub const EasingKind = enum(u8) { linear, ease, ease_in, ease_out, ease_in_out, cubic_bezier, steps, stops };
+
+/// `steps()`'s position: where the jumps are. `start` and `end` are
+/// `jump-start` and `jump-end`, kept apart as written. Since 1.17.
+pub const StepPosition = enum(u8) { end, start, jump_start, jump_end, jump_none, jump_both };
+
+/// A stop of `linear()`: its output at its input, a progress from 0 to
+/// 1 - the percentage given, or one worked out between the stops beside
+/// it. A stop given two percentages is two. Since 1.17.
+pub const LinearStop = extern struct {
+    output: f32 = 0,
+    input: f32 = 0,
+};
+
+/// An easing function: how an animation's or a transition's progress is
+/// eased. Since 1.17.
+pub const Easing = extern struct {
+    kind: EasingKind = .ease,
+    position: StepPosition = .end,
+    /// `steps()`'s count of steps, 1 at least (2 for `jump-none`).
+    steps: u32 = 1,
+    /// `cubic-bezier()`'s control points: x1, y1, x2, y2.
+    x1: f32 = 0,
+    y1: f32 = 0,
+    x2: f32 = 0,
+    y2: f32 = 0,
+    /// `linear()`'s stops, two at least, their inputs in order.
+    stop_count: u32 = 0,
+    stops: ?[*]const LinearStop = null,
+};
+
+/// `animation-direction`. Since 1.17.
+pub const AnimationDirection = enum(u8) { normal, reverse, alternate, alternate_reverse };
+
+/// `animation-play-state`. Since 1.17.
+pub const PlayState = enum(u8) { running, paused };
+
+/// `animation-fill-mode`. Since 1.17.
+pub const FillMode = enum(u8) { none, forwards, backwards, both };
+
+/// `animation-composition`: how an animation's values are put together
+/// with what is beneath them. Since 1.17.
+pub const Composition = enum(u8) { replace, add, accumulate };
+
+/// `transition-behavior`: whether a property that is not interpolated
+/// is transitioned all the same, flipping at the middle. Since 1.17.
+pub const TransitionBehavior = enum(u8) { normal, allow_discrete };
+
+/// The axis a scroll or view timeline follows. Since 1.17.
+pub const TimelineAxis = enum(u8) { block, @"inline", x, y };
+
+/// Whose scrolling `scroll()` follows: the nearest box that scrolls
+/// around the element, the root's, or the element's own. Since 1.17.
+pub const Scroller = enum(u8) { nearest, root, self };
+
+/// `animation-timeline`'s kind: the document's time (`auto`), none, a
+/// timeline named by a `scroll-timeline` or `view-timeline`, or one of
+/// `scroll()` and `view()`. Since 1.17.
+pub const TimelineKind = enum(u8) { auto, none, named, scroll, view };
+
+/// An inset of a view timeline: `auto`, or a length or percentage of the
+/// scroll container's box. Since 1.17.
+pub const Inset = extern struct {
+    auto: bool = true,
+    length: LengthPercentage = .{},
+};
+
+/// `view-timeline-inset`'s two: at the start of the axis and at its end
+/// (the second the first where only one is given). Since 1.17.
+pub const ViewInset = extern struct {
+    start: Inset = .{},
+    end: Inset = .{},
+};
+
+/// An animation's timeline. Since 1.17.
+pub const Timeline = extern struct {
+    kind: TimelineKind = .auto,
+    /// `scroll()`'s and `view()`'s axis.
+    axis: TimelineAxis = .block,
+    /// `scroll()`'s scroller.
+    scroller: Scroller = .nearest,
+    /// The `<dashed-ident>` of a named timeline.
+    name: ?[*:0]const u8 = null,
+    /// `view()`'s insets.
+    inset: ViewInset = .{},
+};
+
+/// A named range of a view timeline (CSS Scroll-driven Animations 1
+/// §4.4); `normal` for none: the timeline's whole range. Since 1.17.
+pub const RangeName = enum(u8) { normal, cover, contain, entry, exit, entry_crossing, exit_crossing, scroll };
+
+/// `animation-range-start` and `-end`: an edge of the part of the
+/// timeline the animation runs in, a named range's start or end moved by
+/// `offset` (a percentage of the range); `normal` for the timeline's own.
+/// `given` says an offset was written. Since 1.17.
+pub const RangeEdge = extern struct {
+    name: RangeName = .normal,
+    given: bool = false,
+    offset: LengthPercentage = .{},
+};
+
+/// The animations an element runs, its transitions, and the scroll and
+/// view timelines it names (CSS Animations 1 and 2, CSS Transitions 1
+/// and 2, CSS Scroll-driven Animations 1): row 15's properties, none of
+/// them inherited. Each list holds its longhand's items as written; the
+/// animations are as many as `animation-name` has, and a list with fewer
+/// is taken again from its first. A count of 0 is the initial value
+/// alone - `none`, `auto`, `ease`, 1, `normal`, `running`, 0s, `none`,
+/// `replace`, `auto`, `normal`, `normal`, `all`, 0s, `ease`, 0s,
+/// `normal`, `none`, `block`, `none`, `block`, `auto`. Times are in
+/// seconds. Since 1.17 (E52).
+pub const Animations = extern struct {
+    /// `animation-name`: each a `@keyframes` rule's name, null for
+    /// `none`.
+    name_count: u32 = 0,
+    names: ?[*]const ?[*:0]const u8 = null,
+    /// `animation-duration`: a time not below 0, or -1 for `auto` (0s
+    /// with the document's timeline, the whole of any other).
+    duration_count: u32 = 0,
+    durations: ?[*]const f32 = null,
+    easing_count: u32 = 0,
+    easings: ?[*]const Easing = null,
+    /// `animation-iteration-count`: infinity for `infinite`.
+    iteration_count: u32 = 0,
+    iterations: ?[*]const f32 = null,
+    direction_count: u32 = 0,
+    directions: ?[*]const AnimationDirection = null,
+    play_state_count: u32 = 0,
+    play_states: ?[*]const PlayState = null,
+    delay_count: u32 = 0,
+    delays: ?[*]const f32 = null,
+    fill_mode_count: u32 = 0,
+    fill_modes: ?[*]const FillMode = null,
+    composition_count: u32 = 0,
+    compositions: ?[*]const Composition = null,
+    timeline_count: u32 = 0,
+    timelines: ?[*]const Timeline = null,
+    range_start_count: u32 = 0,
+    range_starts: ?[*]const RangeEdge = null,
+    range_end_count: u32 = 0,
+    range_ends: ?[*]const RangeEdge = null,
+    /// `transition-property`: the properties' names as written, in
+    /// lower case where css.library knows them (a shorthand's stands for
+    /// its longhands), null for `all`; `transition_none` for `none`,
+    /// where the count is 0 too.
+    transition_none: bool = false,
+    transition_property_count: u32 = 0,
+    transition_properties: ?[*]const ?[*:0]const u8 = null,
+    transition_duration_count: u32 = 0,
+    transition_durations: ?[*]const f32 = null,
+    transition_easing_count: u32 = 0,
+    transition_easings: ?[*]const Easing = null,
+    transition_delay_count: u32 = 0,
+    transition_delays: ?[*]const f32 = null,
+    transition_behavior_count: u32 = 0,
+    transition_behaviors: ?[*]const TransitionBehavior = null,
+    /// `scroll-timeline-name` and `-axis`: the scroll timelines the
+    /// element names, null for `none`.
+    scroll_timeline_name_count: u32 = 0,
+    scroll_timeline_names: ?[*]const ?[*:0]const u8 = null,
+    scroll_timeline_axis_count: u32 = 0,
+    scroll_timeline_axes: ?[*]const TimelineAxis = null,
+    /// `view-timeline-name`, `-axis` and `-inset`: its view timelines.
+    view_timeline_name_count: u32 = 0,
+    view_timeline_names: ?[*]const ?[*:0]const u8 = null,
+    view_timeline_axis_count: u32 = 0,
+    view_timeline_axes: ?[*]const TimelineAxis = null,
+    view_timeline_inset_count: u32 = 0,
+    view_timeline_insets: ?[*]const ViewInset = null,
+    /// `timeline-scope`: the names of timelines its descendants name
+    /// that are seen from the element's other descendants as well; `all`
+    /// for every one of them.
+    timeline_scope_all: bool = false,
+    timeline_scope_count: u32 = 0,
+    timeline_scope: ?[*]const [*:0]const u8 = null,
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -2097,6 +2283,8 @@ pub const Style = extern struct {
     containment: *const Containment = &no_containment,
     /// Since 1.16.
     columns: *const Columns = &no_columns,
+    /// Since 1.17.
+    animations: *const Animations = &no_animations,
 };
 
 /// The effects group's initial values: what a style a program makes of
@@ -2117,6 +2305,10 @@ pub const no_containment = Containment{};
 /// The columns group's initial values, as `no_effects` is the effects
 /// group's.
 pub const no_columns = Columns{};
+
+/// The animations group's initial values, as `no_effects` is the
+/// effects group's.
+pub const no_animations = Animations{};
 
 // --- a page's own fonts (1.12) ----------------------------------------------------------
 

@@ -197,3 +197,16 @@ css/css-multicol/parsing/columns-computed.html	/	not every browser: columns' col
 css/css-multicol/parsing/columns-valid.html	/	not every browser: columns' column-height (Multi-column Layout 2)
 css/css-multicol/parsing/column-span-valid.html	"auto"	not every browser: column-span: auto (Multi-column Layout 2)
 css/css-multicol/parsing/column-pseudo-valid.html	*	not every browser: ::column (CSS Overflow 5)
+
+# Row 15, animations and transitions (css.library 1.17, E52): container
+# units in times and counts, as row 13's; NaN in steps() and linear(),
+# which browsers work out as they read the value - refusing it in the
+# one, writing 0 in the other -, and css.library when it computes it;
+# and linear()'s worked-out inputs, which Blink writes to six decimals,
+# not six digits.
+css/css-animations/parsing/animation-delay-computed.html	cqw	row 13: container units
+css/css-animations/parsing/animation-duration-computed.html	cqw	row 13: container units
+css/css-animations/parsing/animation-iteration-count-computed.html	cqw	row 13: container units
+css/css-easing/linear-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
+css/css-easing/step-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
+css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs written to six decimals, not six digits

@@ -134,6 +134,19 @@ const overscrolls: []const []const u8 = &.{ "overscroll-behavior-x", "overscroll
 const intrinsic_sizes: []const []const u8 = &.{ "contain-intrinsic-width", "contain-intrinsic-height" };
 const grid_template_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas" };
 const grid_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow" };
+/// `animation`'s longhands: those its items give, in the grammar's
+/// order, then those it sets to their initial values.
+const animation_longhands: []const []const u8 = &.{
+    "animation-duration",    "animation-timing-function", "animation-delay",       "animation-iteration-count",
+    "animation-direction",   "animation-fill-mode",       "animation-play-state",  "animation-name",
+    "animation-timeline",    "animation-range-start",     "animation-range-end",   "animation-composition",
+};
+
+/// `transition`'s longhands, in the grammar's order.
+const transition_longhands: []const []const u8 = &.{
+    "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "transition-property",
+};
+
 const background_longhands: []const []const u8 = &.{
     "background-color",  "background-image",      "background-position-x", "background-position-y", "background-size",
     "background-repeat", "background-attachment", "background-origin",     "background-clip",
@@ -502,6 +515,32 @@ pub const table = [_]Property{
     long("widows", true, "2", "<integer [1,∞]>"),
     long("orphans", true, "2", "<integer [1,∞]>"),
     long("box-decoration-break", false, "slice", "slice | clone"),
+    // Animations and transitions (CSS Animations 1 and 2, CSS
+    // Transitions 1 and 2, CSS Scroll-driven Animations 1): row 15
+    // (E52).
+    long("animation-name", false, "none", "[ none | <keyframes-name> ]#"),
+    long("animation-duration", false, "auto", "[ auto | <time [0s,∞]> ]#"),
+    long("animation-timing-function", false, "ease", "<easing-function>#"),
+    long("animation-iteration-count", false, "1", "[ infinite | <number [0,∞]> ]#"),
+    long("animation-direction", false, "normal", "<single-animation-direction>#"),
+    long("animation-play-state", false, "running", "<single-animation-play-state>#"),
+    long("animation-delay", false, "0s", "<time>#"),
+    long("animation-fill-mode", false, "none", "<single-animation-fill-mode>#"),
+    long("animation-composition", false, "replace", "[ replace | add | accumulate ]#"),
+    long("animation-timeline", false, "auto", "<single-animation-timeline>#"),
+    long("animation-range-start", false, "normal", "<single-animation-range>#"),
+    long("animation-range-end", false, "normal", "<single-animation-range>#"),
+    long("transition-property", false, "all", "none | <single-transition-property>#"),
+    long("transition-duration", false, "0s", "<time [0s,∞]>#"),
+    long("transition-timing-function", false, "ease", "<easing-function>#"),
+    long("transition-delay", false, "0s", "<time>#"),
+    long("transition-behavior", false, "normal", "<transition-behavior-value>#"),
+    long("scroll-timeline-name", false, "none", "[ none | <dashed-ident> ]#"),
+    long("scroll-timeline-axis", false, "block", "<axis>#"),
+    long("view-timeline-name", false, "none", "[ none | <dashed-ident> ]#"),
+    long("view-timeline-axis", false, "block", "<axis>#"),
+    long("view-timeline-inset", false, "auto", "<single-view-inset>#"),
+    long("timeline-scope", false, "none", "none | all | <dashed-ident>#"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -583,6 +622,12 @@ pub const table = [_]Property{
     short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
     short("columns", "<'column-width'> || <'column-count'>", &.{ "column-width", "column-count" }, .parts),
     short("column-rule", "<'column-rule-width'> || <'column-rule-style'> || <'column-rule-color'>", &.{ "column-rule-width", "column-rule-style", "column-rule-color" }, .parts),
+    // An item of each list a list's shorthand gives (row 15).
+    short("animation", "<single-animation>#", animation_longhands, .special),
+    short("transition", "<single-transition>#", transition_longhands, .special),
+    short("animation-range", "[ <single-animation-range> <single-animation-range>? ]#", &.{ "animation-range-start", "animation-range-end" }, .special),
+    short("scroll-timeline", "[ [ none | <dashed-ident> ] <axis>? ]#", &.{ "scroll-timeline-name", "scroll-timeline-axis" }, .special),
+    short("view-timeline", "[ [ none | <dashed-ident> ] [ <axis> || <single-view-inset> ]? ]#", &.{ "view-timeline-name", "view-timeline-axis", "view-timeline-inset" }, .special),
     // CSS 2's breaks, as CSS Fragmentation 3 reads them: `always` is
     // `page`.
     short("page-break-before", "auto | always | avoid | left | right", &.{"break-before"}, .special),
@@ -720,6 +765,22 @@ pub const table = [_]Property{
     alias("-webkit-column-rule-color", "column-rule-color"),
     alias("-webkit-column-span", "column-span"),
     alias("-webkit-box-decoration-break", "box-decoration-break"),
+    // The -webkit- names of animations and transitions, as every
+    // browser still reads them.
+    alias("-webkit-animation", "animation"),
+    alias("-webkit-animation-name", "animation-name"),
+    alias("-webkit-animation-duration", "animation-duration"),
+    alias("-webkit-animation-timing-function", "animation-timing-function"),
+    alias("-webkit-animation-iteration-count", "animation-iteration-count"),
+    alias("-webkit-animation-direction", "animation-direction"),
+    alias("-webkit-animation-play-state", "animation-play-state"),
+    alias("-webkit-animation-delay", "animation-delay"),
+    alias("-webkit-animation-fill-mode", "animation-fill-mode"),
+    alias("-webkit-transition", "transition"),
+    alias("-webkit-transition-property", "transition-property"),
+    alias("-webkit-transition-duration", "transition-duration"),
+    alias("-webkit-transition-timing-function", "transition-timing-function"),
+    alias("-webkit-transition-delay", "transition-delay"),
 };
 
 /// `font-language-override`'s string: one to four characters from U+20
@@ -911,6 +972,30 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "offset-shape", compile("<inset()> | <rect()> | <xywh()> | <circle()> | <ellipse()> | <polygon()> | path( <string> ) | <shape()>") },
     .{ "ray()", compile("ray( <angle> && <ray-size>? && contain? && [ at <position> ]? )") },
     .{ "ray-size", compile("closest-side | closest-corner | farthest-side | farthest-corner | sides") },
+    // Easing functions (CSS Easing 2) and the items of row 15's lists.
+    .{ "easing-function", compile("linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | <cubic-bezier()> | <steps()> | <linear()>") },
+    .{ "cubic-bezier()", compile("cubic-bezier( <number [0,1]> , <number> , <number [0,1]> , <number> )") },
+    .{ "steps()", compile("steps( <integer [1,∞]> [ , <step-position> ]? )") },
+    .{ "step-position", compile("jump-start | jump-end | jump-none | jump-both | start | end") },
+    .{ "linear()", compile("linear( [ <number> && <percentage>{1,2}? ]#{2,} )") },
+    .{ "keyframes-name", compile("<custom-ident !none> | <string>") },
+    .{ "single-animation-direction", compile("normal | reverse | alternate | alternate-reverse") },
+    .{ "single-animation-play-state", compile("running | paused") },
+    .{ "single-animation-fill-mode", compile("none | forwards | backwards | both") },
+    .{ "single-animation-timeline", compile("auto | none | <dashed-ident> | <scroll()> | <view()>") },
+    .{ "scroll()", compile("scroll( [ <scroller> || <axis> ]? )") },
+    .{ "scroller", compile("root | nearest | self") },
+    .{ "axis", compile("block | inline | x | y") },
+    .{ "view()", compile("view( [ <axis> || <single-view-inset> ]? )") },
+    .{ "single-view-inset", compile("[ auto | <length-percentage> ]{1,2}") },
+    .{ "timeline-range-name", compile("cover | contain | entry | exit | entry-crossing | exit-crossing") },
+    .{ "single-animation-range", compile("normal | <length-percentage> | <timeline-range-name> <length-percentage>?") },
+    // `animation-name` last: a word another part takes is not a name.
+    .{ "single-animation", compile("[ auto | <time [0s,∞]> ] || <easing-function> || <time> || [ infinite | <number [0,∞]> ] || <single-animation-direction> || <single-animation-fill-mode> || <single-animation-play-state> || [ none | <keyframes-name> ]") },
+    .{ "single-transition-property", compile("all | <custom-ident !none>") },
+    .{ "transition-behavior-value", compile("normal | allow-discrete") },
+    // The property last, as the name above.
+    .{ "single-transition", compile("<time [0s,∞]> || <easing-function> || <time> || <transition-behavior-value> || [ none | <single-transition-property> ]") },
 };
 
 const named_map = std.StaticStringMap(u16).initComptime(blk: {
@@ -1119,6 +1204,10 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             grid.subgridValid(store.matches.items()[start..][0..count])
         else if (std.mem.eql(u8, p.name, "font-language-override"))
             languageTagValid(values, store.matches.items()[start..][0..count])
+        else if (std.mem.endsWith(u8, p.name, "-timing-function"))
+            easingsValid(values, store.matches.items()[start..][0..count])
+        else if (std.mem.eql(u8, p.name, "animation-name"))
+            namesValid(values, store.matches.items()[start..][0..count])
         else
             true;
         if (!valid) {
@@ -1127,6 +1216,12 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         }
         try add(memory, out, .{ .property = target, .important = important, .value = .{ .matches = .{ .start = start, .count = count } } });
         return true;
+    }
+    if ((std.mem.eql(u8, p.name, "animation") or std.mem.eql(u8, p.name, "transition")) and
+        !(easingsValid(values, store.matches.items()[start..][0..count]) and namesValid(values, store.matches.items()[start..][0..count])))
+    {
+        store.matches.len = start;
+        return false;
     }
     if (!try expandShorthand(memory, values, store, target, start, count, important, out)) {
         out.len = out_mark;
@@ -1448,6 +1543,10 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
     } else if (std.mem.eql(u8, name, "mask")) {
         if (!try expandMask(memory, store, p, matches, &given)) return false;
+    } else if (std.mem.eql(u8, name, "animation") or std.mem.eql(u8, name, "transition") or std.mem.eql(u8, name, "animation-range") or
+        std.mem.eql(u8, name, "scroll-timeline") or std.mem.eql(u8, name, "view-timeline"))
+    {
+        if (!try expandItems(memory, values, store, p, matches, &given)) return false;
     } else if (std.mem.eql(u8, name, "flex")) {
         // CSS Flexbox 1 §7.1.1: `none` is 0 0 auto; a grow factor left
         // out is 1, a basis 0%, a shrink factor its initial 1.
@@ -1898,6 +1997,125 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
         given[longhandSlot(p, longhand)] = try list.value(memory, store);
     }
     return true;
+}
+
+/// Row 15's shorthands of lists: `animation`, `transition`,
+/// `animation-range`, `scroll-timeline` and `view-timeline`. Each item -
+/// the matches between two commas at the top - gives each longhand's
+/// list an item, its initial value where the item names none; with one
+/// item, a longhand it gives nothing is initial. `animation`'s
+/// `animation-timeline`, `-range-start`, `-range-end` and
+/// `-composition` are always initial (CSS Animations 2 §4.10), and a
+/// transition of `none` is the only item (CSS Transitions 1 §2.5).
+fn expandItems(memory: Memory, values: *const syntax.Values, store: *grammar.Store, p: *const Property, matches: []const grammar.Match, given: *[24]?Specified) Error!bool {
+    var bounds: [65]usize = undefined;
+    var commas: [64]usize = undefined;
+    var n: usize = 0;
+    bounds[0] = 0;
+    var top = Top{ .items = matches };
+    while (top.next()) |entry| {
+        if (!isComma(entry.match)) continue;
+        if (n + 1 == commas.len) return false;
+        commas[n] = entry.index;
+        n += 1;
+        bounds[n] = entry.index + 1;
+    }
+    commas[n] = matches.len;
+    n += 1;
+    const name = p.name;
+    const animation = std.mem.eql(u8, name, "animation");
+    const transition = std.mem.eql(u8, name, "transition");
+    // `animation`'s lists are the eight its items give.
+    const lists_len: usize = if (animation) 8 else p.longhands.len;
+    var lists: [8]ListValue = @splat(.{});
+    defer for (&lists) |*list| list.deinit(memory);
+    for (0..n) |k| {
+        const item = matches[bounds[k]..commas[k]];
+        if (item.len == 0) return false;
+        var parts: [8][]const grammar.Match = @splat(&.{});
+        if (animation or transition) {
+            // A `||` group: each part's payload is its longhand's place.
+            const g = item[0];
+            if (g.role != .group) return false;
+            var j: usize = 1;
+            while (j < 1 + g.inner) : (j += 1 + innerOf(item[j])) {
+                const part = item[j];
+                if (part.role != .part or part.payload >= lists_len) continue;
+                parts[part.payload] = item[j + 1 ..][0..part.inner];
+                if (transition and part.payload == 4 and n > 1 and part.inner == 1 and isKeyword(item[j + 1], "none")) return false;
+            }
+        } else if (std.mem.eql(u8, name, "animation-range")) {
+            // The start: `normal`, a length, or a range's name and the
+            // length after it; the end the rest - or, after a name alone,
+            // that name (its end).
+            var cut: usize = 1;
+            const named = item[0].node.kind == .keyword and !isKeyword(item[0], "normal");
+            if (named and item.len > 1 and item[1].node.kind == .basic) cut = 2;
+            parts[0] = item[0..cut];
+            parts[1] = if (cut < item.len) item[cut..] else if (named) item[0..1] else &.{};
+            // A plain 100% at the end is `normal`, as browsers read it.
+            const rest = parts[1];
+            if (rest.len == 1 and rest[0].node.kind == .basic and !rest[0].is_calc and !named) {
+                const t = values.items()[rest[0].start];
+                if (t.kind == .percentage and t.number == 100) parts[1] = &.{};
+            }
+        } else {
+            // A name, then the axis, and for a view timeline the insets,
+            // in either order.
+            parts[0] = item[0..1];
+            var j: usize = 1;
+            while (j < item.len) : (j += 1 + innerOf(item[j])) {
+                const m = item[j];
+                if (m.role == .leaf) {
+                    parts[1] = item[j .. j + 1];
+                } else if (m.role == .group) {
+                    var i: usize = j + 1;
+                    while (i < j + 1 + m.inner) : (i += 1 + innerOf(item[i])) {
+                        const part = item[i];
+                        if (part.role == .part and part.payload < 2) parts[1 + part.payload] = item[i + 1 ..][0..part.inner];
+                    }
+                }
+            }
+        }
+        const at = item[0];
+        const comma = if (k > 0) matches[commas[k - 1]] else at;
+        for (lists[0..lists_len], parts[0..lists_len]) |*list, part| try list.item(memory, comma, at, part);
+    }
+    for (p.longhands[0..lists_len], lists[0..lists_len]) |longhand, *list| {
+        if (n == 1 and list.given == 0) continue;
+        given[longhandSlot(p, longhand)] = try list.value(memory, store);
+    }
+    return true;
+}
+
+/// `steps()` with `jump-none` has two steps at least (CSS Easing 2
+/// §2.3), where its count is written as a number.
+fn easingsValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
+    for (matches, 0..) |m, i| {
+        if (m.role != .function or !std.ascii.eqlIgnoreCase(m.node.text, "steps")) continue;
+        const args = matches[i + 1 ..][0..m.inner];
+        var none = false;
+        var count: ?f64 = null;
+        for (args) |a| {
+            if (a.role != .leaf) continue;
+            if (isKeyword(a, "jump-none")) none = true;
+            if (a.node.kind == .basic and !a.is_calc) count = values.items()[a.start].number;
+        }
+        if (none and count != null and count.? < 2) return false;
+    }
+    return true;
+}
+
+/// A keyframes' name is not an empty string.
+fn namesValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
+    for (matches) |m| {
+        if (m.role == .leaf and m.node.kind == .basic and m.node.basic == .string and values.string(values.items()[m.start].value).len == 0) return false;
+    }
+    return true;
+}
+
+fn isKeyword(match: grammar.Match, word: []const u8) bool {
+    return match.role == .leaf and match.node.kind == .keyword and std.ascii.eqlIgnoreCase(match.node.text, word);
 }
 
 /// `mask`: its layers - the groups at the top, a comma between two -

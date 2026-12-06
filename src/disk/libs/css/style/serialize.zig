@@ -1622,6 +1622,8 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 if (try aspectRatio(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "overflow-clip-margin")) {
                 if (try overflowClipMargin(out, memory, values, store, name, matches)) return;
+            } else if (isAnimationList(name)) {
+                return animationItems(out, memory, values, store, name, matches);
             }
             var context = Context{
                 .out = out,
@@ -1638,6 +1640,150 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
             try context.range(matches, 0, matches.len);
         },
     }
+}
+
+// --- animations and transitions (1.17) -----------------------------------------------
+
+fn isAnimationList(name: []const u8) bool {
+    for ([_][]const u8{ "animation-name", "animation-timing-function", "transition-timing-function", "animation-timeline", "animation-range-start", "animation-range-end", "view-timeline-inset" }) |known| {
+        if (std.mem.eql(u8, name, known)) return true;
+    }
+    return false;
+}
+
+/// Row 15's lists, each item as browsers write it: `step-start` as
+/// `steps(1, start)`, `steps()`'s `end` left out, a keyframes' name
+/// written as a name where it can be one, `scroll()`'s and `view()`'s
+/// defaults left out, an inset given twice once, a range's name without
+/// its own 0% (at the start) or 100% (at the end).
+fn animationItems(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!void {
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    var from: usize = 0;
+    var i: usize = 0;
+    while (true) {
+        const end = i >= matches.len;
+        if (!end and !(matches[i].role == .separator and (matches[i].node.kind == .repeat or matches[i].node.text[0] == ','))) {
+            i += 1 + innerOf(matches[i]);
+            continue;
+        }
+        if (from > 0) try out.writeAll(", ");
+        context.last = .nothing;
+        try animationItem(&context, name, matches[from..i]);
+        if (end) break;
+        i += 1;
+        from = i;
+    }
+}
+
+fn animationItem(context: *Context, name: []const u8, item: []const Match) Error!void {
+    const out = context.out;
+    if (item.len == 0) return;
+    const first = item[0];
+    if (std.mem.endsWith(u8, name, "timing-function")) {
+        if (isWord(first, "step-start")) return out.writeAll("steps(1, start)");
+        if (isWord(first, "step-end")) return out.writeAll("steps(1)");
+        if (first.role == .function and eql(first.node.text, "steps")) {
+            const args = item[1..][0..first.inner];
+            var position: ?Match = null;
+            for (args) |m| if (m.role == .leaf and m.node.kind == .keyword) {
+                position = m;
+            };
+            if (position == null or isWord(position.?, "end") or isWord(position.?, "jump-end")) {
+                try out.writeAll("steps(");
+                context.last = .nothing;
+                for (args, 0..) |m, k| if (m.role == .leaf and m.node.kind != .keyword) try context.one(args, k);
+                return out.writeAll(")");
+            }
+        }
+    } else if (std.mem.eql(u8, name, "animation-name")) {
+        if (first.role == .leaf and first.node.kind == .basic and first.node.basic == .string) {
+            const text = context.values.string(context.values.items()[first.start].value);
+            if (text.len > 0 and !reservedName(text)) return identifier(out, text);
+        }
+    } else if (std.mem.eql(u8, name, "animation-timeline")) {
+        if (first.role == .function) return timelineFunction(context, item[1..][0..first.inner], eql(first.node.text, "view"));
+    } else if (std.mem.eql(u8, name, "view-timeline-inset")) {
+        return insets(context, item);
+    } else if (std.mem.startsWith(u8, name, "animation-range-")) {
+        // A name and its own edge: the name.
+        if (item.len == 2 and first.role == .leaf and first.node.kind == .keyword and item[1].role == .leaf and !item[1].is_calc) {
+            const t = context.values.items()[item[1].start];
+            const edge: f64 = if (std.mem.endsWith(u8, name, "-end")) 100 else 0;
+            if (t.kind == .percentage and t.number == edge) return lowerCase(out, first.node.text);
+        }
+    }
+    try context.range(item, 0, item.len);
+}
+
+/// A name `animation-name` takes as a string only.
+fn reservedName(text: []const u8) bool {
+    for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule", "default" }) |word| {
+        if (std.ascii.eqlIgnoreCase(text, word)) return true;
+    }
+    return false;
+}
+
+/// `scroll()` and `view()`: the scroller, the axis, then the insets -
+/// `nearest`, `block` and `auto auto` left out.
+fn timelineFunction(context: *Context, args: []const Match, view: bool) Error!void {
+    const out = context.out;
+    try out.writeAll(if (view) "view(" else "scroll(");
+    context.last = .nothing;
+    var leaves: [4]Match = undefined;
+    var n: usize = 0;
+    for (args) |m| if (m.role == .leaf and n < leaves.len) {
+        leaves[n] = m;
+        n += 1;
+    };
+    for (leaves[0..n], 0..) |m, k| {
+        if (isWord(m, "root") or isWord(m, "self")) try context.one(leaves[0..n], k);
+    }
+    for (leaves[0..n], 0..) |m, k| {
+        if (isWord(m, "inline") or isWord(m, "x") or isWord(m, "y")) try context.one(leaves[0..n], k);
+    }
+    var kept: [2]Match = undefined;
+    var k: usize = 0;
+    for (leaves[0..n]) |m| {
+        if (m.node.kind == .keyword and !isWord(m, "auto")) continue;
+        if (k < 2) {
+            kept[k] = m;
+            k += 1;
+        }
+    }
+    if (k > 0) try insets(context, kept[0..k]);
+    try out.writeAll(")");
+}
+
+/// One inset or two: two the same once, `auto auto` nothing in `view()`
+/// and `auto` alone in `view-timeline-inset`.
+fn insets(context: *Context, item: []const Match) Error!void {
+    var leaves: [2]Match = undefined;
+    var n: usize = 0;
+    for (item) |m| if (m.role == .leaf and n < 2) {
+        leaves[n] = m;
+        n += 1;
+    };
+    if (n == 0) return;
+    var a: [64]u8 = undefined;
+    var b: [64]u8 = undefined;
+    const same = n == 2 and std.mem.eql(u8, try leafWritten(context, leaves[0], &a), try leafWritten(context, leaves[1], &b));
+    const view = context.property.len == 0 or !std.mem.eql(u8, context.property, "view-timeline-inset");
+    if (view and isWord(leaves[0], "auto") and (n == 1 or (same))) return;
+    try context.one(leaves[0..n], 0);
+    if (n == 2 and !same) try context.one(leaves[0..n], 1);
+}
+
+fn leafWritten(context: *const Context, m: Match, buffer: []u8) Error![]const u8 {
+    var w = Writer.fixed(buffer);
+    var c = context.*;
+    c.out = &w;
+    c.last = .nothing;
+    const one = [_]Match{m};
+    c.one(&one, 0) catch |err| switch (err) {
+        error.WriteFailed => return "",
+        else => |e| return e,
+    };
+    return w.buffered();
 }
 
 /// `font-feature-settings` (1.12): a feature's `1` and `on` left out,

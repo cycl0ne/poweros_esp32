@@ -33,6 +33,7 @@ const grid = @import("grid.zig");
 const ui = @import("ui.zig");
 const containment = @import("containment.zig");
 const columns_mod = @import("columns.zig");
+const animations_mod = @import("animations.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -148,6 +149,20 @@ pub const Kept = struct {
     // The font group's (1.12).
     features: intern.Lists(css.FeatureSetting) = .{},
     palette_colours: intern.Lists(css.PaletteColour) = .{},
+    // The animations group's (1.17).
+    optional_texts: intern.Lists(?[*:0]const u8) = .{},
+    numbers: intern.Lists(f32) = .{},
+    easings: intern.Lists(css.Easing) = .{},
+    linear_stops: intern.Lists(css.LinearStop) = .{},
+    directions: intern.Lists(css.AnimationDirection) = .{},
+    play_states: intern.Lists(css.PlayState) = .{},
+    fill_modes: intern.Lists(css.FillMode) = .{},
+    compositions: intern.Lists(css.Composition) = .{},
+    behaviors: intern.Lists(css.TransitionBehavior) = .{},
+    axes: intern.Lists(css.TimelineAxis) = .{},
+    timelines: intern.Lists(css.Timeline) = .{},
+    range_edges: intern.Lists(css.RangeEdge) = .{},
+    view_insets: intern.Lists(css.ViewInset) = .{},
     // Calculations (1.14): their trees' nodes and children, and the
     // calculations made of them.
     calc_nodes: intern.Lists(calc.Node) = .{},
@@ -176,6 +191,8 @@ pub const Kept = struct {
         "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",   "shape_commands", "images",     "image_options",   "gradients",
         "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites", "track_items",
         "track_sizes",       "grid_areas",       "cursor_images",      "features",         "palette_colours",
+        "optional_texts",    "numbers",          "easings",            "linear_stops",     "directions",     "play_states",    "fill_modes", "compositions",    "behaviors",
+        "axes",              "timelines",        "range_edges",        "view_insets",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -214,6 +231,7 @@ pub const Builder = struct {
     ui: css.UI,
     containment: css.Containment,
     columns: css.Columns,
+    animations: css.Animations,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -238,6 +256,7 @@ pub const Builder = struct {
             .ui = initial.ui,
             .containment = initial.containment,
             .columns = initial.columns,
+            .animations = initial.animations,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
@@ -509,7 +528,7 @@ pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment, columns };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment, columns, animations };
 
 pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -932,6 +951,30 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "widows", field(.columns, "widows", columns_mod.linesInto(0)) },
     .{ "orphans", field(.columns, "orphans", columns_mod.linesInto(1)) },
     .{ "box-decoration-break", field(.columns, "decoration_clone", columns_mod.decorationBreak) },
+    // The animations group (1.17).
+    .{ "animation-name", fields(.animations, "name_count", "names", animations_mod.names) },
+    .{ "animation-duration", fields(.animations, "duration_count", "durations", animations_mod.durations) },
+    .{ "animation-timing-function", fields(.animations, "easing_count", "easings", animations_mod.easings) },
+    .{ "animation-iteration-count", fields(.animations, "iteration_count", "iterations", animations_mod.iterations) },
+    .{ "animation-direction", fields(.animations, "direction_count", "directions", animations_mod.keywordsInto(css.AnimationDirection, "direction_count", "directions")) },
+    .{ "animation-play-state", fields(.animations, "play_state_count", "play_states", animations_mod.keywordsInto(css.PlayState, "play_state_count", "play_states")) },
+    .{ "animation-delay", fields(.animations, "delay_count", "delays", animations_mod.delays) },
+    .{ "animation-fill-mode", fields(.animations, "fill_mode_count", "fill_modes", animations_mod.keywordsInto(css.FillMode, "fill_mode_count", "fill_modes")) },
+    .{ "animation-composition", fields(.animations, "composition_count", "compositions", animations_mod.keywordsInto(css.Composition, "composition_count", "compositions")) },
+    .{ "animation-timeline", fields(.animations, "timeline_count", "timelines", animations_mod.timelines) },
+    .{ "animation-range-start", fields(.animations, "range_start_count", "range_starts", animations_mod.rangeStarts) },
+    .{ "animation-range-end", fields(.animations, "range_end_count", "range_ends", animations_mod.rangeEnds) },
+    .{ "transition-property", fields(.animations, "transition_none", "transition_properties", animations_mod.transitionProperties) },
+    .{ "transition-duration", fields(.animations, "transition_duration_count", "transition_durations", animations_mod.transitionDurations) },
+    .{ "transition-timing-function", fields(.animations, "transition_easing_count", "transition_easings", animations_mod.transitionEasings) },
+    .{ "transition-delay", fields(.animations, "transition_delay_count", "transition_delays", animations_mod.transitionDelays) },
+    .{ "transition-behavior", fields(.animations, "transition_behavior_count", "transition_behaviors", animations_mod.keywordsInto(css.TransitionBehavior, "transition_behavior_count", "transition_behaviors")) },
+    .{ "scroll-timeline-name", fields(.animations, "scroll_timeline_name_count", "scroll_timeline_names", animations_mod.scrollTimelineNames) },
+    .{ "scroll-timeline-axis", fields(.animations, "scroll_timeline_axis_count", "scroll_timeline_axes", animations_mod.keywordsInto(css.TimelineAxis, "scroll_timeline_axis_count", "scroll_timeline_axes")) },
+    .{ "view-timeline-name", fields(.animations, "view_timeline_name_count", "view_timeline_names", animations_mod.viewTimelineNames) },
+    .{ "view-timeline-axis", fields(.animations, "view_timeline_axis_count", "view_timeline_axes", animations_mod.keywordsInto(css.TimelineAxis, "view_timeline_axis_count", "view_timeline_axes")) },
+    .{ "view-timeline-inset", fields(.animations, "view_timeline_inset_count", "view_timeline_insets", animations_mod.viewInsets) },
+    .{ "timeline-scope", fields(.animations, "timeline_scope_all", "timeline_scope", animations_mod.timelineScope) },
 };
 
 /// A field of a struct in the effects group (`border_image.slice`).
@@ -1022,6 +1065,7 @@ pub const initial = struct {
     pub const ui = css.UI{};
     pub const containment = css.Containment{};
     pub const columns = css.Columns{};
+    pub const animations = css.Animations{};
 };
 
 // --- reading a value ----------------------------------------------------------------
@@ -1067,6 +1111,13 @@ pub fn keepSlice(b: *Builder, comptime T: type, items: []const T) Error![*]const
     const copy = b.context.memory.alloc(T, @max(items.len, 1)) orelse return error.OutOfMemory;
     @memcpy(copy[0..items.len], items);
     return copy.ptr;
+}
+
+/// A time in seconds: the token's, or a math function's worked out
+/// (1.17).
+pub fn secondsOf(b: *Builder, s: Source, m: Match) Error!f64 {
+    const env = b.environment();
+    return canonicalIn(b, s, m, &env);
 }
 
 /// A number: the token's, or a math function's worked out.
@@ -4193,4 +4244,56 @@ test "columns computed (1.16): counts, widths, rules, spans, breaks, widows and 
     try applyText(&b, "column-rule", "5px none");
     try b.finish();
     try testing.expectEqual(@as(f32, 0), b.columns.rule_width);
+}
+
+test "animations computed (1.17): names, times, easings, timelines, ranges, transitions" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const context = Context{ .memory = arena.memory() };
+    var b = Builder.init(&context);
+    try testing.expectEqual(@as(u32, 0), b.animations.name_count);
+    try applyText(&b, "animation", "spin 2s steps(4, jump-none) infinite alternate, none 500ms ease-in");
+    const a = &b.animations;
+    try testing.expectEqual(@as(u32, 2), a.name_count);
+    try testing.expectEqualStrings("spin", std.mem.span(a.names.?[0].?));
+    try testing.expect(a.names.?[1] == null);
+    try testing.expectEqual(@as(f32, 2), a.durations.?[0]);
+    try testing.expectEqual(@as(f32, 0.5), a.durations.?[1]);
+    try testing.expectEqual(css.EasingKind.steps, a.easings.?[0].kind);
+    try testing.expectEqual(@as(u32, 4), a.easings.?[0].steps);
+    try testing.expectEqual(css.StepPosition.jump_none, a.easings.?[0].position);
+    try testing.expectEqual(css.EasingKind.ease_in, a.easings.?[1].kind);
+    try testing.expect(std.math.isInf(a.iterations.?[0]));
+    try testing.expectEqual(@as(f32, 1), a.iterations.?[1]);
+    try testing.expectEqual(css.AnimationDirection.alternate, a.directions.?[0]);
+    // The shorthand's reset-only longhands stay initial.
+    try testing.expectEqual(@as(u32, 0), a.timeline_count);
+    try applyText(&b, "animation-timing-function", "linear(0, 0.5 25% 75%, 1)");
+    const e = a.easings.?[0];
+    try testing.expectEqual(css.EasingKind.stops, e.kind);
+    try testing.expectEqual(@as(u32, 4), e.stop_count);
+    try testing.expectEqual(@as(f32, 0.75), e.stops.?[2].input);
+    try testing.expectEqual(@as(f32, 1), e.stops.?[3].input);
+    try applyText(&b, "animation-timeline", "scroll(root x), view(y 10px auto), --t");
+    try testing.expectEqual(css.Scroller.root, a.timelines.?[0].scroller);
+    try testing.expectEqual(css.TimelineAxis.x, a.timelines.?[0].axis);
+    try testing.expectEqual(css.TimelineKind.view, a.timelines.?[1].kind);
+    try testing.expectEqual(@as(f32, 10), a.timelines.?[1].inset.start.length.px);
+    try testing.expect(a.timelines.?[1].inset.end.auto);
+    try testing.expectEqualStrings("--t", std.mem.span(a.timelines.?[2].name.?));
+    try applyText(&b, "animation-range", "entry 10% exit");
+    try testing.expectEqual(css.RangeName.entry, a.range_starts.?[0].name);
+    try testing.expectEqual(@as(f32, 10), a.range_starts.?[0].offset.percent);
+    try testing.expectEqual(css.RangeName.exit, a.range_ends.?[0].name);
+    try testing.expect(!a.range_ends.?[0].given);
+    try applyText(&b, "transition", "opacity 1s cubic-bezier(0.1, 0.2, 0.3, 0.4) -1s, all 2s allow-discrete");
+    try testing.expectEqual(@as(u32, 2), a.transition_property_count);
+    try testing.expectEqualStrings("opacity", std.mem.span(a.transition_properties.?[0].?));
+    try testing.expect(a.transition_properties.?[1] == null);
+    try testing.expectEqual(@as(f32, -1), a.transition_delays.?[0]);
+    try testing.expectEqual(@as(f32, 0.3), a.transition_easings.?[0].x2);
+    try testing.expectEqual(css.TransitionBehavior.allow_discrete, a.transition_behaviors.?[1]);
+    try applyText(&b, "transition-property", "none");
+    try testing.expect(a.transition_none);
+    try testing.expectEqual(@as(u32, 0), a.transition_property_count);
 }
