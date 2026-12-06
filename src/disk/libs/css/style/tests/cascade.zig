@@ -1317,3 +1317,45 @@ test "animations and transitions (1.17): keyframes at an animation's time, trans
     try testing.expect(try c.startTransitions(&t, s, on));
     c.freeTransitions(t.transitions);
 }
+
+test "animation-composition (1.17): keyframes added to the value beneath, or accumulated with it" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@keyframes push { to { margin-left: 10px; transform: rotate(10deg) } }
+        \\.c { margin-left: 5px; transform: rotate(20deg); animation: push 1s linear both }
+        \\.add { animation-composition: add }
+        \\.acc { animation-composition: accumulate }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const c = page.cascade;
+    var times = [_]f64{2};
+    const replaced = [_][*:0]const u8{"c"};
+    var e = css.Element{ .name = "div", .classes = &replaced, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    var s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.edges.margin[3].value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 1), s.box.transform_count);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.box.transforms.?[0].values[0], 1e-3);
+    // Added: the lengths summed, the transforms one after the other.
+    c.restart();
+    const added = [_][*:0]const u8{ "c", "add" };
+    e.classes = &added;
+    e.class_count = 2;
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 15), s.edges.margin[3].value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 2), s.box.transform_count);
+    try testing.expectApproxEqAbs(@as(f32, 20), s.box.transforms.?[0].values[0], 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.box.transforms.?[1].values[0], 1e-3);
+    // Half way, between the value beneath and the sum.
+    c.restart();
+    times[0] = 0.5;
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.edges.margin[3].value.px, 1e-3);
+    // Accumulated: the rotations summed into one.
+    c.restart();
+    times[0] = 2;
+    const accumulated = [_][*:0]const u8{ "c", "acc" };
+    e.classes = &accumulated;
+    s = try styleAlone(c, &e);
+    try testing.expectEqual(@as(u32, 1), s.box.transform_count);
+    try testing.expectApproxEqAbs(@as(f32, 30), s.box.transforms.?[0].values[0], 1e-3);
+}

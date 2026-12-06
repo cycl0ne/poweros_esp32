@@ -127,7 +127,8 @@ pub const LIBRARY_VERSION = 1;
 /// them: `@keyframes` rules are read, and an element's animations are
 /// shown at the times `css.Element.animation_times` gives - each
 /// property between the keyframes on either side, eased, every value
-/// interpolated as CSS Values 4 says -, its transitions at
+/// interpolated as CSS Values 4 says, each animation over those
+/// before it as `animation-composition` says -, its transitions at
 /// `css.Element.time`; `StartTransitions` starts and ends them as an
 /// element's style changes, `FreeTransitions` gives them back, and
 /// `css.ElementFlags.starting_style` styles an element for its

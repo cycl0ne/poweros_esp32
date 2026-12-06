@@ -155,6 +155,44 @@ fn Ops(comptime T: type) type {
             return false;
         }
 
+        /// `beneath` added to `out` (`compose`); false, `out` as it was,
+        /// where the two do not add up.
+        fn add(b: *Builder, out: *T, beneath: *const T, accumulate: bool) Error!bool {
+            switch (@typeInfo(T)) {
+                .float => {
+                    out.* += beneath.*;
+                    return true;
+                },
+                .int => |info| if (info.signedness == .signed) {
+                    out.* +|= beneath.*;
+                    return true;
+                },
+                .array => |a| {
+                    var sum = out.*;
+                    for (&sum, beneath) |*o, *u| if (!try Ops(a.child).add(b, o, u, accumulate)) return false;
+                    out.* = sum;
+                    return true;
+                },
+                .@"struct" => |s| if (s.layout != .@"packed") {
+                    if (T == css.Colour) return false;
+                    if (T == css.LengthPercentage) return addLength(out, beneath);
+                    if (@hasField(T, "kind") and out.kind != beneath.kind) return false;
+                    var sum = out.*;
+                    inline for (comptime planOf(T)) |e| {
+                        if (e.list) |l| {
+                            if (@field(sum, e.name) != @field(beneath.*, e.name)) return false;
+                            if (!sameItems(@typeInfo(@FieldType(T, l)).optional.child, @field(sum, e.name), @field(sum, l), @field(beneath.*, l))) return false;
+                        } else if (!try Ops(@FieldType(T, e.name)).add(b, &@field(sum, e.name), &@field(beneath.*, e.name), accumulate)) return false;
+                    }
+                    out.* = sum;
+                    return true;
+                },
+                else => {},
+            }
+            // A keyword, a name: added only to itself.
+            return equal(out, beneath);
+        }
+
         /// Whether the two are mixed, not flipped half way.
         fn mixes(x: *const T, y: *const T) bool {
             if (equal(x, y)) return true;
@@ -701,4 +739,123 @@ fn copyRange(group: Group, k: *Keeper, from: *const anyopaque, out: []align(8) u
             return true;
         },
     }
+}
+
+// --- composed (animation-composition) --------------------------------------------------
+
+/// The property's value in `b` put over `under`, the value beneath it
+/// (Web Animations 1 §5.4.4, CSS Values 4 §3.2): `add` - numbers and
+/// lengths summed, lists of transforms, shadows and filters one after
+/// the other -, or `accumulate` - transforms of the same functions
+/// summed function by function, a scale's factors as 1 more than their
+/// sum's excess. A value that cannot be put over its underlying value is
+/// left as it is, replacing it.
+pub fn compose(b: *Builder, property: properties.Id, under: Value, accumulate: bool) Error!void {
+    const slot = computed.slotOf(property) orelse return;
+    try composeRange(slot.group, b, under.main, slot.offset, slot.size, accumulate);
+    if (slot.also) |a| try composeRange(a.group, b, under.also.?, a.offset, a.size, accumulate);
+}
+
+fn composeRange(group: Group, b: *Builder, under: *const anyopaque, offset: usize, size: usize, accumulate: bool) Error!void {
+    switch (group) {
+        inline else => |g| {
+            const G = @FieldType(Builder, @tagName(g));
+            const out = &@field(b, @tagName(g));
+            const ug: *const G = @ptrCast(@alignCast(under));
+            @setEvalBranchQuota(100_000);
+            inline for (comptime planOf(G)) |e| {
+                const at = @offsetOf(G, e.name);
+                const F = @FieldType(G, e.name);
+                if (comptime e.list == null and @typeInfo(F) == .array) {
+                    const C = @typeInfo(F).array.child;
+                    for (0..@typeInfo(F).array.len) |i| {
+                        const item_at = at + i * @sizeOf(C);
+                        if (item_at >= offset and item_at < offset + size) {
+                            _ = try Ops(C).add(b, &@field(out.*, e.name)[i], &@field(ug.*, e.name)[i], accumulate);
+                        }
+                    }
+                } else if (at >= offset and at < offset + size) {
+                    if (e.list) |l| {
+                        try composeList(@typeInfo(@FieldType(G, l)).optional.child, b, &@field(out.*, e.name), &@field(out.*, l), @field(ug.*, e.name), @field(ug.*, l), accumulate);
+                    } else {
+                        _ = try Ops(F).add(b, &@field(out.*, e.name), &@field(ug.*, e.name), accumulate);
+                    }
+                }
+            }
+        },
+    }
+}
+
+/// A list put over the list beneath: the two one after the other for
+/// transforms, shadows and filters added; else item by item where both
+/// have as many.
+fn composeList(comptime P: type, b: *Builder, count: *u32, items: *?P, un: u32, us: ?P, accumulate: bool) Error!void {
+    const Item = @typeInfo(P).pointer.child;
+    const n = count.*;
+    const joined = Item == css.Transform or Item == css.Shadow or Item == css.Filter;
+    if (un == 0 or us == null) return;
+    if (n == 0 or items.* == null) {
+        // Over nothing of its own (`none`): the list beneath.
+        if (joined and !accumulate) {
+            count.* = un;
+            items.* = us;
+        }
+        return;
+    }
+    var room: [most_items]Item = undefined;
+    if (joined and !accumulate) {
+        if (n + un > most_items) return;
+        @memcpy(room[0..un], us.?[0..un]);
+        @memcpy(room[un..][0..n], items.*.?[0..n]);
+        count.* = n + un;
+        items.* = try computed.keepSlice(b, Item, room[0 .. n + un]);
+        return;
+    }
+    if (n != un or n > most_items) return;
+    @memcpy(room[0..n], items.*.?[0..n]);
+    for (room[0..n], us.?[0..n]) |*item, *beneath| {
+        if (Item == css.Transform) {
+            if (!accumulateTransform(item, beneath)) return;
+        } else if (!try Ops(Item).add(b, item, beneath, accumulate)) return;
+    }
+    items.* = try computed.keepSlice(b, Item, room[0..n]);
+}
+
+fn sameItems(comptime P: type, n: u32, xs: ?P, ys: ?P) bool {
+    if (xs == ys) return true;
+    if (xs == null or ys == null) return false;
+    const Item = @typeInfo(P).pointer.child;
+    for (xs.?[0..n], ys.?[0..n]) |*x, *y| if (!Ops(Item).equal(x, y)) return false;
+    return true;
+}
+
+/// A transform function summed with the one beneath of its kind: a
+/// translation's lengths, a rotation's and a skew's angles, a scale's
+/// factors as `a + b - 1`; a matrix not.
+fn accumulateTransform(t: *css.Transform, beneath: *const css.Transform) bool {
+    if (t.kind != beneath.kind) return false;
+    switch (t.kind) {
+        .matrix => return false,
+        .translate => {
+            var x = t.x;
+            var y = t.y;
+            if (!addLength(&x, &beneath.x) or !addLength(&y, &beneath.y)) return false;
+            t.x = x;
+            t.y = y;
+        },
+        .scale => for (0..2) |i| {
+            t.values[i] = t.values[i] + beneath.values[i] - 1;
+        },
+        .rotate, .skew => for (0..2) |i| {
+            t.values[i] += beneath.values[i];
+        },
+    }
+    return true;
+}
+
+fn addLength(out: *css.LengthPercentage, beneath: *const css.LengthPercentage) bool {
+    if (out.kind == .expression or beneath.kind == .expression) return false;
+    const kind: css.LengthKind = if (out.kind == beneath.kind) out.kind else .both;
+    out.* = .{ .px = out.px + beneath.px, .percent = out.percent + beneath.percent, .kind = kind };
+    return true;
 }

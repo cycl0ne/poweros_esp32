@@ -2281,7 +2281,10 @@ pub const Cascade = struct {
         try c.decide(.horizontal_tb, .ltr, null);
         const parent_customs: *const CustomMap = if (parent) |p| p.customs else &empty_customs;
         var customs = try c.customProperties(parent_customs, null);
-        if (pseudo == 0) c.levels.items()[c.depth - 1].customs = customs;
+        // Styled again for its starting style (1.17, `StyleOver`): what
+        // its children take stays its own style's.
+        const own_level = pseudo == 0 and !(if (given) |g| g.flags.starting_style and c.levels.items()[c.depth - 1].style != null else false);
+        if (own_level) c.levels.items()[c.depth - 1].customs = customs;
         // The writing mode and direction, which the logical properties
         // are mapped by.
         try c.decide(.horizontal_tb, .ltr, &flow);
@@ -2299,7 +2302,7 @@ pub const Cascade = struct {
         // values and its children take.
         if (customs != parent_customs and c.index.registered.len > 0) {
             customs = try c.customProperties(parent_customs, &b);
-            if (pseudo == 0) c.levels.items()[c.depth - 1].customs = customs;
+            if (own_level) c.levels.items()[c.depth - 1].customs = customs;
         }
         for (0..properties.table.len) |i| {
             const property: properties.Id = @intCast(i);
@@ -2535,6 +2538,14 @@ pub const Cascade = struct {
             if (before >= 0) {
                 const kb = try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs);
                 if (keyframeGives(declared, list[@intCast(before)], timing_function) and kb.animations.easing_count > 0) easing = kb.animations.easings.?[0];
+            }
+            // `animation-composition`: each keyframe's value put over the
+            // value beneath (CSS Animations 2 §3.8, Web Animations 1
+            // §5.4.4); a keyframe missing is the value beneath itself.
+            if (timing.composition != .replace) {
+                const beneath = interpolate.valueOf(work, property) orelse continue;
+                if (before >= 0) try interpolate.compose(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property, beneath, timing.composition == .accumulate);
+                if (after >= 0 and after != before) try interpolate.compose(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property, beneath, timing.composition == .accumulate);
             }
             const x = if (before >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property) else interpolate.valueOf(work, property);
             const y = if (after >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property) else interpolate.valueOf(work, property);
