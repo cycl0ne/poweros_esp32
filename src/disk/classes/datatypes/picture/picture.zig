@@ -55,12 +55,14 @@ const Base = gadgets.Base;
 /// writes an IFF form.
 ///
 /// 1.1: a deep ILBM's planes are written red first, the order they are
-/// read in.
+/// read in. 1.2: a photo stands up as its camera was held
+/// (`PDTA_Orientation`, Exif's 1 to 8), turned once its format's class
+/// has read it.
 pub const Library = gadgets.ClassLibrary(.{
     .name = pic.PICTUREDTCLASS,
     .version = 1,
-    .revision = 1,
-    .date = "19.11.2026",
+    .revision = 2,
+    .date = "03.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, sdk.iffparse.IFFPARSENAME },
     .Instance = Data,
@@ -98,6 +100,9 @@ pub const Data = extern struct {
     source_width: u32 = 0,
     source_height: u32 = 0,
     shrunk_by: u32 = 1,
+    /// How the kept pixels were turned from the file's to stand up
+    /// (`PDTA_Orientation`, since 1.2): 1 as the file has them.
+    orientation: u32 = 1,
 };
 
 /// The surface format a kept picture is: a 0xAARRGGBB word stored to
@@ -199,8 +204,10 @@ pub fn askSuper(base: *Base, cl: *Class, o: *Object, attr: utility.Tag) i32 {
 }
 
 /// The attributes among `tags` that are this class's. Whether the
-/// picture's size changed, so that the caller tells the superclass.
-fn setAttrs(base: *Base, own: *Data, tags: ?[*]const TagItem, new: bool) bool {
+/// picture's size changed, so that the caller tells the superclass; an
+/// orientation given is left in `turn` for the caller to turn the
+/// picture by once its room is there.
+fn setAttrs(base: *Base, own: *Data, tags: ?[*]const TagItem, new: bool, turn: *u32) bool {
     const ub = base.utility_base;
     var resized = false;
     var colors: ?[*]const pic.ColorRegister = null;
@@ -223,6 +230,7 @@ fn setAttrs(base: *Base, own: *Data, tags: ?[*]const TagItem, new: bool) bool {
             pic.PDTA_SourceWidth => own.source_width = @truncate(item.data),
             pic.PDTA_SourceHeight => own.source_height = @truncate(item.data),
             pic.PDTA_ShrunkBy => own.shrunk_by = @max(@as(u32, @truncate(item.data)), 1),
+            pic.PDTA_Orientation => turn.* = @truncate(item.data),
             pic.PDTA_Grab => {
                 const point: ?*const graphics.Point = @ptrFromInt(item.data);
                 if (point) |it| own.grab = it.*;
@@ -257,6 +265,7 @@ fn getAttr(own: *Data, attr: utility.Tag, storage: *usize) bool {
         pic.PDTA_SourceWidth => if (own.source_width != 0) own.source_width else own.bmh.width,
         pic.PDTA_SourceHeight => if (own.source_height != 0) own.source_height else own.bmh.height,
         pic.PDTA_ShrunkBy => own.shrunk_by,
+        pic.PDTA_Orientation => own.orientation,
         else => return false,
     };
     return true;
@@ -398,11 +407,13 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const new: *classusr.OpSet = @ptrCast(@alignCast(msg));
             const own = classes.instData(Data, cl, obj);
             own.* = .{};
-            if (setAttrs(base, own, new.attr_list, true)) {
+            var turn: u32 = 1;
+            if (setAttrs(base, own, new.attr_list, true, &turn)) {
                 if (!takeRoom(base, own)) {
                     ib.DisposeObject(obj);
                     return 0;
                 }
+                _ = pixels.turn(base, own, turn);
                 tellSize(base, cl, obj);
             }
             return made;
@@ -420,8 +431,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const set: *classusr.OpSet = @ptrCast(@alignCast(msg));
             const own = classes.instData(Data, cl, o.?);
             var changed = ib.SendSuperMessage(cl, o, msg);
-            if (setAttrs(base, own, set.attr_list, false)) {
-                _ = takeRoom(base, own);
+            var turn: u32 = 1;
+            var resized = setAttrs(base, own, set.attr_list, false, &turn);
+            if (resized) _ = takeRoom(base, own);
+            if (pixels.turn(base, own, turn)) resized = true;
+            if (resized) {
                 tellSize(base, cl, o.?);
                 changed = 1;
             }

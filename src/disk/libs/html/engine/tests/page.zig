@@ -16,7 +16,10 @@ const seam = @import("../page/seam.zig");
 const page_mod = @import("../page/page.zig");
 const box_mod = @import("../page/box.zig");
 const paint = @import("../page/paint.zig");
+const pictures_mod = @import("../page/pictures.zig");
+const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
+const data = @import("../data.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -47,6 +50,12 @@ pub const HostStyler = struct {
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
+        .matchMedia = matchMedia,
+        .sourceSize = sourceSize,
+        .stateEffects = stateEffects,
+        .restart = restart,
+        .startTransitions = startTransitions,
+        .freeTransitions = freeTransitions,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -91,6 +100,7 @@ pub const HostStyler = struct {
             .quirks = s.quirks,
             .palette = s.palette,
             .font_hook = s.font_hook,
+            .reduced_motion = s.reduced_motion,
         };
     }
     fn createCascade(_: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
@@ -139,6 +149,29 @@ pub const HostStyler = struct {
         if (settings.palette) |p| return if (dark) p.dark[i] else p.light[i];
         return if (dark) css_module.colour.dark_palette[i] else css_module.colour.light_palette[i];
     }
+
+    fn matchMedia(_: *anyopaque, c: *css.Cascade, query: []const u8) ?bool {
+        return cascadeOf(c).matchMedia(query) catch null;
+    }
+
+    fn sourceSize(_: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
+        const size = (cascadeOf(c).sourceSize(sizes) catch return null) orelse return null;
+        return @floatCast(size);
+    }
+
+    fn stateEffects(_: *anyopaque, c: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 {
+        return cascadeOf(c).stateEffects(element, states) catch (css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS);
+    }
+
+    fn restart(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).restart();
+    }
+    fn startTransitions(_: *anyopaque, c: *css.Cascade, e: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+        return cascadeOf(c).startTransitions(e, before, after) catch (e.transitions != null);
+    }
+    fn freeTransitions(_: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
+        cascadeOf(c).freeTransitions(t);
+    }
 };
 
 /// Pictures as a host test has them: a few addresses with sizes of
@@ -152,17 +185,49 @@ pub const HostPictures = struct {
     /// The first pictures asked for, and what each was read against.
     log: [8]Asked = undefined,
 
-    const Asked = struct { address: []const u8, base: ?[]const u8 };
+    /// The drawn pictures made again at a size (`openIn`), in order.
+    sized: [8]Sized = undefined,
+    sized_count: usize = 0,
+    /// The file of the last `data:` address asked for: an inline
+    /// `<svg>`'s, drawn 40 by 20.
+    file: [2048]u8 = undefined,
+    file_len: usize = 0,
 
-    const Known = struct { address: []const u8, width: i32, height: i32 };
+    const Asked = struct { address: []const u8, base: ?[]const u8 };
+    const Sized = struct { from: *anyopaque, width: i32, height: i32 };
+
+    const Known = struct { address: []const u8, width: i32, height: i32, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false };
     const known = [_]Known{
         .{ .address = "wide.png", .width = 120, .height = 80 },
         .{ .address = "square.png", .width = 40, .height = 40 },
         .{ .address = "big.png", .width = 1000, .height = 500 },
+        // 80 by 120 in the file, turned a quarter clockwise to stand up.
+        .{ .address = "turned.jpg", .width = 120, .height = 80, .orientation = 6 },
+        // SVG files' pictures: a ratio of 2 alone, no size nor ratio, a
+        // width alone.
+        .{ .address = "ratio.svg", .width = 0, .height = 0, .ratio = 2 << 16, .drawn = true },
+        .{ .address = "free.svg", .width = 0, .height = 0, .drawn = true },
+        .{ .address = "side.svg", .width = 50, .height = 0, .drawn = true },
     };
 
+    var inline_picture: u8 = 0;
+
+    fn fileText(h: *const HostPictures) []const u8 {
+        return h.file[0..h.file_len];
+    }
+
     pub fn pictures(h: *HostPictures) seam.Pictures {
-        return .{ .context = h, .vtable = &.{ .open = open, .close = close } };
+        return .{ .context = h, .vtable = &.{ .open = open, .close = close, .openIn = openIn } };
+    }
+
+    fn openIn(context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque {
+        const h: *HostPictures = @ptrCast(@alignCast(context));
+        if (h.sized_count == h.sized.len) return null;
+        h.sized[h.sized_count] = .{ .from = picture, .width = width, .height = height };
+        h.sized_count += 1;
+        // Given back with `close` as the others.
+        h.made += 1;
+        return &h.sized[h.sized_count - 1];
     }
 
     fn open(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
@@ -170,9 +235,17 @@ pub const HostPictures = struct {
         if (h.asked < h.log.len) h.log[h.asked] = .{ .address = address, .base = base };
         h.asked += 1;
         h.base = base;
+        if (data.room(address)) |room| {
+            if (room > h.file.len) return null;
+            const bytes = data.decode(address, h.file[0..room]) orelse return null;
+            h.file_len = bytes.len;
+            size.* = .{ .width = 40 * seam.unit, .height = 20 * seam.unit, .drawn = true };
+            h.made += 1;
+            return @ptrCast(&inline_picture);
+        }
         for (&known) |*k| {
             if (!mem.eql(u8, k.address, address)) continue;
-            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit };
+            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit, .orientation = k.orientation, .ratio = k.ratio, .drawn = k.drawn };
             h.made += 1;
             return @ptrCast(@constCast(k));
         }
@@ -220,6 +293,7 @@ const Laid = struct {
             .settings = .{ .dark = with.dark },
             .system = with.system,
             .pictures = laid.pictures.pictures(),
+            .paths = HostPaths.paths(),
         });
         errdefer laid.page.destroy();
         try laid.page.layOut(width, height);
@@ -1409,10 +1483,11 @@ test "backgrounds' pictures: sized, placed and repeated as their properties say,
     try expectTiles(tiles[4], "square.png", .{ 0, u(360), u(220), u(120) }, .{ u(4), u(364), 13568 / 7, u(28), 13568 / 7, u(28) });
     // Contained: as high as the room, centred across.
     try expectTiles(tiles[5], "wide.png", .{ 0, u(480), u(220), u(120) }, .{ u(26), u(484), u(168), u(112), 0, 0 });
-    // Covering: as wide as the room, centred down.
+    // Covering: as wide as the room, centred down - at a whole pixel, as
+    // Blink snaps a picture drawn once.
     try testing.expectEqual(@as(i32, u(212)), tiles[6].tile.width);
     try testing.expectEqual(@as(i32, 9045), tiles[6].tile.height);
-    try testing.expectEqual(@as(i32, u(604) - 938), tiles[6].tile.y);
+    try testing.expectEqual(@as(i32, u(589)), tiles[6].tile.y);
     // A layer 0 across is not drawn; one placed in the padding box drawn
     // within the content box.
     try expectTiles(tiles[7], "square.png", .{ u(10), u(730), u(200), u(100) }, .{ u(4), u(724), u(40), u(50), 0, 0 });
@@ -1435,8 +1510,16 @@ test "the canvas takes the body's pictures, placed as the root's; an inline box'
     // The canvas, all of it; the body draws none of its own.
     try expectTiles(tiles[0], "square.png", .{ 0, 0, u(300), u(200) }, .{ u(5), u(7), u(40), u(40), u(40), u(40) });
     try testing.expect(tiles[0].box == laid.page.root.?);
-    // Placed as if the viewport were the box, drawn within the box.
-    try expectTiles(tiles[1], "square.png", .{ 0, u(50), u(300), u(20) }, .{ 0, 0, u(40), u(40), u(40), u(40) });
+    // Placed in the viewport and drawn over it, under the viewport's
+    // shift, within the box's clip before it.
+    try expectTiles(tiles[1], "square.png", .{ 0, 0, u(300), u(200) }, .{ 0, 0, u(40), u(40), u(40), u(40) });
+    const listed = laid.page.display.items();
+    for (listed, 0..) |item, i| {
+        if (item.kind != .tiles or item.box != tiles[1].box) continue;
+        try testing.expectEqual(paint.Kind.fixed, listed[i - 1].kind);
+        try testing.expectEqual(paint.Kind.clip, listed[i - 2].kind);
+        try testing.expectEqual([4]i32{ 0, u(50), u(300), u(20) }, [4]i32{ listed[i - 2].x, listed[i - 2].y, listed[i - 2].width, listed[i - 2].height });
+    }
     // Two parts on two lines: the second's copies go on where the
     // first's stop.
     try testing.expectEqual(tiles[2].x, tiles[2].tile.x);
@@ -1598,6 +1681,284 @@ test "pictures: at their natural size on the baseline, a side from the other by 
     try laid.page.layOut(300, 600);
     try testing.expectEqual(@as(usize, 2), laid.pictures.asked);
     try expectRect(&laid, "m", .{ 0, 217, 100, 50 });
+}
+
+test "border-image: a picture cut in nine, the corners in the border's corners, the sides rounded to whole copies, the middle left out; the borders not drawn" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="width: 100px; height: 50px; border: 10px solid red; border-image: url(square.png) 10 round"></div>
+        \\<div style="width: 100px; height: 50px; border: 10px solid red; border-image: url(square.png) 25% / 20px / 5px space stretch"></div>
+    , 400, 600);
+    defer laid.deinit();
+    var room: [20]paint.Item = undefined;
+    const tiles = laid.tilesOf(&room);
+    try testing.expectEqual(@as(usize, 16), tiles.len);
+    // The top left corner: the picture's 10 by 10 there, in the border's.
+    try expectTiles(tiles[0], "square.png", .{ 0, 0, u(10), u(10) }, .{ 0, 0, u(10), u(10), 0, 0 });
+    try testing.expectEqual([4]f32{ 0, 0, 0.25, 0.25 }, tiles[0].source);
+    // The top: the slice 20 across at the border's 10 down, five whole
+    // copies in its 100.
+    try expectTiles(tiles[1], "square.png", .{ u(10), 0, u(100), u(10) }, .{ u(10), 0, u(20), u(10), u(20), 0 });
+    try testing.expectEqual([4]f32{ 0.25, 0, 0.75, 0.25 }, tiles[1].source);
+    // The left: 2.5 copies 20 down in its 50, rounded to 3.
+    try expectTiles(tiles[3], "square.png", .{ 0, u(10), u(10), u(50) }, .{ 0, u(10), u(10), @divTrunc(u(50), 3), 0, @divTrunc(u(50), 3) });
+    try expectTiles(tiles[7], "square.png", .{ u(110), u(60), u(10), u(10) }, .{ u(110), u(60), u(10), u(10), 0, 0 });
+    // The second: 20px widths round its border box grown by 5px; the
+    // top's copies 40 across (the slice 20 at twice its size), as many
+    // as fit whole in 90 with the room left shared round them; the
+    // sides stretched.
+    const y0 = u(70) - u(5);
+    try expectTiles(tiles[8], "square.png", .{ -u(5), y0, u(20), u(20) }, .{ -u(5), y0, u(20), u(20), 0, 0 });
+    try expectTiles(tiles[9], "square.png", .{ u(15), y0, u(90), u(20) }, .{ u(15) + @divTrunc(u(10), 3), y0, u(40), u(20), u(40) + @divTrunc(u(10), 3), 0 });
+    try expectTiles(tiles[11], "square.png", .{ -u(5), y0 + u(20), u(20), u(40) }, .{ -u(5), y0 + u(20), u(20), u(40), 0, 0 });
+    // No square of the borders' red.
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect) try testing.expect(item.colour != 0xFFFF0000);
+    }
+}
+
+test "background-clip: text and background-blend-mode: the background shown through the text's glyphs; a layer blended within the box's own group" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px }</style>
+        \\<div style="background: green; background-clip: text; color: transparent">ab <span style="position: relative">cd</span></div>
+        \\<div style="height: 20px; background: url(square.png) no-repeat red; background-blend-mode: multiply"></div>
+    , 400, 600);
+    defer laid.deinit();
+    const items = laid.page.display.items();
+    const groups = laid.page.fx.effects.items();
+    // A group with the text in it, opaque - the span positioned
+    // relatively's too -, and none of it found again by a mark ...
+    var at: usize = 0;
+    while (items[at].kind != .group) at += 1;
+    try testing.expectEqual(vector.BLEND_NORMAL, groups[items[at].effect].group.blend);
+    at += 1;
+    var glyphs: usize = 0;
+    while (items[at].kind == .text) : (at += 1) {
+        try testing.expectEqual(@as(u32, 0xFF000000), items[at].colour);
+        try testing.expect(items[at].lines == null);
+        glyphs += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), glyphs);
+    // ... then a group laid on only where that is, the green in it.
+    try testing.expectEqual(paint.Kind.group, items[at].kind);
+    try testing.expectEqual(vector.BLEND_SOURCE_IN, groups[items[at].effect].group.blend);
+    try testing.expectEqual(paint.Kind.rect, items[at + 1].kind);
+    try testing.expectEqual(@as(u32, 0xFF008000), items[at + 1].colour);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 2].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 3].kind);
+    // The second: the red, and the picture multiplied with it, in a
+    // group of their own.
+    at += 4;
+    while (items[at].kind != .group) at += 1;
+    try testing.expectEqual(vector.BLEND_NORMAL, groups[items[at].effect].group.blend);
+    try testing.expectEqual(paint.Kind.rect, items[at + 1].kind);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), items[at + 1].colour);
+    try testing.expectEqual(paint.Kind.group, items[at + 2].kind);
+    try testing.expectEqual(vector.BLEND_MULTIPLY, groups[items[at + 2].effect].group.blend);
+    try testing.expectEqual(paint.Kind.tiles, items[at + 3].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 4].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 5].kind);
+}
+
+test "image-orientation: a picture stood up as its Exif says, or as the file has it under none - its sides swapped, turned back as drawn" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img { display: block }</style>
+        \\<img id=up src="turned.jpg">
+        \\<img id=file src="turned.jpg" style="image-orientation: none">
+        \\<div style="height: 200px; background: url(turned.jpg) no-repeat; image-orientation: none"></div>
+    , 400, 600);
+    defer laid.deinit();
+    try expectRect(&laid, "up", .{ 0, 0, 120, 80 });
+    try expectRect(&laid, "file", .{ 0, 80, 80, 120 });
+    var room: [4]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqual(@as(u8, 1), items[0].turn);
+    // Turned a quarter clockwise to stand up: a quarter the other way
+    // back.
+    try testing.expectEqual(@as(u8, 8), items[1].turn);
+    try testing.expectEqual(u(80), items[1].width);
+    var tiles_room: [2]paint.Item = undefined;
+    const tiles = laid.tilesOf(&tiles_room);
+    try testing.expectEqual(@as(usize, 1), tiles.len);
+    try testing.expectEqual(@as(u8, 8), tiles[0].turn);
+    try testing.expectEqual(u(80), tiles[0].tile.width);
+    try testing.expectEqual(u(120), tiles[0].tile.height);
+}
+
+test "srcset, <picture>, image-set(), <object>, content and list-style-image: the picture chosen, at its density" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img, object, div { display: block }</style>
+        \\<img id=one srcset="big.png 2x, wide.png 1x">
+        \\<img id=two srcset="big.png 2x">
+        \\<picture><source type="image/avif" srcset="square.png"><source media="(max-width: 500px)" srcset="square.png">
+        \\<source media="(min-width: 900px)" type="image/png" srcset="big.png 4x"><img id=three src="wide.png"></picture>
+        \\<object id=four data="square.png">words</object>
+        \\<object id=five data="missing.png" style="width: 50px">words</object>
+        \\<div id=six style="content: url(wide.png)">words</div>
+        \\<div id=seven style="height: 300px; background: image-set(url(big.png) 2x type('image/png'), url(wide.png) 1x type('image/jxl')) no-repeat"></div>
+        \\<ul style="margin: 0; padding-left: 60px"><li style="list-style-image: url(square.png)">item</li></ul>
+        \\<img id=eight srcset="big.png 1000w, wide.png 120w" sizes="(max-width: 100px) 10px, (min-width: 900px) calc(400px + 10vw), 1px">
+    , 1000, 2000);
+    defer laid.deinit();
+    // 1x of two; 2x alone, half its size; the third source - the first
+    // of a type known whose query holds -, a quarter.
+    try expectRect(&laid, "one", .{ 0, 0, 120, 80 });
+    try expectRect(&laid, "two", .{ 0, 80, 500, 250 });
+    try expectRect(&laid, "three", .{ 0, 330, 250, 125 });
+    // An object of a picture shows it; one whose picture cannot be had
+    // what it holds.
+    try expectRect(&laid, "four", .{ 0, 455, 40, 40 });
+    const five = try laid.rectOf("five");
+    try testing.expectEqual(@as(i32, 50), five[2]);
+    try testing.expect(five[3] > 0 and five[3] < 40);
+    // `content` of a picture alone: replaced by it.
+    const six = try laid.rectOf("six");
+    try testing.expectEqual(@as(i32, 120), six[2]);
+    try testing.expectEqual(@as(i32, 80), six[3]);
+    // image-set()'s choice of a type known, at its density.
+    var tiles_room: [2]paint.Item = undefined;
+    const tiles = laid.tilesOf(&tiles_room);
+    try testing.expectEqual(@as(usize, 1), tiles.len);
+    try testing.expectEqual(HostPictures.handleOf("big.png"), tiles[0].picture);
+    try testing.expectEqual(u(500), tiles[0].tile.width);
+    try testing.expectEqual(u(250), tiles[0].tile.height);
+    // The marker's picture, outside, the last but `eight`: its right
+    // edge 7 pixels from the item's content.
+    var room: [8]paint.Item = undefined;
+    const pictures = laid.pictureItems(&room);
+    const marker = pictures[pictures.len - 2];
+    try testing.expectEqual(HostPictures.handleOf("square.png"), marker.picture);
+    try testing.expectEqual(u(60 - 7), marker.x + marker.width);
+    // `sizes`: the second entry holds, 500 pixels - 1000w is 2x.
+    const eight = try laid.rectOf("eight");
+    try testing.expectEqual(@as(i32, 500), eight[2]);
+    try testing.expectEqual(@as(i32, 250), eight[3]);
+}
+
+test "SVG pictures: sized by a ratio alone, by no size, by a side; made again at the size each is shown at" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img, div { display: block }</style>
+        \\<img id=r src="ratio.svg">
+        \\<img id=f src="free.svg">
+        \\<img id=s src="side.svg">
+        \\<img id=c src="ratio.svg" style="width: 100px; height: 100px; object-fit: contain">
+        \\<div style="width: 200px; height: 100px; background: url(free.svg) no-repeat"></div>
+        \\<div style="width: 200px; height: 100px; background: url(ratio.svg) 0 0 / contain no-repeat"></div>
+        \\<img id=again src="ratio.svg" style="width: 100px; height: 100px; object-fit: contain">
+    , 400, 2000);
+    defer laid.deinit();
+    // A ratio alone: as wide as the room. Neither: 300 by 150. A width
+    // alone: the default height.
+    try expectRect(&laid, "r", .{ 0, 0, 400, 200 });
+    try expectRect(&laid, "f", .{ 0, 200, 300, 150 });
+    try expectRect(&laid, "s", .{ 0, 350, 50, 150 });
+    try expectRect(&laid, "c", .{ 0, 500, 100, 100 });
+    var room: [8]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 5), items.len);
+    // Contained in the box by its ratio: 100 by 50, made at that size.
+    try testing.expectEqual(u(100), items[3].width);
+    try testing.expectEqual(u(50), items[3].height);
+    var tiles_room: [4]paint.Item = undefined;
+    const tiles = laid.tilesOf(&tiles_room);
+    try testing.expectEqual(@as(usize, 2), tiles.len);
+    // No size nor ratio: the room; a ratio: contained in it.
+    try testing.expectEqual(u(200), tiles[0].tile.width);
+    try testing.expectEqual(u(100), tiles[0].tile.height);
+    try testing.expectEqual(u(200), tiles[1].tile.width);
+    try testing.expectEqual(u(100), tiles[1].tile.height);
+    // Each drawn picture made at the size it is shown at - once for the
+    // two of one picture alike -, and that is what is drawn.
+    const h = &laid.pictures;
+    try testing.expectEqual(@as(usize, 6), h.sized_count);
+    const Want = struct { address: []const u8, width: i32, height: i32, item: ?usize };
+    const wants = [_]Want{
+        .{ .address = "ratio.svg", .width = 400, .height = 200, .item = 0 },
+        .{ .address = "free.svg", .width = 300, .height = 150, .item = 1 },
+        .{ .address = "side.svg", .width = 50, .height = 150, .item = 2 },
+        .{ .address = "ratio.svg", .width = 100, .height = 50, .item = 3 },
+        .{ .address = "free.svg", .width = 200, .height = 100, .item = null },
+        .{ .address = "ratio.svg", .width = 200, .height = 100, .item = null },
+    };
+    for (wants) |want| {
+        const got = for (h.sized[0..h.sized_count]) |*one| {
+            if (one.from == HostPictures.handleOf(want.address).? and one.width == u(want.width) and one.height == u(want.height)) break one;
+        } else return error.TestUnexpectedResult;
+        if (want.item) |i| try testing.expectEqual(@as(?*anyopaque, @ptrCast(got)), items[i].picture);
+    }
+    try testing.expectEqual(items[3].picture, items[4].picture);
+}
+
+test "inline SVG: its subtree written out as a picture, styled in the page's cascade, its references copied in" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; color: #123456 } .a { fill: currentColor } svg text { font-weight: bold }</style>
+        \\<svg style="display: none"><symbol id="s"><path d="M0 0h1"/></symbol></svg>
+        \\<svg id=i width="50" height="30" class="a" opacity=".5"><style>rect { stroke: red }</style><rect width="10" height="5" fill="green" style="opacity: .5"/><use href="#s"/><text>a&lt;b</text><foreignObject><p>no</p></foreignObject></svg>
+    , 400, 300);
+    defer laid.deinit();
+    // Its width and height its box's; the hidden one asks for nothing.
+    try expectRect(&laid, "i", .{ 0, 0, 50, 30 });
+    try testing.expectEqual(@as(usize, 1), laid.pictures.asked);
+    const file = laid.pictures.fileText();
+    const has = struct {
+        fn in(text: []const u8, part: []const u8) !void {
+            if (mem.indexOf(u8, text, part) == null) {
+                std.debug.print("not in the file: {s}\n{s}\n", .{ part, text });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }.in;
+    // The root: its attributes but its opacity, which its box has, and
+    // the page's fill, `currentColor` worked out.
+    try has(file, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" id=\"i\" width=\"50\" height=\"30\" class=\"a\" style=\"fill:#123456;color:#123456;");
+    try testing.expect(mem.indexOf(u8, file, "opacity=") == null);
+    // Its own declarations, then the computed values: a rule of its own
+    // `<style>`, the page's now, and its attribute; the `<style>` left
+    // out.
+    try has(file, "<rect width=\"10\" height=\"5\" fill=\"green\" style=\"opacity: .5;fill:#008000;stroke:#ff0000;opacity:0.5\"></rect>");
+    try testing.expect(mem.indexOf(u8, file, "<style") == null);
+    // Text escaped, styled by the page; nothing a foreignObject holds.
+    try has(file, "font-weight:700;font-style:normal\">a&lt;b</text>");
+    try has(file, "<foreignObject></foreignObject>");
+    // The symbol it uses, from the other `<svg>`.
+    try has(file, "<defs><symbol id=\"s\"><path d=\"M0 0h1\"></path></symbol></defs></svg>");
+    // Drawn at its box's size.
+    var room: [2]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 1), items.len);
+    try testing.expectEqual(@as(usize, 1), laid.pictures.sized_count);
+    try testing.expectEqual(u(50), laid.pictures.sized[0].width);
+    try testing.expectEqual(u(30), laid.pictures.sized[0].height);
+}
+
+test "image-orientation: each of Exif's eight turns undone by the turn a picture is drawn with under none" {
+    // A picture 3 by 2, each pixel its own number.
+    const file = [6]u8{ 0, 1, 2, 3, 4, 5 };
+    for (1..9) |o| {
+        const orientation: u8 = @intCast(o);
+        const across: u32 = if (orientation >= 5) 2 else 3;
+        const down: u32 = if (orientation >= 5) 3 else 2;
+        var up: [6]u8 = undefined;
+        for (0..down) |y| for (0..across) |x| {
+            const at = seam.turnedFrom(orientation, 3, 2, @intCast(x), @intCast(y));
+            up[y * across + x] = file[at[1] * 3 + at[0]];
+        };
+        const picture = pictures_mod.Picture{ .handle = undefined, .width = @intCast(across), .height = @intCast(down), .orientation = orientation };
+        try testing.expectEqual([2]i32{ 3, 2 }, picture.sizeAs(true));
+        const back = picture.turnAs(true);
+        for (0..2) |y| for (0..3) |x| {
+            const at = seam.turnedFrom(back, across, down, @intCast(x), @intCast(y));
+            try testing.expectEqual(file[y * 3 + x], up[at[1] * across + at[0]]);
+        };
+        try testing.expectEqual(@as(u8, 1), picture.turnAs(false));
+    }
 }
 
 test "pictures that cannot be had: the alt text inline, else a box of the size given, else nothing" {
@@ -1848,6 +2209,199 @@ test "what is under a point: the box on top, one passed through, a scroll box's 
     try testing.expect(laid.page.hit(210 * 64, 10 * 64).?.node != id(doc, "fix"));
 }
 
+test "backgrounds local to a scroll container's content, in its scroll, and fixed to the viewport, under its shift whatever scrolls" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=s style="overflow: hidden; width: 100px; height: 50px; padding: 5px; background: linear-gradient(red, blue) local content-box"><div style="height: 200px"></div></div>
+        \\<div id=f style="height: 40px; background: linear-gradient(red, blue) fixed"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    const s = tree.findId(doc, "s").?;
+    const f = tree.findId(doc, "f").?;
+    const items = laid.page.display.items();
+    var local: ?usize = null;
+    var fixed: ?usize = null;
+    for (items, 0..) |item, i| {
+        if (item.kind != .effect) continue;
+        if (item.box.node == s) local = i;
+        if (item.box.node == f) fixed = i;
+    }
+    // Local: within its clip, in its scroll; over what its content
+    // takes less its padding, 200 pixels high, not its scrollport's 50.
+    const l = local.?;
+    try testing.expectEqual(paint.Kind.clip, items[l - 2].kind);
+    try testing.expectEqual(paint.Kind.scroll, items[l - 1].kind);
+    try testing.expectEqual(paint.Kind.unshift, items[l + 1].kind);
+    try testing.expectEqual(paint.Kind.unclip, items[l + 2].kind);
+    try testing.expectEqual(@as(i32, 5 * 64), items[l].y);
+    try testing.expectEqual(@as(i32, 200 * 64), items[l].height);
+    // Fixed: within the box's clip, the viewport's shift after it, over
+    // the viewport.
+    const x = fixed.?;
+    try testing.expectEqual(paint.Kind.clip, items[x - 2].kind);
+    try testing.expectEqual(@as(i32, 60 * 64), items[x - 2].y);
+    try testing.expectEqual(@as(i32, 40 * 64), items[x - 2].height);
+    try testing.expectEqual(paint.Kind.fixed, items[x - 1].kind);
+    try testing.expectEqual(paint.Kind.unshift, items[x + 1].kind);
+    try testing.expectEqual(paint.Kind.unclip, items[x + 2].kind);
+    try testing.expectEqual(@as(i32, 0), items[x].y);
+    try testing.expectEqual(@as(i32, 300 * 64), items[x].height);
+    // The viewport's shift is where the viewport is scrolled to, also in
+    // a box that scrolls.
+    _ = try laid.page.scrollNode(s, 0, 30 * 64);
+    var shifts = paint.Shifts{ .viewport = .{ 0, 100 * 64, 400 * 64, 300 * 64 } };
+    try testing.expect(shifts.take(&items[l - 1]));
+    try testing.expectEqual(@as(i32, -30 * 64), shifts.y);
+    try testing.expect(shifts.take(&items[x - 1]));
+    try testing.expectEqual(@as(i32, 100 * 64), shifts.y);
+    try testing.expect(shifts.take(&items[x + 1]));
+    try testing.expectEqual(@as(i32, -30 * 64), shifts.y);
+}
+
+/// The host's paths for the tests: lines of absolute `M`, `L`, `H`, `V`
+/// and `Z` alone, measured as `seam.measureWith` measures them.
+const HostPaths = struct {
+    var context: u8 = 0;
+
+    fn paths() seam.Paths {
+        return .{ .context = @ptrCast(&context), .vtable = &.{ .measure = measure } };
+    }
+
+    fn measure(_: *anyopaque, text: []const u8, distance: f32, share: bool, closed: bool) ?seam.Paths.Place {
+        var points: [16][2]f32 = undefined;
+        var n: usize = 0;
+        var words = mem.tokenizeAny(u8, text, " ,");
+        var verb: u8 = 'M';
+        var at = [2]f32{ 0, 0 };
+        while (words.next()) |word| {
+            if (std.ascii.isAlphabetic(word[0])) {
+                verb = word[0];
+                if (verb == 'Z' or verb == 'z') {
+                    points[n] = points[0];
+                    n += 1;
+                }
+                continue;
+            }
+            const v = std.fmt.parseFloat(f32, word) catch return null;
+            switch (verb) {
+                'H' => at[0] = v,
+                'V' => at[1] = v,
+                else => {
+                    at[0] = v;
+                    at[1] = std.fmt.parseFloat(f32, words.next() orelse return null) catch return null;
+                },
+            }
+            points[n] = at;
+            n += 1;
+        }
+        if (n == 0) return null;
+        var length: f32 = 0;
+        for (1..n) |i| length += std.math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+        var along = if (share) distance * length else distance;
+        along = if (closed and length > 0) @mod(along, length) else std.math.clamp(along, 0, length);
+        for (1..n) |i| {
+            const a = points[i - 1];
+            const b = points[i];
+            const span = std.math.hypot(b[0] - a[0], b[1] - a[1]);
+            if (span == 0) continue;
+            if (along <= span) {
+                const t = along / span;
+                return .{ .x = a[0] + (b[0] - a[0]) * t, .y = a[1] + (b[1] - a[1]) * t, .angle = std.math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / std.math.pi, .length = length };
+            }
+            along -= span;
+        }
+        return .{ .x = points[n - 1][0], .y = points[n - 1][1], .length = length };
+    }
+};
+
+/// The matrix of the group the box of `node` is drawn in.
+fn groupMatrix(laid: *Laid, node: *const Node) ?vector.Matrix {
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .group or item.box.node != node) continue;
+        return laid.page.fx.effects.items()[item.effect].group.matrix;
+    }
+    return null;
+}
+
+fn expectMatrix(got: ?vector.Matrix, expected: [6]f32) !void {
+    const m = got orelse return error.TestExpectedEqual;
+    const values = [6]f32{ m.a, m.b, m.c, m.d, m.e, m.f };
+    for (values, expected) |v, e| {
+        if (@abs(v - e) > 0.01) {
+            std.debug.print("matrix {any}, expected {any}\n", .{ values, expected });
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+test "text stroked: a stroke item beside its text, after it or under it as paint-order says, in its colour and width; its shadow stroked too" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><body style="margin: 0; color: #000">
+        \\<p style="-webkit-text-stroke: 2px #0000ff">a</p>
+        \\<p style="-webkit-text-stroke: 1.5px; paint-order: stroke fill; -webkit-text-fill-color: #00ff00">b</p>
+        \\<p style="-webkit-text-stroke: 1px #ff0000; text-shadow: 1px 1px #808080">c</p>
+        \\<p>d</p>
+    , 400, 300);
+    defer laid.deinit();
+    var kinds: [16]paint.Kind = undefined;
+    var items: [16]paint.Item = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .text and item.kind != .stroke) continue;
+        if (n == kinds.len) break;
+        kinds[n] = item.kind;
+        items[n] = item;
+        n += 1;
+    }
+    // a: its text, then its stroke 2 pixels wide in blue.
+    // b: its stroke first, in the text's colour - not the fill's -, then
+    // its text in the fill's colour.
+    // c: its shadow and the shadow's stroke, then its text and stroke.
+    // d: its text alone.
+    try testing.expectEqualSlices(paint.Kind, &.{ .text, .stroke, .stroke, .text, .text, .stroke, .text, .stroke, .text }, kinds[0..n]);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), items[1].colour);
+    try testing.expectEqual(@as(i32, 2 * seam.unit), items[1].stroke);
+    try testing.expectEqualStrings("a", items[1].text);
+    try testing.expectEqual(items[0].baseline, items[1].baseline);
+    try testing.expectEqual(@as(u32, 0xFF000000), items[2].colour);
+    try testing.expectEqual(@as(i32, 96), items[2].stroke);
+    try testing.expectEqual(@as(u32, 0xFF00FF00), items[3].colour);
+    try testing.expectEqual(@as(u32, 0xFF808080), items[4].colour);
+    try testing.expectEqual(@as(u32, 0xFF808080), items[5].colour);
+    try testing.expectEqual(items[4].baseline, items[5].baseline);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), items[7].colour);
+}
+
+test "boxes moved along offset paths: a ray from where they are, a path from their corner, a circle on the containing block's box, turned as it goes" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div div { width: 20px; height: 20px; transform-origin: 0 0 }</style>
+        \\<div style="position: relative; width: 200px; height: 100px">
+        \\<div id=r style="position: absolute; left: 100px; top: 50px; offset-path: ray(90deg); offset-distance: 30px; offset-position: auto"></div>
+        \\<div id=p style="position: absolute; left: 10px; top: 10px; offset-path: path('M 0 0 H 100 V 100'); offset-distance: 150px"></div>
+        \\<div id=c style="position: absolute; offset-path: circle(50px at 100px 50px); offset-distance: 25%; offset-rotate: 0deg"></div>
+        \\<div id=x style="position: absolute; offset-path: inset(0 round 50%); offset-distance: 12.5%; offset-anchor: 0 0"></div>
+        \\</div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    // Right along the ray, 30 pixels, not turned: it goes across.
+    try expectMatrix(groupMatrix(&laid, tree.findId(doc, "r").?), .{ 1, 0, 0, 1, 30, 0 });
+    // 150 pixels along the path: down its second line, turned to go down.
+    try expectMatrix(groupMatrix(&laid, tree.findId(doc, "p").?), .{ 0, 1, -1, 0, 100, 50 });
+    // A quarter round the circle from its right: at its bottom, not
+    // turned as offset-rotate says.
+    try expectMatrix(groupMatrix(&laid, tree.findId(doc, "c").?), .{ 1, 0, 0, 1, 100, 100 });
+    // An eighth round a rectangle 200 by 100 with corners of 100 by 50:
+    // round the top right corner, going down at 45 degrees there in its
+    // ellipse's own measure.
+    const x = groupMatrix(&laid, tree.findId(doc, "x").?).?;
+    try testing.expect(x.e > 100 and x.e < 200 and x.f > 0 and x.f < 50);
+}
+
 test "flex rows: items grown and shrunk by their factors, wrapped onto lines, put along by justify-content and across by align-items" {
     var laid: Laid = undefined;
     try laid.init(
@@ -1910,4 +2464,1006 @@ test "aspect-ratio on boxes that are no pictures: a height of the width, a width
     try expectRect(&laid, "most", .{ 0, 110, 30, 30 });
     try expectRect(&laid, "item", .{ 0, 140, 100, 50 });
     try expectRect(&laid, "h", .{ 0, 200, 60, 40 });
+}
+
+test "grids: tracks fixed and in shares with gaps, items placed by lines, by areas and in turn, aligned in their areas; auto-fill, an abspos box in its area, a grid as wide as its tracks" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="display: grid; width: 310px; grid-template-columns: 100px 1fr 2fr; grid-template-rows: 20px auto; gap: 10px 30px">
+        \\<div id=a></div><div id=b></div><div id=c style="height: 15px"></div>
+        \\<div id=d style="grid-column: 1 / 3; height: 40px"></div><div id=e style="grid-area: 2 / 3"></div>
+        \\</div>
+        \\<div style="display: grid; grid-template-areas: 'head head' 'side main'; grid-template-columns: 50px 150px; grid-template-rows: 30px 60px">
+        \\<div id=m style="grid-area: main; width: 40px; height: 20px; justify-self: center; align-self: end"></div>
+        \\<div id=h style="grid-area: head"></div><div id=s style="grid-area: side"></div>
+        \\</div>
+        \\<div style="display: grid; width: 230px; grid-template-columns: repeat(auto-fill, 50px); grid-auto-rows: 10px; position: relative">
+        \\<div></div><div></div><div></div><div id=f4></div><div id=f5></div>
+        \\<div id=ab style="position: absolute; grid-column: 2 / 4; grid-row: 1 / 2; top: 0; bottom: 0; left: 0; right: 0"></div>
+        \\</div>
+        \\<div id=ig style="position: absolute; top: 200px; left: 0; display: grid; grid-template-columns: auto 30px"><div style="width: 70px; height: 10px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    // 250 left after the fixed track and the gaps: a third and two.
+    try expectRect(&laid, "a", .{ 0, 0, 100, 20 });
+    try expectRect(&laid, "b", .{ 130, 0, 50, 20 });
+    try expectRect(&laid, "c", .{ 210, 0, 100, 15 });
+    try expectRect(&laid, "d", .{ 0, 30, 180, 40 });
+    try expectRect(&laid, "e", .{ 210, 30, 100, 40 });
+    try expectRect(&laid, "h", .{ 0, 70, 200, 30 });
+    try expectRect(&laid, "s", .{ 0, 100, 50, 60 });
+    try expectRect(&laid, "m", .{ 105, 140, 40, 20 });
+    // Four columns fit; the fifth item on a row of its own.
+    try expectRect(&laid, "f4", .{ 150, 160, 50, 10 });
+    try expectRect(&laid, "f5", .{ 0, 170, 50, 10 });
+    // An abspos box in the area its lines make (an `auto` one would be
+    // the padding edge).
+    try expectRect(&laid, "ab", .{ 50, 160, 100, 10 });
+    try expectRect(&laid, "ig", .{ 0, 200, 100, 10 });
+}
+
+test "subgrids: columns sized by a subgrid's items with its padding and its gaps' difference, a line named in it, rows taken from the grid" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="display: grid; grid-template-columns: auto 100px auto; column-gap: 10px; justify-content: start">
+        \\<div id=sg style="display: grid; grid-column: 1 / 4; grid-template-columns: subgrid [x] [] [y]; column-gap: 20px; padding-left: 5px">
+        \\<div id=s1 style="width: 40px; height: 10px"></div><div id=s2 style="grid-column: y; width: 60px; height: 10px"></div>
+        \\</div>
+        \\<div id=p style="grid-column: 3; height: 5px"></div>
+        \\</div>
+        \\<div style="display: grid; grid-template-columns: 50px 50px">
+        \\<div id=q style="grid-area: 2 / 1; height: 20px"></div>
+        \\<div id=rg style="display: grid; grid-area: 1 / 2 / 3; grid-template-rows: subgrid; padding-top: 7px">
+        \\<div id=r1 style="height: 15px"></div><div id=r2 style="height: 30px"></div>
+        \\</div>
+        \\</div>
+    , 400, 300);
+    defer laid.deinit();
+    // 40 and its padding and half the gaps' difference; 60 and that half.
+    try expectRect(&laid, "sg", .{ 0, 0, 235, 10 });
+    try expectRect(&laid, "s1", .{ 5, 0, 40, 10 });
+    try expectRect(&laid, "s2", .{ 175, 0, 60, 10 });
+    try expectRect(&laid, "p", .{ 170, 10, 65, 5 });
+    // The rows as high as the subgrid's items and its padding make them.
+    try expectRect(&laid, "rg", .{ 50, 15, 50, 52 });
+    try expectRect(&laid, "r1", .{ 50, 22, 50, 15 });
+    try expectRect(&laid, "r2", .{ 50, 37, 50, 30 });
+    try expectRect(&laid, "q", .{ 0, 37, 50, 20 });
+}
+
+test "fields: a checkbox, a range and a meter at their natural sizes, a line of text as wide as its size, a text field of lines as high as its rows, a closed details' content not laid out" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, meter { margin: 0; vertical-align: top }</style>
+        \\<div style="height: 20px"><input id=c type=checkbox><input id=r type=range><meter id=m value=0.5></meter></div>
+        \\<div style="height: 20px"><input id=t size=10 style="font: 10px/1 monospace; padding: 0; border: 2px solid"></div>
+        \\<div style="height: 40px"><textarea id=a rows=3 cols=4 style="font: 10px/1 monospace; padding: 0; border: 0; overflow: hidden"></textarea></div>
+        \\<details><summary>s</summary><div id=hidden style="height: 50px">x</div></details>
+        \\<details open><summary>s</summary><div id=shown style="height: 50px"></div></details>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "c", .{ 0, 0, 13, 13 });
+    try expectRect(&laid, "r", .{ 13, 0, 129, 16 });
+    // 5em by 1em of the page's 16 pixels.
+    try expectRect(&laid, "m", .{ 142, 0, 80, 16 });
+    // Ten of its font's '0' - five pixels in the tests' font -, its
+    // border at both sides.
+    try expectRect(&laid, "t", .{ 0, 20, 54, 14 });
+    // Four characters and the room of a bar, 15 pixels; three lines.
+    try expectRect(&laid, "a", .{ 0, 40, 35, 30 });
+    // The closed details as high as its summary's line, 16 pixels; the
+    // open one's content below its summary.
+    try expectRect(&laid, "shown", .{ 0, 112, 400, 50 });
+}
+
+const forms_mod = @import("../page/forms.zig");
+const html_api = @import("sdk").html;
+
+fn byId(laid: *Laid, id: []const u8) *const Node {
+    return tree.findId(laid.doc.public.node, id).?;
+}
+
+/// A press in the middle of the element `id`.
+fn pressOn(laid: *Laid, id: []const u8) !u32 {
+    const node = byId(laid, id);
+    const r = laid.page.nodeBox(node).?;
+    return laid.page.activate(node, r.x + @divTrunc(r.width, 2), r.y + @divTrunc(r.height, 2));
+}
+
+fn typeText(laid: *Laid, text: []const u8) !void {
+    const view = try std.unicode.Utf8View.init(text);
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| _ = try laid.page.key(c);
+}
+
+fn expectValue(laid: *Laid, id: []const u8, expected: []const u8) !void {
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try testing.expect(try laid.page.fieldValue(byId(laid, id), &out));
+    try testing.expectEqualStrings(expected, out.items());
+}
+
+fn pendingText(list: *const memory_mod.List(u8)) []const u8 {
+    const all = list.items();
+    return if (all.len > 0 and all[all.len - 1] == 0) all[0 .. all.len - 1] else all;
+}
+
+test "forms used: a checkbox ticked by a press and by its label, :checked matching it, a radio button's group, a details opened by its summary" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0 } #mark { height: 0 } #c:checked ~ #mark { height: 30px }</style>
+        \\<input id=c type=checkbox><label id=l for=c>tick</label><div id=mark></div>
+        \\<input id=r1 type=radio name=g checked><input id=r2 type=radio name=g>
+        \\<details id=d><summary id=s>s</summary><div id=inside style="height: 50px"></div></details>
+    , 400, 300);
+    defer laid.deinit();
+    const forms = &laid.page.forms;
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "c"));
+    try testing.expect(forms_mod.checked(forms, byId(&laid, "c")));
+    try testing.expectEqual(byId(&laid, "c"), laid.page.user.focus.?);
+    try expectRect(&laid, "mark", .{ 0, 16, 400, 30 });
+    // Its label unticks it.
+    _ = try pressOn(&laid, "l");
+    try testing.expect(!forms_mod.checked(forms, byId(&laid, "c")));
+    try expectRect(&laid, "mark", .{ 0, 16, 400, 0 });
+    // The second radio button chosen, the first no longer; pressed again,
+    // nothing.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "r2"));
+    try testing.expect(forms_mod.checked(forms, byId(&laid, "r2")));
+    try testing.expect(!forms_mod.checked(forms, byId(&laid, "r1")));
+    try testing.expectEqual(html_api.HTMLACT_NONE, try pressOn(&laid, "r2"));
+    // An arrow goes round the group and chooses as it goes.
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try testing.expect(forms_mod.checked(forms, byId(&laid, "r1")));
+    try testing.expectEqual(byId(&laid, "r1"), laid.page.user.focus.?);
+    // The details opened: its content laid out.
+    try testing.expect(laid.page.nodeBox(byId(&laid, "inside")) == null);
+    _ = try pressOn(&laid, "s");
+    try testing.expect(tree.attribute(byId(&laid, "d"), "open") != null);
+    try testing.expect(laid.page.nodeBox(byId(&laid, "inside")) != null);
+    // And closed by a key on its summary, which has the focus.
+    _ = try laid.page.key(' ');
+    try testing.expect(tree.attribute(byId(&laid, "d"), "open") == null);
+}
+
+test "forms used: text typed into a field - all of it marked as Tab comes to it -, the caret moved, Backspace, maxlength; Enter sends its form as a GET" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><form id=f action="/find#top"><input id=q name=q maxlength=5 value="ab"><input name=h type=hidden value="x y"></form>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_TAB));
+    try typeText(&laid, "cdef");
+    try expectValue(&laid, "q", "cdef");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    _ = try laid.page.key(html_api.HTMLKEY_BACKSPACE);
+    try expectValue(&laid, "q", "cdf");
+    // Two more characters, and no more.
+    try typeText(&laid, "xyz");
+    try expectValue(&laid, "q", "cdxyf");
+    // Marked to its start and taken out.
+    _ = try laid.page.key(html_api.HTMLKEY_HOME | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_DELETE);
+    try expectValue(&laid, "q", "f");
+    try typeText(&laid, "ü ");
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try laid.page.key(html_api.HTMLKEY_ENTER));
+    const p = &laid.page.pending;
+    try testing.expect(!p.post);
+    try testing.expectEqualStrings("/find?q=%C3%BC+f&h=x+y#top", pendingText(&p.address));
+    try testing.expectEqual(byId(&laid, "f"), p.node.?);
+}
+
+test "forms used: a form not sent while a field is not valid; sent as POST, urlencoded, text/plain and multipart; a file field asking for files" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>#n:user-invalid + #bad { height: 10px } #bad { height: 0 }</style>
+        \\<form method=post action=/go><input id=n name=n required><div id=bad></div><textarea name=t>a
+        \\b</textarea><select name=s><option>one<option selected value=2>two</select>
+        \\<input type=checkbox name=c checked><input type=checkbox name=off><button id=b name=go value=1>Go</button><button type=reset id=r>R</button></form>
+        \\<form method=post enctype=text/plain><input name=a value="1 2"><button id=pb>p</button></form>
+        \\<form method=post enctype=multipart/form-data><input name=a value=v><input type=file name=f id=file><button id=mb>m</button></form>
+    , 400, 300);
+    defer laid.deinit();
+    const p = &laid.page.pending;
+    // The empty required field stops it: it has the focus and is shown
+    // as not valid.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "b"));
+    try testing.expectEqual(html_api.HTMLACT_NONE, p.action);
+    try testing.expectEqual(byId(&laid, "n"), laid.page.user.focus.?);
+    try testing.expectEqual(@as(i32, 10), (try laid.rectOf("bad"))[3]);
+    try testing.expect(try laid.page.setFieldValue(byId(&laid, "n"), "x y&z"));
+    try testing.expectEqual(@as(i32, 0), (try laid.rectOf("bad"))[3]);
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try pressOn(&laid, "b"));
+    try testing.expect(p.post);
+    try testing.expectEqualStrings("/go", pendingText(&p.address));
+    try testing.expectEqualStrings("application/x-www-form-urlencoded", pendingText(&p.content_type));
+    try testing.expectEqualStrings("n=x+y%26z&t=a%0D%0Ab&s=2&c=on&go=1", p.body.items());
+    // Reset: the field empty again.
+    _ = try pressOn(&laid, "r");
+    try expectValue(&laid, "n", "");
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try pressOn(&laid, "pb"));
+    try testing.expectEqualStrings("text/plain;charset=UTF-8", pendingText(&p.content_type));
+    try testing.expectEqualStrings("a=1 2\r\n", p.body.items());
+    // A file field pressed asks for files; given one, it is sent by its
+    // name, with nothing to read it empty.
+    try testing.expectEqual(html_api.HTMLACT_FILE, try pressOn(&laid, "file"));
+    try testing.expectEqual(byId(&laid, "file"), p.node.?);
+    try testing.expect(try laid.page.setFieldValue(byId(&laid, "file"), "Work:notes.txt"));
+    try expectValue(&laid, "file", "Work:notes.txt");
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try pressOn(&laid, "mb"));
+    const ct = pendingText(&p.content_type);
+    try testing.expect(mem.startsWith(u8, ct, "multipart/form-data; boundary="));
+    const boundary = ct["multipart/form-data; boundary=".len..];
+    const body = p.body.items();
+    try testing.expect(mem.indexOf(u8, body, "Content-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n") != null);
+    try testing.expect(mem.indexOf(u8, body, "Content-Disposition: form-data; name=\"f\"; filename=\"notes.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n") != null);
+    try testing.expect(mem.endsWith(u8, body, "--\r\n"));
+    try testing.expect(mem.indexOf(u8, body, boundary) != null);
+}
+
+test "forms used: Tab through the page's order - tabindex first, none for one disabled -, Shift-Tab back, a link followed by Enter, a range moved" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><a id=a href="next.html">a</a><input id=i1><input id=i2 tabindex=1><div id=t tabindex=0>t</div><input id=dis disabled><div tabindex=-1>no</div>
+        \\<input id=rg type=range min=0 max=10 value=5 style="margin: 0">
+    , 400, 300);
+    defer laid.deinit();
+    const order = [_][]const u8{ "i2", "a", "i1", "t", "rg", "i2" };
+    for (order) |id| {
+        _ = try laid.page.key(html_api.HTMLKEY_TAB);
+        try testing.expectEqual(byId(&laid, id), laid.page.user.focus.?);
+    }
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(byId(&laid, "rg"), laid.page.user.focus.?);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try expectValue(&laid, "rg", "6");
+    // A press at its left end: its least.
+    const r = laid.page.nodeBox(byId(&laid, "rg")).?;
+    _ = try laid.page.activate(byId(&laid, "rg"), r.x, r.y + 1);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(byId(&laid, "a"), laid.page.user.focus.?);
+    try testing.expectEqual(html_api.HTMLACT_LINK, try laid.page.key(html_api.HTMLKEY_ENTER));
+    try testing.expectEqualStrings("next.html", pendingText(&laid.page.pending.address));
+    // Pressed, the same.
+    try testing.expectEqual(html_api.HTMLACT_LINK, try pressOn(&laid, "a"));
+    // Nothing to press: the focus taken away.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.activate(null, 0, 0));
+    try testing.expect(laid.page.user.focus == null);
+}
+
+test "forms used: the caret drawn in the text field with the focus, a pixel wide after its text; what is marked under it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; caret-color: rgb(255, 0, 0) }</style>
+        \\<input id=q value=abc>
+    , 400, 300);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    // A press past its text: the caret at its end.
+    const r = laid.page.nodeBox(q).?;
+    _ = try laid.page.activate(q, r.x + r.width - seam.unit * 3, r.y + seam.unit * 5);
+    try testing.expectEqual(@as(u32, 3), laid.page.forms.caret);
+    var caret: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.width == seam.unit and item.colour == 0xFFFF0000) caret = item;
+    }
+    // After three characters of five pixels, past its border.
+    try testing.expectEqual(@as(i32, 17), px(caret.?.x));
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    var marked: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == q and item.width == 10 * seam.unit) marked = item;
+    }
+    try testing.expectEqual(@as(i32, 7), px(marked.?.x));
+    // A press on its first character: the caret before it.
+    _ = try laid.page.activate(q, r.x + 3 * seam.unit, r.y + seam.unit * 5);
+    try testing.expectEqual(@as(u32, 0), laid.page.forms.caret);
+}
+
+fn isOpen(laid: *Laid, id: []const u8) bool {
+    return laid.page.top.has(byId(laid, id));
+}
+
+test "dialogs: one shown modal by commandfor, in the top layer above all, its backdrop over the viewport, the page under it inert, Tab kept in it, Escape closing it and the focus back" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #d { width: 100px; height: 50px; padding: 0; border: 0 } #d::backdrop { background: rgb(255, 0, 0) } #over { position: relative; z-index: 99 }</style>
+        \\<button id=open commandfor=d command=show-modal>open</button><div id=over>over</div>
+        \\<dialog id=d><button id=inner>in</button><button id=close commandfor=d command=close>x</button></dialog>
+    , 400, 300);
+    defer laid.deinit();
+    const d = byId(&laid, "d");
+    try testing.expect(laid.page.nodeBox(d) == null);
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "open"));
+    try testing.expect(laid.page.top.isModal(d));
+    try testing.expect(tree.attribute(d, "open") != null);
+    try testing.expectEqual(byId(&laid, "inner"), laid.page.user.focus.?);
+    // In the middle of the viewport.
+    try expectRect(&laid, "d", .{ 150, 125, 100, 50 });
+    // Its backdrop drawn after what has the highest z-index.
+    var over_at: ?usize = null;
+    var backdrop_at: ?usize = null;
+    for (laid.page.display.items(), 0..) |item, i| {
+        if (item.kind == .text and item.box.node.?.parent == byId(&laid, "over")) over_at = i;
+        if (item.kind == .rect and item.colour == 0xFFFF0000) backdrop_at = i;
+    }
+    try testing.expect(backdrop_at.? > over_at.?);
+    // What is under it is found as the dialog's backdrop, and is inert.
+    try testing.expectEqual(d, laid.page.hit(10 * 64, 20 * 64).?.node);
+    try testing.expectEqual(html_api.HTMLACT_NONE, try pressOn(&laid, "over"));
+    try testing.expectEqual(byId(&laid, "inner"), laid.page.user.focus.?);
+    // Tab goes round what it holds.
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "close"), laid.page.user.focus.?);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "inner"), laid.page.user.focus.?);
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(!isOpen(&laid, "d"));
+    try testing.expect(tree.attribute(d, "open") == null);
+    try testing.expectEqual(byId(&laid, "open"), laid.page.user.focus.?);
+    try testing.expect(laid.page.nodeBox(d) == null);
+    // Shown again and closed by its button.
+    _ = try pressOn(&laid, "open");
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "close"));
+    try testing.expect(!isOpen(&laid, "d"));
+}
+
+test "dialogs: method=dialog closing it, closedby=any closing it on a press outside, closedby=none keeping it on Escape" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } dialog { width: 100px; height: 50px; padding: 0; border: 0 }</style>
+        \\<button id=o1 commandfor=d1 command=show-modal>1</button><button id=o2 commandfor=d2 command=show-modal>2</button>
+        \\<dialog id=d1 closedby=any><form method=dialog><button id=ok>ok</button></form></dialog>
+        \\<dialog id=d2 closedby=none><button id=rc commandfor=d2 command=request-close>x</button></dialog>
+    , 400, 300);
+    defer laid.deinit();
+    _ = try pressOn(&laid, "o1");
+    try testing.expect(isOpen(&laid, "d1"));
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "ok"));
+    try testing.expect(!isOpen(&laid, "d1"));
+    try testing.expectEqual(html_api.HTMLACT_NONE, laid.page.pending.action);
+    _ = try pressOn(&laid, "o1");
+    // On its backdrop, outside its box.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.activate(byId(&laid, "d1"), 2 * 64, 2 * 64));
+    try testing.expect(!isOpen(&laid, "d1"));
+    _ = try pressOn(&laid, "o2");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(isOpen(&laid, "d2"));
+    // Nor a press outside.
+    _ = try laid.page.activate(byId(&laid, "d2"), 2 * 64, 2 * 64);
+    try testing.expect(isOpen(&laid, "d2"));
+    _ = try pressOn(&laid, "rc");
+    try testing.expect(!isOpen(&laid, "d2"));
+}
+
+test "popovers: shown and hidden by popovertarget, one shown from another kept, the others light dismissed, a manual one staying, Escape hiding the last" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } [popover] { margin: 0; inset: auto; top: 200px; left: 0 }</style>
+        \\<button id=b1 popovertarget=p1>1</button><button id=b2 popovertarget=p2>2</button><button id=bm popovertarget=m popovertargetaction=show>m</button>
+        \\<div id=p1 popover><button id=b3 popovertarget=p3>3</button></div>
+        \\<div id=p2 popover>two</div><div id=p3 popover>three</div><div id=m popover=manual>m</div>
+        \\<p id=out>outside</p>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "b1"));
+    try testing.expect(isOpen(&laid, "p1"));
+    try testing.expect(laid.page.nodeBox(byId(&laid, "p1")) != null);
+    // One shown from inside it: both open.
+    _ = try pressOn(&laid, "b3");
+    try testing.expect(isOpen(&laid, "p1") and isOpen(&laid, "p3"));
+    // Another: those two hidden.
+    _ = try pressOn(&laid, "b2");
+    try testing.expect(!isOpen(&laid, "p1") and !isOpen(&laid, "p3") and isOpen(&laid, "p2"));
+    // A press outside hides it; a manual one shown stays.
+    _ = try pressOn(&laid, "bm");
+    try testing.expect(!isOpen(&laid, "p2") and isOpen(&laid, "m"));
+    _ = try pressOn(&laid, "out");
+    try testing.expect(isOpen(&laid, "m"));
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    // Its button toggles it.
+    _ = try pressOn(&laid, "b1");
+    try testing.expect(isOpen(&laid, "p1"));
+    _ = try pressOn(&laid, "b1");
+    try testing.expect(!isOpen(&laid, "p1"));
+    _ = try pressOn(&laid, "b1");
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(!isOpen(&laid, "p1") and isOpen(&laid, "m"));
+}
+
+test "a select's list: opened by a press under the select and as wide, :open matching it, an option chosen by a press on it, Space and an arrow, closed by Escape and a press elsewhere" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } select { margin: 0; width: 120px } select:open { outline: 3px solid rgb(0, 255, 0) }</style>
+        \\<div style="height: 30px"></div><select id=s name=s><option>one<option id=two>two<optgroup label=g><option id=three>three<option id=off disabled>off</optgroup></select>
+        \\<p id=out>out</p>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    const select_rect = laid.page.nodeBox(s).?;
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "s"));
+    try testing.expectEqual(s, laid.page.forms.picker.?);
+    // The list: a box of its own under the select, at least as wide.
+    var list: ?*const Box = null;
+    var child = laid.page.root.?.first;
+    while (child) |c| : (child = c.next) {
+        if (c.pseudo == .picker) list = c;
+    }
+    try testing.expectEqual(select_rect.y + select_rect.height, laid.page.root.?.y + list.?.y);
+    try testing.expectEqual(select_rect.x, laid.page.root.?.x + list.?.x);
+    try testing.expect(list.?.width >= select_rect.width);
+    // Its options laid out in it, the group's label among them.
+    const three = laid.page.nodeBox(byId(&laid, "three")).?;
+    try testing.expect(three.y > select_rect.y + select_rect.height);
+    // :open matches it.
+    var green = false;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFF00FF00) green = true;
+    }
+    try testing.expect(green);
+    // A disabled option chooses nothing and keeps it open.
+    try testing.expectEqual(html_api.HTMLACT_NONE, try pressOn(&laid, "off"));
+    try testing.expect(laid.page.forms.picker != null);
+    _ = try pressOn(&laid, "three");
+    try testing.expect(laid.page.forms.picker == null);
+    try expectValue(&laid, "s", "three");
+    try testing.expect(laid.page.nodeBox(byId(&laid, "three")) == null);
+    // The keys: Space opens it, an arrow chooses, Enter closes it.
+    _ = try laid.page.key(' ');
+    try testing.expectEqual(s, laid.page.forms.picker.?);
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    try expectValue(&laid, "s", "two");
+    _ = try laid.page.key(html_api.HTMLKEY_ENTER);
+    try testing.expect(laid.page.forms.picker == null);
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN | html_api.HTMLKEYF_ALT);
+    try testing.expect(laid.page.forms.picker != null);
+    _ = try laid.page.key(html_api.HTMLKEY_ESCAPE);
+    try testing.expect(laid.page.forms.picker == null);
+    // A press elsewhere closes it, and does what it does.
+    _ = try pressOn(&laid, "s");
+    _ = try pressOn(&laid, "out");
+    try testing.expect(laid.page.forms.picker == null);
+    try testing.expect(laid.page.user.focus == null);
+}
+
+test "the pointer a point asks for: text over text and in a text field, a link's pointer, a box's own, default elsewhere and with user-select none" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px/20px monospace } p { margin: 0 } input { margin: 0 }</style>
+        \\<p>text</p><p><a href=x>link</a></p><input><div style="cursor: wait; height: 20px"></div><p style="user-select: none">none</p><div style="height: 20px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const at = struct {
+        fn of(l: *Laid, x: i32, y: i32) css.Cursor {
+            return @enumFromInt(l.page.hit(x * 64, y * 64).?.cursor);
+        }
+    }.of;
+    try testing.expectEqual(css.Cursor.text, at(&laid, 5, 10));
+    // Past the text, on its line: none.
+    try testing.expectEqual(css.Cursor.default, at(&laid, 200, 10));
+    try testing.expectEqual(css.Cursor.pointer, at(&laid, 5, 30));
+    try testing.expectEqual(css.Cursor.wait, at(&laid, 5, 70));
+    try testing.expectEqual(css.Cursor.default, at(&laid, 5, 90));
+    try testing.expectEqual(css.Cursor.default, at(&laid, 5, 110));
+}
+
+test "scrolling: a wheel over the viewport snapped to the next snap area, by proximity only near one; a box's scroll kept to it by overscroll-behavior or carried on to the viewport" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { scroll-snap-type: y mandatory } body { margin: 0 } .s { height: 300px; scroll-snap-align: start }</style>
+        \\<div class=s></div><div class=s></div><div class=s></div>
+    , 400, 300);
+    defer laid.deinit();
+    var t = (try laid.page.scrollTarget(10 * 64, 10 * 64, 0, 100 * 64)).?;
+    try testing.expect(t.node == null and t.y == 300 * 64 and !t.smooth);
+    _ = try laid.page.scrollNode(null, 0, 300 * 64);
+    t = (try laid.page.scrollTarget(10 * 64, 310 * 64, 0, -50 * 64)).?;
+    try testing.expectEqual(@as(i32, 0), t.y);
+
+    var near: Laid = undefined;
+    try near.init(
+        \\<!DOCTYPE html><style>html { scroll-snap-type: y proximity; scroll-behavior: smooth } body { margin: 0 } .s { height: 300px; scroll-snap-align: start }</style>
+        \\<div class=s></div><div class=s></div><div class=s></div>
+    , 400, 300);
+    defer near.deinit();
+    t = (try near.page.scrollTarget(10 * 64, 10 * 64, 0, 50 * 64)).?;
+    try testing.expect(t.y == 50 * 64 and t.smooth);
+    t = (try near.page.scrollTarget(10 * 64, 10 * 64, 0, 250 * 64)).?;
+    try testing.expectEqual(@as(i32, 300 * 64), t.y);
+
+    var boxes: Laid = undefined;
+    try boxes.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .b { height: 100px; overflow: auto } .b div { height: 300px }</style>
+        \\<div id=kept class=b style="overscroll-behavior-y: contain"><div></div></div><div id=on class=b><div></div></div><div style="height: 1000px"></div>
+    , 400, 300);
+    defer boxes.deinit();
+    const kept = tree.findId(boxes.doc.public.node, "kept").?;
+    const on = tree.findId(boxes.doc.public.node, "on").?;
+    t = (try boxes.page.scrollTarget(10 * 64, 10 * 64, 0, 100 * 64)).?;
+    try testing.expect(t.node == kept and t.y == 100 * 64);
+    _ = try boxes.page.scrollNode(kept, 0, 200 * 64);
+    try testing.expect((try boxes.page.scrollTarget(10 * 64, 10 * 64, 0, 100 * 64)) == null);
+    _ = try boxes.page.scrollNode(on, 0, 200 * 64);
+    t = (try boxes.page.scrollTarget(10 * 64, 110 * 64, 0, 100 * 64)).?;
+    try testing.expect(t.node == null and t.y == 100 * 64);
+}
+
+test "scrolling: an element shown - the box that scrolls it scrolled to it with its scroll-margin and the box's scroll-padding, the viewport's place given back" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #box { height: 100px; overflow: auto; scroll-padding-top: 10px } p { margin: 0; height: 20px; scroll-margin-top: 5px }</style>
+        \\<div style="height: 50px"></div><div id=box><div style="height: 250px"></div><p id=t>t</p><div style="height: 300px"></div></div><div style="height: 1000px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const t = (try laid.page.reveal(tree.findId(laid.doc.public.node, "t").?)).?;
+    const box = laid.page.nodeScroll(tree.findId(laid.doc.public.node, "box").?).?;
+    try testing.expectEqual(@as(i32, 235 * 64), box.y);
+    // Its box's start at the viewport's top, less its margin: 50 + 10.
+    try testing.expect(t.node == null);
+    try testing.expectEqual(@as(i32, 60 * 64), t.y);
+}
+
+test "a fragment's text found: text directives read and searched as the page reads, by words, with a prefix, an end and a suffix, and marked in ::target-text's colours" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px/20px monospace } p { margin: 0 } em::target-text { color: lime; background-color: green }</style>
+        \\<p id=a>The quick  brown fox</p><p id=b>jumps over the <em>lazy</em> dog</p><p id=c>a foxhole, the fox</p><p id=d>THE END</p>
+    , 400, 300);
+    defer laid.deinit();
+    const root = laid.doc.public.node;
+    const text = struct {
+        fn of(id: []const u8, r: *const tree.Node) *const tree.Node {
+            return tree.findId(r, id).?.first.?;
+        }
+    }.of;
+    // Words: "fox" in a, not "foxhole"; white space collapsed.
+    var found = try laid.page.targetText("text=quick%20brown");
+    try testing.expectEqual(@as(usize, 1), found.count);
+    try testing.expect(found.first != null and found.damage != null);
+    var r = laid.page.targets.items()[0];
+    try testing.expect(r[0].node == text("a", root) and r[0].offset == 4);
+    try testing.expect(r[1].node == text("a", root) and r[1].offset == 16);
+    // A prefix across a block's end; the fox after "the" in c.
+    found = try laid.page.targetText(":~:text=foxhole%2C%20the-,fox");
+    r = laid.page.targets.items()[0];
+    try testing.expect(r[0].node == text("c", root) and r[0].offset == 15);
+    // An end, past an element, case not told apart; a suffix in the
+    // next block, not one further.
+    try testing.expectEqual(@as(usize, 0), (try laid.page.targetText("text=jumps,dog,-the%20end")).count);
+    found = try laid.page.targetText("#:~:text=jumps,DOG,-a%20foxhole");
+    try testing.expectEqual(@as(usize, 1), found.count);
+    r = laid.page.targets.items()[0];
+    try testing.expect(r[0].node == text("b", root) and r[0].offset == 0);
+    const dog = tree.findId(root, "b").?.last.?;
+    try testing.expect(r[1].node == dog and r[1].offset == 4);
+    // Two, one not there, another kind passed by; the marks in the
+    // colours of each run's element.
+    found = try laid.page.targetText("text=lazy&text=nothing&other=x&text=over");
+    try testing.expectEqual(@as(usize, 2), found.count);
+    var lime = false;
+    var system = false;
+    for (laid.page.target_marks.items()) |m| {
+        if (m.ink == 0xFF00FF00 and m.ground == 0xFF008000) lime = true;
+        if (m.ground != 0xFF008000) system = true;
+    }
+    try testing.expect(lime and system);
+    // Kept as the page is laid out again; gone for null.
+    try laid.page.layOut(400, 300);
+    try testing.expectEqual(@as(usize, 2), laid.page.target_marks.len);
+    found = try laid.page.targetText(null);
+    try testing.expect(found.count == 0 and found.damage != null and laid.page.target_marks.len == 0);
+    // Not a directive: none.
+    try testing.expectEqual(@as(usize, 0), (try laid.page.targetText("text=-,fox")).count);
+    try testing.expectEqual(@as(usize, 0), (try laid.page.targetText("text=fo")).count);
+}
+
+test "scrolling: a box that snaps put at a snap position as the page is laid out - mandatory to the nearest, by proximity only near one" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .s { height: 100px; overflow: hidden } .s > div { height: 100px } .a { scroll-snap-align: start }</style>
+        \\<div id=m class=s style="scroll-snap-type: y mandatory"><div style="height: 30px"></div><div class=a></div><div class=a></div></div>
+        \\<div id=p class=s style="scroll-snap-type: y proximity"><div style="height: 70px"></div><div class=a></div><div></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    const root = laid.doc.public.node;
+    try testing.expectEqual(@as(i32, 30 * 64), laid.page.nodeScroll(tree.findId(root, "m").?).?.y);
+    // 70 pixels off: more than a third of 100.
+    try testing.expectEqual(@as(i32, 0), laid.page.nodeScroll(tree.findId(root, "p").?).?.y);
+}
+
+test "the system's look: lists inside lists counted as GitHub counts them, a task's item without its marker" {
+    const system = look.System{ .document = "go", .code = "go-mono", .font_size = 20, .monospace_size = 15 };
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html>
+        \\<ol><li>a<ol><li>b<ol><li>c</ol></ol></ol>
+        \\<ul><li>d<ol><li>e</ol></ul>
+        \\<ol><li>f<ol type=1><li>g</ol></ol>
+        \\<ul><li><input type="checkbox" disabled=""> h</ul>
+    , 400, 600, .{ .system = system });
+    defer laid.deinit();
+    // A list in a list in Roman numerals, one in two in letters; one
+    // that says how it counts as it says; the task's item no disc.
+    try expectTexts(&laid, &.{ "1. ", "i. ", "a. ", "• ", "i. ", "1. ", "1. " });
+}
+
+const state_bits = @import("sdk").html;
+
+/// What the display list draws, without its pointers: each item's kind,
+/// place, size, colour, text and effect.
+fn drawnHash(page: *const page_mod.Page) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (page.display.items()) |item| {
+        h.update(mem.asBytes(&item.kind));
+        h.update(mem.asBytes(&[_]i32{ item.x, item.y, item.width, item.height, item.baseline, item.stroke }));
+        h.update(mem.asBytes(&item.colour));
+        h.update(mem.asBytes(&item.effect));
+        h.update(&.{ @intFromBool(item.ink), @intFromBool(item.rtl) });
+        h.update(item.text);
+    }
+    h.update(mem.asBytes(&[_]i32{ page.width, page.height }));
+    return h.final();
+}
+
+/// A state given the element `id` of `laid`, which styles again what it
+/// reaches, against a page laid out whole with the same states: drawn
+/// the same, and `redrawn` as said.
+fn expectRestyled(laid: *Laid, whole: *Laid, id: []const u8, which: u32, set: u32, redrawn: page_mod.Redrawn) !void {
+    try testing.expect(try laid.page.setState(byId(laid, id), which, set));
+    try testing.expectEqual(redrawn, laid.page.redrawn);
+    whole.page.user = .{
+        .hover = if (laid.page.user.hover) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+        .active = if (laid.page.user.active) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+        .focus = if (laid.page.user.focus) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+        .target = if (laid.page.user.target) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+    };
+    try whole.page.layOut(400, 300);
+    if (drawnHash(laid.page) != drawnHash(whole.page)) {
+        std.debug.print("#{s}: drawn otherwise than laid out whole\n", .{id});
+        return error.TestExpectedEqual;
+    }
+}
+
+test "states styled again (E50): what a state reaches painted again where only what is drawn changes, laid out again where more does, drawn as a page laid out whole" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } a { color: blue } a:hover { color: red; text-decoration: underline; background: yellow }
+        \\.card { padding: 4px; border: 1px solid grey } .card:hover { border-color: red; box-shadow: 0 0 3px black } .card:hover .title { color: green }
+        \\li:hover + li { outline: 2px solid blue } .grow:hover { padding: 10px } button:focus { outline: 3px solid orange }
+        \\p:target { opacity: 0.5 } .o:hover { opacity: 0.8 } .o:hover::before { content: "!" } .t:hover::after { color: red }
+        \\.t::after { content: "?" }
+        \\</style>
+        \\<p id=p>Text <a id=a href=#>link <b id=b>bold</b></a> more</p>
+        \\<div class=card id=c><span class=title id=ti>T</span> <span id=s>x</span></div>
+        \\<ul id=u><li id=l1>one<li id=l2>two</ul>
+        \\<div class=grow id=g>g</div><button id=f>f</button><div class="o t" id=o style="opacity: 0.9">o</div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const before = drawnHash(laid.page);
+    const hover = state_bits.HTMLSTATE_HOVER;
+    // A link's colours and its decoration; what it holds, which no rule
+    // of a state reaches, changes nothing.
+    try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "b", hover, hover, .nothing);
+    // A card's border and shadow, and its title's colour (`.card:hover
+    // .title`).
+    try expectRestyled(&laid, &whole, "c", hover, hover, .painted);
+    // The item after the one hovered (`li:hover + li`).
+    try expectRestyled(&laid, &whole, "l1", hover, hover, .painted);
+    // A padding: laid out again; and when it goes.
+    try expectRestyled(&laid, &whole, "g", hover, hover, .laid_out);
+    try expectRestyled(&laid, &whole, "g", hover, 0, .laid_out);
+    // Less opaque still, an `::after` coloured; a `::before` that comes
+    // is laid out.
+    try expectRestyled(&laid, &whole, "o", hover, hover, .laid_out);
+    // The focus's outline, a target's opacity from none.
+    try expectRestyled(&laid, &whole, "f", state_bits.HTMLSTATE_FOCUS, state_bits.HTMLSTATE_FOCUS, .painted);
+    try expectRestyled(&laid, &whole, "p", state_bits.HTMLSTATE_TARGET, state_bits.HTMLSTATE_TARGET, .laid_out);
+    try expectRestyled(&laid, &whole, "p", state_bits.HTMLSTATE_TARGET, 0, .laid_out);
+    try expectRestyled(&laid, &whole, "f", state_bits.HTMLSTATE_FOCUS, 0, .painted);
+    // Back where it began: drawn as it was.
+    try expectRestyled(&laid, &whole, "o", hover, 0, .laid_out);
+    try testing.expectEqual(before, drawnHash(laid.page));
+}
+
+test "states styled again (E50): a state in :has() lays the page out again; one that reaches the elements after another painted again many times over" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } main:has(a:focus) { color: red } i:hover ~ i { color: green } i:hover { background: #ABCDEF }</style>
+        \\<main id=m><a id=a href=#>a</a> <i id=i1>1</i><i id=i2>2</i><i id=i3>3</i></main>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const hover = state_bits.HTMLSTATE_HOVER;
+    try expectRestyled(&laid, &whole, "a", state_bits.HTMLSTATE_FOCUS, state_bits.HTMLSTATE_FOCUS, .laid_out);
+    var round: usize = 0;
+    while (round < 20) : (round += 1) {
+        try expectRestyled(&laid, &whole, "i1", hover, hover, .painted);
+        try expectRestyled(&laid, &whole, "i2", hover, hover, .painted);
+        try expectRestyled(&laid, &whole, "i3", hover, hover, .painted);
+    }
+    try expectRestyled(&laid, &whole, "i3", hover, 0, .painted);
+}
+
+test "states styled again (E50): visibility shown and hidden painted again, collapse laid out; a calculation styled the same; what is not shown, and a :has() its element cannot be in, not asked" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } h2 a { visibility: hidden; background: yellow } h2:hover > a { visibility: visible; color: red }
+        \\.w { width: min(100%, 20em) } .w:hover { background: yellow } section:has(.never:hover) { padding: 9px } span:hover { color: blue }
+        \\tr:hover + tr { visibility: collapse } .hid { display: none } .box:hover .hid { color: red }
+        \\</style>
+        \\<h2 id=h>Title <a id=ha href=#>#</a></h2><div class=w id=w>w</div>
+        \\<section><span id=s>s</span></section>
+        \\<table><tr id=r1><td>1</td></tr><tr id=r2><td>2</td></tr></table>
+        \\<div class=box id=bx>box <svg class=hid width=10 height=10><rect width=10 height=10 /></svg> <i class=hid>i</i></div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const before = drawnHash(laid.page);
+    const hover = state_bits.HTMLSTATE_HOVER;
+    // The heading's link shown, then hidden as the pointer goes on.
+    try expectRestyled(&laid, &whole, "h", hover, hover, .painted);
+    // A width of `min()` styled the same each time.
+    try expectRestyled(&laid, &whole, "w", hover, hover, .painted);
+    // `.never:hover` in `:has()`: a span cannot be one.
+    try expectRestyled(&laid, &whole, "s", hover, hover, .painted);
+    // What `.box:hover .hid` reaches is not shown, before or after.
+    try expectRestyled(&laid, &whole, "bx", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "bx", hover, 0, .nothing);
+    // A row collapsed: laid out again, and back.
+    try expectRestyled(&laid, &whole, "r1", hover, hover, .laid_out);
+    try expectRestyled(&laid, &whole, "r1", hover, 0, .laid_out);
+    try testing.expectEqual(before, drawnHash(laid.page));
+}
+
+fn drawsText(laid: *Laid, text: []const u8) bool {
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.indexOf(u8, item.text, text) != null) return true;
+    }
+    return false;
+}
+
+test "containment (1.10): size containment as large as contain-intrinsic-size says, a grid's tracks without its items; layout containment a formatting context of its own; content-visibility: hidden drawing nothing it holds" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=s style="contain: size; width: 100px"><div style="height: 50px"></div></div>
+        \\<div id=i style="contain: size; contain-intrinsic-size: 30px 20px; float: left"><div style="width: 200px; height: 50px"></div></div>
+        \\<div id=g style="contain: size; display: grid; grid-template: 40px / 60px; float: left"><div style="width: 300px; height: 300px"></div></div>
+        \\<div id=n style="container-type: inline-size; float: left; height: 10px"><div style="width: 300px"></div></div>
+        \\<div style="clear: both; height: 10px"><div style="float: left; width: 20px; height: 10px"></div><div id=l style="contain: layout; height: 10px"></div></div>
+        \\<div id=h style="content-visibility: hidden; height: 20px"><div style="height: 100px">unseen</div></div>
+        \\<div id=v style="contain: paint; height: 20px">seen</div>
+    , 400, 300);
+    defer laid.deinit();
+    // As if it held nothing: no height of its own.
+    try expectRect(&laid, "s", .{ 0, 0, 100, 0 });
+    try expectRect(&laid, "i", .{ 0, 0, 30, 20 });
+    // The grid's one track each way, its item larger.
+    try expectRect(&laid, "g", .{ 30, 0, 60, 40 });
+    // A container's inline size contained: as narrow as nothing.
+    try expectRect(&laid, "n", .{ 90, 0, 0, 10 });
+    // Beside the float, which it does not flow around.
+    try expectRect(&laid, "l", .{ 20, 40, 380, 10 });
+    try expectRect(&laid, "h", .{ 0, 50, 400, 20 });
+    try testing.expect(!drawsText(&laid, "unseen"));
+    try testing.expect(drawsText(&laid, "seen"));
+}
+
+test "containment (1.10): style containment keeping the counters a list's items step and the quotes in it; the body's background its own where it is contained" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; background: rgb(0, 0, 255); contain: style } q { quotes: "A" "Z" "1" "9" }</style>
+        \\<ol><li>a</li><li>b</li><div style="contain: style"><li>x</li><li>y</li></div><li>c</li></ol>
+        \\<p><q>o<span style="contain: style"><q>i</q><q>j</q></span></q>
+    , 400, 300);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{ "1. ", "2. ", "1. ", "2. ", "3. ", "A", "1", "9", "1", "9", "Z" });
+    // The canvas the root's, transparent: the page's ground.
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.flags.root) {
+            try testing.expect(item.colour != 0xFF0000FF);
+        }
+    }
+}
+
+test "container queries (1.10): styled again with the containers' sizes as laid out - cq units, a container's width set by another's query, until they stay" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .c { container-type: inline-size; width: 300px }
+        \\.t { height: 10px } @container (min-width: 250px) { .t { height: 30px } } .u { height: 10cqw }
+        \\.w { width: 100px } @container (min-width: 350px) { .w { width: 300px } }</style>
+        \\<div class=c><div id=t class=t></div><div id=u class=u></div></div>
+        \\<div class=c style="width: 200px"><div id=t2 class=t></div></div>
+        \\<div class=c style="width: 400px"><div class="c w"><div id=m class=t></div></div></div>
+    , 500, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "t", .{ 0, 0, 300, 30 });
+    try expectRect(&laid, "u", .{ 0, 30, 300, 30 });
+    try expectRect(&laid, "t2", .{ 0, 60, 200, 10 });
+    // Its container as wide as the one around it made it, then it as
+    // high as that width makes it.
+    try expectRect(&laid, "m", .{ 0, 70, 300, 30 });
+}
+
+test "content-visibility: auto (1.10): parts far from the view skipped, as high as contain-intrinsic-size; those near laid out, after a scroll too, the view kept to what it shows; the focus's part laid out wherever it is" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } section { content-visibility: auto; contain-intrinsic-size: auto 50px }
+        \\section > div { height: 100px }</style>
+        \\<section id=s1><div>Near</div></section><section><div></div></section><section><div></div></section>
+        \\<section><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section id=s7><div></div></section><section id=s8><div>Far</div></section>
+        \\<section id=s9><div><a id=f href=#x>Link</a></div></section><section id=s10><div></div></section>
+        \\<section><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section id=s14><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section><div></div></section><section><div></div></section><section><div></div></section>
+        \\<section id=s20><div></div></section>
+    , 300, 200);
+    defer laid.deinit();
+    // Within half the viewport's height of it: the first seven, the
+    // seventh touching it as they were skipped.
+    try expectRect(&laid, "s1", .{ 0, 0, 300, 100 });
+    try expectRect(&laid, "s7", .{ 0, 600, 300, 100 });
+    try expectRect(&laid, "s8", .{ 0, 700, 300, 50 });
+    try expectRect(&laid, "s20", .{ 0, 1300, 300, 50 });
+    try testing.expect(drawsText(&laid, "Near"));
+    try testing.expect(!drawsText(&laid, "Far"));
+    try testing.expect(!laid.page.stale);
+    // Scrolled down to 1000: the parts from 850 to 1300 near, and the
+    // three above the view grow - the view as far down as they did.
+    _ = try laid.page.scrollNode(null, 0, 1000 * 64);
+    try testing.expect(laid.page.stale);
+    try laid.page.layOutAsked(300, 200);
+    try testing.expect(!laid.page.stale);
+    try testing.expectEqual(@as(i32, 1150 * 64), laid.page.view[1]);
+    try expectRect(&laid, "s10", .{ 0, 800, 300, 50 });
+    try expectRect(&laid, "s14", .{ 0, 1150, 300, 100 });
+    try expectRect(&laid, "s20", .{ 0, 1750, 300, 100 });
+    try testing.expect(!drawsText(&laid, "Link"));
+    // The focus given in a part skipped: laid out, above the view.
+    try testing.expect(try laid.page.setState(byId(&laid, "f"), state_bits.HTMLSTATE_FOCUS, state_bits.HTMLSTATE_FOCUS));
+    try testing.expect(drawsText(&laid, "Link"));
+    try expectRect(&laid, "s9", .{ 0, 750, 300, 100 });
+    try testing.expectEqual(@as(i32, 1200 * 64), laid.page.view[1]);
+    try testing.expect(!drawsText(&laid, "Far"));
+}
+
+test "columns (1.11): a flow balanced in three columns, a spanner parting it, a block's room broken across the next set; each line drawn once, in its column, and found there" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } .m { columns: 3; column-gap: 10px; width: 320px }</style>
+        \\<div id=m class=m>a1<br>a2<br>a3<br>a4<br>a5<br>a6<h2 id=s style="column-span: all; margin: 0; height: 30px">S</h2><div id=t style="height: 90px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Two lines in each column, then the spanner, then the block's 90
+    // shared out as 30 in each.
+    try expectRect(&laid, "m", .{ 0, 0, 320, 100 });
+    try expectRect(&laid, "s", .{ 0, 40, 320, 30 });
+    try expectRect(&laid, "t", .{ 0, 70, 100, 90 });
+    var drawn: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.eql(u8, item.text, "a3")) drawn += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), drawn);
+    try testing.expectEqual(@as(i32, 110 * 64), drawnItem(&laid, "a3").?.x);
+    try testing.expectEqual(@as(i32, 220 * 64), drawnItem(&laid, "a5").?.x);
+    // The sixth line, in the third column's second row.
+    var a6: ?*const Node = tree.findId(laid.doc.public.node, "m").?.first;
+    for (0..10) |_| a6 = a6.?.next;
+    try testing.expectEqual(a6, laid.page.hit(230 * 64, 25 * 64).?.place.node);
+}
+
+/// A page's clock a test sets.
+const TestClock = struct {
+    t: f64 = 0,
+    fn now(context: ?*anyopaque) f64 {
+        const clock: *TestClock = @ptrCast(@alignCast(context.?));
+        return clock.t;
+    }
+};
+
+fn recordStyle(laid: *Laid, id: []const u8) *const css.Style {
+    return laid.page.records.get(byId(laid, id)).?.style;
+}
+
+test "animations and transitions (1.12): frames at the page's time, laid out again for a size, painted again for what is drawn; a transition from the starting style, one a state starts" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes w { from { width: 100px } to { width: 200px } }
+        \\#a { height: 10px; animation: w 2s linear }
+        \\#d { height: 10px; width: 100px; transition: width 1s linear } @starting-style { #d { width: 0px } }
+        \\</style><div id=a></div><div id=d></div>
+    , 400, 300);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    // At 0: the animation at its start; the transition at its starting
+    // style.
+    try expectRect(&laid, "a", .{ 0, 0, 100, 10 });
+    try expectRect(&laid, "d", .{ 0, 10, 0, 10 });
+    clock.t = 0.5;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(page_mod.Redrawn.laid_out, laid.page.redrawn);
+    try expectRect(&laid, "a", .{ 0, 0, 125, 10 });
+    try expectRect(&laid, "d", .{ 0, 10, 50, 10 });
+    // Both done: their values, and nothing left to run.
+    clock.t = 3;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try expectRect(&laid, "a", .{ 0, 0, 400, 10 });
+    try expectRect(&laid, "d", .{ 0, 10, 100, 10 });
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
+}
+
+test "animations and transitions (1.12): what is drawn alone painted again; a state's transition shown from where it starts, turned back half way" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 1 } }
+        \\#b { height: 10px; animation: f 1s linear infinite }
+        \\#c { height: 10px; background: rgb(0 0 255); transition: background-color 1s linear } #c:hover { background: rgb(255 0 0) }
+        \\</style><div id=b></div><div id=c></div>
+    , 400, 300);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    try testing.expectApproxEqAbs(@as(f32, 0), recordStyle(&laid, "b").box.opacity, 1e-5);
+    clock.t = 0.25;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), recordStyle(&laid, "b").box.opacity, 1e-5);
+    // Hovered: the background goes from blue, shown at once.
+    clock.t = 1;
+    try testing.expect(try laid.page.setState(byId(&laid, "c"), state_bits.HTMLSTATE_HOVER, state_bits.HTMLSTATE_HOVER));
+    try testing.expectEqual(@as(u32, 0xFF0000FF), recordStyle(&laid, "c").background.color.argb);
+    clock.t = 1.5;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(@as(u32, 0xFF800080), recordStyle(&laid, "c").background.color.argb);
+    // Left half way: back to blue from where it was, in half the time.
+    try testing.expect(try laid.page.setState(byId(&laid, "c"), state_bits.HTMLSTATE_HOVER, 0));
+    try testing.expectEqual(@as(u32, 0xFF800080), recordStyle(&laid, "c").background.color.argb);
+    clock.t = 2.1;
+    _ = try laid.page.animate();
+    try testing.expectEqual(@as(u32, 0xFF0000FF), recordStyle(&laid, "c").background.color.argb);
+    // The infinite one still runs.
+    try testing.expectApproxEqAbs(@as(f32, 0.1), recordStyle(&laid, "b").box.opacity, 1e-4);
+}
+
+test "animations and transitions (1.12): one on a scroll or a view timeline not applied once a frame - which html.library's caller asks for after a layout - styled it again; then nothing left to run" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 0 } }
+        \\#s { height: 10px; opacity: 0.5; animation: f 1s linear; animation-timeline: scroll() }
+        \\#v { height: 10px; opacity: 0.5; animation: f 1s linear; animation-timeline: view() }
+        \\</style><div id=s></div><div id=v></div>
+    , 400, 300);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    clock.t = 0.5;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "s").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "v").box.opacity, 1e-5);
+    clock.t = 1;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
 }

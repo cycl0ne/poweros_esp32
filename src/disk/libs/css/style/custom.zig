@@ -435,14 +435,13 @@ pub const Syntax = struct {
 };
 
 /// The type names a syntax may name, and what each is in the grammar;
-/// `<transform-function>` and `<transform-list>` are named grammars of
-/// properties.zig.
+/// `<image>`, `<transform-function>` and `<transform-list>` are named
+/// grammars of properties.zig.
 const syntax_types = [_]struct { []const u8, grammar.Basic }{
-    .{ "angle", .angle },                         .{ "color", .colour },    .{ "custom-ident", .custom_ident },
-    .{ "image", .image },                         .{ "integer", .integer }, .{ "length", .length },
-    .{ "length-percentage", .length_percentage }, .{ "number", .number },   .{ "percentage", .percentage },
-    .{ "resolution", .resolution },               .{ "string", .string },   .{ "time", .time },
-    .{ "url", .url },
+    .{ "angle", .angle },     .{ "color", .colour },          .{ "custom-ident", .custom_ident },
+    .{ "integer", .integer }, .{ "length", .length },         .{ "length-percentage", .length_percentage },
+    .{ "number", .number },   .{ "percentage", .percentage }, .{ "resolution", .resolution },
+    .{ "string", .string },   .{ "time", .time },             .{ "url", .url },
 };
 
 /// A `syntax` descriptor's string read; null when it is none.
@@ -489,6 +488,8 @@ fn readComponents(memory: Memory, text: []const u8, parts: *List(grammar.Node)) 
             rest = rest[close + 1 ..];
             if (std.mem.eql(u8, type_name, "transform-function")) {
                 single = .{ .kind = .named, .text = "transform-function" };
+            } else if (std.mem.eql(u8, type_name, "image")) {
+                single = .{ .kind = .named, .text = "image" };
             } else if (std.mem.eql(u8, type_name, "transform-list")) {
                 // A list already: no multiplier may follow it.
                 if (rest.len > 0 and (rest[0] == '+' or rest[0] == '#')) return false;

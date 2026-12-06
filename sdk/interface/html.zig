@@ -43,6 +43,16 @@ pub const LVO = struct {
     pub const MarkPage = libraries.lvo(27);
     pub const ScrollNode = libraries.lvo(28);
     pub const NodeScroll = libraries.lvo(29);
+    pub const ActivateNode = libraries.lvo(30);
+    pub const PageKey = libraries.lvo(31);
+    pub const FormSubmission = libraries.lvo(32);
+    pub const FieldValue = libraries.lvo(33);
+    pub const SetFieldValue = libraries.lvo(34);
+    pub const TargetText = libraries.lvo(35);
+    pub const ScrollTarget = libraries.lvo(36);
+    pub const RevealNode = libraries.lvo(37);
+    pub const PageStale = libraries.lvo(38);
+    pub const AnimatePage = libraries.lvo(39);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -74,6 +84,16 @@ pub const Fn = struct {
     pub const MarkPage = *const fn (*HTMLBase, *html.Page, ?*const html.Place, ?*const html.Place, *graphics.Rect) callconv(.c) bool;
     pub const ScrollNode = *const fn (*HTMLBase, *html.Page, ?*const html.Node, i32, i32, *graphics.Rect) callconv(.c) bool;
     pub const NodeScroll = *const fn (*HTMLBase, *html.Page, ?*const html.Node, *html.Scroll) callconv(.c) bool;
+    pub const ActivateNode = *const fn (*HTMLBase, *html.Page, ?*const html.Node, i32, i32, *graphics.Rect) callconv(.c) u32;
+    pub const PageKey = *const fn (*HTMLBase, *html.Page, u32, *graphics.Rect) callconv(.c) u32;
+    pub const FormSubmission = *const fn (*HTMLBase, *html.Page, *html.Submission) callconv(.c) bool;
+    pub const FieldValue = *const fn (*HTMLBase, *html.Page, *const html.Node, ?[*]u8, usize) callconv(.c) usize;
+    pub const SetFieldValue = *const fn (*HTMLBase, *html.Page, *const html.Node, [*:0]const u8, *graphics.Rect) callconv(.c) bool;
+    pub const TargetText = *const fn (*HTMLBase, *html.Page, ?[*:0]const u8, *graphics.Rect, *graphics.Rect) callconv(.c) u32;
+    pub const ScrollTarget = *const fn (*HTMLBase, *html.Page, i32, i32, i32, i32, *html.ScrollTo) callconv(.c) bool;
+    pub const RevealNode = *const fn (*HTMLBase, *html.Page, *const html.Node, *html.ScrollTo) callconv(.c) bool;
+    pub const PageStale = *const fn (*HTMLBase, *const html.Page) callconv(.c) bool;
+    pub const AnimatePage = *const fn (*HTMLBase, *html.Page, *graphics.Rect) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -194,7 +214,7 @@ pub const HTMLBase = opaque {
         return libraries.call(self, LVO.PageText, Fn.PageText, .{ page, from, to, buffer, size });
     }
 
-    /// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; the page styled and laid out again where that changes anything, and what must be drawn again, in pixels, into `damage`. False where nothing changed, for a node not of the page's document, or without the memory.
+    /// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; what that reaches styled again - painted again where only what is drawn changed, else laid out again -, and what must be drawn again, in pixels, into `damage`, empty where nothing drawn changed. False where no state changed, or for a node not of the page's document.
     pub fn SetNodeState(self: *HTMLBase, page: *html.Page, node: *const html.Node, which: u32, set: u32, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.SetNodeState, Fn.SetNodeState, .{ page, node, which, set, damage });
     }
@@ -212,5 +232,55 @@ pub const HTMLBase = opaque {
     /// Where the box `node` makes that scrolls - the viewport for null - is scrolled to, how far it may be, what is seen of it and where, in pixels, into `scroll`; false where it makes no box that scrolls.
     pub fn NodeScroll(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, scroll: *html.Scroll) bool {
         return libraries.call(self, LVO.NodeScroll, Fn.NodeScroll, .{ page, node, scroll });
+    }
+
+    /// A press at (x, y) on `node` - HitPage's node, or null - done as a browser does it with no script: the focus moved, a box ticked, a radio button chosen, a details opened, a form reset or checked and sent, a link followed, a file field asking for files. HTMLACT_*; what must be drawn again into `damage`.
+    pub fn ActivateNode(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.ActivateNode, Fn.ActivateNode, .{ page, node, x, y, damage });
+    }
+
+    /// A key - a code point, or HTMLKEY_* with HTMLKEYF_* - given to the element with the focus: Tab along the page's order, text typed into a field, the caret moved and text marked, Enter sending a form, Space pressing a button. HTMLACT_*, HTMLACT_NONE for a key the page left; what must be drawn again into `damage`.
+    pub fn PageKey(self: *HTMLBase, page: *html.Page, key: u32, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.PageKey, Fn.PageKey, .{ page, key, damage });
+    }
+
+    /// What the last ActivateNode or PageKey asks of the program - a form to send, its method, address and body; a file field that wants files; a link to follow - into `submission`; false where it asked nothing.
+    pub fn FormSubmission(self: *HTMLBase, page: *html.Page, submission: *html.Submission) bool {
+        return libraries.call(self, LVO.FormSubmission, Fn.FormSubmission, .{ page, submission });
+    }
+
+    /// A field's value as the user left it into `buffer`, cut to `size` with a NUL; the length of the whole, 0 for an element that is no field.
+    pub fn FieldValue(self: *HTMLBase, page: *html.Page, node: *const html.Node, buffer: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.FieldValue, Fn.FieldValue, .{ page, node, buffer, size });
+    }
+
+    /// A field's value set by the program - a file field's files, a line each -, the page laid out again; false for an element that is no field.
+    pub fn SetFieldValue(self: *HTMLBase, page: *html.Page, node: *const html.Node, value: [*:0]const u8, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.SetFieldValue, Fn.SetFieldValue, .{ page, node, value, damage });
+    }
+
+    /// The text a URL's text directives name (`#:~:text=`, what follows `:~:`) found on the page and marked ::target-text, in place of what was; null marks nothing. How many were found; where the first is into `box`, what must be drawn again into `damage`.
+    pub fn TargetText(self: *HTMLBase, page: *html.Page, directives: ?[*:0]const u8, box: *graphics.Rect, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.TargetText, Fn.TargetText, .{ page, directives, box, damage });
+    }
+
+    /// What a wheel or a key scrolling by (dx, dy) at (x, y) scrolls - up its chain as overscroll-behavior lets it, snapped as scroll-snap-type says, smooth or not -, and where to, into `to`; false where nothing may be scrolled that way.
+    pub fn ScrollTarget(self: *HTMLBase, page: *html.Page, x: i32, y: i32, dx: i32, dy: i32, to: *html.ScrollTo) bool {
+        return libraries.call(self, LVO.ScrollTarget, Fn.ScrollTarget, .{ page, x, y, dx, dy, to });
+    }
+
+    /// Where to scroll to show an element, with its scroll-margin, its scrollers' scroll-padding and the snap: the boxes inside the viewport scrolled there now, the viewport's place into `to`; false where it makes no box.
+    pub fn RevealNode(self: *HTMLBase, page: *html.Page, node: *const html.Node, to: *html.ScrollTo) bool {
+        return libraries.call(self, LVO.RevealNode, Fn.RevealNode, .{ page, node, to });
+    }
+
+    /// Whether parts of the page with content-visibility: auto came near the view since it was laid out (ScrollNode) and are still skipped: LayoutPage at the size it has lays them out, not styling the page again.
+    pub fn PageStale(self: *HTMLBase, page: *const html.Page) bool {
+        return libraries.call(self, LVO.PageStale, Fn.PageStale, .{page});
+    }
+
+    /// A frame of the page's CSS animations and transitions at the time now (timer.device's E-clock): the elements they move styled again - painted again where only what is drawn changed, else laid out again -, what must be drawn again into `damage`. How long until the next frame is due, in microseconds; 0 where nothing runs.
+    pub fn AnimatePage(self: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.AnimatePage, Fn.AnimatePage, .{ page, damage });
     }
 };

@@ -108,6 +108,9 @@ pub const CSSA_Language = CSSA_Dummy + 14;
 /// text whose `font-family` is `monospace` alone (13), which browsers
 /// keep apart from `CSSA_FontSize`. Since 1.4.
 pub const CSSA_MonospaceSize = CSSA_Dummy + 15;
+/// CreateCascadeTagList, ResetCascade: the user prefers less motion
+/// (bool): `prefers-reduced-motion: reduce`. Since 1.17.
+pub const CSSA_ReducedMotion = CSSA_Dummy + 16;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
 /// page's (the author's).
@@ -155,6 +158,20 @@ pub const Attribute = extern struct {
     namespace: ?[*:0]const u8 = null,
     value: [*:0]const u8,
 };
+
+/// What a change of an element's states reaches (`StateEffects`, since
+/// 1.14): the elements whose styles may change with it. Or'd together;
+/// 0 for none.
+///
+/// The element itself, and its pseudo-elements.
+pub const CSSSE_SELF: u32 = 1 << 0;
+/// The elements inside it.
+pub const CSSSE_DESCENDANTS: u32 = 1 << 1;
+/// Its later siblings and the elements inside them.
+pub const CSSSE_SIBLINGS: u32 = 1 << 2;
+/// Elements above it or before it - a rule's `:has()`, `@scope`'s roots
+/// and limits -: any element of the tree may be styled otherwise.
+pub const CSSSE_ANCESTORS: u32 = 1 << 3;
 
 /// The states selectors ask about. `:visited` is never matched.
 pub const ElementState = packed struct(u64) {
@@ -232,10 +249,31 @@ pub const Element = extern struct {
     /// `CascadeMarkWords` of them, zeroed before it and kept for the
     /// second; null when the sheets ask nothing ahead.
     marks: ?[*]u32 = null,
-    /// A size container's size, once laid out (row 13); zero before.
+    /// A size container's content box, in CSS pixels, once laid out:
+    /// what `@container` and the `cq` units of the elements inside it
+    /// ask, where `flags.container_laid` says so (1.15).
     container_width: f32 = 0,
     container_height: f32 = 0,
+    /// The time the element's animations and transitions are worked out
+    /// at, in seconds on the document's timeline: a page's clock (1.17).
+    time: f64 = 0,
+    /// Each animation's time, one for each item of `animation-name`: the
+    /// seconds since it began on the document's timeline - when its name
+    /// came into the element's style -, or for one on a scroll or view
+    /// timeline its progress through the timeline, from 0 to 1. Past the
+    /// last, one that has just begun: 0. NaN for one not to be applied
+    /// (1.17).
+    animation_time_count: u32 = 0,
+    animation_times: ?[*]const f64 = null,
+    /// The element's transitions, as `StartTransitions` leaves them: the
+    /// cascade shows each between its two values at `time` (1.17).
+    transitions: ?*Transitions = null,
 };
+
+/// The transitions an element runs: the values each goes between, and
+/// when. The library's, made and kept up by `StartTransitions`, given
+/// back with `FreeTransitions`. Since 1.17.
+pub const Transitions = opaque {};
 
 pub const ElementFlags = packed struct(u32) {
     /// Not an HTML element in an HTML document: names are matched as
@@ -247,7 +285,15 @@ pub const ElementFlags = packed struct(u32) {
     empty: bool = false,
     /// Right to left (`:dir(rtl)`), as HTML works its directionality out.
     rtl: bool = false,
-    _: u28 = 0,
+    /// `container_width` and `container_height` hold: the element, a
+    /// size container, is laid out, and they are its content box's size,
+    /// 0 too. Without it a query of its size is unknown. Since 1.15.
+    container_laid: bool = false,
+    /// Styled for its starting style (CSS Transitions 2 §3.2): the
+    /// `@starting-style` rules hold, as they do when an element is first
+    /// styled and its transitions are to start from them. Since 1.17.
+    starting_style: bool = false,
+    _: u26 = 0,
 };
 
 /// The pseudo-elements `StylePseudo` styles: CSSPE_BEFORE and the rest
@@ -572,6 +618,79 @@ pub const Font = extern struct {
     /// a size that is. Since 1.4.
     size_keyword: u8 = 4,
     size_absolute: bool = false,
+    /// The OpenType features the text is shaped with, in the order of
+    /// their tags, each once: `font-feature-settings`, and the features
+    /// `font-variant-alternates` names - through `@font-feature-values`
+    /// for the families of `families` - (`FeatureSetting.alternate`),
+    /// `font-feature-settings` winning. What `font-kerning` and the other
+    /// `font-variant-*` ask for are their own fields; the program puts
+    /// them before these. Since 1.12.
+    feature_count: u32 = 0,
+    features: ?[*]const FeatureSetting = null,
+    /// `font-language-override`: an OpenType language system's tag as
+    /// written, its spaces at the end left out ("TRK"); null for
+    /// `normal`, the element's language. Since 1.12.
+    language_override: ?[*:0]const u8 = null,
+    /// `font-palette`, a `@font-palette-values` it names read. Since 1.12.
+    palette: FontPalette = .{},
+};
+
+/// An OpenType feature and its value: 1 on, 0 off, an alternate's number
+/// above. Since 1.12.
+pub const FeatureSetting = extern struct {
+    tag: [4]u8,
+    value: u32 = 1,
+    /// From `font-variant-alternates` through `@font-feature-values` (or
+    /// its `historical-forms`), not from `font-feature-settings`.
+    alternate: bool = false,
+};
+
+/// `font-palette`. Since 1.12.
+pub const FontPaletteKind = enum(u8) {
+    /// The font's first palette.
+    normal,
+    /// The font's first palette for a light background, or a dark one,
+    /// as its `CPAL` table marks them; the first where it marks none.
+    light,
+    dark,
+    /// A palette `@font-palette-values` makes: `FontPalette`'s other
+    /// fields.
+    custom,
+};
+
+/// The palette `@font-palette-values`' `base-palette` starts from.
+pub const PaletteBase = enum(u8) {
+    /// None given: the font's first.
+    first,
+    light,
+    dark,
+    /// The palette `FontPalette.base` numbers, from 0.
+    index,
+};
+
+/// A colour of a palette replaced (`override-colors`).
+pub const PaletteColour = extern struct {
+    index: u32,
+    colour: Colour,
+};
+
+/// The palette a text's glyphs in colour are painted in. A `custom` one
+/// is for the faces of its `families` alone; another face, and every
+/// face where no rule has `name`, paints in its first palette, as with
+/// `normal`. Since 1.12.
+pub const FontPalette = extern struct {
+    kind: FontPaletteKind = .normal,
+    base_kind: PaletteBase = .first,
+    base: u32 = 0,
+    /// `custom`: the `<dashed-ident>` as written.
+    name: ?[*:0]const u8 = null,
+    /// The families of the rule's `font-family`.
+    family_count: u32 = 0,
+    families: ?[*]const [*:0]const u8 = null,
+    /// `override-colors`, in the order written; a colour named twice
+    /// takes the last.
+    colour_count: u32 = 0,
+    colours: ?[*]const PaletteColour = null,
 };
 
 pub const Direction = enum(u8) { ltr, rtl };
@@ -1140,6 +1259,9 @@ pub const ShapeCommand = extern struct {
     radius: [2]LengthPercentage = .{ .{}, .{} },
     clockwise: bool = false,
     large: bool = false,
+    /// `arc`'s two radii written, alike or not. Since 1.9, in what was
+    /// padding: a command's size is what it was.
+    radius_two: bool = false,
     rotate: f32 = 0,
 };
 
@@ -1261,6 +1383,900 @@ pub const Layout = extern struct {
     display_before: Display = .{},
 };
 
+// --- pictures and paint (1.9) --------------------------------------------------------
+
+/// A colour stop of a gradient, or the hint between two (1.9). A stop
+/// written with two positions (`red 10% 30%`) is two stops of its
+/// colour.
+pub const ColourStop = extern struct {
+    colour: Colour = .{},
+    /// Where it is on the gradient line: a length-percentage, along the
+    /// line; for a conic gradient an angle - degrees in `px` - and a
+    /// percentage of the turn. Where none is written (`given` false) the
+    /// program places it once the line is known (CSS Images 3 §3.4.3).
+    position: LengthPercentage = .{},
+    given: bool = false,
+    /// A hint, a position alone (`red, 30%, blue`): where the colours of
+    /// the stops on either side are mixed half and half. Its colour is
+    /// not used.
+    hint: bool = false,
+};
+
+pub const GradientKind = enum(u8) { linear, radial, conic };
+
+/// The corner a linear gradient runs to (`to left top`): its angle is
+/// the box's, which the layout knows.
+pub const GradientCorner = enum(u8) { none, top_left, top_right, bottom_right, bottom_left };
+
+/// How far a radial gradient's ending shape reaches: to a side or
+/// corner of the box, or a size given (`Gradient.size`).
+pub const RadialExtent = enum(u8) { farthest_corner, closest_side, closest_corner, farthest_side, size };
+
+/// How a polar space's hues are mixed (CSS Color 4 §12.4).
+pub const HueInterpolation = enum(u8) { shorter, longer, increasing, decreasing };
+
+/// A gradient (CSS Images 3 and 4), its values computed.
+pub const Gradient = extern struct {
+    kind: GradientKind = .linear,
+    repeating: bool = false,
+    /// A linear gradient's direction, in degrees, 0 up and turning
+    /// clockwise - 180, down, where none is written -, unless it runs to
+    /// a corner; a conic gradient's `from`.
+    angle: f32 = 180,
+    corner: GradientCorner = .none,
+    /// The direction was written as a side or corner (`to top`), not an
+    /// angle: as CSSOM writes it back.
+    to: bool = false,
+    /// A radial gradient: a circle, or an ellipse.
+    circle: bool = false,
+    extent: RadialExtent = .farthest_corner,
+    /// A radial gradient's size, where `extent` is `size`: a circle's
+    /// radius in [0], an ellipse's two.
+    size: [2]LengthPercentage = .{ .{}, .{} },
+    /// A radial or conic gradient's centre, from the box's top left
+    /// corner.
+    at: [2]LengthPercentage = .{ .{ .percent = 50, .kind = .percentage }, .{ .percent = 50, .kind = .percentage } },
+    /// The colour space the stops are mixed in: the one written (`in
+    /// oklch`), or where none is, sRGB for stops all of CSS's legacy
+    /// colours and Oklab for the others (CSS Images 4 §3.1).
+    space: ColourSpace = .srgb,
+    space_given: bool = false,
+    /// The hues' way in a polar space.
+    hue: HueInterpolation = .shorter,
+    stop_count: u32 = 0,
+    stops: ?[*]const ColourStop = null,
+};
+
+/// What a picture is made of.
+pub const ImageKind = enum(u8) { none, url, gradient, image_set, colour };
+
+/// A picture as CSS Images 4 computes it (1.9): an address, a gradient,
+/// `image-set()`'s choices, or a colour (`image(red)`). `light-dark()`
+/// is the one of its two the element's colour scheme picks.
+pub const Image = extern struct {
+    kind: ImageKind = .none,
+    /// `url`: the address as written, read against `base` - the address
+    /// of the sheet it was written in - or where that is null against
+    /// the document's.
+    url: ?[*:0]const u8 = null,
+    base: ?[*:0]const u8 = null,
+    gradient: ?*const Gradient = null,
+    /// `image_set`: the choices in their order, which the program picks
+    /// one of by its resolution and type.
+    option_count: u32 = 0,
+    options: ?[*]const ImageOption = null,
+    colour: Colour = .{},
+};
+
+/// A choice of `image-set()`: a picture - an address or a gradient -
+/// its resolution in dots per pixel, and the type written (`type()`),
+/// null where none is.
+pub const ImageOption = extern struct {
+    image: Image = .{},
+    resolution: f32 = 1,
+    type: ?[*:0]const u8 = null,
+};
+
+/// A box's or a text's shadow (CSS Backgrounds 3 §7.1, CSS Text
+/// Decoration 3 §4): its offset, blur and spread in pixels; a text's
+/// has no spread and is never inset.
+pub const Shadow = extern struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    blur: f32 = 0,
+    spread: f32 = 0,
+    colour: Colour = .{ .current = true },
+    inset: bool = false,
+};
+
+/// `outline-style`: `auto`, or a border's style but `hidden`.
+pub const OutlineStyle = enum(u8) { none, auto, dotted, dashed, solid, double, groove, ridge, inset, outset };
+
+/// A number, or a percentage of something (`border-image-slice`).
+pub const NumberPercentage = extern struct {
+    value: f32 = 0,
+    percent: bool = false,
+};
+
+/// A number - of the border's widths - or a length (`border-image-outset`).
+pub const NumberLength = extern struct {
+    value: f32 = 0,
+    length: bool = false,
+};
+
+/// A side of `border-image-width`: a number of the border's widths, a
+/// length-percentage, or `auto`, the slice's own size.
+pub const BorderImageWidth = extern struct {
+    kind: enum(u8) { number, length_percentage, auto } = .number,
+    number: f32 = 1,
+    value: LengthPercentage = .{},
+};
+
+pub const BorderImageRepeat = enum(u8) { stretch, repeat, round, space };
+
+/// A border drawn with a picture (CSS Backgrounds 3 §6): its sides, top,
+/// right, bottom, left.
+pub const BorderImage = extern struct {
+    source: Image = .{},
+    slice: [4]NumberPercentage = @splat(.{ .value = 100, .percent = true }),
+    /// `fill`: the middle is drawn too.
+    fill: bool = false,
+    width: [4]BorderImageWidth = @splat(.{}),
+    outset: [4]NumberLength = @splat(.{}),
+    /// Across and down.
+    repeat: [2]BorderImageRepeat = .{ .stretch, .stretch },
+};
+
+/// How a picture is fitted into its box (CSS Images 4 §5.5);
+/// `cover_scale_down` is `cover scale-down`, cover but never larger
+/// than the picture.
+pub const ObjectFit = enum(u8) { fill, contain, cover, none, scale_down, cover_scale_down };
+
+/// The boxes of an element a clip, mask or motion path is laid on (CSS
+/// Masking 1's `<geometry-box>`, CSS Motion 1's `<coord-box>`): CSS's
+/// four, SVG's three, and `no-clip`, `mask-clip`'s alone.
+pub const GeometryBox = enum(u8) { border_box, padding_box, content_box, margin_box, fill_box, stroke_box, view_box, no_clip };
+
+/// `clip-path` (CSS Masking 1): none, an address, a basic shape on a
+/// box, or a box alone. `Box.clip_path` holds the address too.
+pub const ClipPath = extern struct {
+    kind: enum(u8) { none, url, shape, box } = .none,
+    url: ?[*:0]const u8 = null,
+    /// The shape, `ShapeOutside`'s fields as `shape-outside` has them
+    /// (its `box` not used).
+    shape: ShapeOutside = .{},
+    box: GeometryBox = .border_box,
+    box_given: bool = false,
+};
+
+pub const MaskMode = enum(u8) { match_source, alpha, luminance };
+pub const MaskComposite = enum(u8) { add, subtract, intersect, exclude };
+
+/// Two length-percentages: a mask layer's position, from the box's top
+/// left corner.
+pub const LengthPair = extern struct {
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+};
+
+/// `translate` (CSS Transforms 2): none, or a translation, a percentage
+/// of the box's size.
+pub const Translate = extern struct {
+    none: bool = true,
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+    z: f32 = 0,
+};
+
+/// `rotate`: none, or an angle in degrees about an axis - z's, `0 0 1`,
+/// for a turn in the plane.
+pub const Rotate = extern struct {
+    none: bool = true,
+    axis: [3]f32 = .{ 0, 0, 1 },
+    angle: f32 = 0,
+};
+
+/// `scale`: none, or the factors across, down and in depth.
+pub const Scale = extern struct {
+    none: bool = true,
+    factors: [3]f32 = .{ 1, 1, 1 },
+};
+
+pub const TransformBox = enum(u8) { content_box, border_box, fill_box, stroke_box, view_box };
+
+/// How far `ray()` reaches (CSS Motion 1 §2.1.1).
+pub const RaySize = enum(u8) { closest_side, closest_corner, farthest_side, farthest_corner, sides };
+
+/// `offset-path` (CSS Motion 1): none, a ray, an address, a basic shape,
+/// or a box's outline.
+pub const OffsetPath = extern struct {
+    kind: enum(u8) { none, ray, url, shape, box } = .none,
+    url: ?[*:0]const u8 = null,
+    shape: ShapeOutside = .{},
+    /// `ray()`: its angle in degrees, how far it goes, `contain`, and
+    /// where it starts where written (`at`).
+    ray_angle: f32 = 0,
+    ray_size: RaySize = .closest_side,
+    ray_contain: bool = false,
+    ray_at_given: bool = false,
+    ray_at: [2]LengthPercentage = .{ .{ .percent = 50, .kind = .percentage }, .{ .percent = 50, .kind = .percentage } },
+    box: GeometryBox = .border_box,
+    box_given: bool = false,
+};
+
+/// `offset-position` and `offset-anchor`: `normal` (the first's alone),
+/// `auto`, or a position from the box's top left corner.
+pub const OffsetPlace = extern struct {
+    kind: enum(u8) { normal, auto, position } = .auto,
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+};
+
+/// `background-clip`'s value with what `Background.clips` has no word
+/// for: `text`, the backgrounds drawn in the glyphs alone.
+pub const BackgroundClip = enum(u8) { border_box, padding_box, content_box, text };
+
+/// What a box is painted with beyond its colours and borders (1.9):
+/// pictures and gradients, shadows, outlines, picture borders, how a
+/// replaced element's picture fits, clips and masks, filters of what is
+/// behind, blending, the single transforms, motion paths, stroked text.
+/// Not inherited, but for the fields marked so. The lists are a layer's
+/// items each, as `Background`'s are, a count of 0 the initial value.
+pub const Effects = extern struct {
+    /// `background-image` with its gradients: each layer's picture.
+    /// `Background.images` holds the addresses alone.
+    background_image_count: u32 = 0,
+    background_images: ?[*]const Image = null,
+    background_blend_mode_count: u32 = 0,
+    background_blend_modes: ?[*]const BlendMode = null,
+    /// `background-clip` with `text`; `Background.clips` has border-box
+    /// where this has text.
+    background_clip_count: u32 = 0,
+    background_clips: ?[*]const BackgroundClip = null,
+    /// `list-style-image` with its gradients (`List.list_style_image`
+    /// the address alone). Inherited.
+    list_style_image: Image = .{},
+    /// `content`'s pictures: an item for each of `Generated`'s items, a
+    /// picture where that item is one (its `url` kind), none for the
+    /// others.
+    content_image_count: u32 = 0,
+    content_images: ?[*]const Image = null,
+    /// `shape-outside`'s picture with its gradients
+    /// (`Layout.shape_outside.image` the address alone).
+    shape_outside_image: Image = .{},
+
+    box_shadow_count: u32 = 0,
+    box_shadows: ?[*]const Shadow = null,
+    /// Inherited.
+    text_shadow_count: u32 = 0,
+    text_shadows: ?[*]const Shadow = null,
+
+    outline_style: OutlineStyle = .none,
+    /// In pixels, snapped as a border's width; kept where the style is
+    /// none, which draws no outline.
+    outline_width: f32 = 3,
+    /// `auto` is `currentcolor`, written back as auto (`outline_color_auto`).
+    outline_color: Colour = .{ .current = true },
+    outline_color_auto: bool = true,
+    outline_offset: f32 = 0,
+    /// `outline-offset: inset`: the outline inside the border, by its
+    /// own width (`outline_offset` 0).
+    outline_offset_inset: bool = false,
+
+    border_image: BorderImage = .{},
+
+    object_fit: ObjectFit = .fill,
+    object_position: LengthPair = .{ .x = .{ .percent = 50, .kind = .percentage }, .y = .{ .percent = 50, .kind = .percentage } },
+    /// `image-orientation`: a photo turned as its Exif says, or not.
+    /// Inherited.
+    image_orientation_none: bool = false,
+
+    backdrop_filter_count: u32 = 0,
+    backdrop_filters: ?[*]const Filter = null,
+
+    clip_path: ClipPath = .{},
+    /// The mask layers (CSS Masking 1 §7): `mask-image` with its
+    /// gradients (`Box.mask_image` the first address alone), and each
+    /// longhand's items.
+    mask_image_count: u32 = 0,
+    mask_images: ?[*]const Image = null,
+    mask_mode_count: u32 = 0,
+    mask_modes: ?[*]const MaskMode = null,
+    mask_repeat_count: u32 = 0,
+    mask_repeats: ?[*]const BackgroundRepeat = null,
+    mask_position_count: u32 = 0,
+    mask_positions: ?[*]const LengthPair = null,
+    mask_clip_count: u32 = 0,
+    mask_clips: ?[*]const GeometryBox = null,
+    mask_origin_count: u32 = 0,
+    mask_origins: ?[*]const GeometryBox = null,
+    mask_size_count: u32 = 0,
+    mask_sizes: ?[*]const BackgroundSize = null,
+    mask_composite_count: u32 = 0,
+    mask_composites: ?[*]const MaskComposite = null,
+
+    translate: Translate = .{},
+    rotate: Rotate = .{},
+    scale: Scale = .{},
+    transform_box: TransformBox = .view_box,
+
+    offset_path: OffsetPath = .{},
+    offset_distance: LengthPercentage = .{},
+    offset_position: OffsetPlace = .{ .kind = .normal },
+    offset_anchor: OffsetPlace = .{},
+    /// `offset-rotate`: `auto` turns the box with the path's direction,
+    /// and `angle` more (`reverse` is auto and 180 degrees).
+    offset_rotate_auto: bool = true,
+    offset_rotate: f32 = 0,
+
+    /// `-webkit-text-stroke-width` in pixels, and its colour; the
+    /// glyphs' fill (`-webkit-text-fill-color`), `currentcolor` the
+    /// text's colour. Inherited.
+    text_stroke_width: f32 = 0,
+    text_stroke_color: Colour = .{ .current = true },
+    text_fill_color: Colour = .{ .current = true },
+};
+
+// --- grids (1.10) ---------------------------------------------------------------------
+
+/// A track's breadth (CSS Grid 2 §7.2): a length or percentage, a share
+/// of the room left (`fr`), or the size of what is in it. Since 1.10.
+pub const TrackBreadthKind = enum(u8) { auto, length_percentage, flex, min_content, max_content };
+pub const TrackBreadth = extern struct {
+    kind: TrackBreadthKind = .auto,
+    /// The length-percentage.
+    value: LengthPercentage = .{},
+    /// The share, in `fr`.
+    fr: f32 = 0,
+};
+
+/// How a track's size is written. Since 1.10.
+pub const TrackSizeKind = enum(u8) {
+    /// A breadth alone, in `min` and `max` both. A share alone (`1fr`)
+    /// is laid out as `minmax(auto, 1fr)`.
+    breadth,
+    /// `minmax(min, max)`.
+    minmax,
+    /// `fit-content(limit)`: the limit in `max`, `min` auto.
+    fit_content,
+};
+
+/// A track's size. Since 1.10.
+pub const TrackSize = extern struct {
+    kind: TrackSizeKind = .breadth,
+    min: TrackBreadth = .{},
+    max: TrackBreadth = .{},
+};
+
+/// What a piece of a track list is. Since 1.10.
+pub const TrackItemKind = enum(u8) {
+    /// A track's size.
+    size,
+    /// The names of a line, `[a b]`.
+    names,
+    /// `repeat(`: the items up to the matching `repeat_end` are
+    /// repeated.
+    repeat,
+    repeat_end,
+};
+
+/// How many times a `repeat()` repeats: a number of times, or as many as
+/// fill the grid (`auto-fill`), the empty ones then dropped
+/// (`auto-fit`). Since 1.10.
+pub const RepeatKind = enum(u8) { count, auto_fill, auto_fit };
+
+/// A piece of a track list, in the order written. Since 1.10.
+pub const TrackItem = extern struct {
+    kind: TrackItemKind = .size,
+    /// A size's.
+    size: TrackSize = .{},
+    /// The line's names; in a subgrid's list a line may have none (`[]`).
+    name_count: u32 = 0,
+    names: ?[*]const [*:0]const u8 = null,
+    /// A `repeat`'s: how, and how many times for `count`.
+    repeat: RepeatKind = .count,
+    times: u32 = 0,
+};
+
+/// `grid-template-columns` and `grid-template-rows`: none, the tracks of
+/// the grid, or `subgrid` - the parent grid's tracks - with the names of
+/// its lines (only names and `repeat()`s of names). Since 1.10.
+pub const TrackListKind = enum(u8) { none, tracks, subgrid };
+pub const TrackList = extern struct {
+    kind: TrackListKind = .none,
+    count: u32 = 0,
+    items: ?[*]const TrackItem = null,
+};
+
+/// A named area of `grid-template-areas`: its lines, each counted from
+/// 1 (the first row's top line is 1, the line after its last row
+/// `row_end`). Since 1.10.
+pub const GridArea = extern struct {
+    name: [*:0]const u8,
+    row_start: u32,
+    row_end: u32,
+    column_start: u32,
+    column_end: u32,
+};
+
+/// `grid-template-areas`: how many rows and columns its strings make
+/// (0 rows for none), and the areas they name, in the order of their
+/// first cells. Since 1.10.
+pub const GridAreas = extern struct {
+    rows: u32 = 0,
+    columns: u32 = 0,
+    count: u32 = 0,
+    areas: ?[*]const GridArea = null,
+};
+
+/// A grid item's line (`grid-row-start` and its kin): placed
+/// automatically, at a line, or spanning tracks. Since 1.10.
+pub const GridLineKind = enum(u8) { auto, line, span };
+pub const GridLine = extern struct {
+    kind: GridLineKind = .auto,
+    /// A line's number - negative counted from the end -, 0 where only
+    /// its name is given; a span's count, 1 where none is given.
+    number: i32 = 0,
+    /// The name the lines counted are of; null for any line.
+    name: ?[*:0]const u8 = null,
+};
+
+/// What a grid is laid out by (CSS Grid 2): the container's tracks,
+/// areas and how items are placed, and the item's lines. Not inherited.
+/// The gaps and the alignment are `Layout`'s. Since 1.10.
+pub const Grid = extern struct {
+    template_columns: TrackList = .{},
+    template_rows: TrackList = .{},
+    template_areas: GridAreas = .{},
+    /// `grid-auto-columns` and `grid-auto-rows`: the sizes the implicit
+    /// tracks take in turn; none for the initial `auto`.
+    auto_column_count: u32 = 0,
+    auto_columns: ?[*]const TrackSize = null,
+    auto_row_count: u32 = 0,
+    auto_rows: ?[*]const TrackSize = null,
+    /// `grid-auto-flow`: by columns rather than rows; filling holes
+    /// earlier in the grid (`dense`).
+    auto_flow_column: bool = false,
+    auto_flow_dense: bool = false,
+    row_start: GridLine = .{},
+    row_end: GridLine = .{},
+    column_start: GridLine = .{},
+    column_end: GridLine = .{},
+};
+
+// --- fields, pointers and scrolling (1.11) -----------------------------------------------
+
+/// `appearance` (CSS UI 4): a field drawn as the system draws it (`auto`,
+/// and the old names of the widgets, `<compat-auto>`, which are `auto`
+/// for the element they suit), as its own CSS alone draws it (`none`), or
+/// as the standard's base look (`base`, `base-select`). `textfield` and
+/// `menulist-button` are the two old names that are not `auto`. Since
+/// 1.11.
+pub const Appearance = enum(u8) { none, auto, base, base_select, searchfield, textarea, checkbox, radio, menulist, listbox, meter, progress_bar, button, textfield, menulist_button };
+/// `caret-shape`. Since 1.11.
+pub const CaretShape = enum(u8) { auto, bar, block, underscore };
+/// `caret-animation`: the caret blinks (`auto`) or the page moves it
+/// itself. Since 1.11.
+pub const CaretAnimation = enum(u8) { auto, manual };
+/// `field-sizing`: a field the size the standard gives it, or of what is
+/// typed into it. Since 1.11.
+pub const FieldSizing = enum(u8) { fixed, content };
+/// `user-select`. Since 1.11.
+pub const UserSelect = enum(u8) { auto, text, none, contain, all };
+/// `cursor`'s keyword (CSS UI 4 §5.1): the pointer shown over the
+/// element where none of its pictures can be. Since 1.11.
+pub const Cursor = enum(u32) {
+    auto,
+    default,
+    none,
+    context_menu,
+    help,
+    pointer,
+    progress,
+    wait,
+    cell,
+    crosshair,
+    text,
+    vertical_text,
+    alias,
+    copy,
+    move,
+    no_drop,
+    not_allowed,
+    grab,
+    grabbing,
+    e_resize,
+    n_resize,
+    ne_resize,
+    nw_resize,
+    s_resize,
+    se_resize,
+    sw_resize,
+    w_resize,
+    ew_resize,
+    ns_resize,
+    nesw_resize,
+    nwse_resize,
+    col_resize,
+    row_resize,
+    all_scroll,
+    zoom_in,
+    zoom_out,
+};
+/// A picture of `cursor`'s, in the order written: an address,
+/// `image-set()` or `light-dark()` of them, and its hot spot - the
+/// point of it that points - unless the picture's own (`hotspot`
+/// false). Since 1.11.
+pub const CursorImage = extern struct {
+    image: Image = .{},
+    hotspot: bool = false,
+    x: f32 = 0,
+    y: f32 = 0,
+};
+/// `resize`. Since 1.11.
+pub const Resize = enum(u8) { none, both, horizontal, vertical, block, @"inline" };
+/// `scroll-behavior`. Since 1.11.
+pub const ScrollBehavior = enum(u8) { auto, smooth };
+/// `overscroll-behavior-x` and `-y`: `chain` hands a scroll on as
+/// `auto` does, without the box's own overscroll effect. Since 1.11.
+pub const Overscroll = enum(u8) { auto, contain, none, chain };
+/// `scroll-snap-type`'s axis. Since 1.11.
+pub const SnapAxis = enum(u8) { none, x, y, block, @"inline", both };
+/// `scroll-snap-align`'s two values, the block axis's first. Since 1.11.
+pub const SnapAlign = enum(u8) { none, start, end, center };
+/// `interactivity` (CSS UI 4): `inert` makes the element and what is in
+/// it as an `inert` attribute makes them. Since 1.11.
+pub const Interactivity = enum(u8) { auto, inert };
+
+/// `touch-action`'s words: 0 is `auto`, `CSSTA_NONE` `none`,
+/// `CSSTA_MANIPULATION` `manipulation`, the others together as written.
+/// Since 1.11.
+pub const CSSTA_PAN_X: u32 = 1 << 0;
+pub const CSSTA_PAN_LEFT: u32 = 1 << 1;
+pub const CSSTA_PAN_RIGHT: u32 = 1 << 2;
+pub const CSSTA_PAN_Y: u32 = 1 << 3;
+pub const CSSTA_PAN_UP: u32 = 1 << 4;
+pub const CSSTA_PAN_DOWN: u32 = 1 << 5;
+pub const CSSTA_PINCH_ZOOM: u32 = 1 << 6;
+pub const CSSTA_MANIPULATION: u32 = 1 << 7;
+pub const CSSTA_NONE: u32 = 1 << 8;
+
+/// What fields, the pointer and scrolling read (CSS UI 4, CSS Scroll
+/// Snap 1, CSS Overscroll Behavior 1, CSSOM View's `scroll-behavior`,
+/// CSS Scroll Anchoring 1): row 10's properties. The inherited ones say
+/// so. Since 1.11 (E45).
+pub const UI = extern struct {
+    appearance: Appearance = .none,
+    /// `accent-color`, unless auto: the colour of a ticked box, a chosen
+    /// radio button, a range's track. Inherited.
+    accent_color_auto: bool = true,
+    accent_color: Colour = .{},
+    /// `caret-color`'s first colour, unless auto (the text's colour),
+    /// and its second, the text under a block caret, unless auto.
+    /// Inherited, as `caret-shape` and `caret-animation` are.
+    caret_color_auto: bool = true,
+    caret_color: Colour = .{ .current = true },
+    caret_text_auto: bool = true,
+    caret_text: Colour = .{ .current = true },
+    caret_shape: CaretShape = .auto,
+    caret_animation: CaretAnimation = .auto,
+    field_sizing: FieldSizing = .fixed,
+    user_select: UserSelect = .auto,
+    interactivity: Interactivity = .auto,
+    resize: Resize = .none,
+    /// Inherited, with its pictures.
+    cursor: Cursor = .auto,
+    cursor_image_count: u32 = 0,
+    cursor_images: ?[*]const CursorImage = null,
+    /// `CSSTA_*`, 0 for auto.
+    touch_action: u32 = 0,
+    scroll_behavior: ScrollBehavior = .auto,
+    /// `overscroll-behavior-x` and `-y`.
+    overscroll_behavior: [2]Overscroll = .{ .auto, .auto },
+    /// `scroll-snap-type`: the axis, and `mandatory` where it is not
+    /// `proximity`.
+    scroll_snap_type: SnapAxis = .none,
+    scroll_snap_mandatory: bool = false,
+    /// `scroll-snap-align`: the block axis's, then the inline axis's.
+    scroll_snap_align: [2]SnapAlign = .{ .none, .none },
+    scroll_snap_stop_always: bool = false,
+    /// `overflow-anchor: none`.
+    overflow_anchor_none: bool = false,
+    /// `scroll-padding-top`, right, bottom and left; `auto` where its
+    /// flag is set (the UA's choice, 0).
+    scroll_padding_auto: [4]bool = .{ true, true, true, true },
+    scroll_padding: [4]LengthPercentage = .{ .{}, .{}, .{}, .{} },
+    /// `scroll-margin-top`, right, bottom and left, in pixels.
+    scroll_margin: [4]f32 = .{ 0, 0, 0, 0 },
+};
+
+// --- containment and containers (1.15) -----------------------------------------------
+
+/// `contain`'s values, or'd (CSS Containment 2): `strict` is size,
+/// layout, style and paint, `content` layout, style and paint; 0 is
+/// `none`. Since 1.15.
+pub const CSSCN_SIZE: u32 = 1 << 0;
+pub const CSSCN_INLINE_SIZE: u32 = 1 << 1;
+pub const CSSCN_LAYOUT: u32 = 1 << 2;
+pub const CSSCN_STYLE: u32 = 1 << 3;
+pub const CSSCN_PAINT: u32 = 1 << 4;
+
+/// `content-visibility`. Since 1.15.
+pub const ContentVisibility = enum(u8) { visible, auto, hidden };
+
+/// `container-type`: a size container takes size containment, an
+/// inline-size one inline-size containment, both layout and style
+/// containment as well. Since 1.15.
+pub const ContainerType = enum(u8) { normal, size, inline_size };
+
+/// `contain-intrinsic-width` and `-height`: the size a box with size
+/// containment is laid out as having inside it. Since 1.15.
+pub const IntrinsicSize = extern struct {
+    /// `auto`: the size it was last laid out with, where it was laid
+    /// out; `none` or `length` until it is.
+    auto: bool = false,
+    /// `none`: no size of its own, as if it were empty; else `length`,
+    /// in CSS pixels.
+    none: bool = true,
+    length: f32 = 0,
+};
+
+/// What contains an element's layout and painting, and what makes it a
+/// container that `@container` and the `cq` units ask (CSS Containment 2
+/// and 3): row 13's properties, none of them inherited. Since 1.15
+/// (E49).
+pub const Containment = extern struct {
+    /// `contain`'s `CSSCN_*`, as given: `container-type` and
+    /// `content-visibility` add theirs where the layout reads them.
+    contain: u32 = 0,
+    content_visibility: ContentVisibility = .visible,
+    container_type: ContainerType = .normal,
+    /// `contain-intrinsic-width` and `-height`; the logical longhands
+    /// and `contain-intrinsic-size` set them.
+    intrinsic_width: IntrinsicSize = .{},
+    intrinsic_height: IntrinsicSize = .{},
+    /// `container-name`: its names as written, none for `none`.
+    container_name_count: u32 = 0,
+    container_names: ?[*]const [*:0]const u8 = null,
+    /// The style asked a size container's size - an `@container`
+    /// rule's size query, a `cq` unit -: the element is to be styled
+    /// again once the container is laid out
+    /// (`ElementFlags.container_laid`), and whenever its size changes.
+    queried: bool = false,
+};
+
+// --- columns and breaks (1.16) ---------------------------------------------------------
+
+/// `column-fill`: the columns' content balanced among them, or filled
+/// one after the other (`auto`). Since 1.16.
+pub const ColumnFill = enum(u8) { balance, auto, balance_all };
+
+/// `break-before` and `break-after` (CSS Fragmentation 3): where a box
+/// may, must or must not be broken from the one before or after it;
+/// `page-break-before` and `-after`'s `always` is `page`. Since 1.16.
+pub const BreakBetween = enum(u8) { auto, avoid, always, all, avoid_page, page, left, right, recto, verso, avoid_column, column, avoid_region, region };
+
+/// `break-inside`: whether a box may be broken inside. Since 1.16.
+pub const BreakInside = enum(u8) { auto, avoid, avoid_page, avoid_column, avoid_region };
+
+/// The columns an element lays its content out in (CSS Multi-column
+/// Layout 1), and where boxes may be broken across columns and pages
+/// (CSS Fragmentation 3): row 14's properties. `widows` and `orphans`
+/// are inherited, the others not; `column-gap` is the layout group's.
+/// Since 1.16 (E51).
+pub const Columns = extern struct {
+    /// `column-count`: as many columns at most; 0 for `auto`.
+    count: u32 = 0,
+    /// `column-width`: each column as wide as this at least, in CSS
+    /// pixels; `width_auto` for `auto`.
+    width_auto: bool = true,
+    width: f32 = 0,
+    /// `column-rule-width`, in pixels - 0 where its style is `none` or
+    /// `hidden` -, `-style` and `-color` (`currentcolor` the element's
+    /// colour): the rule between two columns.
+    rule_width: f32 = 3,
+    rule_style: BorderStyle = .none,
+    rule_color: Colour = .{ .current = true },
+    /// `column-span: all`: the box spans the columns of the multi-column
+    /// container it is in.
+    span_all: bool = false,
+    fill: ColumnFill = .balance,
+    break_before: BreakBetween = .auto,
+    break_after: BreakBetween = .auto,
+    break_inside: BreakInside = .auto,
+    /// `widows` and `orphans`: the fewest of a block's lines left at the
+    /// top of a column or page after a break, and at its bottom before.
+    widows: u32 = 2,
+    orphans: u32 = 2,
+    /// `box-decoration-break: clone`: each piece of a box broken across
+    /// columns, pages or lines has its own borders, padding and
+    /// background; `slice` cuts the box's through.
+    decoration_clone: bool = false,
+};
+
+// --- animations and transitions (1.17) ------------------------------------------------
+
+/// What an easing function is (CSS Easing 2): one of the keywords'
+/// curves, `cubic-bezier()`, `steps()`, or `linear()` with its stops.
+/// `step-start` and `step-end` are `steps(1, start)` and `steps(1)`.
+/// Since 1.17.
+pub const EasingKind = enum(u8) { linear, ease, ease_in, ease_out, ease_in_out, cubic_bezier, steps, stops };
+
+/// `steps()`'s position: where the jumps are. `start` and `end` are
+/// `jump-start` and `jump-end`, kept apart as written. Since 1.17.
+pub const StepPosition = enum(u8) { end, start, jump_start, jump_end, jump_none, jump_both };
+
+/// A stop of `linear()`: its output at its input, a progress from 0 to
+/// 1 - the percentage given, or one worked out between the stops beside
+/// it. A stop given two percentages is two. Since 1.17.
+pub const LinearStop = extern struct {
+    output: f32 = 0,
+    input: f32 = 0,
+};
+
+/// An easing function: how an animation's or a transition's progress is
+/// eased. Since 1.17.
+pub const Easing = extern struct {
+    kind: EasingKind = .ease,
+    position: StepPosition = .end,
+    /// `steps()`'s count of steps, 1 at least (2 for `jump-none`).
+    steps: u32 = 1,
+    /// `cubic-bezier()`'s control points: x1, y1, x2, y2.
+    x1: f32 = 0,
+    y1: f32 = 0,
+    x2: f32 = 0,
+    y2: f32 = 0,
+    /// `linear()`'s stops, two at least, their inputs in order.
+    stop_count: u32 = 0,
+    stops: ?[*]const LinearStop = null,
+};
+
+/// `animation-direction`. Since 1.17.
+pub const AnimationDirection = enum(u8) { normal, reverse, alternate, alternate_reverse };
+
+/// `animation-play-state`. Since 1.17.
+pub const PlayState = enum(u8) { running, paused };
+
+/// `animation-fill-mode`. Since 1.17.
+pub const FillMode = enum(u8) { none, forwards, backwards, both };
+
+/// `animation-composition`: how an animation's values are put together
+/// with what is beneath them. Since 1.17.
+pub const Composition = enum(u8) { replace, add, accumulate };
+
+/// `transition-behavior`: whether a property that is not interpolated
+/// is transitioned all the same, flipping at the middle. Since 1.17.
+pub const TransitionBehavior = enum(u8) { normal, allow_discrete };
+
+/// The axis a scroll or view timeline follows. Since 1.17.
+pub const TimelineAxis = enum(u8) { block, @"inline", x, y };
+
+/// Whose scrolling `scroll()` follows: the nearest box that scrolls
+/// around the element, the root's, or the element's own. Since 1.17.
+pub const Scroller = enum(u8) { nearest, root, self };
+
+/// `animation-timeline`'s kind: the document's time (`auto`), none, a
+/// timeline named by a `scroll-timeline` or `view-timeline`, or one of
+/// `scroll()` and `view()`. Since 1.17.
+pub const TimelineKind = enum(u8) { auto, none, named, scroll, view };
+
+/// An inset of a view timeline: `auto`, or a length or percentage of the
+/// scroll container's box. Since 1.17.
+pub const Inset = extern struct {
+    auto: bool = true,
+    length: LengthPercentage = .{},
+};
+
+/// `view-timeline-inset`'s two: at the start of the axis and at its end
+/// (the second the first where only one is given). Since 1.17.
+pub const ViewInset = extern struct {
+    start: Inset = .{},
+    end: Inset = .{},
+};
+
+/// An animation's timeline. Since 1.17.
+pub const Timeline = extern struct {
+    kind: TimelineKind = .auto,
+    /// `scroll()`'s and `view()`'s axis.
+    axis: TimelineAxis = .block,
+    /// `scroll()`'s scroller.
+    scroller: Scroller = .nearest,
+    /// The `<dashed-ident>` of a named timeline.
+    name: ?[*:0]const u8 = null,
+    /// `view()`'s insets.
+    inset: ViewInset = .{},
+};
+
+/// A named range of a view timeline (CSS Scroll-driven Animations 1
+/// §4.4); `normal` for none: the timeline's whole range. Since 1.17.
+pub const RangeName = enum(u8) { normal, cover, contain, entry, exit, entry_crossing, exit_crossing, scroll };
+
+/// `animation-range-start` and `-end`: an edge of the part of the
+/// timeline the animation runs in, a named range's start or end moved by
+/// `offset` (a percentage of the range); `normal` for the timeline's own.
+/// `given` says an offset was written. Since 1.17.
+pub const RangeEdge = extern struct {
+    name: RangeName = .normal,
+    given: bool = false,
+    offset: LengthPercentage = .{},
+};
+
+/// The animations an element runs, its transitions, and the scroll and
+/// view timelines it names (CSS Animations 1 and 2, CSS Transitions 1
+/// and 2, CSS Scroll-driven Animations 1): row 15's properties, none of
+/// them inherited. Each list holds its longhand's items as written; the
+/// animations are as many as `animation-name` has, and a list with fewer
+/// is taken again from its first. A count of 0 is the initial value
+/// alone - `none`, `auto`, `ease`, 1, `normal`, `running`, 0s, `none`,
+/// `replace`, `auto`, `normal`, `normal`, `all`, 0s, `ease`, 0s,
+/// `normal`, `none`, `block`, `none`, `block`, `auto`. Times are in
+/// seconds. Since 1.17 (E52).
+pub const Animations = extern struct {
+    /// `animation-name`: each a `@keyframes` rule's name, null for
+    /// `none`.
+    name_count: u32 = 0,
+    names: ?[*]const ?[*:0]const u8 = null,
+    /// `animation-duration`: a time not below 0, or -1 for `auto` (0s
+    /// with the document's timeline, the whole of any other).
+    duration_count: u32 = 0,
+    durations: ?[*]const f32 = null,
+    easing_count: u32 = 0,
+    easings: ?[*]const Easing = null,
+    /// `animation-iteration-count`: infinity for `infinite`.
+    iteration_count: u32 = 0,
+    iterations: ?[*]const f32 = null,
+    direction_count: u32 = 0,
+    directions: ?[*]const AnimationDirection = null,
+    play_state_count: u32 = 0,
+    play_states: ?[*]const PlayState = null,
+    delay_count: u32 = 0,
+    delays: ?[*]const f32 = null,
+    fill_mode_count: u32 = 0,
+    fill_modes: ?[*]const FillMode = null,
+    composition_count: u32 = 0,
+    compositions: ?[*]const Composition = null,
+    timeline_count: u32 = 0,
+    timelines: ?[*]const Timeline = null,
+    range_start_count: u32 = 0,
+    range_starts: ?[*]const RangeEdge = null,
+    range_end_count: u32 = 0,
+    range_ends: ?[*]const RangeEdge = null,
+    /// `transition-property`: the properties' names as written, in
+    /// lower case where css.library knows them (a shorthand's stands for
+    /// its longhands), null for `all`; `transition_none` for `none`,
+    /// where the count is 0 too.
+    transition_none: bool = false,
+    transition_property_count: u32 = 0,
+    transition_properties: ?[*]const ?[*:0]const u8 = null,
+    transition_duration_count: u32 = 0,
+    transition_durations: ?[*]const f32 = null,
+    transition_easing_count: u32 = 0,
+    transition_easings: ?[*]const Easing = null,
+    transition_delay_count: u32 = 0,
+    transition_delays: ?[*]const f32 = null,
+    transition_behavior_count: u32 = 0,
+    transition_behaviors: ?[*]const TransitionBehavior = null,
+    /// `scroll-timeline-name` and `-axis`: the scroll timelines the
+    /// element names, null for `none`.
+    scroll_timeline_name_count: u32 = 0,
+    scroll_timeline_names: ?[*]const ?[*:0]const u8 = null,
+    scroll_timeline_axis_count: u32 = 0,
+    scroll_timeline_axes: ?[*]const TimelineAxis = null,
+    /// `view-timeline-name`, `-axis` and `-inset`: its view timelines.
+    view_timeline_name_count: u32 = 0,
+    view_timeline_names: ?[*]const ?[*:0]const u8 = null,
+    view_timeline_axis_count: u32 = 0,
+    view_timeline_axes: ?[*]const TimelineAxis = null,
+    view_timeline_inset_count: u32 = 0,
+    view_timeline_insets: ?[*]const ViewInset = null,
+    /// `timeline-scope`: the names of timelines its descendants name
+    /// that are seen from the element's other descendants as well; `all`
+    /// for every one of them.
+    timeline_scope_all: bool = false,
+    timeline_scope_count: u32 = 0,
+    timeline_scope: ?[*]const [*:0]const u8 = null,
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -1280,4 +2296,142 @@ pub const Style = extern struct {
     custom: *const Custom,
     /// Since 1.7.
     layout: *const Layout,
+    /// Since 1.9.
+    effects: *const Effects = &no_effects,
+    /// Since 1.10.
+    grid: *const Grid = &no_grid,
+    /// Since 1.11.
+    ui: *const UI = &no_ui,
+    /// Since 1.15.
+    containment: *const Containment = &no_containment,
+    /// Since 1.16.
+    columns: *const Columns = &no_columns,
+    /// Since 1.17.
+    animations: *const Animations = &no_animations,
+};
+
+/// The effects group's initial values: what a style a program makes of
+/// its own points to unless it sets one.
+pub const no_effects = Effects{};
+
+/// The grid group's initial values, as `no_effects` is the effects
+/// group's.
+pub const no_grid = Grid{};
+
+/// The UI group's initial values, as `no_effects` is the effects group's.
+pub const no_ui = UI{};
+
+/// The containment group's initial values, as `no_effects` is the
+/// effects group's.
+pub const no_containment = Containment{};
+
+/// The columns group's initial values, as `no_effects` is the effects
+/// group's.
+pub const no_columns = Columns{};
+
+/// The animations group's initial values, as `no_effects` is the
+/// effects group's.
+pub const no_animations = Animations{};
+
+// --- a page's own fonts (1.12) ----------------------------------------------------------
+
+/// What a `@font-face` source is. Since 1.12.
+pub const FontSourceKind = enum(u8) {
+    /// `url()`: a file to fetch, its address read against
+    /// `FontFace.base`.
+    url,
+    /// `local()`: a font of the system's by its full name or PostScript
+    /// name.
+    local,
+};
+
+/// The format a source's `format()` names; `none` where it names none.
+/// Only the formats the library answers for are kept (`@supports
+/// font-format()`): TrueType, OpenType, a collection of them, WOFF and
+/// WOFF2.
+pub const FontFormat = enum(u8) { none, collection, opentype, truetype, woff, woff2 };
+
+/// The technologies a source's `tech()` names: only sources whose every
+/// one is answered for are kept (`@supports font-tech()`).
+pub const FontTechs = packed struct(u16) {
+    features_opentype: bool = false,
+    color_colrv0: bool = false,
+    color_colrv1: bool = false,
+    color_svg: bool = false,
+    color_sbix: bool = false,
+    color_cbdt: bool = false,
+    variations: bool = false,
+    palettes: bool = false,
+    _: u8 = 0,
+};
+
+/// A source of a `@font-face`, in the order written. Since 1.12.
+pub const FontSource = extern struct {
+    kind: FontSourceKind,
+    format: FontFormat = .none,
+    techs: FontTechs = .{},
+    /// The address as written, or the font's name.
+    text: [*:0]const u8,
+};
+
+/// A range of code points of `unicode-range`, both ends in it.
+pub const UnicodeRange = extern struct {
+    first: u32,
+    last: u32,
+};
+
+/// `font-display`: what is drawn while the font is fetched.
+pub const FontDisplay = enum(u8) { auto, block, swap, fallback, optional };
+
+/// What a face's descriptors left `auto`: the face is matched as if it
+/// were the initial value (400, 100%, normal), and a variable font's
+/// axes are not held to the range.
+pub const FontFaceAuto = packed struct(u8) {
+    weight: bool = true,
+    width: bool = true,
+    style: bool = true,
+    _: u5 = 0,
+};
+
+/// A face a page's `@font-face` names, as `FontFace` answers it: one
+/// whose rule holds - in the cascade's sheets, its media and conditions
+/// true - with a family and a source the library answers for. The
+/// ranges are in order, the lower first. Since 1.12.
+pub const FontFace = extern struct {
+    /// `font-family`: the name the page's `font-family` lists it by.
+    family: [*:0]const u8,
+    /// The address its sheet's `url()`s are read against
+    /// (`CSSA_Address`); null for the document's.
+    base: ?[*:0]const u8 = null,
+    /// `src`, its entries the library does not answer for left out.
+    source_count: u32,
+    sources: [*]const FontSource,
+    /// `font-weight`, from 1 to 1000.
+    weight: [2]f32 = .{ 400, 400 },
+    /// `font-width` (`font-stretch`), a percentage.
+    width: [2]f32 = .{ 100, 100 },
+    /// `font-style`; an `oblique`'s range of angles in degrees in
+    /// `angle` (14 to 14 for `oblique` alone).
+    style: FontStyleKind = .normal,
+    angle: [2]f32 = .{ 0, 0 },
+    auto: FontFaceAuto = .{},
+    display: FontDisplay = .auto,
+    /// `unicode-range`; none for every code point.
+    range_count: u32 = 0,
+    ranges: ?[*]const UnicodeRange = null,
+    /// `font-feature-settings` of the face, in the order of their tags,
+    /// each once; put before the element's own features.
+    feature_count: u32 = 0,
+    features: ?[*]const FeatureSetting = null,
+    /// `font-variation-settings` of the face, in the order of their tags.
+    variation_count: u32 = 0,
+    variations: ?[*]const AxisSetting = null,
+    /// `ascent-override`, `descent-override`, `line-gap-override`: a
+    /// fraction of the font's size (0.9 for 90%); -1 for `normal`, the
+    /// font's own.
+    ascent_override: f32 = -1,
+    descent_override: f32 = -1,
+    line_gap_override: f32 = -1,
+    /// `size-adjust`: the outlines and measures scaled, 1 for 100%.
+    size_adjust: f32 = 1,
 };

@@ -50,4 +50,12 @@ bool GenericFamily(u32 generic, [*]u8 into, u32 size)
 /// the tags ask (DFA_*), from the family and its faces, a variable font
 /// at the place asked. Null if it has no outline. Since 1.16.
 ?*diskfont.OutlineFont OpenOutlineFontTagList([*:0]const u8 name, ?[*]const utility.TagItem tags)
+/// A font from memory - TrueType, OpenType, a collection, WOFF or WOFF2 -
+/// added for DFA_FontData to name in place of a family's files: the
+/// library's copy, WOFF and WOFF2 unpacked. Null for bytes of no font
+/// it opens. Since 1.19.
+?*diskfont.FontData AddFontData([*]const u8 data, u32 length, ?[*]const utility.TagItem tags)
+/// What AddFontData added, removed: freed with the last font made of
+/// it. Null does nothing. Since 1.19.
+void RemFontData(?*diskfont.FontData font)
 ##end

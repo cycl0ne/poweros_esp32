@@ -28,6 +28,23 @@
 //! pixel, its ascender and its descender each rounded to whole pixels,
 //! the half up, as truetype.library opens one at an em (`TTSIZE_EM`).
 //!
+//! **A page's own fonts** (`@font-face`) are made as html.library 1.7
+//! makes them (`page/_webfont.zig`): a source read from the checkout -
+//! WOFF and WOFF2 unpacked by diskfont.library's code, Brotli by
+//! compression.library's -, or `local()` a family's full or PostScript
+//! name; its faces taken as CSS takes them, opened at the em times
+//! `size-adjust`, on its axes where it varies (its weight and width,
+//! then its look's: the optical size, the slant, `font-variation-
+//! settings`) and with its overrides of the line's measures. A
+//! character is drawn in the first face whose `unicode-range` holds it
+//! and whose font has it, else in the rest of the list. Its text is
+//! shaped by truetypeshaping's code with the features, language and
+//! palette of its look (`page/_look.zig`), and glyphs in colour
+//! (`COLR`) are painted as `DrawPage` paints them
+//! (`page/colourglyph.zig`). A system face is shaped only where its look
+//! asks for features or a language, unkerned unless it asks for that
+//! too, and small capitals a font has none of are made of its capitals.
+//!
 //! **What a page names** - a `<link>`'s sheet, a picture - is read from
 //! the checkout (`--wpt`): an address from `/` from its top, one with a
 //! host from its top too (the host is the tests' own server), any other
@@ -80,9 +97,15 @@
 //!   on it that no longer passes fails the run; one that passes and is
 //!   not on it is named. With `--write`, LIST is written again as what
 //!   passes now.
-//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes] --draw
-//!   FILE --out PNG` - a page drawn; with `--boxes`, its boxes printed,
-//!   where each is on the page and how large.
+//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes]
+//!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
+//!   its boxes printed, where each is on the page and how large. With
+//!   `--act`, what a user does done to it first, as html.library's
+//!   `ActivateNode` and `PageKey` do it - LIST's steps by commas:
+//!   `press=ID` (a press in the middle of the element ID), `type=TEXT`
+//!   (its characters as keys), `key=NAME` (`tab`, `enter`, `left`,
+//!   `right`, `up`, `down`, `home`, `end`, `backspace`, `delete`,
+//!   `escape`, `space`, each with `shift-` before it for Shift).
 //! - `htmlcompare --fonts DIR --corpus DIR [--detail [--sizes]]` - each
 //!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
 //!   size Chrome laid it out at, its text measured as Chrome measured it
@@ -93,7 +116,12 @@
 //!   grid, tables - the page uses. With `--detail`, the first boxes that
 //!   are not, and where the trees part, if they do; with `--sizes` too,
 //!   the first whose size is not - not merely moved with what came
-//!   before them.
+//!   before them. With `--memory`, in place of the boxes, what each
+//!   page holds part by part - its tree, its style sheets, its styles,
+//!   its boxes, what layout leaves, its display list, its pictures - and
+//!   how long each step takes, laid out once and again, and its first
+//!   thirty links hovered one after another (`Page.setState`): the html
+//!   and css plan's row 12.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -102,8 +130,15 @@ const style_ = @import("css");
 const module = @import("vector");
 const tt = @import("truetype");
 const pictures = @import("pictures");
+const svgdraw = @import("svgdraw");
 const shaping = @import("shaping");
+const look_mod = @import("look");
+const colourglyph = @import("colourglyph");
+const fontfiles = @import("fontfiles");
+const brotli = @import("brotli");
 const css = sdk.css;
+const tts = sdk.truetypeshaping;
+const compression = sdk.compression;
 const vector = sdk.vector;
 const truetype = sdk.truetype;
 const graphics = sdk.graphics;
@@ -119,6 +154,7 @@ const ascii = std.ascii;
 const seam = html.page_seam;
 const page_mod = html.page;
 const paint = html.page_paint;
+const effects = html.page_fx;
 const tree = html.tree;
 const parse = html.parse;
 const Node = tree.Node;
@@ -144,20 +180,29 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
 
 const gpa = std.heap.smp_allocator;
 
-fn alloc8(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+/// The bytes each module holds of the host's memory now: what
+/// `--memory` prints.
+var page_live: usize = 0;
+var css_live: usize = 0;
+var draw_live: usize = 0;
+
+fn alloc8(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
     const block = gpa.alignedAlloc(u8, .@"8", bytes) catch return null;
+    if (context) |c| @as(*usize, @ptrCast(@alignCast(c))).* += bytes;
     return block.ptr;
 }
 
-fn free8(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+fn free8(context: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+    if (context) |c| @as(*usize, @ptrCast(@alignCast(c))).* -= bytes;
     gpa.free(block[0..bytes]);
 }
 
-/// The three modules' memory, the host's; the css module's sort the
-/// heap sort its host tests sort with, as utility.library's SortArray.
-const page_memory = html.memory.Memory{ .allocFn = alloc8, .freeFn = free8 };
-const css_memory = style_.memory.Memory{ .allocFn = alloc8, .freeFn = free8, .sorter = .{ .sortFn = heapSort } };
-const draw_memory = module.Memory{ .allocFn = alloc8, .freeFn = free8 };
+/// The three modules' memory, the host's, each counted; the css
+/// module's sort the heap sort its host tests sort with, as
+/// utility.library's SortArray.
+const page_memory = html.memory.Memory{ .context = &page_live, .allocFn = alloc8, .freeFn = free8 };
+const css_memory = style_.memory.Memory{ .context = &css_live, .allocFn = alloc8, .freeFn = free8, .sorter = .{ .sortFn = heapSort } };
+const draw_memory = module.Memory{ .context = &draw_live, .allocFn = alloc8, .freeFn = free8 };
 
 fn heapSort(_: ?*anyopaque, array: [*]u8, count: usize, size: usize, hook: *Hook) void {
     const Heap = struct {
@@ -228,6 +273,12 @@ const Styler = struct {
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
+        .matchMedia = matchMedia,
+        .sourceSize = sourceSize,
+        .stateEffects = stateEffects,
+        .restart = restart,
+        .startTransitions = startTransitions,
+        .freeTransitions = freeTransitions,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -272,6 +323,7 @@ const Styler = struct {
             .quirks = s.quirks,
             .palette = s.palette,
             .font_hook = s.font_hook,
+            .reduced_motion = s.reduced_motion,
         };
     }
     fn createCascade(_: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
@@ -320,23 +372,61 @@ const Styler = struct {
         if (settings.palette) |p| return if (dark) p.dark[i] else p.light[i];
         return if (dark) style_.colour.dark_palette[i] else style_.colour.light_palette[i];
     }
+
+    fn matchMedia(_: *anyopaque, c: *css.Cascade, query: []const u8) ?bool {
+        return cascadeOf(c).matchMedia(query) catch null;
+    }
+
+    fn sourceSize(_: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
+        const size = (cascadeOf(c).sourceSize(sizes) catch return null) orelse return null;
+        return @floatCast(size);
+    }
+
+    fn stateEffects(_: *anyopaque, c: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 {
+        return cascadeOf(c).stateEffects(element, states) catch (css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS);
+    }
+
+    fn restart(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).restart();
+    }
+    fn startTransitions(_: *anyopaque, c: *css.Cascade, e: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+        return cascadeOf(c).startTransitions(e, before, after) catch (e.transitions != null);
+    }
+    fn freeTransitions(_: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
+        cascadeOf(c).freeTransitions(t);
+    }
 };
 
 // --- fonts ----------------------------------------------------------------------------
 
 /// A font file: the family its names give it, how heavy and how wide it
-/// is drawn, and whether it leans.
+/// is drawn, and whether it leans; its full and PostScript names, which
+/// a page's `local()` names it by.
 const FontFile = struct {
     family: []const u8,
+    full: []const u8 = "",
+    postscript: []const u8 = "",
     font: tt.outline.Font,
     weight: u16,
     stretch: u16,
     italic: bool,
 };
 
-/// A face at an em: what the text seam hands the engine.
+/// How a face's text is shaped, by truetypeshaping.library's code: the
+/// features and the language html.library 1.7 opens the face with
+/// (`page/_look.zig`).
+const Shaping = struct {
+    features: []const tts.Feature,
+    language: u32,
+};
+
+/// A face at an em: what the text seam hands the engine. A face of one
+/// font draws its own glyphs; one that is `split` draws its runs each in
+/// a face of its own.
 const Face = struct {
     file: *const FontFile,
+    /// The outline as it is drawn: the file's, in the palette asked for.
+    font: tt.outline.Font,
     /// In 64ths of a pixel; 0 or less for text of no size, which takes
     /// no room and is not drawn.
     em: i32,
@@ -344,22 +434,139 @@ const Face = struct {
     /// Advances in 64ths as the outline has them, not rounded to whole
     /// pixels: Chrome's, for the corpus.
     fractional: bool = false,
+    /// What it was opened with beyond its file and em: its look's.
+    key: u64 = 0,
+    /// Its text shaped - a page's own font's always, the system's where
+    /// the look asks for features or a language; null for glyph after
+    /// glyph.
+    shaping: ?*const Shaping = null,
+    /// Its glyphs have layers in colour (`COLR`), painted.
+    colour: bool = false,
+    split: ?Split = null,
 
     /// The font's units to pixels.
     fn scale(face: *const Face) f32 {
-        return @as(f32, @floatFromInt(face.em)) / (64 * @as(f32, @floatFromInt(face.file.font.units_per_em)));
+        return @as(f32, @floatFromInt(face.em)) / (64 * @as(f32, @floatFromInt(face.font.units_per_em)));
     }
 
-    /// How far `glyph` moves the point, in 64ths: whole pixels, or as
-    /// the outline has it where the face is `fractional`.
+    /// How far `glyph` moves the point, in 64ths.
     fn advance(face: *const Face, glyph: u32) i32 {
-        const upem: i64 = face.file.font.units_per_em;
-        const units: i64 = tt.outline.advanceOf(&face.file.font, glyph);
+        return face.advanceOf(tt.outline.advanceOf(&face.font, glyph));
+    }
+
+    /// An advance of `units` of the font in 64ths: whole pixels, or as
+    /// the outline has it where the face is `fractional`.
+    fn advanceOf(face: *const Face, units: i64) i32 {
+        const upem: i64 = face.font.units_per_em;
         if (face.fractional) return @intCast(@divFloor(units * face.em * 2 + upem, 2 * upem));
         const per = 64 * upem;
         return @intCast(@divFloor(units * face.em + @divFloor(per, 2), per) * unit);
     }
 };
+
+/// A face whose text is drawn in several: a page's own font, or small
+/// capitals made.
+const Split = union(enum) {
+    web: *Composite,
+    caps: Caps,
+};
+
+/// What a made small capital is of the em (`page/_runs.zig`).
+const small_scale: f32 = 0.7;
+
+/// A face whose small capitals are made, as html.library 1.7 makes them
+/// where a font has none (CSS Fonts 4 §6.5): its text in `base`, its
+/// small letters (all its letters where `all`) as capitals in `small`,
+/// at 70%.
+const Caps = struct {
+    base: *const Face,
+    small: *const Face,
+    all: bool,
+};
+
+/// A page's own font (`@font-face`), as html.library 1.7 makes one
+/// (`page/_webfont.zig`): the faces of its family the font group takes,
+/// the later rule first; a character drawn in the first whose
+/// `unicode-range` holds it and whose font has it, the rest in the
+/// families after it in the list (`rest`).
+const Composite = struct {
+    fonts: *Fonts,
+    parts: [most_parts]Part = undefined,
+    count: usize = 0,
+    rest: *const Face,
+    /// The font group's em, in 64ths, its weight, width and slant.
+    em: i32,
+    weight: f32,
+    width: f32,
+    italic: bool,
+    /// The family's name, which `@font-palette-values` names it by.
+    name: []const u8,
+    /// The font group, for its features and palette.
+    font: css.Font,
+
+    const most_parts = 16;
+
+    /// Which part draws `char`: the first that holds it, can be had and
+    /// has its glyph, or `count` for the rest. Where the rest has none
+    /// either, the first part that holds it draws its mark of none - as
+    /// the system draws one in the face asked for once its fallback
+    /// families have none, the host having no fallbacks -; a control
+    /// character, which no font draws, stays with the rest.
+    fn ownerOf(c: *Composite, char: u32) usize {
+        var first: ?usize = null;
+        for (c.parts[0..c.count], 0..) |*part, i| {
+            if (!holds(part.rule, char)) continue;
+            const face = c.fonts.openPart(c, part) orelse continue;
+            if (unseen(char) or tt.outline.glyphIndex(&face.font, char) != 0) return i;
+            if (first == null) first = i;
+        }
+        if (first) |i| {
+            if (char > 0x20 and (char < 0x7F or char > 0x9F) and !hasChar(c.rest, char)) return i;
+        }
+        return c.count;
+    }
+};
+
+/// Whether `face` draws `char` with a glyph of its own: a page's own
+/// font where one of its parts or its rest does.
+fn hasChar(face: *const Face, char: u32) bool {
+    if (face.split) |split| switch (split) {
+        .web => |c| {
+            for (c.parts[0..c.count]) |*part| {
+                if (!holds(part.rule, char)) continue;
+                const opened = c.fonts.openPart(c, part) orelse continue;
+                if (tt.outline.glyphIndex(&opened.font, char) != 0) return true;
+            }
+            return hasChar(c.rest, char);
+        },
+        .caps => {},
+    };
+    return tt.outline.glyphIndex(&face.font, char) != 0;
+}
+
+/// A face of a page's own font: its rule, and its face once opened.
+const Part = struct {
+    rule: *const css.FontFace,
+    state: enum { waiting, open, failed } = .waiting,
+    face: ?*Face = null,
+};
+
+/// Whether `face`'s ranges hold `char`.
+fn holds(face: *const css.FontFace, char: u32) bool {
+    const ranges = face.ranges orelse return true;
+    for (ranges[0..face.range_count]) |r| {
+        if (char >= r.first and char <= r.last) return true;
+    }
+    return false;
+}
+
+/// Whether `char` goes with the character before it: a combining mark,
+/// a joiner, a variation selector.
+fn joins(char: u32) bool {
+    return (char >= 0x300 and char <= 0x36F) or char == 0x200C or char == 0x200D or (char >= 0xFE00 and char <= 0xFE0F) or
+        (char >= 0x1AB0 and char <= 0x1AFF) or (char >= 0x1DC0 and char <= 0x1DFF) or (char >= 0x20D0 and char <= 0x20FF) or
+        (char >= 0xE0100 and char <= 0xE01EF);
+}
 
 /// The generic families, as Liberation's.
 fn genericFamily(g: css.Generic) ?[]const u8 {
@@ -410,6 +617,86 @@ fn wholePixels(sixty_fourths: i64) i32 {
     return @intCast(@divFloor(sixty_fourths + 32, 64));
 }
 
+/// exec.library's memory calls on the host's, for diskfont's and
+/// compression.library's code that unpacks WOFF and WOFF2.
+const HostExec = struct {
+    const header = 16;
+
+    pub fn AllocVec(_: *HostExec, size: usize, flags: u32) ?*anyopaque {
+        const block = gpa.alignedAlloc(u8, .@"16", size + header) catch return null;
+        const length: *usize = @ptrCast(block.ptr);
+        length.* = block.len;
+        if (flags & sdk.exec.MEMF_CLEAR != 0) @memset(block[header..], 0);
+        return block.ptr + header;
+    }
+
+    pub fn FreeVec(_: *HostExec, memory: ?*anyopaque) void {
+        const given: [*]u8 = @ptrCast(memory orelse return);
+        const start: [*]align(16) u8 = @alignCast(given - header);
+        const length: *usize = @ptrCast(start);
+        gpa.free(start[0..length.*]);
+    }
+};
+
+/// compression.library's `Uncompress` on the host: zlib by Zig's own
+/// code, Brotli by the library's.
+const HostCompression = struct {
+    pub fn Uncompress(_: *HostCompression, stream: *compression.Stream, format: u32) i32 {
+        const input = (stream.next_in orelse return compression.COMPRESSERR_STREAM)[0..stream.avail_in];
+        const output = (stream.next_out orelse return compression.COMPRESSERR_STREAM)[0..stream.avail_out];
+        switch (format) {
+            compression.FORMAT_ZLIB => {
+                var reader: Io.Reader = .fixed(input);
+                var window: [std.compress.flate.max_window_len]u8 = undefined;
+                var unpacking: std.compress.flate.Decompress = .init(&reader, .zlib, &window);
+                const n = unpacking.reader.readSliceShort(output) catch return compression.COMPRESSERR_DATA;
+                stream.total_out = n;
+                return compression.COMPRESS_OK;
+            },
+            compression.FORMAT_BROTLI => {
+                var exec_: HostExec = .{};
+                var state: brotli.State = undefined;
+                brotli.begin(&state);
+                stream.state = &state;
+                stream.total_in = 0;
+                stream.total_out = 0;
+                defer {
+                    brotli.end(&state, &exec_);
+                    stream.state = null;
+                }
+                return switch (brotli.run(&state, stream, true, &exec_)) {
+                    compression.COMPRESS_END => compression.COMPRESS_OK,
+                    compression.COMPRESS_OK => compression.COMPRESSERR_BUFFER,
+                    else => |failed| failed,
+                };
+            },
+            else => return compression.COMPRESSERR_STREAM,
+        }
+    }
+};
+
+/// truetype.library's `GlyphPaints` on the host, for html.library's
+/// colour glyphs (`page/colourglyph.zig`): the steps of a glyph of the
+/// outline, in its palette.
+const ColourSteps = struct {
+    pub fn GlyphPaints(_: *ColourSteps, outline: *truetype.Outline, glyph: u32, steps: ?[*]truetype.PaintStep, room: u32) u32 {
+        const font: *const tt.outline.Font = @ptrCast(@alignCast(outline));
+        if (glyph >= font.glyph_count) return 0;
+        return tt.colour.stepsOf(font, glyph, steps, room);
+    }
+};
+
+/// A glyph's outline added to a path, in the font's units, y up: what
+/// the colour glyphs' layers are clipped to and filled.
+const GlyphAdder = struct {
+    fonts: *Fonts,
+
+    pub fn add(a: *GlyphAdder, outline: *truetype.Outline, glyph: u32, path: *vector.Path) bool {
+        const font: *const tt.outline.Font = @ptrCast(@alignCast(outline));
+        return a.fonts.addGlyph(font, glyph, @ptrCast(@alignCast(path)));
+    }
+};
+
 const Fonts = struct {
     files: std.ArrayList(*FontFile) = .empty,
     faces: std.ArrayList(*Face) = .empty,
@@ -418,12 +705,27 @@ const Fonts = struct {
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
     hook: css.FontHook = .{ .function = fontHook },
     /// Room for a glyph's contours and its segments, for the largest of
-    /// the fonts.
+    /// the fonts; and for a varied one's deltas.
     points: []tt.outline.Point = &.{},
     ends: []u32 = &.{},
     flags: []u8 = &.{},
     verbs: []u8 = &.{},
     segment_points: []vector.Point = &.{},
+    deltas: []align(4) u8 = &.{},
+    /// The page laid out and drawn, whose `@font-face` rules name fonts
+    /// of its own; and how many pages there were before it, which the
+    /// faces made of them are kept by.
+    page: ?*page_mod.Page = null,
+    generation: u32 = 0,
+    /// The fonts' files the pages fetched, by their addresses: unpacked,
+    /// or null for one that could not be had.
+    loaded: std.ArrayList(Loaded) = .empty,
+    /// The faces of the pages' own fonts and the faces with small
+    /// capitals made, by what they were made for.
+    made: std.ArrayList(Made) = .empty,
+
+    const Loaded = struct { key: u64, bytes: ?[]const u8 };
+    const Made = struct { key: u64, face: *Face };
 
     /// Every TrueType and OpenType file in `dir`.
     fn addDirectory(f: *Fonts, io: Io, dir_path: []const u8) void {
@@ -446,22 +748,36 @@ const Fonts = struct {
     fn add(f: *Fonts, bytes: []const u8) void {
         const file = gpa.create(FontFile) catch return;
         if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) return;
-        var called: [64]u8 = undefined;
-        var len = tt.names.nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY, &called, called.len);
-        if (len == 0) len = tt.names.nameOf(&file.font, truetype.TTNAME_FAMILY, &called, called.len);
-        if (len == 0) return;
-        file.family = gpa.dupe(u8, called[0..@min(len, called.len - 1)]) catch return;
+        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse return;
+        file.full = nameOf(&file.font, truetype.TTNAME_FULL) orelse "";
+        file.postscript = nameOf(&file.font, truetype.TTNAME_POSTSCRIPT) orelse "";
         file.weight = file.font.weight;
         file.stretch = file.font.stretch;
         file.italic = file.font.style & graphics.FSF_ITALIC != 0;
         f.files.append(gpa, file) catch return;
-        // Room for the largest glyph of any.
-        const verbs, const points = tt.segments.mostOf(&file.font);
-        grow(tt.outline.Point, &f.points, file.font.max_points + 1);
-        grow(u32, &f.ends, file.font.max_contours + 1);
-        grow(u8, &f.flags, file.font.max_points + 1);
+        f.roomFor(&file.font);
+    }
+
+    fn nameOf(font: *const tt.outline.Font, which: u32) ?[]const u8 {
+        var called: [64]u8 = undefined;
+        const len = tt.names.nameOf(font, which, &called, called.len);
+        if (len == 0) return null;
+        return gpa.dupe(u8, called[0..@min(len, called.len - 1)]) catch null;
+    }
+
+    /// Room for the largest glyph of `font`.
+    fn roomFor(f: *Fonts, font: *const tt.outline.Font) void {
+        const verbs, const points = tt.segments.mostOf(font);
+        grow(tt.outline.Point, &f.points, font.max_points + 1);
+        grow(u32, &f.ends, font.max_contours + 1);
+        grow(u8, &f.flags, font.max_points + 1);
         grow(u8, &f.verbs, verbs);
         grow(vector.Point, &f.segment_points, points);
+        if (tt.outline.isVaried(font) and f.deltas.len < tt.variation.Scratch.bytes(font.max_points + 1)) {
+            const more = gpa.alignedAlloc(u8, .of(f32), tt.variation.Scratch.bytes(font.max_points + 1)) catch return;
+            if (f.deltas.len != 0) gpa.free(f.deltas);
+            f.deltas = more;
+        }
     }
 
     fn grow(comptime T: type, room: *[]T, n: usize) void {
@@ -541,6 +857,12 @@ const Fonts = struct {
         return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width, .levels = levels } };
     }
 
+    /// The page whose fonts are opened from now on.
+    fn enter(f: *Fonts, page: ?*page_mod.Page) void {
+        f.page = page;
+        f.generation +%= 1;
+    }
+
     fn open(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
         const f: *Fonts = @ptrCast(@alignCast(context));
         const face = f.faceOf(font) orelse return null;
@@ -584,42 +906,297 @@ const Fonts = struct {
         gpa.free(start[0..length.*]);
     }
 
-    /// The face `font` asks for, made the first time, kept for the run.
+    /// The face `font` asks for, made the first time, kept for the run:
+    /// with its small capitals made where it asks for them and the font
+    /// has none, as html.library 1.7 makes them (`page/_page.zig`'s
+    /// `openCapsFace`).
     fn faceOf(f: *Fonts, font: *const css.Font) ?*Face {
+        const caps = font.variant_caps;
+        const all = caps == .all_small_caps or caps == .all_petite_caps;
+        const petite = caps == .petite_caps or caps == .all_petite_caps;
+        if (!(all or petite or caps == .small_caps) or font.synthesis_small_caps == .none) return f.faceAt(font, font.size);
+        const t = truetype.tableTag;
+        const small_tags: []const u32 = if (all) &.{ t("smcp"), t("c2sc") } else &.{t("smcp")};
+        const petite_tags: []const u32 = if (all) &.{ t("pcap"), t("c2pc") } else &.{t("pcap")};
+        const base = f.faceAt(font, font.size) orelse return null;
+        if (base.em <= 0) return base;
+        if (hasFeatures(base, if (petite) petite_tags else small_tags)) return base;
+        var plain = font.*;
+        if (petite and hasFeatures(base, small_tags)) {
+            // Small capitals stand in for petite ones.
+            plain.variant_caps = if (all) .all_small_caps else .small_caps;
+            return f.faceAt(&plain, font.size);
+        }
+        plain.variant_caps = .normal;
+        const small = f.faceAt(&plain, font.size * small_scale) orelse return base;
+        const key = std.hash.Wyhash.hash(1, mem.asBytes(&[_]usize{ @intFromPtr(base), @intFromPtr(small), @intFromBool(all) }));
+        for (f.made.items) |m| {
+            if (m.key == key) return m.face;
+        }
+        const face = gpa.create(Face) catch return base;
+        face.* = base.*;
+        face.split = .{ .caps = .{ .base = base, .small = small, .all = all } };
+        f.made.append(gpa, .{ .key = key, .face = face }) catch {};
+        return face;
+    }
+
+    /// `font` at `size` pixels: a page's own font where the first family
+    /// of its list that is had is (`webFaceOf`), else the system's.
+    fn faceAt(f: *Fonts, font: *const css.Font, size: f32) ?*Face {
+        if (f.webFaceOf(font, size)) |face| return face;
         const file = f.fileOf(font) orelse return null;
-        const em = seam.fromPx(font.size);
+        const em = seam.fromPx(size);
+        const look = look_mod.of(font, null, &.{}, &.{});
+        const shaped = look.feature_count != 0 or look.has_language;
+        const key: u64 = if (shaped) look.key() else 0;
         for (f.faces.items) |face| {
-            if (face.file == file and face.em == em) return face;
+            if (face.file == file and face.em == em and face.key == key) return face;
         }
         const face = gpa.create(Face) catch return null;
-        face.* = .{ .file = file, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional };
-        if (em > 0) {
-            const upem: i64 = file.font.units_per_em;
-            const per: i64 = 64 * upem;
-            const above = @divFloor(@as(i64, file.font.ascender) * em + @divFloor(per, 2), per);
-            const below = @divFloor(-@as(i64, file.font.descender) * em + @divFloor(per, 2), per);
-            const scaled = struct {
-                fn of(v: i32, e: i32, u: i64) i32 {
-                    return @intCast(@divTrunc(@as(i64, v) * e, u));
-                }
-            }.of;
-            face.metrics = .{
-                .ascent = @intCast(above * unit),
-                .descent = @intCast(below * unit),
-                .line_gap = scaled(file.font.line_gap, em, upem),
-                .x_height = scaled(file.font.x_height, em, upem),
-                .cap_height = scaled(file.font.cap_height, em, upem),
-                .underline_offset = -scaled(file.font.underline_position, em, upem),
-                .underline_thickness = scaled(file.font.underline_thickness, em, upem),
-                .strikeout_offset = scaled(file.font.strikeout_position, em, upem),
-                .strikeout_thickness = scaled(file.font.strikeout_thickness, em, upem),
-            };
-            face.metrics.space = measure(face, " ", .{});
-            face.metrics.zero = if (tt.outline.glyphIndex(&file.font, '0') != 0) measure(face, "0", .{}) else 0;
-            face.metrics.ideograph = if (tt.outline.glyphIndex(&file.font, 0x6C34) != 0) measure(face, "\u{6C34}", .{}) else 0;
-        }
+        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = key };
+        if (shaped) face.shaping = shapingOf(&look, .system);
+        f.measureFace(face);
         f.faces.append(gpa, face) catch return null;
         return face;
+    }
+
+    /// A face's measures, at its em, from its font.
+    fn measureFace(f: *Fonts, face: *Face) void {
+        _ = f;
+        const em = face.em;
+        if (em <= 0) return;
+        const font = &face.font;
+        const upem: i64 = font.units_per_em;
+        const per: i64 = 64 * upem;
+        const above = @divFloor(@as(i64, font.ascender) * em + @divFloor(per, 2), per);
+        const below = @divFloor(-@as(i64, font.descender) * em + @divFloor(per, 2), per);
+        const scaled = struct {
+            fn of(v: i32, e: i32, u: i64) i32 {
+                return @intCast(@divTrunc(@as(i64, v) * e, u));
+            }
+        }.of;
+        face.metrics = .{
+            .ascent = @intCast(above * unit),
+            .descent = @intCast(below * unit),
+            .line_gap = scaled(font.line_gap, em, upem),
+            .x_height = scaled(font.x_height, em, upem),
+            .cap_height = scaled(font.cap_height, em, upem),
+            .underline_offset = -scaled(font.underline_position, em, upem),
+            .underline_thickness = scaled(font.underline_thickness, em, upem),
+            .strikeout_offset = scaled(font.strikeout_position, em, upem),
+            .strikeout_thickness = scaled(font.strikeout_thickness, em, upem),
+        };
+        face.metrics.space = measure(face, " ", .{});
+        face.metrics.zero = if (tt.outline.glyphIndex(font, '0') != 0) measure(face, "0", .{}) else 0;
+        face.metrics.ideograph = if (tt.outline.glyphIndex(font, 0x6C34) != 0) measure(face, "\u{6C34}", .{}) else 0;
+    }
+
+    /// The font `font` asks at `size` pixels where the first family of
+    /// its list that is had is a page's own, as html.library 1.7 makes
+    /// it (`page/_webfont.zig`); null where it is the system's.
+    fn webFaceOf(f: *Fonts, font: *const css.Font, size: f32) ?*Face {
+        const page = f.page orelse return null;
+        const cascade = Styler.cascadeOf(page.cascade orelse return null);
+        if ((cascade.fontFace(0) catch null) == null) return null;
+        const families = font.families[0..font.family_count];
+        for (families, 0..) |family, i| {
+            if (family.generic != .none) return null;
+            const name = mem.span(family.name);
+            var picked: [Composite.most_parts]*const css.FontFace = undefined;
+            const n = pickFaces(cascade, name, font, &picked);
+            if (n > 0) return f.composite(font, size, families[i + 1 ..], picked[0..n], name);
+            if (f.has(name)) return null;
+            for (stand_ins) |s| {
+                if (ascii.eqlIgnoreCase(s[0], name)) return null;
+            }
+        }
+        return null;
+    }
+
+    /// The composite of `rules` for `font` at `size`, the families of
+    /// `rest` after it; its first available face - the first that holds
+    /// a space - opened for the measures.
+    fn composite(f: *Fonts, font: *const css.Font, size: f32, rest: []const css.Family, rules: []const *const css.FontFace, name: []const u8) ?*Face {
+        var rest_font = font.*;
+        rest_font.families = rest.ptr;
+        rest_font.family_count = @intCast(rest.len);
+        const rest_face = f.faceAt(&rest_font, size) orelse return null;
+        const em = seam.fromPx(size);
+        if (em <= 0) return rest_face;
+        const look = look_mod.of(font, name, &.{}, &.{});
+        var hash = std.hash.Wyhash.init(2);
+        hash.update(mem.asBytes(&f.generation));
+        hash.update(mem.asBytes(&em));
+        hash.update(mem.asBytes(&[_]f32{ font.weight, font.width }));
+        hash.update(mem.asBytes(&font.style.kind));
+        const look_key = look.key();
+        hash.update(mem.asBytes(&look_key));
+        const rest_at = @intFromPtr(rest_face);
+        hash.update(mem.asBytes(&rest_at));
+        for (rules) |rule| {
+            const at = @intFromPtr(rule);
+            hash.update(mem.asBytes(&at));
+        }
+        const key = hash.final();
+        for (f.made.items) |m| {
+            if (m.key == key) return m.face;
+        }
+        const c = gpa.create(Composite) catch return null;
+        c.* = .{
+            .fonts = f,
+            .rest = rest_face,
+            .em = em,
+            .weight = std.math.clamp(font.weight, 1, 1000),
+            .width = std.math.clamp(font.width, 50, 200),
+            .italic = font.style.kind != .normal,
+            .name = name,
+            .font = font.*,
+        };
+        for (rules, 0..) |rule, i| c.parts[i] = .{ .rule = rule };
+        c.count = rules.len;
+        const face = gpa.create(Face) catch return null;
+        face.* = rest_face.*;
+        face.split = .{ .web = c };
+        face.shaping = null;
+        face.colour = false;
+        for (c.parts[0..c.count]) |*part| {
+            if (!holds(part.rule, ' ')) continue;
+            const opened = f.openPart(c, part) orelse continue;
+            face.file = opened.file;
+            face.font = opened.font;
+            face.metrics = opened.metrics;
+            break;
+        }
+        face.metrics.space = measure(face, " ", .{});
+        face.metrics.zero = measure(face, "0", .{});
+        face.metrics.ideograph = measure(face, "\u{6C34}", .{});
+        f.made.append(gpa, .{ .key = key, .face = face }) catch {};
+        return face;
+    }
+
+    /// A part opened the first time it is wanted: its sources tried in
+    /// their order, the first that gives a font taken; null (and the
+    /// part passed over from then on) where none does.
+    fn openPart(f: *Fonts, c: *Composite, part: *Part) ?*Face {
+        switch (part.state) {
+            .open => return part.face,
+            .failed => return null,
+            .waiting => {},
+        }
+        part.state = .failed;
+        const rule = part.rule;
+        const weight = if (rule.auto.weight) c.weight else std.math.clamp(c.weight, rule.weight[0], rule.weight[1]);
+        const width_ = if (rule.auto.width) c.width else std.math.clamp(c.width, rule.width[0], rule.width[1]);
+        const own: []const css.FeatureSetting = if (rule.features) |list| list[0..rule.feature_count] else &.{};
+        const own_axes: []const css.AxisSetting = if (rule.variations) |list| list[0..rule.variation_count] else &.{};
+        var styled = c.font;
+        if (!rule.auto.style) switch (rule.style) {
+            .normal => styled.style = .{},
+            .oblique => if (styled.style.kind == .oblique) {
+                styled.style.angle = std.math.clamp(styled.style.angle, rule.angle[0], rule.angle[1]);
+            },
+            .italic => {},
+        };
+        const look = look_mod.of(&styled, c.name, own, own_axes);
+        for (rule.sources[0..rule.source_count]) |source| {
+            const file: *const FontFile = switch (source.kind) {
+                .url => made: {
+                    const bytes = f.loadedOf(rule.base, source.text) orelse continue;
+                    const file = gpa.create(FontFile) catch continue;
+                    // Where it varies, at its weight and width held to
+                    // the rule's ranges, then where its look puts it, as
+                    // diskfont.library moves a face.
+                    var axes: [2 + look_mod.most_axes]truetype.AxisValue = undefined;
+                    axes[0] = .{ .tag = truetype.tableTag("wght"), .value = weight };
+                    axes[1] = .{ .tag = truetype.tableTag("wdth"), .value = width_ };
+                    var axis_count: u32 = 2;
+                    for (look.axes[0..look.axis_count]) |value| {
+                        for (axes[0..axis_count]) |*a| {
+                            if (a.tag == value.tag) {
+                                a.value = value.value;
+                                break;
+                            }
+                        } else {
+                            axes[axis_count] = value;
+                            axis_count += 1;
+                        }
+                    }
+                    if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, &axes, axis_count)) continue;
+                    file.family = c.name;
+                    file.weight = @intFromFloat(weight);
+                    file.stretch = @intFromFloat(width_ * 10);
+                    file.italic = c.italic;
+                    f.roomFor(&file.font);
+                    break :made file;
+                },
+                .local => f.localFile(mem.span(source.text)) orelse continue,
+            };
+            const face = gpa.create(Face) catch return null;
+            const em: i32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(c.em)) * @max(rule.size_adjust, 0), @as(f32, unit), @as(f32, 1 << 24)));
+            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = look.key(), .shaping = shapingOf(&look, .web) };
+            // In the palette asked for, its colours replaced.
+            face.font.palette = tt.colour.paletteOf(&face.font, look.palette);
+            if (look.colour_count > 0) face.font.overrides = gpa.dupe(truetype.PaletteColour, look.colours[0..look.colour_count]) catch &.{};
+            face.colour = tt.outline.findTableByTag(&face.font, truetype.tableTag("COLR")) != null and
+                tt.outline.findTableByTag(&face.font, truetype.tableTag("CPAL")) != null;
+            f.measureFace(face);
+            const px = @as(f32, @floatFromInt(em)) / unit;
+            if (rule.ascent_override >= 0) face.metrics.ascent = wholePixelsOf(rule.ascent_override * px);
+            if (rule.descent_override >= 0) face.metrics.descent = wholePixelsOf(rule.descent_override * px);
+            if (rule.line_gap_override >= 0) face.metrics.line_gap = seam.fromPx(rule.line_gap_override * px);
+            part.face = face;
+            part.state = .open;
+            return face;
+        }
+        return null;
+    }
+
+    fn wholePixelsOf(px: f32) i32 {
+        return @as(i32, @intFromFloat(@round(@max(px, 0)))) * unit;
+    }
+
+    /// The system's font file `local()` names: by its full name or its
+    /// PostScript name.
+    fn localFile(f: *const Fonts, name: []const u8) ?*const FontFile {
+        for (f.files.items) |file| {
+            if (ascii.eqlIgnoreCase(file.full, name) or ascii.eqlIgnoreCase(file.postscript, name)) return file;
+        }
+        return null;
+    }
+
+    /// The font file at `address`, read against `base` (its sheet's, or
+    /// the page's): fetched from the checkout once for the run, WOFF and
+    /// WOFF2 unpacked by diskfont.library's code; null where it cannot be
+    /// had or is no font.
+    fn loadedOf(f: *Fonts, base: ?[*:0]const u8, address: [*:0]const u8) ?[]const u8 {
+        const ctx: *Context = @fieldParentPtr("fonts", f);
+        const written = mem.span(address);
+        const from: ?[]const u8 = if (base) |b| mem.span(b) else null;
+        var room: [most_path]u8 = undefined;
+        const resolved: []const u8 = if (ascii.startsWithIgnoreCase(written, "data:")) written else ctx.locate(written, from, &room) orelse return null;
+        const key = std.hash.Wyhash.hash(0, resolved);
+        for (f.loaded.items) |l| {
+            if (l.key == key) return l.bytes;
+        }
+        const bytes = unpackedOf(Context.fetch(ctx, written, from));
+        f.loaded.append(gpa, .{ .key = key, .bytes = bytes }) catch {};
+        return bytes;
+    }
+
+    /// A font file's bytes as TrueType or OpenType: WOFF and WOFF2
+    /// unpacked; null for none of these.
+    fn unpackedOf(fetched: ?[]const u8) ?[]const u8 {
+        const data = fetched orelse return null;
+        if (data.len < 12) return null;
+        var exec_: HostExec = .{};
+        var unpacker: HostCompression = .{};
+        const most: u32 = 64 << 20;
+        return switch (mem.readInt(u32, data[0..4], .big)) {
+            fontfiles.woff.signature => fontfiles.woff.unpack(&exec_, &unpacker, data, 0, most),
+            fontfiles.woff2.signature => fontfiles.woff2.unpack(&exec_, &unpacker, data, 0, most),
+            0x0001_0000, 0x7472_7565, 0x4F54_544F, 0x7474_6366 => data,
+            else => null,
+        };
     }
 
     fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *css.FontMetrics) callconv(.c) bool {
@@ -641,13 +1218,25 @@ const Fonts = struct {
         return true;
     }
 
-    /// `text` in `face`, a glyph at a time from (`x`, `baseline`) - or,
-    /// read from right to left (`rtl`), with its right end at `x`: its
-    /// clusters in the other order, the glyphs of each in theirs, a
-    /// character Unicode mirrors as its mirror image where the font has
-    /// it, as graphics.library 0.61 draws it.
-    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool) void {
+    /// `text` in `face` drawn from `x` on `baseline` - or, read from
+    /// right to left (`rtl`), with its right end at `x`: each of its runs
+    /// in its face, as DrawPage draws them.
+    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
+        var drawing = Drawing{ .fonts = f, .r = r, .pen = x * unit, .baseline = baseline, .colour = colour, .spacing = spacing, .rtl = rtl, .stroke = stroke };
+        eachRun(face, text, &drawing);
+    }
+
+    /// `text` in the face of one font `face`, from `x` - in 64ths - on
+    /// `baseline`: its glyphs filled - or with `stroke`, their outlines
+    /// stroked that many 64ths wide, mitred, as Blink strokes
+    /// `-webkit-text-stroke`; glyphs in colour painted. Read from right
+    /// to left (`rtl`), `x` is its right end: its clusters in the other
+    /// order, the glyphs of each in theirs, a character Unicode mirrors
+    /// as its mirror image where the font has it, as graphics.library
+    /// 0.61 draws it.
+    fn drawOne(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32) void {
+        if (face.em <= 0 or text.len == 0) return;
         const paint_ = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = .{
             .r = @as(f32, @floatFromInt((colour >> 16) & 0xFF)) / 255,
             .g = @as(f32, @floatFromInt((colour >> 8) & 0xFF)) / 255,
@@ -655,7 +1244,21 @@ const Fonts = struct {
             .a = @as(f32, @floatFromInt(colour >> 24)) / 255,
         } };
         const s = face.scale();
-        var pen = x * unit;
+        // The width in the glyphs' own units, which the stroke is in.
+        const how: ?vector.Stroke = if (stroke) |w| .{ .width = @as(f32, @floatFromInt(w)) / unit / s, .join = vector.JOIN_MITER, .miter_limit = 4 } else null;
+        const glyph_paint = GlyphPaint{ .face = face, .paint = &paint_, .stroke = how, .s = s, .baseline = @floatFromInt(baseline) };
+        var pen = x;
+        if (face.shaping) |how_shaped| {
+            const glyphs = shape(face, how_shaped, text, spacing, rtl) orelse return;
+            defer gpa.free(glyphs);
+            if (rtl) pen -= shapedWidth(face, glyphs, text, spacing);
+            var total: i64 = 0;
+            for (glyphs, 0..) |g, i| {
+                f.paintGlyph(r, &glyph_paint, g.glyph, @as(f32, @floatFromInt(pen)) / unit + @as(f32, @floatFromInt(g.x_offset)) * s, @as(f32, @floatFromInt(g.y_offset)) * s);
+                pen += face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
+            }
+            return;
+        }
         if (rtl) {
             // Its clusters from the last to the first, from its left end
             // rightwards, the spacing added up from the left: as
@@ -676,7 +1279,7 @@ const Fonts = struct {
                 const end = if (k + 1 < starts.items.len) starts.items[k + 1] else text.len;
                 var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
                 while (one.next(face)) |step| {
-                    if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+                    if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, @as(f32, @floatFromInt(pen)) / unit, 0);
                     pen += step.advance;
                 }
                 total = one.total;
@@ -685,28 +1288,407 @@ const Fonts = struct {
         }
         var walk = Walk{ .text = text, .spacing = spacing };
         while (walk.next(face)) |step| {
-            if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+            if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, @as(f32, @floatFromInt(pen)) / unit, 0);
             pen += step.advance;
         }
     }
 
-    fn fillGlyph(f: *Fonts, r: *Raster, font: *const tt.outline.Font, index: u32, x: f32, baseline: i32, s: f32, paint_: *const vector.Paint) void {
-        if (x > @as(f32, @floatFromInt(r.width)) + 64 or baseline < -64 or baseline > @as(i32, @intCast(r.height)) + 4096) return;
+    /// How a face's glyphs are put down: its outline, the text's paint or
+    /// the stroke, the scale, the baseline.
+    const GlyphPaint = struct {
+        face: *const Face,
+        paint: *const vector.Paint,
+        stroke: ?vector.Stroke,
+        s: f32,
+        baseline: f32,
+    };
+
+    /// The glyph `index` at `x`, `up` pixels above the baseline: painted
+    /// in its layers where the face has colour and it has them, else its
+    /// outline filled or stroked.
+    fn paintGlyph(f: *Fonts, r: *Raster, how: *const GlyphPaint, index: u32, x: f32, up: f32) void {
+        const y = how.baseline - up;
+        if (x > @as(f32, @floatFromInt(r.width)) + 64 or y < -64 or y > @as(f32, @floatFromInt(r.height)) + 4096) return;
+        const m = vector.Matrix{ .a = how.s, .d = -how.s, .e = x, .f = y };
+        const font = &how.face.font;
+        if (how.face.colour and how.stroke == null) {
+            var direct: Direct = .{};
+            var steps: ColourSteps = .{};
+            var painter = colourglyph.Painter(Direct, ColourSteps, GlyphAdder){
+                .vb = &direct,
+                .tb = &steps,
+                .canvas = @ptrCast(r.canvas),
+                .path = @ptrCast(r.path),
+                .memory = page_memory,
+                .adder = .{ .fonts = f },
+                .width = @floatFromInt(r.width),
+                .height = @floatFromInt(r.height),
+            };
+            if (painter.paint(@ptrCast(@constCast(font)), index, m, how.paint.colour)) return;
+        }
+        r.path.clear();
+        if (!f.addGlyph(font, index, r.path)) return;
+        if (how.stroke) |stroke| {
+            _ = r.canvas.stroke(r.path, m, how.paint, &stroke);
+        } else _ = r.canvas.fill(r.path, m, how.paint, vector.RULE_NONZERO);
+    }
+
+    /// The outline of `index` added to `path`, in the font's units, y up.
+    fn addGlyph(f: *Fonts, font: *const tt.outline.Font, index: u32, path: *module.Path) bool {
         var c = tt.outline.Contours{ .points = f.points, .ends = f.ends, .flags = f.flags };
-        if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return;
+        if (tt.outline.isVaried(font) and f.deltas.len != 0) c.vary = tt.variation.Scratch.within(f.deltas.ptr, font.max_points + 1);
+        if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return false;
         var segments = truetype.Segments{
             .verbs = f.verbs.ptr,
             .points = f.segment_points.ptr,
             .verb_room = @intCast(f.verbs.len),
             .point_room = @intCast(f.segment_points.len),
         };
-        if (tt.segments.write(&c, &segments) != truetype.TRUETYPE_OK or segments.verb_count == 0) return;
-        r.path.clear();
-        _ = r.path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
-        const m = vector.Matrix{ .a = s, .d = -s, .e = x, .f = @floatFromInt(baseline) };
-        _ = r.canvas.fill(r.path, m, paint_, vector.RULE_NONZERO);
+        if (tt.segments.write(&c, &segments) != truetype.TRUETYPE_OK or segments.verb_count == 0) return false;
+        _ = path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
+        return true;
     }
 };
+
+/// How a text is drawn, run by run (`eachRun`): from the left on, or
+/// read from right to left from its right end leftwards.
+const Drawing = struct {
+    fonts: *Fonts,
+    r: *Raster,
+    /// Where the next run starts - or, `rtl`, ends -, in 64ths.
+    pen: i32,
+    baseline: i32,
+    colour: u32,
+    spacing: seam.Spacing,
+    rtl: bool,
+    stroke: ?i32,
+
+    fn run(d: *Drawing, face: *const Face, text: []const u8) void {
+        const w = measureOne(face, text, d.spacing, d.rtl);
+        d.fonts.drawOne(d.r, face, text, d.pen, d.baseline, d.colour, d.spacing, d.rtl, d.stroke);
+        d.pen += if (d.rtl) -w else w;
+    }
+};
+
+/// How wide a text is, run by run.
+const Measuring = struct {
+    spacing: seam.Spacing,
+    rtl: bool,
+    total: i32 = 0,
+
+    fn run(m: *Measuring, face: *const Face, text: []const u8) void {
+        m.total += measureOne(face, text, m.spacing, m.rtl);
+    }
+};
+
+/// The runs of `text` in `face`, each in the face of one font, handed to
+/// `visitor.run` in the order they are read: a page's own font's pieces
+/// each in the face that draws it, small capitals made as capitals in
+/// their smaller face.
+fn eachRun(face: *const Face, text: []const u8, visitor: anytype) void {
+    const split = face.split orelse return visitor.run(face, text);
+    switch (split) {
+        .web => |c| {
+            var at: usize = 0;
+            while (at < text.len) {
+                const start = at;
+                const owner = c.ownerOf(decodeAt(text, &at));
+                while (at < text.len) {
+                    const before = at;
+                    const char = decodeAt(text, &at);
+                    if (joins(char)) continue;
+                    if (c.ownerOf(char) != owner) {
+                        at = before;
+                        break;
+                    }
+                }
+                eachRun(if (owner < c.count) c.parts[owner].face.? else c.rest, text[start..at], visitor);
+            }
+        },
+        .caps => |caps| {
+            var room: [192]u8 = undefined;
+            var at: usize = 0;
+            while (at < text.len) {
+                const start = at;
+                if (!isSmall(caps, decodeAt(text, &at))) {
+                    while (at < text.len) {
+                        const before = at;
+                        const char = decodeAt(text, &at);
+                        if (joins(char) or !isSmall(caps, char)) continue;
+                        at = before;
+                        break;
+                    }
+                    eachRun(caps.base, text[start..at], visitor);
+                    continue;
+                }
+                // The capitals, as many as there is room for.
+                at = start;
+                var n: usize = 0;
+                while (at < text.len and n + 16 <= room.len) {
+                    const before = at;
+                    const char = decodeAt(text, &at);
+                    if (before != start and !joins(char) and !isSmall(caps, char)) {
+                        at = before;
+                        break;
+                    }
+                    var upper: [3]u32 = undefined;
+                    upper[0] = char;
+                    const written: []const u32 = if (joins(char)) upper[0..1] else unicode.upperFull(char, &upper);
+                    for (written) |w| {
+                        const code: u21 = std.math.cast(u21, w) orelse 0xFFFD;
+                        n += std.unicode.utf8Encode(code, room[n..]) catch 0;
+                    }
+                }
+                eachRun(caps.small, room[0..n], visitor);
+            }
+        },
+    }
+}
+
+/// Whether `char` is drawn as a small capital.
+fn isSmall(caps: Caps, char: u32) bool {
+    var into: [3]u32 = undefined;
+    const upper = unicode.upperFull(char, &into);
+    if (upper.len != 1 or upper[0] != char) return true;
+    if (!caps.all) return false;
+    const lower = unicode.lowerFull(char, false, &into);
+    return lower.len != 1 or lower[0] != char;
+}
+
+/// The code point at `at.*`, `at` past it; a byte that starts none is
+/// U+FFFD.
+fn decodeAt(text: []const u8, at: *usize) u32 {
+    const read = utf8.read(text[at.*..]);
+    at.* += @max(read.length, 1);
+    return read.char;
+}
+
+/// The faces of `family` CSS Fonts 4 §5.2 takes for `font`, into `out`,
+/// the later rule first, as html.library 1.7 takes them: of those of the
+/// nearest width, those of the nearest slant, and of them those of the
+/// nearest weight. 0 where the page names no face of the family.
+fn pickFaces(cascade: *style_.cascade.Cascade, family: []const u8, font: *const css.Font, out: []*const css.FontFace) usize {
+    var all: [64]*const css.FontFace = undefined;
+    var n: usize = 0;
+    var index: u32 = 0;
+    while (cascade.fontFace(index) catch null) |face| : (index += 1) {
+        if (n == all.len) break;
+        if (!ascii.eqlIgnoreCase(mem.span(face.family), family)) continue;
+        all[n] = face;
+        n += 1;
+    }
+    if (n == 0) return 0;
+    const wanted_width = nearestFaces(all[0..n], font.width, 100, .width);
+    n = keepFaces(all[0..n], wanted_width, .width);
+    const order: [3]css.FontStyleKind = switch (font.style.kind) {
+        .italic => .{ .italic, .oblique, .normal },
+        .oblique => .{ .oblique, .italic, .normal },
+        .normal => .{ .normal, .oblique, .italic },
+    };
+    for (order) |kind| {
+        var m: usize = 0;
+        for (all[0..n]) |face| {
+            if ((if (face.auto.style) .normal else face.style) != kind) continue;
+            all[m] = face;
+            m += 1;
+        }
+        if (m > 0) {
+            n = m;
+            break;
+        }
+    }
+    const wanted_weight = nearestFaces(all[0..n], font.weight, 0, .weight);
+    n = keepFaces(all[0..n], wanted_weight, .weight);
+    const count = @min(n, out.len);
+    for (0..count) |i| out[i] = all[n - 1 - i];
+    return count;
+}
+
+const FaceAxis = enum { width, weight };
+
+fn axisRangeOf(face: *const css.FontFace, axis: FaceAxis) [2]f32 {
+    return switch (axis) {
+        .width => face.width,
+        .weight => face.weight,
+    };
+}
+
+/// The value of `axis` the faces are taken at for `wanted`, as CSS Fonts
+/// 4 §5.2 looks for it (`page/_webfont.zig`'s `nearest`).
+fn nearestFaces(faces: []const *const css.FontFace, wanted: f32, split: f32, axis: FaceAxis) f32 {
+    var below: ?f32 = null;
+    var above: ?f32 = null;
+    var above_to_500: ?f32 = null;
+    for (faces) |face| {
+        const r = axisRangeOf(face, axis);
+        if (wanted >= r[0] and wanted <= r[1]) return wanted;
+        if (r[1] < wanted) below = if (below) |b| @max(b, r[1]) else r[1];
+        if (r[0] > wanted) {
+            above = if (above) |a| @min(a, r[0]) else r[0];
+            if (r[0] <= 500) above_to_500 = if (above_to_500) |a| @min(a, r[0]) else r[0];
+        }
+    }
+    switch (axis) {
+        .width => {
+            if (wanted <= split) return below orelse above.?;
+            return above orelse below.?;
+        },
+        .weight => {
+            if (wanted >= 400 and wanted <= 500) return above_to_500 orelse below orelse above.?;
+            if (wanted < 400) return below orelse above.?;
+            return above orelse below.?;
+        },
+    }
+}
+
+/// The faces whose range of `axis` holds `value`, at the front.
+fn keepFaces(faces: []*const css.FontFace, value: f32, axis: FaceAxis) usize {
+    var m: usize = 0;
+    for (faces) |face| {
+        const r = axisRangeOf(face, axis);
+        if (value < r[0] or value > r[1]) continue;
+        faces[m] = face;
+        m += 1;
+    }
+    return m;
+}
+
+/// A look's features and language as a face keeps them.
+/// How a face of `look` is shaped. A system face is shaped here only
+/// where its look asks for features or a language, and is not kerned
+/// where it is not: its kerning off first, unless the look's say
+/// otherwise, so that it measures as the same face's text that is not
+/// shaped does.
+fn shapingOf(look: *const look_mod.Look, whose: enum { system, web }) ?*const Shaping {
+    const s = gpa.create(Shaping) catch return null;
+    const own = look.features[0..look.feature_count];
+    const features: []tts.Feature = switch (whose) {
+        .web => gpa.dupe(tts.Feature, own) catch &.{},
+        .system => made: {
+            const all = gpa.alloc(tts.Feature, own.len + 1) catch break :made &.{};
+            all[0] = .{ .tag = truetype.tableTag("kern"), .value = 0 };
+            @memcpy(all[1..], own);
+            break :made all;
+        },
+    };
+    s.* = .{
+        .features = features,
+        .language = if (look.has_language) tts.languageOf(mem.sliceTo(&look.language, 0)) else tts.TTS_LANGUAGE_DEFAULT,
+    };
+    return s;
+}
+
+/// Whether `face`'s font has all the features `tags` in its `GSUB`
+/// table (`page/_runs.zig`'s `hasFeatures`).
+fn hasFeatures(face: *const Face, tags: []const u32) bool {
+    const table = tt.outline.findTableByTag(&face.font, truetype.tableTag("GSUB")) orelse return false;
+    const gsub = (face.font.data + table.at)[0..table.len];
+    if (gsub.len < 10) return false;
+    const list: usize = mem.readInt(u16, gsub[6..8], .big);
+    if (list + 2 > gsub.len) return false;
+    const count: usize = mem.readInt(u16, gsub[list..][0..2], .big);
+    for (tags) |tag| {
+        for (0..count) |i| {
+            const at = list + 2 + i * 6;
+            if (at + 4 > gsub.len) break;
+            if (mem.readInt(u32, gsub[at..][0..4], .big) == tag) break;
+        } else return false;
+    }
+    return true;
+}
+
+fn tableOf(font: *const tt.outline.Font, comptime letters: *const [4]u8) []const u8 {
+    const table = tt.outline.findTableByTag(font, truetype.tableTag(letters)) orelse return &.{};
+    return (font.data + table.at)[0..table.len];
+}
+
+fn fontIn(context: *anyopaque) *const tt.outline.Font {
+    return @ptrCast(@alignCast(context));
+}
+fn advanceIn(context: *anyopaque, glyph: u32) i32 {
+    return tt.outline.advanceOf(fontIn(context), glyph);
+}
+fn kerningIn(context: *anyopaque, left: u32, right: u32) i32 {
+    return tt.outline.kerningOf(fontIn(context), left, right);
+}
+fn glyphIn(context: *anyopaque, char: u32) u32 {
+    return tt.outline.glyphIndex(fontIn(context), char);
+}
+fn variantIn(context: *anyopaque, char: u32, selector: u32) u32 {
+    return tt.outline.glyphVariant(fontIn(context), char, selector);
+}
+
+/// `text` shaped in `face` as diskfont.library shapes a face's text
+/// with truetypeshaping.library's `ShapeText`: in the face's language,
+/// with its features - and, letters spaced, without the ligatures that
+/// are not needed, as CSS Text asks; in the order drawn. Null without
+/// the memory.
+fn shape(face: *const Face, how: *const Shaping, text: []const u8, spacing: seam.Spacing, rtl: bool) ?[]tts.ShapedGlyph {
+    var features: [look_mod.most_features + 6]tts.Feature = undefined;
+    var n: usize = 0;
+    for (how.features) |feature| {
+        features[n] = feature;
+        n += 1;
+    }
+    if (spacing.letter != 0) {
+        for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |letters| {
+            features[n] = .{ .tag = truetype.tableTag(letters), .value = 0 };
+            n += 1;
+        }
+    }
+    const context: *anyopaque = @ptrCast(@constCast(&face.font));
+    var lender_context: u8 = 0;
+    const request: shaping.text.Text = .{
+        .memory = .{ .context = &lender_context, .allocFn = Fonts.lend, .freeFn = Fonts.giveBack },
+        .font = .{
+            .gdef = .{ .bytes = tableOf(&face.font, "GDEF") },
+            .gsub = .{ .bytes = tableOf(&face.font, "GSUB") },
+            .gpos = .{ .bytes = tableOf(&face.font, "GPOS") },
+            .context = context,
+            .advanceFn = advanceIn,
+            .kerningFn = kerningIn,
+            .glyphFn = glyphIn,
+            .variantFn = variantIn,
+        },
+        .bytes = text,
+        .backward = rtl,
+        .language = how.language,
+        .features = features[0..n],
+    };
+    var room: usize = text.len + 8;
+    while (true) {
+        const glyphs = gpa.alloc(tts.ShapedGlyph, room) catch return null;
+        var run = tts.ShapedRun{ .glyphs = glyphs.ptr, .room = @intCast(glyphs.len) };
+        const answer = shaping.text.shapeText(&request, &run);
+        if (answer == tts.TTS_OK and run.count <= glyphs.len) return glyphs[0..run.count];
+        gpa.free(glyphs);
+        if (answer != tts.TTSERR_ROOM or run.count <= room) return null;
+        room = run.count;
+    }
+}
+
+/// What the spacing adds after the shaped glyph `i`, in 64ths: on the
+/// last of a cluster, the letter spacing - and the word spacing after a
+/// word separator - added up to its end in whole pixels, less what it
+/// came to before, as `Walk` adds it.
+fn spaced(face: *const Face, glyphs: []const tts.ShapedGlyph, i: usize, text: []const u8, spacing: seam.Spacing, total: *i64) i32 {
+    if (spacing.letter == 0 and spacing.word == 0) return 0;
+    const cluster = glyphs[i].cluster;
+    if (i + 1 < glyphs.len and glyphs[i + 1].cluster == cluster) return 0;
+    const before = wholePixels(total.*);
+    var added: i64 = spacing.letter;
+    if (cluster < text.len and isWordSeparator(utf8.read(text[cluster..]).char)) added += spacing.word;
+    total.* += added;
+    return if (face.fractional) @intCast(added) else (wholePixels(total.*) - before) * unit;
+}
+
+/// How far shaped glyphs move the point, in 64ths.
+fn shapedWidth(face: *const Face, glyphs: []const tts.ShapedGlyph, text: []const u8, spacing: seam.Spacing) i32 {
+    var x: i32 = 0;
+    var total: i64 = 0;
+    for (glyphs, 0..) |g, i| x += face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
+    return x;
+}
 
 /// The glyphs of a text one by one, and how far each moves the point,
 /// in 64ths: its advance, and on the last of a cluster what the spacing
@@ -742,10 +1724,10 @@ const Walk = struct {
         var step = Step{ .glyph = null, .advance = 0 };
         if (!unseen(read.char)) {
             w.seen = true;
-            var index = tt.outline.glyphIndex(&face.file.font, read.char);
+            var index = tt.outline.glyphIndex(&face.font, read.char);
             if (w.rtl) {
                 if (unicode.mirrorOf(read.char)) |mirror| {
-                    const other = tt.outline.glyphIndex(&face.file.font, mirror);
+                    const other = tt.outline.glyphIndex(&face.font, mirror);
                     if (other != 0) index = other;
                 }
             }
@@ -768,23 +1750,39 @@ fn measure(face: *const Face, text: []const u8, spacing: seam.Spacing) i32 {
 }
 
 /// How far `text` moves the point in `face`, in 64ths, read from right
-/// to left where `rtl`: its mirrored characters as their mirror images.
+/// to left where `rtl`: its runs each in its face.
 fn measureRead(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.em <= 0) return 0;
+    if (face.split == null) return measureOne(face, text, spacing, rtl);
+    var measuring = Measuring{ .spacing = spacing, .rtl = rtl };
+    eachRun(face, text, &measuring);
+    return measuring.total;
+}
+
+/// How far `text` moves the point in the face of one font `face`, in
+/// 64ths, read from right to left where `rtl`: its mirrored characters
+/// as their mirror images.
+fn measureOne(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    if (face.em <= 0) return 0;
+    if (face.shaping) |how| {
+        const glyphs = shape(face, how, text, spacing, rtl) orelse return 0;
+        defer gpa.free(glyphs);
+        return shapedWidth(face, glyphs, text, spacing);
+    }
     var walk = Walk{ .text = text, .spacing = spacing, .rtl = rtl };
     if (face.fractional) {
         // As Blink's text is measured: its advances added up as they
         // are, the sum rounded up to a 64th once (`SnappedWidth`).
-        const upem: i64 = face.file.font.units_per_em;
+        const upem: i64 = face.font.units_per_em;
         var exact: i64 = 0;
-        var spaced: i64 = 0;
+        var spaced_: i64 = 0;
         while (walk.next(face)) |step| {
             if (step.glyph) |g| {
-                exact += @as(i64, tt.outline.advanceOf(&face.file.font, g)) * face.em;
-                spaced += step.advance - face.advance(g);
-            } else spaced += step.advance;
+                exact += @as(i64, tt.outline.advanceOf(&face.font, g)) * face.em;
+                spaced_ += step.advance - face.advance(g);
+            } else spaced_ += step.advance;
         }
-        return @intCast(@divFloor(exact + upem - 1, upem) + spaced);
+        return @intCast(@divFloor(exact + upem - 1, upem) + spaced_);
     }
     var x: i32 = 0;
     while (walk.next(face)) |step| x += step.advance;
@@ -866,16 +1864,21 @@ const Raster = struct {
             r.pens[i] = colour;
             return;
         }
+        // Source over, both straight: what is under weighs its own
+        // coverage less the colour's - a group's pens start clear.
         const under = r.pens[i];
-        const keep = 255 - a;
-        var out: u32 = 0;
+        const keep = ((under >> 24) * (255 - a) + 127) / 255;
+        const total = a + keep;
+        if (total == 0) {
+            r.pens[i] = 0;
+            return;
+        }
+        var out: u32 = total << 24;
         inline for (.{ 0, 8, 16 }) |shift| {
             const s = (colour >> shift) & 0xFF;
             const d = (under >> shift) & 0xFF;
-            out |= ((s * a + d * keep + 127) / 255) << shift;
+            out |= ((s * a + d * keep + total / 2) / total) << shift;
         }
-        const ua = under >> 24;
-        out |= (a + (ua * keep + 127) / 255) << 24;
         r.pens[i] = out;
     }
 
@@ -893,11 +1896,20 @@ const Raster = struct {
     /// A pixel of `picture` at (`fx`, `fy`) in its pixels, their centres
     /// at the halves: the nearest, or the four around it mixed; straight.
     fn sample(picture: *const pictures.Picture, fx: f32, fy: f32, smooth: bool) u32 {
-        const w: i32 = @intCast(picture.width);
-        const h: i32 = @intCast(picture.height);
+        return sampleIn(picture, fx, fy, smooth, .{ 0, 0, @intCast(picture.width), @intCast(picture.height) });
+    }
+
+    /// A picture's colour at (`fx`, `fy`), only its pixels within `area`
+    /// - left, top, right, bottom - read, as graphics reads within the
+    /// part of a picture it is given.
+    fn sampleIn(picture: *const pictures.Picture, fx: f32, fy: f32, smooth: bool, area: [4]i32) u32 {
+        const lo_x = area[0];
+        const lo_y = area[1];
+        const w = area[2];
+        const h = area[3];
         if (!smooth) {
-            const x = std.math.clamp(@as(i32, @intFromFloat(@floor(fx))), 0, w - 1);
-            const y = std.math.clamp(@as(i32, @intFromFloat(@floor(fy))), 0, h - 1);
+            const x = std.math.clamp(@as(i32, @intFromFloat(@floor(fx))), lo_x, w - 1);
+            const y = std.math.clamp(@as(i32, @intFromFloat(@floor(fy))), lo_y, h - 1);
             return pixelOf(picture, x, y);
         }
         const sx = fx - 0.5;
@@ -906,10 +1918,10 @@ const Raster = struct {
         const y0f = @floor(sy);
         const tx = sx - x0f;
         const ty = sy - y0f;
-        const x0 = std.math.clamp(@as(i32, @intFromFloat(x0f)), 0, w - 1);
-        const y0 = std.math.clamp(@as(i32, @intFromFloat(y0f)), 0, h - 1);
-        const x1 = std.math.clamp(@as(i32, @intFromFloat(x0f)) + 1, 0, w - 1);
-        const y1 = std.math.clamp(@as(i32, @intFromFloat(y0f)) + 1, 0, h - 1);
+        const x0 = std.math.clamp(@as(i32, @intFromFloat(x0f)), lo_x, w - 1);
+        const y0 = std.math.clamp(@as(i32, @intFromFloat(y0f)), lo_y, h - 1);
+        const x1 = std.math.clamp(@as(i32, @intFromFloat(x0f)) + 1, lo_x, w - 1);
+        const y1 = std.math.clamp(@as(i32, @intFromFloat(y0f)) + 1, lo_y, h - 1);
         const corners = [4]u32{ pixelOf(picture, x0, y0), pixelOf(picture, x1, y0), pixelOf(picture, x0, y1), pixelOf(picture, x1, y1) };
         const weights = [4]f32{ (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty };
         // Mixed with their coverage, so a clear pixel's colour is none.
@@ -959,8 +1971,16 @@ const Raster = struct {
     /// A background's copies of `picture` within the box from (`left`,
     /// `top`) to (`right`, `bottom`), `tile` in 64ths of the page's
     /// pixels.
-    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, tile: paint.Tile, smooth: bool) void {
+    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, tile: paint.Tile, smooth: bool, source: [4]f32) void {
         if (tile.width <= 0 or tile.height <= 0) return;
+        // The part each copy is made of, in the picture's pixels, as
+        // DrawPage rounds it.
+        const pw: f32 = @floatFromInt(picture.width);
+        const ph: f32 = @floatFromInt(picture.height);
+        const area = [4]i32{ @intFromFloat(@round(source[0] * pw)), @intFromFloat(@round(source[1] * ph)), @intFromFloat(@round(source[2] * pw)), @intFromFloat(@round(source[3] * ph)) };
+        if (area[2] <= area[0] or area[3] <= area[1]) return;
+        const aw: f32 = @floatFromInt(area[2] - area[0]);
+        const ah: f32 = @floatFromInt(area[3] - area[1]);
         const x0 = @max(left, r.clip[0]);
         const x1 = @min(right, r.clip[2]);
         const y0 = @max(top, r.clip[1]);
@@ -975,9 +1995,9 @@ const Raster = struct {
                 var rx: i64 = @as(i64, x) * unit + unit / 2 - tile.x;
                 if (tile.step_x > 0) rx = @mod(rx, tile.step_x);
                 if (rx < 0 or rx >= tile.width) continue;
-                const fx = @as(f32, @floatFromInt(rx)) * @as(f32, @floatFromInt(picture.width)) / @as(f32, @floatFromInt(tile.width));
-                const fy = @as(f32, @floatFromInt(ry)) * @as(f32, @floatFromInt(picture.height)) / @as(f32, @floatFromInt(tile.height));
-                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sample(picture, fx, fy, smooth));
+                const fx = @as(f32, @floatFromInt(area[0])) + @as(f32, @floatFromInt(rx)) * aw / @as(f32, @floatFromInt(tile.width));
+                const fy = @as(f32, @floatFromInt(area[1])) + @as(f32, @floatFromInt(ry)) * ah / @as(f32, @floatFromInt(tile.height));
+                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sampleIn(picture, fx, fy, smooth, area));
             }
         }
     }
@@ -990,24 +2010,53 @@ fn pixels(v: i32) i32 {
 }
 
 /// The page's display list drawn as `DrawPage` draws it.
-fn drawList(r: *Raster, fonts: *Fonts, items: []const paint.Item) void {
-    r.depth = 0;
-    r.beyond = 0;
-    r.clip = .{ 0, 0, @intCast(r.width), @intCast(r.height) };
-    defer while (r.depth > 0) r.popClip();
-    // The viewport is never scrolled here.
-    var shifts = paint.Shifts{ .viewport = .{ 0, 0, @as(i32, @intCast(r.width)) * unit, @as(i32, @intCast(r.height)) * unit } };
-    for (items) |item_in| {
+fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *const effects.Store, view: [2]i32, marks: [2][]const page_mod.Mark) void {
+    // The runs marked, as DrawPage draws them: a fragment's text found,
+    // then what is marked over it.
+    var mark_at = [2]usize{ 0, 0 };
+    base.depth = 0;
+    base.beyond = 0;
+    base.clip = .{ 0, 0, @intCast(base.width), @intCast(base.height) };
+    defer while (base.depth > 0) base.popClip();
+    // The groups open, each drawn on a raster of its own as large as
+    // what of it can show; those past the most, or too large, drawn as if
+    // they were none, and those of which nothing shows passed by. Where
+    // the page's corner is on the raster drawn on: (`ox`, `oy`).
+    var groups: [most_groups]Group = undefined;
+    var hidden: usize = 0;
+    // Pictures as pens, for vector's module.
+    var images: Images = .{};
+    defer images.deinit();
+    var ox: i32 = 0;
+    var oy: i32 = 0;
+    var group_depth: usize = 0;
+    var group_beyond: usize = 0;
+    defer while (group_depth > 0) {
+        group_depth -= 1;
+        groups[group_depth].raster.deinit();
+    };
+    var r = base;
+    // The viewport scrolled to `view`: the page drawn moved up and to
+    // the left by it, what is fixed to the viewport not.
+    var shifts = paint.Shifts{ .viewport = .{ view[0], view[1], @as(i32, @intCast(base.width)) * unit, @as(i32, @intCast(base.height)) * unit } };
+    for (items, 0..) |item_in, index| {
         if (shifts.take(&item_in)) continue;
+        if (hidden > 0) {
+            if (item_in.kind == .group) hidden += 1;
+            if (item_in.kind == .ungroup) hidden -= 1;
+            continue;
+        }
         var item = item_in;
-        item.x +|= shifts.x;
-        item.y +|= shifts.y;
-        item.baseline +|= shifts.y;
-        item.tile.x +|= shifts.x;
-        item.tile.y +|= shifts.y;
+        const dx = shifts.x +| ox * unit -| view[0];
+        const dy = shifts.y +| oy * unit -| view[1];
+        item.x +|= dx;
+        item.y +|= dy;
+        item.baseline +|= dy;
+        item.tile.x +|= dx;
+        item.tile.y +|= dy;
         if (item.kind == .thumb) {
             const a = paint.thumbOf(&item_in) orelse continue;
-            r.fillRect(pixels(a.x + shifts.x), pixels(a.y + shifts.y), pixels(a.x + shifts.x + a.width), pixels(a.y + shifts.y + a.height), item.colour);
+            r.fillRect(pixels(a.x + dx), pixels(a.y + dy), pixels(a.x + dx + a.width), pixels(a.y + dy + a.height), item.colour);
             continue;
         }
         const left = pixels(item.x);
@@ -1019,22 +2068,351 @@ fn drawList(r: *Raster, fonts: *Fonts, items: []const paint.Item) void {
             .text => {
                 const handle = item.font orelse continue;
                 // A run read from right to left from its right end.
-                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl);
+                const at_x = if (item.rtl) right else left;
+                // The runs of it marked, as DrawPage draws them: in their
+                // marks' ink alone, the rest in its own colour between
+                // them, as far up and down as its glyphs reach.
+                var spans: [16]page_mod.Mark = undefined;
+                var count: usize = 0;
+                for (marks, &mark_at) |list, *at| {
+                    while (at.* < list.len and list[at.*].index < index) at.* += 1;
+                    while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
+                        if (count == spans.len) continue;
+                        spans[count] = list[at.*];
+                        count += 1;
+                    }
+                }
+                if (count == 0) {
+                    fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+                    continue;
+                }
+                const far = 1 << 28;
+                var order: [16]u8 = undefined;
+                for (0..count) |i| order[i] = @intCast(i);
+                std.mem.sort(u8, order[0..count], spans[0..count], struct {
+                    fn less(all: []const page_mod.Mark, a: u8, b: u8) bool {
+                        return all[a].x0 < all[b].x0;
+                    }
+                }.less);
+                var from: i32 = -far;
+                for (0..count + 1) |k| {
+                    const x0: i32 = if (k == count) far else pixels(item.x + spans[order[k]].x0);
+                    if (x0 > from) {
+                        r.pushClip(from, -far, x0, far);
+                        fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+                        r.popClip();
+                    }
+                    if (k < count) from = @max(from, pixels(item.x + spans[order[k]].x1));
+                }
+                for (spans[0..count]) |m| {
+                    const x0 = pixels(item.x + m.x0);
+                    const x1 = pixels(item.x + m.x1);
+                    if (x1 <= x0) continue;
+                    r.fillRect(x0, top, x1, bottom, m.ground);
+                    r.pushClip(x0, -far, x1, far);
+                    fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), m.ink, item.spacing, item.rtl, null);
+                    r.popClip();
+                }
+            },
+
+            .stroke => {
+                const handle = item.font orelse continue;
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {
                 const handle = item.picture orelse continue;
-                r.scaled(@ptrCast(@alignCast(handle)), left, top, right, bottom, item.smooth);
+                r.scaled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.smooth);
             },
             .tiles => {
                 const handle = item.picture orelse continue;
-                r.tiled(@ptrCast(@alignCast(handle)), left, top, right, bottom, item.tile, item.smooth);
+                r.tiled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.tile, item.smooth, item.source);
             },
             .clip => r.pushClip(left, top, right, bottom),
             .unclip => r.popClip(),
+            .effect => {
+                // As DrawPage draws it: on pens of its own as large as it
+                // is within the clip, laid over what is there.
+                const span = effects.Span{ @max(left, r.clip[0]), @max(top, r.clip[1]), @min(right, r.clip[2]), @min(bottom, r.clip[3]) };
+                if (span[2] <= span[0] or span[3] <= span[1]) continue;
+                var layer = Layer.init(span) orelse continue;
+                defer layer.deinit();
+                var direct: Direct = .{};
+                effects.draw(&direct, layer.canvas(), layer.path(), store, &images, store.effects.items()[item.effect], @floatFromInt(span[0] - left), @floatFromInt(span[1] - top), layer.width, layer.height);
+                layer.lay(r);
+            },
+            .group => {
+                if (group_depth == most_groups) {
+                    group_beyond += 1;
+                    continue;
+                }
+                // Drawn on pens as large as what can show of it, as
+                // DrawPage draws it.
+                const grp = store.effects.items()[item.effect].group;
+                const source = groupSourceOf(r, store, grp, left, top, left - ox, top - oy, base) orelse {
+                    hidden += 1;
+                    continue;
+                };
+                const width: u32 = @intCast(source[2] - source[0]);
+                const height: u32 = @intCast(source[3] - source[1]);
+                if (@as(u64, width) * height > 4096 * 4096) {
+                    group_beyond += 1;
+                    continue;
+                }
+                var inner = Raster.init(width, height) catch {
+                    group_beyond += 1;
+                    continue;
+                };
+                @memset(inner.pens, 0);
+                inner.clip = .{ 0, 0, @intCast(width), @intCast(height) };
+                // What is under it filtered, the first it shows.
+                if (effects.backdropSpan(grp)) |under| backdrop: {
+                    const b = effects.Span{ @max(r.clip[0], left + under[0]), @max(r.clip[1], top + under[1]), @min(r.clip[2], left + under[2]), @min(r.clip[3], top + under[3]) };
+                    if (b[2] <= b[0] or b[3] <= b[1]) break :backdrop;
+                    // Round it as far as the filter reads, mirrored.
+                    const spread = effects.backdropReach(store, grp);
+                    var copy = Layer.init(.{ b[0] - spread, b[1] - spread, b[2] + spread, b[3] + spread }) orelse break :backdrop;
+                    defer copy.deinit();
+                    const across: usize = @intCast(b[2] - b[0]);
+                    for (0..@as(usize, @intCast(b[3] - b[1]))) |row| {
+                        const from = (@as(usize, @intCast(b[1])) + row) * r.width + @as(usize, @intCast(b[0]));
+                        const to = (row + @as(usize, @intCast(spread))) * copy.width + @as(usize, @intCast(spread));
+                        @memcpy(copy.pens[to..][0..across], r.pens[from..][0..across]);
+                    }
+                    effects.mirrorEdges(copy.pens.ptr, copy.width, copy.height, copy.width * 4, .{ spread, spread, spread + @as(i32, @intCast(across)), b[3] - b[1] + spread });
+                    var direct: Direct = .{};
+                    effects.drawBackdrop(&direct, copy.canvas(), @ptrCast(inner.canvas), copy.path(), store, grp, copy.pens.ptr, copy.width, copy.height, copy.width * 4, @floatFromInt(b[0] - spread - left), @floatFromInt(b[1] - spread - top), @floatFromInt(source[0]), @floatFromInt(source[1]));
+                }
+                groups[group_depth] = .{ .raster = inner, .under = r, .left = left, .top = top, .group = grp, .source = source, .ox = ox, .oy = oy };
+                group_depth += 1;
+                r = &groups[group_depth - 1].raster;
+                ox -= left + source[0];
+                oy -= top + source[1];
+            },
+            .ungroup => {
+                if (group_beyond > 0) {
+                    group_beyond -= 1;
+                    continue;
+                }
+                if (group_depth == 0) continue;
+                group_depth -= 1;
+                const g = &groups[group_depth];
+                defer g.raster.deinit();
+                while (g.raster.depth > 0) g.raster.popClip();
+                r = g.under;
+                ox = g.ox;
+                oy = g.oy;
+                // Its pixels laid down where they land within the clip,
+                // as DrawPage lays them.
+                const clip = effects.Span{ r.clip[0] - g.left, r.clip[1] - g.top, r.clip[2] - g.left, r.clip[3] - g.top };
+                const source = g.source;
+                const dest = effects.groupDestination(g.group, source, clip) orelse continue;
+                var direct: Direct = .{};
+                // Its filter first, run over its pixels where they are.
+                if (g.group.filters[1] > 0) filtered: {
+                    const made_canvas = module.Canvas.create(draw_memory, g.raster.width, g.raster.height) orelse break :filtered;
+                    defer made_canvas.destroy();
+                    made_canvas.setPens(g.raster.pens.ptr, g.raster.width * 4);
+                    const made_path = module.Path.create(draw_memory) orelse break :filtered;
+                    defer made_path.destroy();
+                    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4);
+                }
+                // Blended: drawn onto what is under it, in its place.
+                if (g.group.blend != vector.BLEND_NORMAL) {
+                    var over = Over.init(r, .{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
+                    defer over.deinit();
+                    effects.drawGroup(&direct, over.canvas(), over.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(source[0]), @floatFromInt(source[1]), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                    continue;
+                }
+                var layer = Layer.init(.{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
+                defer layer.deinit();
+                // The source: its raster's pens, from `source`'s corner.
+                effects.drawGroup(&direct, layer.canvas(), layer.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(source[0]), @floatFromInt(source[1]), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                layer.lay(r);
+            },
             .scroll, .fixed, .sticky, .unshift, .thumb => {},
         }
     }
 }
+
+/// How deep groups are drawn in each other.
+const most_groups = 16;
+
+/// What of a group with its corner at `r`'s pixel (`left`, `top`) - the
+/// page's (`page_left`, `page_top`) - can show within `r`'s clip, from
+/// that corner - with what its filter draws in -, within the page and as
+/// much again around it, as DrawPage has it.
+fn groupSourceOf(r: *const Raster, store: *const effects.Store, g: effects.Group, left: i32, top: i32, page_left: i32, page_top: i32, page: *const Raster) ?effects.Span {
+    const clip = effects.Span{ r.clip[0] - left, r.clip[1] - top, r.clip[2] - left, r.clip[3] - top };
+    const w: i32 = @intCast(page.width);
+    const h: i32 = @intCast(page.height);
+    const room = effects.Span{ -w - page_left, -h - page_top, 2 * w - page_left, 2 * h - page_top };
+    return effects.groupSource(g, clip, room, effects.filterReach(store, g));
+}
+
+/// A group being drawn: on `raster`, laid onto `under` when it ends,
+/// its corner `under`'s pixel (`left`, `top`).
+const Group = struct {
+    raster: Raster,
+    under: *Raster,
+    left: i32,
+    top: i32,
+    group: effects.Group,
+    /// What its raster holds, from its corner.
+    source: effects.Span,
+    /// Where the page's corner was on `under`.
+    ox: i32,
+    oy: i32,
+};
+
+/// vector.library's calls onto its module, for html.library's effects.
+const Direct = @import("vectordirect").Direct(draw_memory);
+
+/// Pens of their own for an effect or a group laid down, clear at first,
+/// over the page's pixels `span`: drawn on by vector's module, then laid
+/// over a raster as graphics' `BlendPixelArray` lays them.
+const Layer = struct {
+    span: effects.Span,
+    width: u32,
+    height: u32,
+    pens: []u32,
+    made_canvas: *module.Canvas,
+    made_path: *module.Path,
+
+    fn init(span: effects.Span) ?Layer {
+        const width: u32 = @intCast(span[2] - span[0]);
+        const height: u32 = @intCast(span[3] - span[1]);
+        const pens = gpa.alloc(u32, @as(usize, width) * height) catch return null;
+        @memset(pens, 0);
+        const made_canvas = module.Canvas.create(draw_memory, width, height) orelse {
+            gpa.free(pens);
+            return null;
+        };
+        made_canvas.setPens(pens.ptr, width * 4);
+        const made_path = module.Path.create(draw_memory) orelse {
+            made_canvas.destroy();
+            gpa.free(pens);
+            return null;
+        };
+        return .{ .span = span, .width = width, .height = height, .pens = pens, .made_canvas = made_canvas, .made_path = made_path };
+    }
+
+    fn deinit(l: *Layer) void {
+        l.made_path.destroy();
+        l.made_canvas.destroy();
+        gpa.free(l.pens);
+    }
+
+    fn canvas(l: *Layer) *vector.Canvas {
+        return @ptrCast(l.made_canvas);
+    }
+
+    fn path(l: *Layer) *vector.Path {
+        return @ptrCast(l.made_path);
+    }
+
+    /// Its pens over `r`'s, each by its own coverage.
+    fn lay(l: *Layer, r: *Raster) void {
+        for (0..l.height) |y| {
+            const ry: usize = @intCast(l.span[1] + @as(i32, @intCast(y)));
+            for (0..l.width) |x| {
+                const rx: usize = @intCast(l.span[0] + @as(i32, @intCast(x)));
+                r.blend(ry * r.width + rx, l.pens[y * l.width + x]);
+            }
+        }
+    }
+};
+
+/// The pictures drawn turned (`image-orientation: none`), each copy made
+/// the first time it is drawn.
+const TurnedCopy = struct { handle: *anyopaque, turn: u8, picture: pictures.Picture };
+var turned_copies: std.ArrayList(TurnedCopy) = .empty;
+/// The SVG files of the drawn pictures opened, by their handles: what
+/// `openIn` draws them again from, as html.library keeps them.
+const DrawnFile = struct { handle: *anyopaque, bytes: []u8 };
+var drawn_files: std.ArrayList(DrawnFile) = .empty;
+
+/// The picture `handle` as an item draws it, turned by `turn`.
+fn turnedPicture(handle: *anyopaque, turn: u8) ?*const pictures.Picture {
+    const picture: *const pictures.Picture = @ptrCast(@alignCast(handle));
+    if (turn <= 1) return picture;
+    for (turned_copies.items) |*t| {
+        if (t.handle == handle and t.turn == turn) return &t.picture;
+    }
+    const copy = pictures.turned(gpa, picture.*, turn) orelse return null;
+    turned_copies.append(gpa, .{ .handle = handle, .turn = turn, .picture = copy }) catch {
+        gpa.free(copy.rgba);
+        return null;
+    };
+    return &turned_copies.items[turned_copies.items.len - 1].picture;
+}
+
+/// Pictures' pixels as pens, for vector's module (a mask's): made the
+/// first time each is asked for.
+const Images = struct {
+    made: std.ArrayList(Made) = .empty,
+
+    const Made = struct { handle: *anyopaque, turn: u8, pens: []u32, width: u32, height: u32 };
+
+    fn deinit(i: *Images) void {
+        for (i.made.items) |m| gpa.free(m.pens);
+        i.made.deinit(gpa);
+    }
+
+    pub fn pixelsOf(i: *Images, handle: *anyopaque, turn: u8) ?effects.Image {
+        for (i.made.items) |m| {
+            if (m.handle == handle and m.turn == turn) return .{ .pens = m.pens.ptr, .width = m.width, .height = m.height, .bytes_per_row = m.width * 4 };
+        }
+        const picture = turnedPicture(handle, turn) orelse return null;
+        if (picture.width == 0 or picture.height == 0) return null;
+        const pens = gpa.alloc(u32, @as(usize, picture.width) * picture.height) catch return null;
+        for (pens, 0..) |*pen, at| {
+            const c = picture.rgba[at * 4 ..][0..4];
+            pen.* = @as(u32, c[3]) << 24 | @as(u32, c[0]) << 16 | @as(u32, c[1]) << 8 | c[2];
+        }
+        i.made.append(gpa, .{ .handle = handle, .turn = turn, .pens = pens, .width = picture.width, .height = picture.height }) catch {
+            gpa.free(pens);
+            return null;
+        };
+        return .{ .pens = pens.ptr, .width = picture.width, .height = picture.height, .bytes_per_row = picture.width * 4 };
+    }
+};
+
+/// A canvas over `span` of a raster's own pens, for what is drawn in
+/// their place: a blend, a backdrop's filter.
+const Over = struct {
+    width: u32,
+    height: u32,
+    pens: [*]u32,
+    made_canvas: *module.Canvas,
+    made_path: *module.Path,
+
+    fn init(r: *Raster, span: effects.Span) ?Over {
+        if (span[2] <= span[0] or span[3] <= span[1]) return null;
+        const width: u32 = @intCast(span[2] - span[0]);
+        const height: u32 = @intCast(span[3] - span[1]);
+        const pens = r.pens.ptr + @as(usize, @intCast(span[1])) * r.width + @as(usize, @intCast(span[0]));
+        const made_canvas = module.Canvas.create(draw_memory, width, height) orelse return null;
+        made_canvas.setPens(pens, r.width * 4);
+        const made_path = module.Path.create(draw_memory) orelse {
+            made_canvas.destroy();
+            return null;
+        };
+        return .{ .width = width, .height = height, .pens = pens, .made_canvas = made_canvas, .made_path = made_path };
+    }
+
+    fn deinit(o: *Over) void {
+        o.made_path.destroy();
+        o.made_canvas.destroy();
+    }
+
+    fn canvas(o: *Over) *vector.Canvas {
+        return @ptrCast(o.made_canvas);
+    }
+
+    fn path(o: *Over) *vector.Path {
+        return @ptrCast(o.made_path);
+    }
+};
 
 // --- what a page names ----------------------------------------------------------------
 
@@ -1053,6 +2431,11 @@ const Context = struct {
     time: i32 = default_time,
     /// `--boxes`: the boxes of a page drawn printed.
     boxes: bool = false,
+    /// `--act`: what is done to a page drawn first.
+    act: ?[]const u8 = null,
+    /// What SVG files named as pictures are drawn with, as svg.datatype
+    /// draws them (`tools/svgdraw`): the fonts of --fonts.
+    svg_sources: ?svgdraw.Sources = null,
 
     /// The file at `path`, from the top of the checkout.
     fn read(ctx: *Context, path: []const u8) ?[]u8 {
@@ -1098,18 +2481,90 @@ const Context = struct {
     }
 
     fn pictureSeam(ctx: *Context) seam.Pictures {
-        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture } };
+        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn } };
+    }
+
+    /// The paths boxes are moved along, measured by vector's module as
+    /// vector.library measures them.
+    fn pathSeam(ctx: *Context) seam.Paths {
+        return .{ .context = ctx, .vtable = &.{ .measure = measurePath } };
+    }
+
+    fn measurePath(_: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?seam.Paths.Place {
+        var direct: Direct = .{};
+        return seam.measureWith(&direct, data, distance, share, closed);
     }
 
     fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
         const ctx: *Context = @ptrCast(@alignCast(context));
+        // The directory an SVG file's own pictures are found from.
+        var directory: []const u8 = ctx.root;
+        var dir_room: [most_path * 2]u8 = undefined;
         const bytes = dataBytes(address) orelse blk: {
             var room: [most_path]u8 = undefined;
             const path = ctx.locate(address, base, &room) orelse return null;
+            directory = std.fmt.bufPrint(&dir_room, "{s}{s}", .{ ctx.root, dirOf(path) }) catch ctx.root;
             break :blk ctx.read(path) orelse return null;
         };
         defer gpa.free(bytes);
-        const picture = pictures.read(gpa, bytes) orelse return null;
+        // A PNG, GIF, JPEG or WebP, its size its natural one.
+        if (pictures.read(gpa, bytes)) |picture| {
+            const held = heldOf(picture) orelse return null;
+            size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit, .orientation = @intCast(picture.orientation) };
+            return held;
+        }
+        // Else an SVG file as svg.datatype 1.10 makes a page's picture of
+        // it: reading no file it names, its natural size and ratio its
+        // own, drawn again at each size it is shown at.
+        if (ctx.svg_sources == null) return null;
+        const sources = &ctx.svg_sources.?;
+        sources.directory = directory;
+        sources.as_image = true;
+        const natural = svgdraw.naturalOf(gpa, bytes) orelse return null;
+        const held = heldOf(svgdraw.pictureOf(gpa, sources, bytes) orelse return null) orelse return null;
+        const copy = gpa.dupe(u8, bytes) catch {
+            closePicture(context, held);
+            return null;
+        };
+        drawn_files.append(gpa, .{ .handle = held, .bytes = copy }) catch {
+            gpa.free(copy);
+            closePicture(context, held);
+            return null;
+        };
+        size.* = .{ .width = sixtyFourths(natural.width), .height = sixtyFourths(natural.height), .ratio = fixed16(natural.ratio), .drawn = true };
+        return held;
+    }
+
+    /// A natural side in 64ths; 0 for none.
+    fn sixtyFourths(side: ?f32) i32 {
+        const v: f64 = side orelse return 0;
+        return @intFromFloat(@round(@min(v, 1 << 20) * 64));
+    }
+
+    /// A natural ratio in 16.16 fixed point; 0 for none.
+    fn fixed16(ratio: ?f32) u32 {
+        const v: f64 = ratio orelse return 0;
+        return @max(1, @as(u32, @intFromFloat(@min(v * 65536, 1 << 31))));
+    }
+
+    /// A drawn picture made again, drawn into a box `width` by `height`,
+    /// in 64ths.
+    fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i32) ?*anyopaque {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        if (ctx.svg_sources == null) return null;
+        const sources = &ctx.svg_sources.?;
+        for (drawn_files.items) |file| {
+            if (file.handle != handle) continue;
+            sources.as_image = true;
+            const box = [2]f32{ @as(f32, @floatFromInt(width)) / unit, @as(f32, @floatFromInt(height)) / unit };
+            return heldOf(svgdraw.pictureIn(gpa, sources, file.bytes, box) orelse return null);
+        }
+        return null;
+    }
+
+    /// A picture read kept where a page's picture is; null for one of no
+    /// pixels.
+    fn heldOf(picture: pictures.Picture) ?*pictures.Picture {
         if (picture.width == 0 or picture.height == 0) {
             gpa.free(picture.rgba);
             return null;
@@ -1119,12 +2574,27 @@ const Context = struct {
             return null;
         };
         held.* = picture;
-        size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit };
         return held;
     }
 
     fn closePicture(_: *anyopaque, handle: *anyopaque) void {
         const held: *pictures.Picture = @ptrCast(@alignCast(handle));
+        var i: usize = 0;
+        while (i < turned_copies.items.len) {
+            const t = turned_copies.items[i];
+            if (t.handle != handle) {
+                i += 1;
+                continue;
+            }
+            gpa.free(t.picture.rgba);
+            _ = turned_copies.swapRemove(i);
+        }
+        for (drawn_files.items, 0..) |file, at| {
+            if (file.handle != handle) continue;
+            gpa.free(file.bytes);
+            _ = drawn_files.swapRemove(at);
+            break;
+        }
         gpa.free(held.rgba);
         gpa.destroy(held);
     }
@@ -1223,43 +2693,14 @@ fn percentDecoded(text: []const u8, into: []u8) ?[]const u8 {
     return into[0..n];
 }
 
-/// A `data:` address's bytes, decoded; null for another address.
+/// A `data:` address's bytes, decoded as html.library decodes them
+/// (`html.data`); null for another address.
 fn dataBytes(address: []const u8) ?[]u8 {
-    const trimmed = mem.trim(u8, address, " \t\n\r\x0C");
-    if (trimmed.len < 5 or !ascii.eqlIgnoreCase(trimmed[0..5], "data:")) return null;
-    const comma = mem.indexOfScalar(u8, trimmed, ',') orelse return null;
-    const head = mem.trim(u8, trimmed[5..comma], " ");
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(gpa);
-    var i: usize = comma + 1;
-    while (i < trimmed.len) {
-        if (trimmed[i] == '%' and i + 2 < trimmed.len) {
-            if (std.fmt.parseInt(u8, trimmed[i + 1 .. i + 3], 16)) |byte| {
-                body.append(gpa, byte) catch return null;
-                i += 3;
-                continue;
-            } else |_| {}
-        }
-        body.append(gpa, trimmed[i]) catch return null;
-        i += 1;
-    }
-    if (head.len >= 7 and ascii.eqlIgnoreCase(head[head.len - 7 ..], ";base64")) {
-        var clean: std.ArrayList(u8) = .empty;
-        defer clean.deinit(gpa);
-        for (body.items) |c| {
-            if (!ascii.isWhitespace(c)) clean.append(gpa, c) catch return null;
-        }
-        while (clean.items.len % 4 != 0) clean.append(gpa, '=') catch return null;
-        const decoder = std.base64.standard.Decoder;
-        const size = decoder.calcSizeForSlice(clean.items) catch return null;
-        const out = gpa.alloc(u8, size) catch return null;
-        decoder.decode(out, clean.items) catch {
-            gpa.free(out);
-            return null;
-        };
-        return out;
-    }
-    return body.toOwnedSlice(gpa) catch null;
+    const room = html.data.room(address) orelse return null;
+    const into = gpa.alloc(u8, @max(room, 1)) catch return null;
+    defer gpa.free(into);
+    const bytes = html.data.decode(address, into) orelse return null;
+    return gpa.dupe(u8, bytes) catch null;
 }
 
 // --- a page drawn ---------------------------------------------------------------------
@@ -1282,13 +2723,56 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
     });
     defer page.destroy();
+    ctx.fonts.enter(page);
+    defer ctx.fonts.enter(null);
     try page.layOut(r.width, r.height);
+    try marksOf(doc).scrolls.apply(doc, page);
+    if (ctx.act) |list| try act(doc, page, list);
     @memset(r.pens, 0xFFFFFFFF);
-    drawList(r, &ctx.fonts, page.display.items());
+    drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ page.target_marks.items(), page.marks.items() });
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
+    }
+}
+
+/// `--act`'s steps done to a page.
+fn act(doc: *tree.Doc, page: *page_mod.Page, list: []const u8) !void {
+    const api = sdk.html;
+    var steps = mem.splitScalar(u8, list, ',');
+    while (steps.next()) |step| {
+        const eq = mem.indexOfScalar(u8, step, '=') orelse fatal("--act: {s}: no =", .{step});
+        const what = step[0..eq];
+        const value = step[eq + 1 ..];
+        if (mem.eql(u8, what, "press")) {
+            const node = tree.findId(doc.public.node, value) orelse fatal("--act: no #{s}", .{value});
+            const r = page.nodeBox(node) orelse fatal("--act: #{s} has no box", .{value});
+            _ = try page.activate(node, r.x + @divTrunc(r.width, 2), r.y + @divTrunc(r.height, 2));
+        } else if (mem.eql(u8, what, "type")) {
+            const view = std.unicode.Utf8View.init(value) catch fatal("--act: {s}: not UTF-8", .{value});
+            var it = view.iterator();
+            while (it.nextCodepoint()) |c| _ = try page.key(c);
+        } else if (mem.eql(u8, what, "key")) {
+            var name = value;
+            var k: u32 = 0;
+            if (mem.startsWith(u8, name, "shift-")) {
+                k |= api.HTMLKEYF_SHIFT;
+                name = name["shift-".len..];
+            }
+            const keys = [_]struct { []const u8, u32 }{
+                .{ "tab", api.HTMLKEY_TAB },             .{ "enter", api.HTMLKEY_ENTER },   .{ "escape", api.HTMLKEY_ESCAPE },
+                .{ "backspace", api.HTMLKEY_BACKSPACE }, .{ "delete", api.HTMLKEY_DELETE }, .{ "left", api.HTMLKEY_LEFT },
+                .{ "right", api.HTMLKEY_RIGHT },         .{ "up", api.HTMLKEY_UP },         .{ "down", api.HTMLKEY_DOWN },
+                .{ "home", api.HTMLKEY_HOME },           .{ "end", api.HTMLKEY_END },       .{ "space", ' ' },
+            };
+            const code = for (keys) |one| {
+                if (mem.eql(u8, name, one[0])) break one[1];
+            } else fatal("--act: no key {s}", .{name});
+            k |= code;
+            _ = try page.key(k);
+        } else fatal("--act: {s}: not press, type or key", .{what});
     }
 }
 
@@ -1339,6 +2823,8 @@ const Marks = struct {
     waits: bool = false,
     /// What its scripts say, as a check-layout test's.
     calls: Calls = .{},
+    /// What its scripts scroll, where that is all they do.
+    scrolls: Scrolls = .{},
 };
 
 /// The node after `n` in the tree under `top`, in document order.
@@ -1368,14 +2854,19 @@ fn marksOf(doc: *tree.Doc) Marks {
         if (n.kind != tree.ELEMENT) continue;
         const name = if (n.name) |nm| mem.span(nm) else "";
         if (ascii.eqlIgnoreCase(name, "script")) {
-            m.scripted = true;
+            // One that does nothing but scroll is done as it is drawn.
+            const scrolls = tree.attributeValue(n, "src") == null and if (scriptText(n)) |text| m.scrolls.read(text) else false;
+            if (!scrolls) m.scripted = true;
             if (tree.attributeValue(n, "src")) |src| {
                 m.calls.source(src);
             } else if (scriptText(n)) |text| {
                 m.calls.read(text, false);
             } else m.calls.foreign = true;
         }
-        if (tree.attributeValue(n, "onload")) |handler| m.calls.read(handler, true);
+        if (tree.attributeValue(n, "onload")) |handler| {
+            m.calls.read(handler, true);
+            _ = m.scrolls.read(handler);
+        }
         if (tree.isHtml(n, .link)) {
             const rel = tree.attributeValue(n, "rel") orelse continue;
             const href = tree.attributeValue(n, "href") orelse continue;
@@ -1812,8 +3303,9 @@ const Calls = struct {
     }
 
     /// A script's text, or an `onload`'s (`handler`): its calls taken
-    /// out, and what is left - white space, semicolons, comments and
-    /// `done()` dropped - one of the few ways of making them on load.
+    /// out, and what is left - white space, semicolons, comments,
+    /// `done()` and `setup({ explicit_done: true })` dropped - one of the
+    /// few ways of making them on load.
     fn read(c: *Calls, text: []const u8, handler: bool) void {
         var room: [256]u8 = undefined;
         var rest: usize = 0;
@@ -1853,6 +3345,25 @@ const Calls = struct {
             }
             if (mem.startsWith(u8, at, "done()")) {
                 i += "done()".len;
+                continue;
+            }
+            // The harness told to wait for `done()`, which `checkLayout()`
+            // calls.
+            if (mem.startsWith(u8, at, "setup(")) {
+                const close = mem.indexOfScalarPos(u8, text, i, ')') orelse text.len;
+                var bare: [32]u8 = undefined;
+                var n: usize = 0;
+                for (text[i + "setup(".len .. close]) |ch| {
+                    if (ascii.isWhitespace(ch)) continue;
+                    if (n == bare.len) break;
+                    bare[n] = ch;
+                    n += 1;
+                }
+                if (!mem.eql(u8, bare[0..n], "{explicit_done:true}")) {
+                    c.foreign = true;
+                    return;
+                }
+                i = @min(text.len, close + 1);
                 continue;
             }
             if (mem.startsWith(u8, at, "//")) {
@@ -1936,6 +3447,182 @@ const Calls = struct {
         return true;
     }
 };
+
+/// What a script that does nothing but scroll asks, in its order: a box
+/// scrolled by its element's id, the viewport by none - `scrollTop`,
+/// `scrollLeft`, `scrollTo()` and `scroll()` of numbers as written, of
+/// `getElementById()`'s element, `querySelector('#id')`'s, a name bound
+/// to one, or an id as a name (the window's named properties); the
+/// viewport `window`'s, the root's or the scrolling element's.
+const Scrolls = struct {
+    const Step = struct { id: []const u8, x: ?f32 = null, y: ?f32 = null };
+    steps: [8]Step = undefined,
+    count: usize = 0,
+    names: [4][2][]const u8 = undefined,
+    name_count: usize = 0,
+    /// A fragment's text directives the page is shown at
+    /// (`location.hash = "#:~:text=..."`): found, marked and scrolled to.
+    fragment: ?[]const u8 = null,
+
+    /// Whether `text` does nothing but scroll: its steps added where it
+    /// does, none where it does not.
+    fn read(s: *Scrolls, text: []const u8) bool {
+        const kept = s.*;
+        if (s.readAll(text)) return true;
+        s.* = kept;
+        return false;
+    }
+
+    fn readAll(s: *Scrolls, text: []const u8) bool {
+        var any = false;
+        var i: usize = 0;
+        while (i < text.len) {
+            if (mem.startsWith(u8, text[i..], "//")) {
+                i = mem.indexOfScalarPos(u8, text, i, '\n') orelse text.len;
+                continue;
+            }
+            if (mem.startsWith(u8, text[i..], "/*")) {
+                i = if (mem.indexOfPos(u8, text, i + 2, "*/")) |end| end + 2 else text.len;
+                continue;
+            }
+            if (ascii.isWhitespace(text[i]) or text[i] == ';') {
+                i += 1;
+                continue;
+            }
+            const end = mem.indexOfAnyPos(u8, text, i, ";\n") orelse text.len;
+            if (!s.statement(mem.trim(u8, text[i..end], " \t\r"))) return false;
+            any = true;
+            i = end;
+        }
+        return any;
+    }
+
+    /// One statement: a name bound, or a box scrolled.
+    fn statement(s: *Scrolls, written: []const u8) bool {
+        var bind = false;
+        var rest = written;
+        for ([_][]const u8{ "var ", "let ", "const " }) |word| {
+            if (mem.startsWith(u8, rest, word)) {
+                bind = true;
+                rest = rest[word.len..];
+            }
+        }
+        var room: [160]u8 = undefined;
+        var n: usize = 0;
+        for (rest) |c| {
+            if (ascii.isWhitespace(c)) continue;
+            if (n == room.len) return false;
+            room[n] = c;
+            n += 1;
+        }
+        const st = room[0..n];
+        if (bind) {
+            const eq = mem.indexOfScalar(u8, st, '=') orelse return false;
+            const name = st[0..eq];
+            if (!Calls.isIdentifier(name) or s.name_count == s.names.len) return false;
+            const id = s.target(st[eq + 1 ..], written) orelse return false;
+            s.names[s.name_count] = .{ Calls.nameIn(written, name), id };
+            s.name_count += 1;
+            return true;
+        }
+        for ([_][]const u8{ "window.location.hash=", "document.location.hash=", "location.hash=" }) |property| {
+            if (!mem.startsWith(u8, st, property)) continue;
+            const q = mem.indexOfAny(u8, written, "\"'") orelse return false;
+            const close = mem.lastIndexOfScalar(u8, written, written[q]) orelse return false;
+            if (close <= q) return false;
+            const value = written[q + 1 .. close];
+            if (mem.indexOf(u8, value, ":~:") == null) return false;
+            s.fragment = value;
+            return true;
+        }
+        if (s.count == s.steps.len) return false;
+        for ([_][]const u8{ ".scrollTop=", ".scrollLeft=" }, 0..) |property, along| {
+            const at = mem.lastIndexOf(u8, st, property) orelse continue;
+            const id = s.target(st[0..at], written) orelse return false;
+            const v = std.fmt.parseFloat(f32, st[at + property.len ..]) catch return false;
+            s.steps[s.count] = if (along == 0) .{ .id = id, .y = v } else .{ .id = id, .x = v };
+            s.count += 1;
+            return true;
+        }
+        if (!mem.endsWith(u8, st, ")")) return false;
+        const open = mem.lastIndexOfScalar(u8, st, '(') orelse return false;
+        const call = st[0..open];
+        var id: []const u8 = "";
+        if (!mem.eql(u8, call, "scrollTo") and !mem.eql(u8, call, "scroll")) {
+            const dot = mem.lastIndexOfScalar(u8, call, '.') orelse return false;
+            const method = call[dot + 1 ..];
+            if (!mem.eql(u8, method, "scrollTo") and !mem.eql(u8, method, "scroll")) return false;
+            id = s.target(call[0..dot], written) orelse return false;
+        }
+        const args = st[open + 1 .. st.len - 1];
+        const comma = mem.indexOfScalar(u8, args, ',') orelse return false;
+        const x = std.fmt.parseFloat(f32, args[0..comma]) catch return false;
+        const y = std.fmt.parseFloat(f32, args[comma + 1 ..]) catch return false;
+        s.steps[s.count] = .{ .id = id, .x = x, .y = y };
+        s.count += 1;
+        return true;
+    }
+
+    /// The id of the element `expression` names, as the page's text
+    /// holds it; "" for the viewport; null for what is not read.
+    fn target(s: *const Scrolls, expression: []const u8, written: []const u8) ?[]const u8 {
+        for ([_][]const u8{ "window", "document.documentElement", "document.scrollingElement" }) |viewport| {
+            if (mem.eql(u8, expression, viewport)) return "";
+        }
+        for ([_][]const u8{ "document.getElementById(", "document.querySelector(" }, 0..) |call, i| {
+            if (!mem.startsWith(u8, expression, call) or !mem.endsWith(u8, expression, ")")) continue;
+            var quoted = expression[call.len .. expression.len - 1];
+            if (quoted.len < 2 or (quoted[0] != '\'' and quoted[0] != '"') or quoted[quoted.len - 1] != quoted[0]) return null;
+            quoted = quoted[1 .. quoted.len - 1];
+            if (i == 1) {
+                if (quoted.len < 2 or quoted[0] != '#') return null;
+                quoted = quoted[1..];
+            }
+            if (quoted.len == 0) return null;
+            for (quoted) |c| {
+                if (!ascii.isAlphanumeric(c) and c != '_' and c != '-') return null;
+            }
+            return Calls.nameIn(written, quoted);
+        }
+        if (!Calls.isIdentifier(expression)) return null;
+        for (s.names[0..s.name_count]) |bound| {
+            if (mem.eql(u8, bound[0], expression)) return bound[1];
+        }
+        return Calls.nameIn(written, expression);
+    }
+
+    /// The steps taken on `page`, laid out: each box scrolled as far as
+    /// it may be.
+    fn apply(s: *const Scrolls, doc: *tree.Doc, page: *page_mod.Page) !void {
+        for (s.steps[0..s.count]) |step| {
+            const node: ?*const Node = if (step.id.len == 0) null else elementById(doc, step.id) orelse continue;
+            const now = page.nodeScroll(node) orelse continue;
+            const x = if (step.x) |v| @as(i32, @intFromFloat(@round(v * unit))) else now.x;
+            const y = if (step.y) |v| @as(i32, @intFromFloat(@round(v * unit))) else now.y;
+            _ = try page.scrollNode(node, x, y);
+        }
+        if (s.fragment) |f| {
+            const found = try page.targetText(f);
+            // Its middle to the viewport's, as a browser scrolls to it.
+            if (found.first) |r| {
+                const v = page.viewportRect();
+                _ = try page.scrollNode(null, page.view[0], r.y + @divTrunc(r.height, 2) - @divTrunc(v[3], 2));
+            }
+        }
+    }
+};
+
+/// The first element in `doc` whose id is `id`.
+fn elementById(doc: *tree.Doc, id: []const u8) ?*const Node {
+    const top = doc.public.node;
+    var at = nextNode(top, top);
+    while (at) |n| : (at = nextNode(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        const own = tree.attributeValue(n, "id") orelse continue;
+        if (mem.eql(u8, own, id)) return n;
+    }
+    return null;
+}
 
 /// A script element's text: its one text node's; null for one written
 /// in pieces.
@@ -2111,6 +3798,15 @@ fn holdsAbsolute(b: *const Box) bool {
     const st = b.style;
     return st.layout.position != .static or st.box.transform_count > 0 or st.box.filter_count > 0 or
         st.layout.will_change.fixed_container or st.layout.will_change.absolute_container;
+}
+
+/// Whether a box is the containing block of those positioned `fixed` in
+/// it (layout's `holdsFixed`).
+fn holdsFixed(b: *const Box) bool {
+    const st = b.style;
+    const e = st.effects;
+    return st.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
+        e.offset_path.kind != .none or st.box.filter_count > 0 or st.layout.will_change.fixed_container;
 }
 
 /// How far what `b` holds reaches on the page, right and down, its own
@@ -2384,13 +4080,24 @@ const Check = struct {
 
     /// `offsetParent`, as Chrome finds it: the nearest element above
     /// that holds boxes positioned absolutely, the body, or for one not
-    /// positioned a table or a cell; none for the root, the body and one
-    /// `fixed`.
+    /// positioned a table or a cell; none for the root and the body; for
+    /// one `fixed` the element that holds it - a transformed one -, none
+    /// where that is the viewport.
     fn offsetParent(c: *Check, n: *const Node, own: *const Seen) ?*const Node {
         if (c.doc.public.root == n or tree.isHtml(n, .body)) return null;
         const box = own.box orelse return null;
         const position = box.style.layout.position;
-        if (position == .fixed) return null;
+        if (position == .fixed) {
+            var up = n.parent;
+            while (up) |a| : (up = a.parent) {
+                if (a.kind != tree.ELEMENT) return null;
+                const s = Seen.of(c.page, a);
+                if (s.box) |b| {
+                    if (holdsFixed(b)) return a;
+                }
+            }
+            return null;
+        }
         var at = n.parent;
         while (at) |a| : (at = a.parent) {
             if (a.kind != tree.ELEMENT) return null;
@@ -2498,8 +4205,11 @@ fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Ca
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
     }) catch |e| return .of(.@"error", @errorName(e));
     defer page.destroy();
+    ctx.fonts.enter(page);
+    defer ctx.fonts.enter(null);
     page.layOut(ctx.width, ctx.height) catch |e| return .of(.@"error", @errorName(e));
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
@@ -2797,8 +4507,11 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
     });
     defer page.destroy();
+    ctx.fonts.enter(page);
+    defer ctx.fonts.enter(null);
     try page.layOut(size[0], size[1]);
 
     var near = Near{};
@@ -2851,6 +4564,138 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
 /// --corpus: every page of the corpus in `dir` that Chrome laid out, a
 /// line each: its boxes within a pixel of Chrome's, and what it uses
 /// that a later row lays out.
+/// `--memory`: what a page holds and how long it takes, part by part,
+/// and its first links hovered, in place of its boxes against Chrome's.
+var corpus_memory = false;
+
+/// The time for the engine's `Options.clock`.
+var clock_io: Io = undefined;
+
+fn hostClock() u64 {
+    return @intCast(Io.Timestamp.now(clock_io, .awake).nanoseconds);
+}
+
+fn kib(bytes: usize) f64 {
+    return @as(f64, @floatFromInt(bytes)) / 1024;
+}
+
+fn ms(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / 1e6;
+}
+
+/// The bytes a list's room takes.
+fn roomOf(list: anytype) usize {
+    return list.room.len * @sizeOf(@typeInfo(@TypeOf(list.room)).pointer.child);
+}
+
+/// A corpus page read, made a page and laid out at the size Chrome laid
+/// it out at, twice: the memory each part holds - the document's tree,
+/// the style sheets, the styles, the boxes, what layout leaves, the
+/// display list, the pictures - and the time each step takes. The host's
+/// fonts are not counted.
+fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    const boxes_path = try std.fs.path.join(arena, &.{ dir, "boxes.txt" });
+    const text = try cwd.readFileAlloc(ctx.io, boxes_path, arena, .limited(64 << 20));
+    var size = [2]u32{ 1280, 1000 };
+    if (mem.startsWith(u8, text, "# ")) {
+        var fields = mem.tokenizeAny(u8, text[2..], " \n");
+        size[0] = std.fmt.parseInt(u32, fields.next() orelse "1280", 10) catch 1280;
+        size[1] = std.fmt.parseInt(u32, fields.next() orelse "1000", 10) catch 1000;
+    }
+    ctx.root = dir;
+    ctx.page = "/page.html";
+    const bytes = ctx.read("/page.html") orelse fatal("{s}/page.html: not read", .{dir});
+    defer gpa.free(bytes);
+    const base = [3]usize{ page_live, css_live, draw_live };
+
+    var t = hostClock();
+    const parsed = try parse.parse(page_memory, bytes, .{});
+    const parse_ns = hostClock() - t;
+    const doc = parsed.doc;
+    defer doc.destroy();
+    const in_tree = page_live - base[0];
+
+    var styler = Styler{};
+    t = hostClock();
+    const page = try page_mod.Page.create(page_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = ctx.fonts.fonts(),
+        .settings = .{ .font_hook = &ctx.fonts.hook },
+        .fetch = ctx.fetcher(),
+        .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
+        .clock = hostClock,
+    });
+    const create_ns = hostClock() - t;
+    defer page.destroy();
+    const sheets = css_live - base[1];
+    const made = page_live - base[0] - in_tree;
+    ctx.fonts.enter(page);
+    defer ctx.fonts.enter(null);
+
+    t = hostClock();
+    try page.layOut(size[0], size[1]);
+    const first_ns = hostClock() - t;
+    const first = page.took;
+    t = hostClock();
+    try page.layOut(size[0], size[1]);
+    const again_ns = hostClock() - t;
+    const again = page.took;
+
+    const styles = css_live - base[1] - sheets;
+    const boxes = page.boxes.held();
+    const results = page.results.held();
+    const display = roomOf(page.display) + roomOf(page.fx.effects) + roomOf(page.fx.stops) + roomOf(page.fx.filters) + roomOf(page.fx.points) + roomOf(page.fx.masks) + roomOf(page.units) + roomOf(page.unit_links);
+    const laid = page_live - base[0] - in_tree - made;
+    const other = laid -| (boxes + results + display);
+    std.debug.print("  {s:<18} {d}x{d}: {d} bytes, {d} items in the display list\n", .{ name, size[0], size[1], bytes.len, page.display.len });
+    std.debug.print("    memory, KB: tree {d:.0}, sheets {d:.0} (page {d:.0}), styles {d:.0}, boxes {d:.0}, layout's {d:.0}, display list {d:.0}, else {d:.0}, pictures {d:.0}; in all {d:.0}\n", .{
+        kib(in_tree),             kib(sheets),                                                         kib(made), kib(styles), kib(boxes), kib(results), kib(display), kib(other),
+        kib(draw_live - base[2]), kib(page_live - base[0] + css_live - base[1] + draw_live - base[2]),
+    });
+    std.debug.print("    time, ms: parsed {d:.1}, page made {d:.1}; laid out {d:.1} (styled {d:.1}, laid out {d:.1}, painted {d:.1}), again {d:.1} ({d:.1}, {d:.1}, {d:.1})\n", .{
+        ms(parse_ns), ms(create_ns), ms(first_ns), ms(first[0]), ms(first[1]), ms(first[2]),
+        ms(again_ns), ms(again[0]),  ms(again[1]), ms(again[2]),
+    });
+    try hoverLinks(page, &doc.public);
+}
+
+/// The first links of a page hovered one after another, as a reader's
+/// pointer goes over them, and left: how long each took, and how many
+/// were painted again, laid out again, or changed nothing drawn
+/// (`Page.setState`).
+fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
+    const most = 30;
+    var counts = [3]usize{ 0, 0, 0 };
+    var took = [3]u64{ 0, 0, 0 };
+    var last: ?*const html.tree.Node = null;
+    var hovered: usize = 0;
+    var at: ?*const html.tree.Node = document.node;
+    while (at) |n| : (at = tree.nextInTree(n, document.node)) {
+        if (hovered == most) break;
+        if (n.kind != tree.ELEMENT or tree.tagIn(n) != .a or tree.attributeValue(n, "href") == null) continue;
+        const t = hostClock();
+        _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, sdk.html.HTMLSTATE_HOVER);
+        const i = @intFromEnum(page.redrawn);
+        counts[i] += 1;
+        took[i] += hostClock() - t;
+        hovered += 1;
+        last = n;
+    }
+    if (last) |n| _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, 0);
+    if (hovered == 0) return;
+    std.debug.print("    {d} links hovered: {d} changed nothing drawn ({d:.2} ms each), {d} painted again ({d:.2} ms), {d} laid out again ({d:.1} ms)\n", .{
+        hovered,
+        counts[0],
+        ms(took[0]) / @as(f64, @floatFromInt(@max(counts[0], 1))),
+        counts[1],
+        ms(took[1]) / @as(f64, @floatFromInt(@max(counts[1], 1))),
+        counts[2],
+        ms(took[2]) / @as(f64, @floatFromInt(@max(counts[2], 1))),
+    });
+}
+
 fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {
     ctx.fonts.fractional = true;
     const cwd = Io.Dir.cwd();
@@ -2865,6 +4710,11 @@ fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, deta
         try names.append(arena, try arena.dupe(u8, entry.name));
     }
     mem.sort([]const u8, names.items, {}, earlierName);
+    if (corpus_memory) {
+        clock_io = ctx.io;
+        for (names.items) |name| try memoryOf(ctx, arena, try std.fs.path.join(arena, &.{ dir_path, name }), name);
+        return;
+    }
     var total = Near{};
     for (names.items) |name| {
         const near = try nearOf(ctx, arena, try std.fs.path.join(arena, &.{ dir_path, name }), detail);
@@ -2914,6 +4764,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--draw") and has_value) {
             i += 1;
             draw = args[i];
+        } else if (mem.eql(u8, arg, "--act") and has_value) {
+            i += 1;
+            ctx.act = args[i];
         } else if (mem.eql(u8, arg, "--time") and has_value) {
             i += 1;
             ctx.time = std.fmt.parseInt(i32, args[i], 10) catch fatal("{s}: not milliseconds", .{args[i]});
@@ -2930,12 +4783,16 @@ pub fn main(init: std.process.Init) !void {
             detail = true;
         } else if (mem.eql(u8, arg, "--sizes")) {
             detail_sizes = true;
+        } else if (mem.eql(u8, arg, "--memory")) {
+            corpus_memory = true;
         } else if (mem.eql(u8, arg, "--boxes")) {
             ctx.boxes = true;
         } else if (mem.eql(u8, arg, "--write")) {
             write = true;
         } else try files.append(arena, arg);
     }
+    // An SVG picture's generic families as the page's: Liberation's.
+    ctx.svg_sources = .{ .io = io, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" } };
     if (summary) |list| {
         if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
         return summarize(io, arena, list, files.items[0], write);

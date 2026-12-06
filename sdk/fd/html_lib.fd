@@ -60,7 +60,7 @@ bool NodeBox(*html.Page page, *const html.Node node, *graphics.Rect box)
 /// The text of the page from one place to another as it reads, a block a line, into `buffer`, cut to `size` with a NUL; the length of the whole.
 usize PageText(*html.Page page, *const html.Place from, *const html.Place to, ?[*]u8 buffer, usize size)
 // What the user does (since 1.2)
-/// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; the page styled and laid out again where that changes anything, and what must be drawn again, in pixels, into `damage`. False where nothing changed, for a node not of the page's document, or without the memory.
+/// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; what that reaches styled again - painted again where only what is drawn changed, else laid out again -, and what must be drawn again, in pixels, into `damage`, empty where nothing drawn changed. False where no state changed, or for a node not of the page's document.
 bool SetNodeState(*html.Page page, *const html.Node node, u32 which, u32 set, *graphics.Rect damage)
 /// The text from one place to another marked - in either order, as PageText takes them - and drawn in the ::selection colours the page gives it, the system's Highlight and HighlightText where it gives none; nothing marked for a null place. What must be drawn again, in pixels, into `damage`; false where nothing need be.
 bool MarkPage(*html.Page page, ?*const html.Place from, ?*const html.Place to, *graphics.Rect damage)
@@ -69,3 +69,26 @@ bool MarkPage(*html.Page page, ?*const html.Place from, ?*const html.Place to, *
 bool ScrollNode(*html.Page page, ?*const html.Node node, i32 x, i32 y, *graphics.Rect damage)
 /// Where the box `node` makes that scrolls - the viewport for null - is scrolled to, how far it may be, what is seen of it and where, in pixels, into `scroll`; false where it makes no box that scrolls.
 bool NodeScroll(*html.Page page, ?*const html.Node node, *html.Scroll scroll)
+// Forms used (since 1.6)
+/// A press at (x, y) on `node` - HitPage's node, or null - done as a browser does it with no script: the focus moved, a box ticked, a radio button chosen, a details opened, a form reset or checked and sent, a link followed, a file field asking for files. HTMLACT_*; what must be drawn again into `damage`.
+u32 ActivateNode(*html.Page page, ?*const html.Node node, i32 x, i32 y, *graphics.Rect damage)
+/// A key - a code point, or HTMLKEY_* with HTMLKEYF_* - given to the element with the focus: Tab along the page's order, text typed into a field, the caret moved and text marked, Enter sending a form, Space pressing a button. HTMLACT_*, HTMLACT_NONE for a key the page left; what must be drawn again into `damage`.
+u32 PageKey(*html.Page page, u32 key, *graphics.Rect damage)
+/// What the last ActivateNode or PageKey asks of the program - a form to send, its method, address and body; a file field that wants files; a link to follow - into `submission`; false where it asked nothing.
+bool FormSubmission(*html.Page page, *html.Submission submission)
+/// A field's value as the user left it into `buffer`, cut to `size` with a NUL; the length of the whole, 0 for an element that is no field.
+usize FieldValue(*html.Page page, *const html.Node node, ?[*]u8 buffer, usize size)
+/// A field's value set by the program - a file field's files, a line each -, the page laid out again; false for an element that is no field.
+bool SetFieldValue(*html.Page page, *const html.Node node, [*:0]const u8 value, *graphics.Rect damage)
+/// The text a URL's text directives name (`#:~:text=`, what follows `:~:`) found on the page and marked ::target-text, in place of what was; null marks nothing. How many were found; where the first is into `box`, what must be drawn again into `damage`.
+u32 TargetText(*html.Page page, ?[*:0]const u8 directives, *graphics.Rect box, *graphics.Rect damage)
+/// What a wheel or a key scrolling by (dx, dy) at (x, y) scrolls - up its chain as overscroll-behavior lets it, snapped as scroll-snap-type says, smooth or not -, and where to, into `to`; false where nothing may be scrolled that way.
+bool ScrollTarget(*html.Page page, i32 x, i32 y, i32 dx, i32 dy, *html.ScrollTo to)
+/// Where to scroll to show an element, with its scroll-margin, its scrollers' scroll-padding and the snap: the boxes inside the viewport scrolled there now, the viewport's place into `to`; false where it makes no box.
+bool RevealNode(*html.Page page, *const html.Node node, *html.ScrollTo to)
+/// Whether parts of the page with content-visibility: auto came near the view since it was laid out (ScrollNode) and are still skipped: LayoutPage at the size it has lays them out, not styling the page again.
+bool PageStale(*const html.Page page)
+
+// Animations and transitions (since 1.12)
+/// A frame of the page's CSS animations and transitions at the time now (timer.device's E-clock): the elements they move styled again - painted again where only what is drawn changed, else laid out again -, what must be drawn again into `damage`. How long until the next frame is due, in microseconds; 0 where nothing runs.
+u32 AnimatePage(*html.Page page, *graphics.Rect damage)

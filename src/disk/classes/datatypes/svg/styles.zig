@@ -88,7 +88,7 @@ const string_room = 16 * 1024;
 
 /// SVG 2's sheet of the system's (§ 18.2 of SVG 2's user agent sheet):
 /// what clips to its viewport.
-const user_agent_sheet = "svg:not(:root), symbol, image, marker, pattern { overflow: hidden }";
+const user_agent_sheet = "svg:not(:root), symbol, image, marker, pattern { overflow: hidden } *:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }";
 
 const xml_namespace = "http://www.w3.org/XML/1998/namespace";
 
@@ -578,6 +578,7 @@ const hint_names = names: {
         .@"writing-mode",          .@"text-rendering",     .@"font-variant",             .@"font-stretch",
         .@"font-variation-settings", .@"font-optical-sizing", .kerning,                  .direction,
         .@"unicode-bidi",          .@"text-orientation",   .@"glyph-orientation-vertical",
+        .@"transform-origin",
     };
     for (all) |name| table[@intFromEnum(name)] = @tagName(name);
     break :names table;

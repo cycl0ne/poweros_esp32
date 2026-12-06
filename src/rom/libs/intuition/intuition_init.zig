@@ -362,8 +362,18 @@ pub const LIBRARY_VERSION = 1;
 /// DRIF_INACTIVE, and drawn again as the window gains or loses the
 /// activation. A window that never takes it or has no border keeps its
 /// colours.
-pub const LIBRARY_REVISION = 123;
-const BUILD_DATE = "03.12.2026";
+/// 124: the system's pointers by name (E10): WA_PointerType with
+/// POINTERTYPE_* for OpenWindowTagList and SetWindowPointerA - the text
+/// pointer, the hand, the crosses, four ways, not allowed, the hands that
+/// grab, zoom, the arrows that size, the arrow with a question mark, a
+/// ring, a plus, a bent arrow and a menu. A gadget made with
+/// GA_HoverMoves is told of the pointer's moves over it while nothing is
+/// held, and when it leaves (GM_HOVER, GMHF_LEAVE); the pointer it
+/// answers is shown while the pointer is over it, before the active
+/// window's own but not its busy or hidden one. strgclass's gadgets are
+/// made with it and answer the text pointer.
+pub const LIBRARY_REVISION = 124;
+const BUILD_DATE = "06.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

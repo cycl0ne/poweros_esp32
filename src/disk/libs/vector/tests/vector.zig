@@ -381,7 +381,7 @@ test "revision 4: an image painted, placed by its matrix; a layer blurred; neith
 test "revision 5: a layer multiplied down, filtered, a path measured and its vertices read" {
     const rig = try Rig.open();
     const vb = rig.vb;
-    try testing.expectEqual(@as(u16, 5), rig.library.revision);
+    try testing.expect(rig.library.revision >= 5);
     var pens: [16 * 16]Pen = @splat(0xFFFFFF00);
     const canvas = try canvasOver(vb, &pens, 16, 16);
     const square = vb.CreatePath() orelse return error.NoPath;
@@ -432,6 +432,50 @@ test "revision 5: a layer multiplied down, filtered, a path measured and its ver
     try testing.expect(room[count - 1].flags & vector.VERTEXF_END != 0);
 
     vb.DisposePath(square);
+    vb.DisposeCanvas(canvas);
+    try rig.close();
+}
+
+test "revision 6: a gradient mixed in OkLCh the longer way, a layer that starts as what is under it" {
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    try testing.expectEqual(@as(u16, 6), rig.library.revision);
+    var pens: [16 * 16]Pen = @splat(0xFFFFFFFF);
+    const canvas = try canvasOver(vb, &pens, 16, 16);
+    const all = vb.CreatePath() orelse return error.NoPath;
+    vb.AddRect(all, &.{ .x = 0, .y = 0, .width = 16, .height = 16 }, 0, 0);
+
+    // Red to blue across: the shorter way round in OkLCh goes through
+    // magenta, the longer through green; as written, red and blue alone.
+    const stops = [_]vector.Stop{ .{ .offset = 0, .colour = .{ .r = 1 } }, .{ .offset = 1, .colour = .{ .b = 1 } } };
+    var paint = vector.Paint{ .kind = vector.PAINT_LINEAR, .stops = &stops, .stop_count = 2, .x1 = 0, .x2 = 16, .flags = vector.PAINTF_SPACE, .space = vector.SPACE_OKLCH };
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    const shorter = pens[8 * 16 + 8];
+    try testing.expect(shorter & 0xFF > shorter >> 8 & 0xFF and shorter >> 16 & 0xFF > shorter >> 8 & 0xFF);
+    paint.hue = vector.HUE_LONGER;
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    const longer = pens[8 * 16 + 8];
+    try testing.expect(longer >> 8 & 0xFF > longer & 0xFF);
+    // Without the flag the space is not read.
+    paint.flags = 0;
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    const plain = pens[8 * 16 + 8];
+    try testing.expectEqual(@as(u32, 0), plain >> 8 & 0xFF);
+    try testing.expect(@abs(@as(i32, @intCast(plain >> 16 & 0xFF)) + @as(i32, @intCast(plain & 0xFF)) - 255) <= 2);
+
+    // A backdrop: the gradient under it, copied, cut by a filter to the
+    // left half, put down again: nothing changes.
+    const before = pens;
+    try testing.expectEqual(vector.VECTOR_OK, vb.PushBackdropLayer(canvas, 1, vector.BLEND_NORMAL));
+    const region = vector.Rect{ .x = 0, .y = 0, .width = 8, .height = 16 };
+    const steps = [_]vector.FilterPrimitive{
+        .{ .kind = vector.FILTER_OFFSET, .region = region, .flags = 0, .as = .{ .offset = .{ .dx = 0, .dy = 0 } } },
+    };
+    try testing.expectEqual(vector.VECTOR_OK, vb.FilterLayer(canvas, &steps, steps.len, &region));
+    vb.PopLayer(canvas);
+    for (0..16) |y| for (0..16) |x| try testing.expectEqual(before[y * 16 + x], pens[y * 16 + x]);
+
+    vb.DisposePath(all);
     vb.DisposeCanvas(canvas);
     try rig.close();
 }

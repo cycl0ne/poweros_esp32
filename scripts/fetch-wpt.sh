@@ -26,7 +26,20 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # html.library 1.0: the parser's tree construction tests. Rows 4 to 7,
 # the layout: the reftests of the directories their checks name, which
 # tools/htmlcompare draws (`zig build wpt-reftests`), with the fonts -
-# Ahem -, the pictures and the references they share.
+# Ahem -, the pictures and the references they share. Row 8, pictures
+# and paint: the parsing tests and reftests of backgrounds and borders,
+# pictures and gradients, masks and clips, filters, blending, 2D
+# transforms, outlines and motion paths. Row 9, grids: css-grid's
+# parsing tests and reftests. Row 10, state, forms and scrolling: the
+# parsing tests and reftests of snapping, overscroll and anchoring,
+# CSSOM View's, and HTML's semantics and rendering - its fields,
+# `<details>`, dialogs and popovers. Row 13, containment and containers:
+# css-contain's parsing tests and reftests (css-conditional's container
+# queries and css-sizing's contain-intrinsic-size are fetched already).
+# Row 14, columns: css-multicol's and css-break's parsing tests and
+# reftests. Row 15, animations and transitions: css-animations',
+# css-transitions', css-easing's and scroll-animations' parsing tests
+# and reftests.
 paths="
 /LICENSE.md
 /css/support/
@@ -52,13 +65,7 @@ paths="
 /css/css-display/parsing/
 /css/css-inline/parsing/
 /css/css-writing-modes/parsing/
-/css/css-backgrounds/parsing/
 /css/css-position/parsing/
-/css/css-masking/parsing/
-/css/filter-effects/parsing/
-/css/compositing/parsing/
-/css/css-transforms/parsing/
-/css/css-ui/parsing/
 /svg/painting/parsing/
 /svg/pservers/parsing/
 /svg/styling/
@@ -99,6 +106,29 @@ paths="
 /css/css-overflow/
 /css/css-scrollbars/
 /css/css-flexbox/
+/css/css-backgrounds/
+/css/css-borders/
+/css/css-images/
+/css/css-masking/
+/css/filter-effects/
+/css/compositing/
+/css/css-transforms/
+/css/css-ui/
+/css/motion/
+/css/css-grid/
+/css/css-scroll-snap/
+/css/css-overscroll-behavior/
+/css/css-scroll-anchoring/
+/css/cssom-view/parsing/
+/html/semantics/
+/html/rendering/
+/css/css-contain/
+/css/css-multicol/
+/css/css-break/
+/css/css-animations/
+/css/css-transitions/
+/css/css-easing/
+/scroll-animations/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

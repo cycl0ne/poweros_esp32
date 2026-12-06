@@ -50,6 +50,13 @@ pub const ID_PLTE = id("PLTE");
 pub const ID_IDAT = id("IDAT");
 pub const ID_IEND = id("IEND");
 pub const ID_TRNS = id("tRNS");
+/// The camera's Exif block, a TIFF structure (PNG 1.5).
+pub const ID_EXIF = id("eXIf");
+/// Text: a keyword and words, as they are (`tEXt`), packed (`zTXt`), or
+/// in UTF-8 and packed or not (`iTXt`).
+pub const ID_TEXT = id("tEXt");
+pub const ID_ZTXT = id("zTXt");
+pub const ID_ITXT = id("iTXt");
 
 fn id(comptime text: *const [4]u8) u32 {
     return @as(u32, text[0]) << 24 | @as(u32, text[1]) << 16 |
@@ -155,6 +162,111 @@ pub const Walk = struct {
         return .{ .id = kind, .data = data };
     }
 };
+
+/// A text chunk's keyword and its words, still packed (zlib) where
+/// `zlib`.
+pub const Text = struct {
+    keyword: []const u8,
+    zlib: bool,
+    words: []const u8,
+};
+
+/// What a `tEXt`, `zTXt` or `iTXt` chunk says; null for one of another
+/// kind, or not to be read.
+pub fn textOf(chunk: Chunk) ?Text {
+    const nul = indexOfNul(chunk.data) orelse return null;
+    const keyword = chunk.data[0..nul];
+    const rest = chunk.data[nul + 1 ..];
+    switch (chunk.id) {
+        ID_TEXT => return .{ .keyword = keyword, .zlib = false, .words = rest },
+        ID_ZTXT => {
+            if (rest.len < 1 or rest[0] != 0) return null;
+            return .{ .keyword = keyword, .zlib = true, .words = rest[1..] };
+        },
+        ID_ITXT => {
+            if (rest.len < 2 or rest[0] > 1 or rest[0] == 1 and rest[1] != 0) return null;
+            var after = rest[2..];
+            // Past its language and its keyword translated.
+            for (0..2) |_| {
+                const end = indexOfNul(after) orelse return null;
+                after = after[end + 1 ..];
+            }
+            return .{ .keyword = keyword, .zlib = rest[0] == 1, .words = after };
+        },
+        else => return null,
+    }
+}
+
+fn indexOfNul(bytes: []const u8) ?usize {
+    for (bytes, 0..) |byte, i| if (byte == 0) return i;
+    return null;
+}
+
+/// Whether a text chunk's `keyword` says its words are a camera's Exif
+/// block as a raw profile (`rawProfile`): how ImageMagick and exiftool
+/// keep Exif in a PNG, from before there was `eXIf`.
+pub fn isExifProfile(keyword: []const u8) bool {
+    return same(keyword, "Raw profile type exif") or same(keyword, "Raw profile type APP1");
+}
+
+fn same(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+
+/// The bytes a raw profile's words hold - its name, their count, then
+/// the bytes, two hexadecimal digits each, over as many lines as they
+/// take -, as many as fit `into`, with Exif's `Exif\0\0` in front taken
+/// off: the TIFF structure, for `exif.orientation`. Empty for words not
+/// to be read.
+pub fn rawProfile(words: []const u8, into: []u8) []const u8 {
+    var at: usize = 0;
+    // The name, then the count, each after the space before it.
+    for (0..2) |_| {
+        while (at < words.len and isSpace(words[at])) at += 1;
+        while (at < words.len and !isSpace(words[at])) at += 1;
+    }
+    var count: usize = 0;
+    var high: ?u8 = null;
+    while (at < words.len and count < into.len) : (at += 1) {
+        const c = words[at];
+        const digit: u8 = switch (c) {
+            '0'...'9' => c - '0',
+            'a'...'f' => c - 'a' + 10,
+            'A'...'F' => c - 'A' + 10,
+            else => if (isSpace(c)) continue else return into[0..0],
+        };
+        if (high) |h| {
+            into[count] = h << 4 | digit;
+            count += 1;
+            high = null;
+        } else high = digit;
+    }
+    const bytes = into[0..count];
+    const exif_mark = "Exif\x00\x00";
+    if (bytes.len >= exif_mark.len and same(bytes[0..exif_mark.len], exif_mark)) return bytes[exif_mark.len..];
+    return bytes;
+}
+
+fn isSpace(c: u8) bool {
+    return c == ' ' or c == '\n' or c == '\r' or c == '\t';
+}
+
+/// The start of a zlib stream, as much of it unpacked as fits `into`:
+/// what came out; empty where it cannot be unpacked.
+pub fn inflateStart(cb: *CompressionBase, from: []const u8, into: []u8) []u8 {
+    if (from.len == 0 or into.len == 0) return into[0..0];
+    var stream: compression.Stream = .{ .next_out = into.ptr, .avail_out = @intCast(into.len) };
+    if (cb.InitInflate(&stream, compression.FORMAT_ZLIB) != compression.COMPRESS_OK) return into[0..0];
+    defer cb.EndInflate(&stream);
+    stream.next_in = from.ptr;
+    stream.avail_in = @intCast(from.len);
+    return switch (cb.Inflate(&stream, compression.FLUSH_NONE)) {
+        compression.COMPRESS_OK, compression.COMPRESS_END => into[0 .. into.len - stream.avail_out],
+        else => into[0..0],
+    };
+}
 
 /// A four-byte number as the file holds it, high byte first.
 pub fn word(from: []const u8) u32 {

@@ -21,8 +21,15 @@
 //! but collapsible white space there are dropped.
 //!
 //! **Pictures.** An `<img>` is a replaced element of the picture its
-//! `src` names, fetched and made through the picture seam as the walk
-//! enters it (`pictures.zig`). One whose picture cannot be had is shown
+//! `srcset`, `src` and the `<source>`s of its `<picture>` choose
+//! (`sources.zig`), fetched and made through the picture seam as the
+//! walk enters it (`pictures.zig`), at the density it was chosen at; so
+//! are an `<embed>`'s, an `<object>`'s - one whose picture cannot be had
+//! shows what it holds -, a `<video>`'s poster, and an element's whose
+//! `content` is a picture alone. Generated content and markers show
+//! their pictures (`content`, `list-style-image`) as anonymous replaced
+//! boxes of what they inherit alone (`plainStyle`); a marker's 7 pixels
+//! from the text, as Blink sets it. An `<img>` whose picture cannot be had is shown
 //! as HTML's rendering section says (15.4.2): a box of the size the page
 //! gives it, where it gives both sides and has no `alt` (or the page is
 //! in quirks mode); else its `alt` text, as an element that is not
@@ -58,12 +65,28 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const Pool = memory_mod.Pool;
 const tree = @import("../tree.zig");
+const sources = @import("sources.zig");
 const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
+const inline_svg = @import("inline_svg.zig");
+const fields = @import("fields.zig");
+const forms_mod = @import("forms.zig");
+const top_mod = @import("top.zig");
+const restyle = @import("restyle.zig");
+const animate = @import("animate.zig");
+
+/// A box of the top layer, kept until the root's box takes it, last:
+/// its `::backdrop` before it, those of the layer in the order shown.
+const TopBox = struct {
+    box: *Box,
+    backdrop: ?*Box,
+    order: usize,
+};
 const unicode = @import("sdk").utility.unicode;
 const utf8 = @import("sdk").utility.utf8;
 
@@ -86,12 +109,23 @@ const Open = struct {
     box: ?*Box,
     /// The box what it holds goes into.
     into: *Box,
+    /// A `<details>`'s: the box of its `::details-content`, what it
+    /// holds but its first `<summary>` goes into (`into`), and that
+    /// summary, which goes into its own box before it. Shown where the
+    /// details is open; else its content is not (`content-visibility:
+    /// hidden`, as HTML's §15.5.4 has it).
+    content: ?*Box = null,
+    summary: ?*const Node = null,
+    content_shown: bool = false,
     /// Its `::after`'s style, made as it was entered; and its style on
     /// the first formatted line.
     after: ?*const css.Style = null,
     after_line: ?*const css.Style = null,
     /// How deep it is among the elements, from 1.
     depth: u32,
+    /// Style containment: how many quotes were open as it was entered,
+    /// as many as are open again once it is left (CSS Contain 2's 3.3).
+    quotes_kept: ?u32 = null,
     /// Its style on the first formatted line, where that differs: a
     /// block container's for the root inline box of its lines there,
     /// an inline element's its own. Null where nothing it holds can be
@@ -111,8 +145,10 @@ const Open = struct {
     /// was entered.
     continues: bool = false,
     /// The `::selection` its text is marked in: its own where a rule
-    /// names one, else the one of the element it is in.
+    /// names one, else the one of the element it is in; its
+    /// `::target-text` likewise.
     selection: ?*const css.Style = null,
+    target_text: ?*const css.Style = null,
     /// It has rules for `::first-line`, for `::first-letter`.
     own_line: bool = false,
     own_letter: bool = false,
@@ -144,6 +180,10 @@ const Waiting = struct {
     quote_depth: u32,
     /// A marker's number in its list's style, not a `content` list.
     marker: bool,
+    /// The items of the `content` list it is written from: those
+    /// between pictures.
+    from: usize = 0,
+    to: usize = std.math.maxInt(usize),
 };
 
 pub const Builder = struct {
@@ -166,9 +206,46 @@ pub const Builder = struct {
     settings: *const seam.Settings,
     /// The page's pictures; none, and every picture is missing.
     pictures: ?*pictures_mod.Pictures = null,
+    /// What was done to the page's fields; none, and they are as the
+    /// page was read.
+    forms: ?*const forms_mod.Forms = null,
+    /// The page's top layer: the elements whose boxes go to the root's,
+    /// last, each after its `::backdrop` (`tops`).
+    top: ?*const top_mod.TopLayer = null,
+    tops: List(TopBox) = .{},
+    /// Where an open select's list goes (`Page.picker_place`).
+    picker_place: ?[3]i32 = null,
+    /// The elements whose `content-visibility: auto` the page has shown
+    /// near the view (`Page.near`): what they hold is laid out, what any
+    /// other's holds skipped. None, and all are skipped.
+    near: ?*const memory_mod.PointerMap(u8) = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
+    /// The words of marks each element keeps for `:has()`; 0 for none.
+    mark_words: u32 = 0,
+    /// The marks of the walk that looked ahead, each element's
+    /// `mark_words` in the order of the walk: the caller's to take
+    /// (`Page.style`), else given back with the builder.
+    marks: []u32 = &.{},
+    /// What each element was styled as, for the page's restyles
+    /// (`restyle.zig`); none, and nothing is kept. `record` is the
+    /// element's being entered.
+    records: ?*restyle.Records = null,
+    record: ?*restyle.Record = null,
+    /// The page's animations and transitions (`animate.zig`): each
+    /// element's kept up as it is styled; none, and none runs. With
+    /// `transitions`, its transitions started from its style before -
+    /// `old_records`' where the page kept them (`keep`: the cascade
+    /// begun again, its styles kept), else on the page's first walk
+    /// (`first`) from its starting style -; `motion_started` where one
+    /// was.
+    motions: ?*animate.Motions = null,
+    transitions: bool = false,
+    old_records: ?*const restyle.Records = null,
+    keep: bool = false,
+    first: bool = false,
+    motion_started: bool = false,
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
@@ -186,24 +263,26 @@ pub const Builder = struct {
     }
 
     pub fn deinit(b: *Builder) void {
+        b.memory.free(u32, b.marks);
         b.describer.deinit();
         b.open.deinit(b.memory);
         b.counters.deinit();
         for (b.waiting.items()) |item| b.memory.free(counters_mod.Counter, item.counters);
         b.waiting.deinit(b.memory);
+        b.tops.deinit(b.memory);
     }
 
     /// The tree under `top` - a document's node - styled and made into
     /// boxes: its root element's box, or null where it has none.
     pub fn build(b: *Builder, top: *const Node) Error!?*Box {
         const s = b.styler;
-        var marks: []u32 = &.{};
-        defer b.memory.free(u32, marks);
         var words: u32 = 0;
         if (s.vtable.usesHas(s.context, b.cascade)) {
             words = s.vtable.markWords(s.context, b.cascade);
-            marks = b.memory.alloc(u32, walk.countElements(top) * words) orelse return error.OutOfMemory;
-            @memset(marks, 0);
+            b.mark_words = words;
+            b.marks = b.memory.alloc(u32, walk.countElements(top) * words) orelse return error.OutOfMemory;
+            @memset(b.marks, 0);
+            const marks = b.marks;
             var w = try walk.Walk.init(b.memory, top);
             defer w.deinit();
             var order: usize = 0;
@@ -216,7 +295,9 @@ pub const Builder = struct {
                 .leave => s.vtable.leave(s.context, b.cascade),
                 .text => {},
             };
-            s.vtable.reset(s.context, b.cascade, b.settings);
+            // Begun again for the walk that styles; the styles of the
+            // walk before kept where the page keeps them.
+            if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
         }
 
         var w = try walk.Walk.init(b.memory, top);
@@ -225,9 +306,9 @@ pub const Builder = struct {
         var order: usize = 0;
         while (try w.next()) |event| switch (event) {
             .enter => |e| {
-                const element_marks: ?[*]u32 = if (words > 0) marks[order * words ..].ptr else null;
+                const element_marks: ?[*]u32 = if (words > 0) b.marks[order * words ..].ptr else null;
                 order += 1;
-                if (!try b.enter(e.node, e.place, element_marks)) {
+                if (!try b.enter(e.node, e.place, element_marks, @intCast(order - 1))) {
                     // No box: what it holds is not walked, and its marks
                     // are passed over.
                     w.skipChildren();
@@ -246,10 +327,10 @@ pub const Builder = struct {
 
     /// A text that read a reversed counter whose start was not known:
     /// kept, with the counters as they stood, to be written again.
-    fn wait(b: *Builder, run: *Box, style: *const css.Style, node: *const Node, view: counters_mod.View, quote_depth: u32, marker: bool) Error!void {
+    fn wait(b: *Builder, run: *Box, style: *const css.Style, node: *const Node, view: counters_mod.View, quote_depth: u32, marker: bool, from: usize, to: usize) Error!void {
         const kept = b.memory.alloc(counters_mod.Counter, view.list.len) orelse return error.OutOfMemory;
         @memcpy(kept, view.list);
-        b.waiting.append(b.memory, .{ .run = run, .style = style, .node = node, .counters = kept, .quote_depth = quote_depth, .marker = marker }) catch |e| {
+        b.waiting.append(b.memory, .{ .run = run, .style = style, .node = node, .counters = kept, .quote_depth = quote_depth, .marker = marker, .from = from, .to = to }) catch |e| {
             b.memory.free(counters_mod.Counter, kept);
             return e;
         };
@@ -262,19 +343,37 @@ pub const Builder = struct {
             var quote_depth = item.quote_depth;
             var room: [1024]u8 = undefined;
             var w = counters_mod.Writer{ .buffer = &room };
-            if (item.marker) markerText(item.style, &view, &w) else contentText(item.style, item.node, &view, &quote_depth, &w);
+            if (item.marker) markerText(item.style, &view, &w) else contentText(item.style, item.node, &view, &quote_depth, &w, item.from, item.to);
             item.run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
         }
     }
 
-    /// An element entered: styled, and given its box; false where it
-    /// has none and what it holds is not walked.
-    fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32) Error!bool {
+    /// An element's style, and the declarations it was made from, which
+    /// the cascade reads while the element is the one entered last - its
+    /// pseudo-elements', its first line's -: given back with `drop`.
+    pub const Styled = struct {
+        style: *const css.Style,
+        own: ?*css.Declarations = null,
+        hinted: ?*css.Declarations = null,
+    };
+
+    pub fn drop(b: *Builder, st: Styled) void {
         const s = b.styler;
-        var element = try b.describer.describe(node, place, marks);
+        if (st.own) |d| s.vtable.disposeDeclarations(s.context, d);
+        if (st.hinted) |d| s.vtable.disposeDeclarations(s.context, d);
+    }
+
+    /// An element entered in the cascade and styled: its `style`
+    /// attribute's declarations, and as hints HTML's presentational
+    /// attributes or SVG's presentation attributes. `element` is the
+    /// caller's: the cascade reads it again for the element's first line
+    /// while it is the one entered last.
+    pub fn styled(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, element: *css.Element, parent: ?*const css.Style) Error!Styled {
+        const s = b.styler;
+        element.* = try b.describer.describe(node, place, marks);
         var own: ?*css.Declarations = null;
         var hinted: ?*css.Declarations = null;
-        defer {
+        errdefer {
             if (own) |d| s.vtable.disposeDeclarations(s.context, d);
             if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
         }
@@ -286,14 +385,71 @@ pub const Builder = struct {
         }
         if (node.space == tree.NS_HTML) {
             var h = hints_mod.Hints{};
-            hints_mod.of(node, &h, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
+            hints_mod.of(node, &h, parent);
             if (h.count > 0) {
                 hinted = s.vtable.parseHints(s.context, h.items());
                 element.hints = hinted;
             }
+        } else if (node.space == tree.NS_SVG) {
+            var room: [inline_svg.max_hints]css.Hint = undefined;
+            const count = inline_svg.hintsOf(node, &room);
+            if (count > 0) {
+                hinted = s.vtable.parseHints(s.context, room[0..count]);
+                element.hints = hinted;
+            }
         }
-        const style = s.vtable.style(s.context, b.cascade, &element) orelse return error.OutOfMemory;
+        const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
+        return .{ .style = style, .own = own, .hinted = hinted };
+    }
+
+    /// The element's animations kept up as it is styled, and its
+    /// transitions started from its style before - or, where it had none
+    /// shown, from its starting style (CSS Transitions 2 §3.2) - where
+    /// its style may transition (`animate.zig`).
+    fn moved(b: *Builder, ms: *animate.Motions, node: *const Node, element: *css.Element, style: *const css.Style, parent: ?*const css.Style) Error!void {
+        const s = b.styler;
+        if (b.transitions) if (s.vtable.startTransitions) |start| {
+            const had = if (ms.of(node)) |m| m.transitions != null else false;
+            if (had or animate.transitions(style)) {
+                var before: ?*const css.Style = null;
+                if (b.old_records) |old| {
+                    const rec = old.get(node);
+                    before = if (rec != null and rec.?.style.box.display.box != .none) rec.?.style else b.startingStyle(element, parent);
+                } else if (b.first) before = b.startingStyle(element, parent);
+                if (before) |was| if (was != style) {
+                    if (start(s.context, b.cascade, element, was, style)) b.motion_started = true;
+                };
+            }
+        };
+        try ms.styled(b.memory, node, style, b.describer.time, element.transitions);
+    }
+
+    /// The element entered last styled for its starting style: as the
+    /// `@starting-style` rules have it. Null for the root, and where the
+    /// cascade does not answer.
+    fn startingStyle(b: *Builder, element: *css.Element, parent: ?*const css.Style) ?*const css.Style {
+        const p = parent orelse return null;
+        element.flags.starting_style = true;
+        defer element.flags.starting_style = false;
+        return b.styler.vtable.styleOver(b.styler.context, b.cascade, null, 0, p);
+    }
+
+    /// An element entered: styled, and given its box; false where it
+    /// has none and what it holds is not walked.
+    fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, walk_order: u32) Error!bool {
+        const s = b.styler;
+        var element: css.Element = undefined;
+        const open_style = if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null;
+        const entered = try b.styled(node, place, marks, &element, open_style);
+        defer b.drop(entered);
+        const style = entered.style;
         b.entered += 1;
+        if (b.motions) |ms| try b.moved(ms, node, &element, style, open_style);
+        b.record = null;
+        if (b.records) |records| {
+            try records.put(b.memory, node, .{ .order = walk_order, .style = style });
+            b.record = records.get(node);
+        }
         const display = style.box.display;
         if (display.box == .none) return false;
         const parent: ?*const Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
@@ -308,12 +464,18 @@ pub const Builder = struct {
         }
         const depth: u32 = if (parent) |p| p.depth + 1 else 1;
         try b.counters.apply(style.generated, depth, display.list_item and display.box != .contents);
+        // Style containment: the counters and quotes in it its own - not
+        // where it makes no box (`display: contents`).
+        const quotes_kept: ?u32 = if (display.box == .normal and box_mod.containmentOf(style) & css.CSSCN_STYLE != 0) b.quote_depth else null;
+        if (quotes_kept != null) try b.counters.contain(depth);
 
         const tag = tree.tagIn(node);
         // The body's overflow is the viewport's where the root's is
-        // visible (CSS Overflow 3's 3.3): it cuts nothing off itself.
+        // visible (CSS Overflow 3's 3.3): it cuts nothing off itself. Not
+        // where either is contained (CSS Contain 2's 3).
         const to_viewport = tag == .body and node.space == tree.NS_HTML and b.open.len == 1 and
-            parent.?.style.box.overflow_x == .visible and parent.?.style.box.overflow_y == .visible;
+            parent.?.style.box.overflow_x == .visible and parent.?.style.box.overflow_y == .visible and
+            box_mod.containmentOf(parent.?.style) == 0 and box_mod.containmentOf(style) == 0;
         var made: ?*Box = null;
         // What an `<img>` whose picture is missing says in its place.
         var alt_text: ?[]const u8 = null;
@@ -337,9 +499,25 @@ pub const Builder = struct {
                 box.kind = .block;
                 box.flags.flow_root = true;
             }
-            var replaced = isReplaced(node);
-            if (tag == .img) {
-                box.picture = try b.pictureOf(node);
+            // A form control is laid out whole, as a replaced element is
+            // placed: inline, it is an inline block; of a table's
+            // display, one too (`fields.zig`).
+            box.field = fields.kindOf(node);
+            if (box.field != .none) {
+                box.flags.flow_root = true;
+                if (box.part != .none) {
+                    if (box.part != .table) box.kind = .inline_block;
+                    box.part = .none;
+                }
+                if (box.kind == .@"inline") box.kind = .inline_block;
+            }
+            var replaced = isReplaced(node) and (box.field == .none or fields.isReplaced(box.field));
+            if (replaced and node.space == tree.NS_SVG) {
+                // An `<svg>`: what it holds styled and drawn as a picture.
+                box.picture = try b.inlineSvgOf(node, style, marks);
+                if (b.record) |r| r.svg = true;
+            } else if (tag == .img) {
+                box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
                     // HTML's rendering of a picture that is not there
                     // (15.4.2): a box of the size the page gives it
@@ -354,6 +532,28 @@ pub const Builder = struct {
                         }
                     }
                 }
+            } else if (tag == .embed or tag == .object) {
+                // An `<embed>` or `<object>` of a picture shows it; an
+                // `<object>` whose picture cannot be had shows what it
+                // holds instead.
+                box.picture = try b.embeddedOf(node, if (tag == .embed) "src" else "data");
+                if (box.picture != null) replaced = true;
+            } else if (tag == .video) {
+                // A video, which is not played: its poster.
+                box.picture = try b.embeddedOf(node, "poster");
+            } else if (tag == .input and box.field == .none and node.space == tree.NS_HTML) {
+                // An image button: its picture (`src`).
+                box.picture = try b.imageButtonOf(node);
+            }
+            // An element whose `content` is a picture alone shows it in
+            // place of what it holds (CSS Content 3's §1.1).
+            const g = style.generated;
+            if (g.content == .list and g.content_count == 1 and g.content_items.?[0].kind == .url) {
+                if (try b.contentPictureOf(style)) |had| {
+                    box.picture = had.picture;
+                    box.density = had.density;
+                    replaced = true;
+                }
             }
             if (replaced) {
                 box.flags.replaced = true;
@@ -367,9 +567,16 @@ pub const Builder = struct {
             box.flags.list_item = display.list_item and box.kind != .@"inline";
             box.flags.root = parent == null;
             box.flags.hidden = style.text.visibility != .visible;
+            // A multi-column container lays its content out in columns,
+            // a flow root (CSS Multi-column Layout 1's 2) - a button's
+            // content too.
+            if (box_mod.multicolOf(style, box.kind) and box.part == .none and (box.field == .none or box.field == .button) and !box.flags.replaced) {
+                box.flags.multicol = true;
+                box.flags.flow_root = true;
+            }
         }
 
-        const into: *Box = if (made) |box| box else if (parent) |p| p.into else {
+        var into: *Box = if (made) |box| box else if (parent) |p| p.into else {
             // A root with no box of its own: nothing is drawn.
             return false;
         };
@@ -383,22 +590,78 @@ pub const Builder = struct {
             const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
             placeOutOfFlow(box, style, parent_style, !to_viewport);
             if (made.? != box) layerFlags(made.?, style, false, true);
-            if (parent) |p| try b.attach(p.into, box) else b.root = box;
-            if (parent != null) try b.placed(box);
+            // `content-visibility: auto` skips what it holds while it is
+            // not near the view (CSS Contain 2's 4.1): where the page has
+            // not shown it so.
+            if (style.containment.content_visibility == .auto and box.part == .none and
+                box_mod.containOf(box) & css.CSSCN_PAINT != 0)
+            {
+                box.flags.skipped = if (b.near) |n| n.get(node) == null else true;
+            }
+            const top_order: ?usize = if (parent != null) (if (b.top) |t| t.indexOf(node) else null) else null;
+            if (top_order) |order| {
+                try b.toTopLayer(box, node, order);
+            } else if (parent) |p| {
+                // A details's first summary before its content.
+                if (p.content != null and p.summary == node) {
+                    p.box.?.insertBefore(box, p.content.?);
+                } else try b.attach(p.into, box);
+                // `column-span: all` on a block in the flow of a
+                // multi-column container: across its columns, a flow
+                // root (CSS Multi-column Layout 1's 6.1).
+                // A fieldset's legend is above its content, which is in
+                // the columns (HTML's rendering, 15.3.13).
+                const legend = tag == .legend and node.space == tree.NS_HTML and node.parent != null and tree.isHtml(node.parent.?, .fieldset);
+                if ((style.columns.span_all or legend) and box.kind == .block and box.out == .none and (box.part == .none or box.part == .wrapper)) {
+                    // Through the blocks in its flow that begin no
+                    // formatting context of their own, and hold no box
+                    // positioned `fixed` (as Blink has it).
+                    var up = box.parent;
+                    while (up) |pb| : (up = pb.parent) {
+                        if (pb.flags.multicol) {
+                            box.flags.spanner = true;
+                            box.flags.flow_root = true;
+                            break;
+                        }
+                        if (legend and !style.columns.span_all) break;
+                        if (pb.kind != .block or pb.out != .none or pb.flags.flow_root or pb.part != .none or pb.flags.replaced) break;
+                        if (position_mod.holdsFixed(pb) or box_mod.containOf(pb) != 0) break;
+                    }
+                }
+            } else b.root = box;
+            if (parent != null and top_order == null) try b.placed(box);
         }
         // Its children are walked only where they make boxes: not those
-        // of a replaced element, a `<br>`, an SVG or MathML root here.
-        const walks_children = if (made) |box| !(box.flags.replaced or box.kind == .line_break or box.kind == .text) else true;
+        // of a replaced element, a `<br>`, an SVG or MathML root here,
+        // nor those of a field that shows its own (`fieldContent`).
+        const own_content = if (made) |box| !box.flags.replaced and fields.ownContent(box.field, node) else false;
+        // An option in a list with a label shows its label.
+        const label: ?[]const u8 = if (made != null and tag == .option and node.space == tree.NS_HTML) listLabel(node) else null;
+        // A select whose list is open: its own look, and what it holds
+        // walked into its list, in the top layer.
+        const picker: ?*Box = if (made != null and made.?.field == .menu and b.forms != null and b.forms.?.picker == node) try b.pickerOf(node, style) else null;
+        const walks_children = if (picker != null) true else if (made) |box| !(box.flags.replaced or box.kind == .line_break or box.kind == .text or own_content or label != null) else true;
+        if (picker) |list| {
+            try b.fieldContent(made.?, node, style);
+            made = list;
+            into = list;
+        }
 
         if (!walks_children) {
+            if (own_content) try b.fieldContent(made.?, node, style);
+            if (label) |words| try b.labelled(made.?, node, style, words, depth);
             b.counters.leave(depth);
+            b.counters.uncontain(depth);
+            if (quotes_kept) |q| b.quote_depth = q;
             return false;
         }
-        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth };
+        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
-        opened.selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style) orelse
-            if (parent) |p| p.selection else null;
+        const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
+        const own_target = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style);
+        opened.selection = own_selection orelse if (parent) |p| p.selection else null;
+        opened.target_text = own_target orelse if (parent) |p| p.target_text else null;
         if (made != null and isContainer(made.?)) {
             try b.firstsOf(&opened, made.?);
         } else if (made == null or made.?.kind == .@"inline") {
@@ -411,15 +674,35 @@ pub const Builder = struct {
         if (made) |box| {
             b.box_depth += if (box.part == .table) 2 else 1;
             if (box.flags.list_item) try b.makeMarker(box, node);
+            if (tag == .details and node.space == tree.NS_HTML and box.kind != .@"inline") try b.detailsContent(&opened, node);
         }
         // Its pseudo-elements' styles, on the first line too, while it is
         // the element the cascade entered last.
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
         const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
         opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        if (b.record) |r| {
+            r.pseudos = true;
+            r.before = before;
+            r.after = opened.after;
+            r.selection = own_selection;
+            r.target_text = own_target;
+            r.container = opened.container;
+            r.own_firsts = opened.own_line or opened.own_letter;
+            r.line = opened.line != null;
+        }
         if (opened.after != null and opened.line != null) opened.after_line = s.vtable.styleOver(s.context, b.cascade, .after, 0, opened.line.?);
         try b.open.append(b.memory, opened);
         if (before) |st| try b.generate(into, node, st, before_line, .before, depth);
+        // A details's content after its `::before`; a group of options
+        // in a list its label first.
+        if (opened.content) |c| {
+            if (c.style.box.display.box != .none) {
+                into.append(c);
+                try b.placed(c);
+            }
+        }
+        if (tag == .optgroup and node.space == tree.NS_HTML and (inList(node) or b.pickerHolds(node))) try b.groupLabel(into, node, style);
         if (alt_text) |words| {
             // Its content, between its `::before` and its `::after`.
             const run = try b.newBox(.text, node, style);
@@ -522,8 +805,8 @@ pub const Builder = struct {
         if (box.out != .none) return;
         const at = b.containerAt(b.open.len - 1) orelse return;
         const c = &b.open.items()[at];
-        if (box.part != .none or box_mod.isFlexContainer(box)) {
-            // A table, or a part of one, a flex container: no first line
+        if (box.part != .none or box_mod.holdsItems(box)) {
+            // A table, or a part of one, a flex or grid container: no first line
             // or letter of the block it is in goes into it or past it.
             c.first_run = false;
             b.endLetter(at);
@@ -619,10 +902,14 @@ pub const Builder = struct {
         const end: u32 = run.text_from + @as(u32, @intCast(length));
         const box = try b.newBox(.@"inline", b.open.items()[block].node, style);
         box.pseudo = .first_letter;
+        // A stacking context of its own where its style makes one:
+        // less opaque, say (CSS Pseudo 4's 3.6 lets it have `opacity`).
+        layerFlags(box, style, false, false);
         const letter = try b.newBox(.text, run.node, style);
         letter.flags.anonymous = true;
         letter.pseudo = run.pseudo;
         letter.selection = run.selection;
+        letter.target_text = run.target_text;
         letter.text = run.text[0..end];
         letter.text_from = run.text_from;
         box.append(letter);
@@ -640,9 +927,18 @@ pub const Builder = struct {
         if (b.open.items()[index].after) |after| {
             const o = b.open.items()[index];
             const on_first = if (b.containerAt(index)) |i| b.open.items()[i].first_run else false;
-            try b.generate(o.into, o.node, after, if (on_first) o.after_line else null, .after, o.depth);
+            // A details's after its content.
+            const after_into = if (o.content != null) o.box.? else o.into;
+            try b.generate(after_into, o.node, after, if (on_first) o.after_line else null, .after, o.depth);
         }
         const top = b.open.pop().?;
+        if (top.content) |c| {
+            if (!top.content_shown) {
+                c.first = null;
+                c.last = null;
+            }
+            try b.finish(c);
+        }
         // A block whose first line was the one of the block it is in, and
         // made it: what comes after it is past that line.
         if (top.continues and !top.line_open and b.open.len > 0) {
@@ -651,8 +947,14 @@ pub const Builder = struct {
         s.vtable.leave(s.context, b.cascade);
         b.entered -= 1;
         b.counters.leave(top.depth);
+        b.counters.uncontain(top.depth);
+        if (top.quotes_kept) |q| b.quote_depth = q;
         if (top.box) |box| {
             b.box_depth -= if (box.part == .table) 2 else 1;
+            // The top layer last in the root's box.
+            if (b.open.len == 0) {
+                if (b.root) |root| try b.attachTops(root);
+            }
             if (box.kind == .block or box.kind == .inline_block) {
                 try b.finish(box);
                 if (box.part == .table) try b.finish(box.parent.?);
@@ -662,13 +964,191 @@ pub const Builder = struct {
         }
     }
 
-    /// An `<img>`'s picture, from its `src`; null where it names none or
-    /// it cannot be had.
-    fn pictureOf(b: *Builder, node: *const Node) Error!?*const pictures_mod.Picture {
+    /// A box of the top layer (`top.zig`) kept for the root's box, not
+    /// put where its element is: out of the flow whatever its `position`
+    /// - against the page where it is not `fixed` -, a stacking context
+    /// of its own; its `::backdrop` made before it, `fixed` over the
+    /// viewport (CSS Position 4's 3.1).
+    fn toTopLayer(b: *Builder, box: *Box, node: *const Node, order: usize) Error!void {
+        if (!box.out.absolutely()) {
+            box.out = .absolute;
+            box.flags.flow_root = true;
+            if (box.kind == .inline_block or box.kind == .@"inline") box.kind = .block;
+        }
+        box.flags.positioned = true;
+        box.flags.stacking = true;
+        box.flags.top_layer = true;
+        var backdrop: ?*Box = null;
+        const s = b.styler;
+        if (s.vtable.stylePseudo(s.context, b.cascade, .backdrop)) |st| {
+            if (st.box.display.box != .none) {
+                const d = try b.newBox(.block, node, st);
+                d.pseudo = .backdrop;
+                placeOutOfFlow(d, st, box.style, true);
+                if (!d.out.absolutely()) d.out = .fixed;
+                d.flags.flow_root = true;
+                d.flags.positioned = true;
+                d.flags.stacking = true;
+                d.flags.top_layer = true;
+                backdrop = d;
+            }
+        }
+        try b.tops.append(b.memory, .{ .box = box, .backdrop = backdrop, .order = order });
+    }
+
+    /// An open select's list (`Pseudo.picker`): a box of the library's
+    /// own, as a browser's list is no box of the page's, under the
+    /// select - at least as wide, at most twenty lines high, scrolled
+    /// past that -, in the system's `Field` with a grey frame, above all
+    /// the page.
+    fn pickerOf(b: *Builder, node: *const Node, select: *const css.Style) Error!*Box {
+        const style: *css.Style = @constCast(try b.plainStyle(select, 0));
+        const place = b.picker_place orelse [3]i32{ 0, 0, 0 };
+        const px = struct {
+            fn of(v: f32) css.Size {
+                return .{ .kind = .length_percentage, .value = .{ .px = v } };
+            }
+        }.of;
+        const unit: f32 = @floatFromInt(seam.unit);
+        const lines: f32 = @max(1, select.font.size * 1.2 + 1) * 20 + 2;
+        const box = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        box.* = .{
+            .display = .{ .outside = .block },
+            .box_sizing = .border_box,
+            .min_width = px(@as(f32, @floatFromInt(place[2])) / unit),
+            .max_height = px(lines),
+            .overflow_x = .hidden,
+            .overflow_y = .auto,
+        };
+        style.box = box;
+        const grey = css.Colour{ .argb = 0xFF767676 };
+        const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+        edges.* = .{
+            .border_width = .{ 1, 1, 1, 1 },
+            .border_style = .{ .solid, .solid, .solid, .solid },
+            .border_color = .{ grey, grey, grey, grey },
+        };
+        style.edges = edges;
+        const position = b.pool.create(css.Position) orelse return error.OutOfMemory;
+        position.* = .{ .inset = .{ px(@as(f32, @floatFromInt(place[1])) / unit), .{}, .{}, px(@as(f32, @floatFromInt(place[0])) / unit) } };
+        style.position = position;
+        const layout = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        layout.* = .{ .position = .absolute };
+        style.layout = layout;
+        const s = b.styler;
+        const background = b.pool.create(css.Background) orelse return error.OutOfMemory;
+        background.* = .{ .color = .{ .argb = s.vtable.systemColour(s.context, b.cascade, select, .field) } };
+        style.background = background;
+        const list = try b.newBox(.block, node, style);
+        list.pseudo = .picker;
+        layerFlags(list, style, false, true);
+        list.out = .absolute;
+        list.flags.flow_root = true;
+        list.flags.stacking = true;
+        list.flags.top_layer = true;
+        try b.tops.append(b.memory, .{ .box = list, .backdrop = null, .order = std.math.maxInt(usize) });
+        return list;
+    }
+
+    /// Whether `group` is in a select whose list is open.
+    fn pickerHolds(b: *const Builder, group: *const Node) bool {
+        const f = b.forms orelse return false;
+        const select = group.parent orelse return false;
+        return f.picker == select;
+    }
+
+    /// The top layer's boxes put last into the root's, in the order they
+    /// were shown.
+    fn attachTops(b: *Builder, root: *Box) Error!void {
+        std.sort.insertion(TopBox, b.tops.items(), {}, struct {
+            fn less(_: void, x: TopBox, y: TopBox) bool {
+                return x.order < y.order;
+            }
+        }.less);
+        for (b.tops.items()) |t| {
+            if (t.backdrop) |d| root.append(d);
+            root.append(t.box);
+        }
+        b.tops.clear();
+    }
+
+    /// An `<img>`'s picture, the one its `srcset` and `src` and the
+    /// `<source>`s of its `<picture>` choose (`sources.zig`), its density
+    /// put in `box`; null where they name none or it cannot be had.
+    fn pictureOf(b: *Builder, node: *const Node, box: *Box) Error!?*const pictures_mod.Picture {
         const p = b.pictures orelse return null;
-        const src = tree.attributeValue(node, "src") orelse return null;
-        const address = mem.trim(u8, src, " \t\n\r\x0C");
+        const choice = sources.ofImage(node, .{ .width = b.settings.width, .styler = b.styler, .cascade = b.cascade }) orelse return null;
+        box.density = choice.density;
+        return p.find(choice.address, null);
+    }
+
+    /// An `<svg>`'s picture: what it holds styled in the page's cascade
+    /// while it is the element entered, written out as an SVG file
+    /// (`inline_svg.zig`) and made from its `data:` address; null without
+    /// the picture seam, or where the picture cannot be made.
+    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32) Error!?*const pictures_mod.Picture {
+        const p = b.pictures orelse return null;
+        const s = b.styler;
+        var out = inline_svg.Out{ .memory = b.memory };
+        defer out.deinit();
+        try out.open(node, style, null, true);
+        var w = try walk.Walk.initUnder(b.memory, node);
+        defer w.deinit();
+        w.with_text = true;
+        // The elements open, the root's style first; their declarations
+        // kept until they are left.
+        var styles: List(Styled) = .{};
+        defer {
+            for (styles.items()[1..]) |st| b.drop(st);
+            styles.deinit(b.memory);
+        }
+        try styles.append(b.memory, .{ .style = style });
+        var order: usize = 1;
+        while (try w.next()) |event| switch (event) {
+            .enter => |e| {
+                const element_marks: ?[*]u32 = if (marks) |m| m + order * b.mark_words else null;
+                order += 1;
+                if (!inline_svg.isWritten(e.node) or !inline_svg.holdsWritten(e.node.parent.?)) {
+                    w.skipChildren();
+                    order += walk.countElements(e.node) - 1;
+                    continue;
+                }
+                var element: css.Element = undefined;
+                const st = try b.styled(e.node, e.place, element_marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
+                b.entered += 1;
+                styles.append(b.memory, st) catch |err| {
+                    b.drop(st);
+                    return err;
+                };
+                try out.open(e.node, st.style, styles.items()[styles.len - 2].style, false);
+            },
+            .leave => |n| {
+                s.vtable.leave(s.context, b.cascade);
+                b.entered -= 1;
+                b.drop(styles.pop().?);
+                try out.close(n);
+            },
+            .text => |n| if (inline_svg.holdsWritten(n.parent.?)) try out.characters(n),
+        };
+        try out.referenced(inline_svg.topOf(node));
+        try out.close(node);
+        const address = try out.address();
+        defer b.memory.free(u8, address);
+        return p.find(address, null);
+    }
+
+    /// An `<embed>`'s or `<object>`'s picture, from the attribute `name`
+    /// - `src`, `data` -, where its `type` is none or a picture's; null
+    /// where it names none, or what it names is no picture that can be
+    /// had.
+    fn embeddedOf(b: *Builder, node: *const Node, name: []const u8) Error!?*const pictures_mod.Picture {
+        const p = b.pictures orelse return null;
+        const given = tree.attributeValue(node, name) orelse return null;
+        const address = mem.trim(u8, given, " \t\n\r\x0C");
         if (address.len == 0) return null;
+        if (tree.attributeValue(node, "type")) |t| {
+            if (t.len > 0 and !sources.knownType(t)) return null;
+        }
         return p.find(address, null);
     }
 
@@ -677,11 +1157,16 @@ pub const Builder = struct {
         const top = &b.open.items()[b.open.len - 1];
         if (top.box) |box| {
             if (box.part == .column or box.part == .column_group) return;
+            // A list shows its options and their groups' labels alone,
+            // an open select's list too.
+            if (box.field == .list or box.pseudo == .picker) return;
+            if (top.node.space == tree.NS_HTML and tree.tagIn(top.node) == .optgroup and (inList(top.node) or b.pickerHolds(top.node))) return;
         }
         const box = try b.newBox(.text, node, top.style);
         box.flags.anonymous = true;
         box.text = node.text.?[0..node.length];
         box.selection = top.selection;
+        box.target_text = top.target_text;
         const line = b.lineOfParent();
         box.line = line;
         try b.addRun(top.into, box, line orelse top.style);
@@ -714,6 +1199,12 @@ pub const Builder = struct {
         const container = at;
         container.append(child);
         if (n > 0) child.split_from = chain[0];
+        // Seen through the effects of the inline boxes it is put out of -
+        // their `opacity`, `filter`, `mix-blend-mode` -, as a layer of
+        // its own painted with them.
+        for (chain[0..n]) |c| {
+            if (box_mod.splitEffects(c.style)) child.flags.stacking = true;
+        }
         var into = container;
         var i = n;
         while (i > 0) {
@@ -750,7 +1241,7 @@ pub const Builder = struct {
             else => {},
         }
         try b.wrapTables(box, .block);
-        if (box_mod.isFlexContainer(box)) return b.wrapFlexText(box);
+        if (box_mod.holdsItems(box)) return b.wrapFlexText(box);
         var blocks = false;
         var inlines = false;
         var child = box.first;
@@ -758,7 +1249,8 @@ pub const Builder = struct {
             if (inFlowBlock(c)) blocks = true else inlines = true;
         }
         if (!blocks) {
-            box.flags.lines = inlines;
+            // A marker inside makes a line of its own in an empty item.
+            box.flags.lines = inlines or box.marker != null and !box.flags.marker_outside;
             return;
         }
         if (!inlines) return;
@@ -810,10 +1302,11 @@ pub const Builder = struct {
         }
     }
 
-    /// A flex container's children (CSS Flexbox 1's 4): each run of
-    /// text among them in an anonymous block, a flex item of its own,
-    /// a run of white space alone dropped; its other children are
-    /// blocks already, its items and those positioned absolutely.
+    /// A flex container's children (CSS Flexbox 1's 4), and a grid
+    /// container's (CSS Grid 2's 6.1): each run of text among them in an
+    /// anonymous block, an item of its own, a run of white space alone
+    /// dropped; its other children are blocks already, its items and
+    /// those positioned absolutely.
     fn wrapFlexText(b: *Builder, box: *Box) Error!void {
         var at = box.first;
         box.first = null;
@@ -826,10 +1319,12 @@ pub const Builder = struct {
             }
             const run_start = c;
             var run_end = c;
-            var only_space = isCollapsibleSpace(c);
+            // White space alone is not shown, kept or not (CSS Flexbox's
+            // 4, CSS Grid's 6.1).
+            var only_space = isSpaceText(c);
             while (run_end.next) |n| {
                 if (n.kind == .block) break;
-                only_space = only_space and isCollapsibleSpace(n);
+                only_space = only_space and isSpaceText(n);
                 run_end = n;
             }
             at = run_end.next;
@@ -1007,14 +1502,41 @@ pub const Builder = struct {
     /// else the counter in the item's `list-style-type`.
     fn makeMarker(b: *Builder, item: *Box, node: *const Node) Error!void {
         const s = b.styler;
-        const style = s.vtable.stylePseudo(s.context, b.cascade, .marker) orelse item.style;
+        const own = s.vtable.stylePseudo(s.context, b.cascade, .marker);
+        if (b.record) |r| {
+            r.marked = true;
+            r.marker = own;
+        }
+        const style = own orelse item.style;
         var room: [128]u8 = undefined;
         var w = counters_mod.Writer{ .buffer = &room };
         var view = b.counters.view();
         const quote_depth = b.quote_depth;
+        item.flags.marker_outside = item.style.list.list_style_position == .outside;
+        // `list-style-image`'s picture where it can be had, in place of
+        // the counter: set off from the text by 7 pixels, as Blink sets
+        // it, inside by a margin.
+        if (style.generated.content == .normal) {
+            if (try b.markerPicture(style)) |chosen| {
+                const marker = try b.newBox(.@"inline", node, style);
+                marker.pseudo = .marker;
+                const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, if (item.flags.marker_outside) 0 else 7));
+                shown.flags.anonymous = true;
+                shown.flags.replaced = true;
+                shown.pseudo = .marker;
+                shown.picture = chosen.picture;
+                shown.density = chosen.density;
+                marker.append(shown);
+                item.marker = marker;
+                return;
+            }
+        }
+        if (style.generated.content == .list and contentImage(style, firstPicture(style) orelse std.math.maxInt(usize)) != null) {
+            return b.markerOfContent(item, node, style);
+        }
         switch (style.generated.content) {
             .none => return,
-            .list => contentText(style, node, &view, &b.quote_depth, &w),
+            .list => contentText(style, node, &view, &b.quote_depth, &w, 0, std.math.maxInt(usize)),
             .normal => markerText(style, &view, &w),
         }
         if (w.len == 0) return;
@@ -1024,9 +1546,361 @@ pub const Builder = struct {
         run.flags.anonymous = true;
         run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
         marker.append(run);
-        if (view.waits) try b.wait(run, style, node, view, quote_depth, style.generated.content == .normal);
+        if (view.waits) try b.wait(run, style, node, view, quote_depth, style.generated.content == .normal, 0, std.math.maxInt(usize));
         item.marker = marker;
-        item.flags.marker_outside = item.style.list.list_style_position == .outside;
+    }
+
+    /// A marker whose `content` has pictures: its text and its pictures,
+    /// each picture an anonymous replaced box.
+    fn markerOfContent(b: *Builder, item: *Box, node: *const Node, style: *const css.Style) Error!void {
+        const marker = try b.newBox(.@"inline", node, style);
+        marker.pseudo = .marker;
+        const g = style.generated;
+        var from: usize = 0;
+        for (0..g.content_count + 1) |i| {
+            if (i < g.content_count and g.content_items.?[i].kind != .url) continue;
+            var room: [128]u8 = undefined;
+            var w = counters_mod.Writer{ .buffer = &room };
+            var view = b.counters.view();
+            const quote_depth = b.quote_depth;
+            contentText(style, node, &view, &b.quote_depth, &w, from, i);
+            if (w.len > 0) {
+                const run = try b.newBox(.text, node, style);
+                run.flags.anonymous = true;
+                run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
+                marker.append(run);
+                if (view.waits) try b.wait(run, style, node, view, quote_depth, false, from, i);
+            }
+            if (i == g.content_count) break;
+            from = i + 1;
+            if (try b.pictureOfItem(style, i)) |had| {
+                const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, 0));
+                shown.flags.anonymous = true;
+                shown.flags.replaced = true;
+                shown.pseudo = .marker;
+                shown.picture = had.picture;
+                shown.density = had.density;
+                marker.append(shown);
+            }
+        }
+        if (marker.first == null) return;
+        item.marker = marker;
+    }
+
+    /// A marker's picture, `list-style-image`'s - `image-set()`'s choice
+    /// -, and its density; null where it names none or it cannot be had.
+    /// A gradient is not yet a marker.
+    fn markerPicture(b: *Builder, style: *const css.Style) Error!?struct { picture: *const pictures_mod.Picture, density: f32 } {
+        const p = b.pictures orelse return null;
+        var image = style.effects.list_style_image;
+        if (image.kind == .none) {
+            const address = style.list.list_style_image orelse return null;
+            image = .{ .kind = .url, .url = address };
+        }
+        const chosen = sources.ofImageSet(image) orelse return null;
+        if (chosen.image.kind != .url) return null;
+        const address = mem.span(chosen.image.url orelse return null);
+        if (address.len == 0) return null;
+        const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
+        const had = try p.find(address, sheet) orelse return null;
+        return .{ .picture = had, .density = chosen.density };
+    }
+
+    /// The picture of an element whose `content` is one alone, and its
+    /// density; null where it cannot be had.
+    fn contentPictureOf(b: *Builder, style: *const css.Style) Error!?Had {
+        return b.pictureOfItem(style, 0);
+    }
+
+    /// A picture had, and the density it is had at.
+    const Had = struct { picture: *const pictures_mod.Picture, density: f32 };
+
+    /// The picture of item `i` of a `content` list, and its density;
+    /// null where it is none or cannot be had.
+    fn pictureOfItem(b: *Builder, style: *const css.Style, i: usize) Error!?Had {
+        const chosen = contentImage(style, i) orelse return null;
+        const p = b.pictures orelse return null;
+        const address = mem.span(chosen.image.url orelse return null);
+        if (address.len == 0) return null;
+        const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
+        const had = try p.find(address, sheet) orelse return null;
+        return .{ .picture = had, .density = chosen.density };
+    }
+
+    /// What `parent` passes on and nothing else, shown inline: the style
+    /// of an anonymous picture in generated content or a marker (CSS 2's
+    /// 9.2.1.1: an anonymous box inherits; its other properties have
+    /// their initial values), with a margin of `end` pixels at its end.
+    /// A field's own content (`fields.zig`), as a browser's shadow tree
+    /// holds it: a block of the text it shows - its value, or its
+    /// placeholder in `::placeholder`'s style; a select's chosen
+    /// option's label; an input button's label; a file field's button
+    /// and what it chose -, a line where it shows nothing.
+    fn fieldContent(b: *Builder, box: *Box, node: *const Node, style: *const css.Style) Error!void {
+        const s = b.styler;
+        const f = box.field;
+        var text_style = style;
+        var pseudo: box_mod.Pseudo = .value;
+        var shown: []const u8 = "";
+        var value: List(u8) = .{};
+        defer value.deinit(b.memory);
+        if (f == .text or f == .textarea) try forms_mod.shownValue(b.forms, node, &value, b.memory);
+        var len = fields.shown(b.forms, node, f, value.items(), null);
+        if (len > 0) {
+            const room = b.pool.alloc(u8, len) orelse return error.OutOfMemory;
+            _ = fields.shown(b.forms, node, f, value.items(), room);
+            shown = room;
+        } else if (fields.placeholderOf(node, f)) |p| {
+            len = fields.placeholderText(p, f, null);
+            const room = b.pool.alloc(u8, len) orelse return error.OutOfMemory;
+            _ = fields.placeholderText(p, f, room);
+            shown = room;
+            if (s.vtable.stylePseudo(s.context, b.cascade, .placeholder)) |st| text_style = try b.fieldWays(st, box.style);
+            pseudo = .placeholder;
+        }
+        const inner = try b.newBox(.block, node, try b.innerStyle(text_style, f));
+        inner.flags.anonymous = true;
+        inner.flags.field_inner = true;
+        inner.pseudo = pseudo;
+        box.append(inner);
+        if (f == .file) try b.fileButton(inner, node);
+        const run = try b.newBox(.text, node, inner.style);
+        run.flags.anonymous = true;
+        run.pseudo = pseudo;
+        // A zero-width space for nothing: a line all the same.
+        run.text = if (f == .file) try b.filesLabel(node) else if (shown.len > 0) shown else "\u{200B}";
+        inner.append(run);
+        try b.finish(inner);
+        try b.finish(box);
+    }
+
+    /// A `::placeholder` style with the field's ways - `writing-mode`,
+    /// `direction`, `text-orientation` -, which its own rules do not
+    /// change (CSS Pseudo 4's 4.3).
+    fn fieldWays(b: *Builder, st: *const css.Style, field: *const css.Style) Error!*const css.Style {
+        const t = st.text;
+        const f = field.text;
+        if (t.direction == f.direction and t.writing_mode == f.writing_mode and t.text_orientation == f.text_orientation) return st;
+        const own = b.pool.create(css.Text) orelse return error.OutOfMemory;
+        own.* = t.*;
+        own.direction = f.direction;
+        own.writing_mode = f.writing_mode;
+        own.text_orientation = f.text_orientation;
+        const style = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        style.* = st.*;
+        style.text = own;
+        return style;
+    }
+
+    /// What a file field says of its files: the name of one, how many
+    /// of several, that it has none (Blink's English words).
+    fn filesLabel(b: *Builder, node: *const Node) Error![]const u8 {
+        const names = mem.trim(u8, forms_mod.changed(b.forms, node) orelse "", "\n");
+        if (names.len == 0) return fields.no_file_label;
+        const count = mem.count(u8, names, "\n") + 1;
+        if (count == 1) {
+            // The name past its path.
+            const cut = mem.lastIndexOfAny(u8, names, "/:") orelse return names;
+            return names[cut + 1 ..];
+        }
+        var room: [32]u8 = undefined;
+        const words = std.fmt.bufPrint(&room, "{d} files", .{count}) catch return fields.no_file_label;
+        const kept = b.pool.alloc(u8, words.len) orelse return error.OutOfMemory;
+        @memcpy(kept, words);
+        return kept;
+    }
+
+    /// The style of a field's inner block: the field's text in it, its
+    /// white space kept and on one line but in a text field of lines
+    /// (Blink's inner editor's `white-space: pre`), a select's room for
+    /// its arrow at its end and a little at its start, above and below.
+    fn innerStyle(b: *Builder, parent: *const css.Style, f: box_mod.Field) Error!*const css.Style {
+        const style: *css.Style = @constCast(try b.plainStyle(parent, 0));
+        if (f != .textarea) {
+            const own = b.pool.create(css.Text) orelse return error.OutOfMemory;
+            own.* = parent.text.*;
+            own.white_space_collapse = .preserve;
+            own.text_wrap_mode = .nowrap;
+            style.text = own;
+        } else if (parent.text.white_space_collapse == .collapse or parent.text.white_space_collapse == .preserve_breaks) {
+            // A text field of lines keeps its spaces whatever its
+            // `white-space` (HTML's §15.5.15).
+            const own = b.pool.create(css.Text) orelse return error.OutOfMemory;
+            own.* = parent.text.*;
+            own.white_space_collapse = .preserve;
+            style.text = own;
+        }
+        // A line of text's line at least `normal` high (HTML's
+        // rendering of text entry widgets): a smaller one is taken as
+        // `normal`, as near as the font's size tells - `normal` is about
+        // 1.15 of it in the system's fonts.
+        if (f == .text) {
+            const lh = parent.font.line_height;
+            const small = switch (lh.kind) {
+                .normal => false,
+                .number => lh.value < 1.15,
+                .length => lh.value < parent.font.size * 1.15,
+            };
+            if (small) {
+                const font = b.pool.create(css.Font) orelse return error.OutOfMemory;
+                font.* = parent.font.*;
+                font.line_height = .{};
+                style.font = font;
+            }
+        }
+        if (f == .menu) {
+            // Cut off at its edges.
+            const box = b.pool.create(css.Box) orelse return error.OutOfMemory;
+            box.* = .{ .overflow_x = .clip, .overflow_y = .clip };
+            style.box = box;
+            const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+            edges.* = .{};
+            const rtl = parent.text.direction == .rtl;
+            const size = seam.fromPx(parent.font.size);
+            edges.padding[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
+            edges.padding[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrowRoom(size)) };
+            // And a pixel above and below (Blink's `PopupInternalPadding`).
+            edges.padding[0] = .{ .kind = .length, .px = 1 };
+            edges.padding[2] = .{ .kind = .length, .px = 1 };
+            style.edges = edges;
+        }
+        return style;
+    }
+
+    /// A file field's button (`::file-selector-button`), into its inner
+    /// block: a button of the words that ask for a file.
+    fn fileButton(b: *Builder, inner: *Box, node: *const Node) Error!void {
+        const s = b.styler;
+        const st = s.vtable.stylePseudo(s.context, b.cascade, .file_selector_button) orelse return;
+        if (st.box.display.box == .none) return;
+        const button = try b.newBox(.inline_block, node, st);
+        button.flags.flow_root = true;
+        button.pseudo = .file_selector_button;
+        button.field = .button;
+        inner.append(button);
+        const label = try b.newBox(.block, node, try b.innerStyle(st, .button));
+        label.flags.anonymous = true;
+        label.pseudo = .file_selector_button;
+        button.append(label);
+        const run = try b.newBox(.text, node, label.style);
+        run.flags.anonymous = true;
+        run.pseudo = .file_selector_button;
+        run.text = fields.file_button_label;
+        label.append(run);
+        try b.finish(label);
+        try b.finish(button);
+    }
+
+    /// A details's `::details-content`, made as it is entered: what it
+    /// holds but its first summary goes into it - none of it shown where
+    /// the details is not open -; with `display: contents`, into the
+    /// details itself, and with `none` nowhere.
+    fn detailsContent(b: *Builder, opened: *Open, node: *const Node) Error!void {
+        const s = b.styler;
+        const st = s.vtable.stylePseudo(s.context, b.cascade, .details_content) orelse return;
+        const display = st.box.display;
+        if (display.box == .contents) return;
+        const kind = kindOf(display);
+        const content = try b.newBox(if (kind == .@"inline" or kind == .text) .block else kind, node, st);
+        content.pseudo = .details_content;
+        content.flags.hidden = st.text.visibility != .visible;
+        opened.content = content;
+        opened.summary = firstSummary(node);
+        opened.content_shown = display.box != .none and tree.attribute(node, "open") != null;
+        opened.into = content;
+    }
+
+    /// An option of a list that has a label: its `::before`, the label,
+    /// its `::after`, in place of what it holds.
+    fn labelled(b: *Builder, box: *Box, node: *const Node, style: *const css.Style, words: []const u8, depth: u32) Error!void {
+        const s = b.styler;
+        if (s.vtable.stylePseudo(s.context, b.cascade, .before)) |st| try b.generate(box, node, st, null, .before, depth);
+        const run = try b.newBox(.text, node, style);
+        run.flags.anonymous = true;
+        run.pseudo = .value;
+        run.text = words;
+        box.append(run);
+        if (s.vtable.stylePseudo(s.context, b.cascade, .after)) |st| try b.generate(box, node, st, null, .after, depth);
+        try b.finish(box);
+    }
+
+    /// An image button's picture: the one its `src` names.
+    fn imageButtonOf(b: *Builder, node: *const Node) Error!?*const pictures_mod.Picture {
+        const p = b.pictures orelse return null;
+        const given = tree.attributeValue(node, "src") orelse return null;
+        const address = mem.trim(u8, given, " \t\n\r\x0C");
+        if (address.len == 0) return null;
+        return p.find(address, null);
+    }
+
+    /// A group of options' label, as a list shows it: its `label`, in its
+    /// style, before its options.
+    fn groupLabel(b: *Builder, into: *Box, node: *const Node, style: *const css.Style) Error!void {
+        const label = tree.attributeValue(node, "label") orelse return;
+        if (label.len == 0) return;
+        const run = try b.newBox(.text, node, style);
+        run.flags.anonymous = true;
+        run.pseudo = .value;
+        run.text = label;
+        try b.addRun(into, run, style);
+    }
+
+    fn plainStyle(b: *Builder, parent: *const css.Style, end: f32) Error!*const css.Style {
+        const style = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const effects = b.pool.create(css.Effects) orelse return error.OutOfMemory;
+        effects.* = .{
+            .image_orientation_none = parent.effects.image_orientation_none,
+            .list_style_image = parent.effects.list_style_image,
+        };
+        style.* = .{
+            .font = parent.font,
+            .text = parent.text,
+            .list = parent.list,
+            .painting = parent.painting,
+            .custom = parent.custom,
+            .box = &plain_box,
+            .edges = &plain_edges,
+            .position = &plain_position,
+            .background = &plain_background,
+            .shape = &plain_shape,
+            .generated = &plain_generated,
+            .layout = &plain_layout,
+            .effects = effects,
+            .ui = try b.inheritedUi(parent.ui),
+        };
+        if (end != 0) {
+            const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+            edges.* = .{};
+            const side: usize = if (parent.text.direction == .rtl) 3 else 1;
+            edges.margin[side] = .{ .kind = .length_percentage, .value = .{ .px = end } };
+            style.edges = edges;
+        }
+        return style;
+    }
+
+    /// The UI group as a child box that no rule styles has it: what is
+    /// inherited of it - `accent-color`, `caret-color`, `caret-shape`,
+    /// `caret-animation`, `interactivity`, `cursor` - as the parent's,
+    /// the rest initial.
+    fn inheritedUi(b: *Builder, parent: *const css.UI) Error!*const css.UI {
+        const kept: css.UI = .{
+            .accent_color_auto = parent.accent_color_auto,
+            .accent_color = parent.accent_color,
+            .caret_color_auto = parent.caret_color_auto,
+            .caret_color = parent.caret_color,
+            .caret_text_auto = parent.caret_text_auto,
+            .caret_text = parent.caret_text,
+            .caret_shape = parent.caret_shape,
+            .caret_animation = parent.caret_animation,
+            .interactivity = parent.interactivity,
+            .cursor = parent.cursor,
+            .cursor_image_count = parent.cursor_image_count,
+            .cursor_images = parent.cursor_images,
+        };
+        if (std.meta.eql(kept, css.UI{})) return &css.no_ui;
+        const ui = b.pool.create(css.UI) orelse return error.OutOfMemory;
+        ui.* = kept;
+        return ui;
     }
 
     /// `::before` or `::after`: a box of the content its style makes,
@@ -1038,11 +1912,6 @@ pub const Builder = struct {
         if (display.box == .none) return;
         try b.counters.apply(style.generated, depth + 1, false);
         defer b.counters.leave(depth);
-        var room: [1024]u8 = undefined;
-        var w = counters_mod.Writer{ .buffer = &room };
-        var view = b.counters.view();
-        const quote_depth = b.quote_depth;
-        contentText(style, node, &view, &b.quote_depth, &w);
         const box = try b.newBox(if (display.box == .contents) .@"inline" else kindOf(display), node, style);
         box.pseudo = which;
         box.line = line;
@@ -1054,40 +1923,82 @@ pub const Builder = struct {
         if (outer != box) layerFlags(box, style, false, true);
         try b.attach(into, outer);
         try b.placed(outer);
-        if (w.len > 0) {
-            const run = try b.newBox(.text, node, style);
-            run.flags.anonymous = true;
-            run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
-            run.pseudo = which;
-            run.line = line;
-            if (view.waits) {
-                // Written again once the counters are known: it makes
-                // the first line, and no first letter is taken out of it
-                // or after it.
-                box.append(run);
-                try b.wait(run, style, node, view, quote_depth, false);
-                if (b.containerAt(b.open.len - 1)) |at| {
-                    b.endLetter(at);
-                    b.formLine(at);
-                }
-            } else if (box.kind == .@"inline") {
-                try b.addRun(box, run, line orelse style);
-            } else {
-                box.append(run);
-            }
+        // Its text, and the pictures between (`url()`, `image-set()`).
+        const g = style.generated;
+        const count: usize = if (g.content_items != null) g.content_count else 0;
+        var from: usize = 0;
+        for (0..count) |i| {
+            if (g.content_items.?[i].kind != .url) continue;
+            try b.contentRun(box, node, style, line, which, from, i);
+            try b.contentPicture(box, node, style, which, i);
+            from = i + 1;
         }
+        try b.contentRun(box, node, style, line, which, from, count);
         if (box.kind == .block or box.kind == .inline_block) try b.finish(box);
         if (outer != box) try b.finish(outer);
     }
+
+    /// The text of the items `from` to `to` of a `content` list, into
+    /// `box`; none where they write nothing.
+    fn contentRun(b: *Builder, box: *Box, node: *const Node, style: *const css.Style, line: ?*const css.Style, which: box_mod.Pseudo, from: usize, to: usize) Error!void {
+        var room: [1024]u8 = undefined;
+        var w = counters_mod.Writer{ .buffer = &room };
+        var view = b.counters.view();
+        const quote_depth = b.quote_depth;
+        contentText(style, node, &view, &b.quote_depth, &w, from, to);
+        if (w.len == 0) return;
+        const run = try b.newBox(.text, node, style);
+        run.flags.anonymous = true;
+        run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
+        run.pseudo = which;
+        run.line = line;
+        if (view.waits) {
+            // Written again once the counters are known: it makes the
+            // first line, and no first letter is taken out of it or
+            // after it.
+            box.append(run);
+            try b.wait(run, style, node, view, quote_depth, false, from, to);
+            if (b.containerAt(b.open.len - 1)) |at| {
+                b.endLetter(at);
+                b.formLine(at);
+            }
+        } else if (box.kind == .@"inline") {
+            try b.addRun(box, run, line orelse style);
+        } else {
+            box.append(run);
+        }
+    }
+
+    /// The picture of item `i` of a `content` list, into `box`: an
+    /// anonymous replaced box of it, inline; nothing where it cannot be
+    /// had. A gradient is not yet one.
+    fn contentPicture(b: *Builder, box: *Box, node: *const Node, style: *const css.Style, which: box_mod.Pseudo, i: usize) Error!void {
+        const chosen = contentImage(style, i) orelse return;
+        const p = b.pictures orelse return;
+        const address = mem.span(chosen.image.url orelse return);
+        if (address.len == 0) return;
+        const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
+        const had = try p.find(address, sheet) orelse return;
+        const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, 0));
+        shown.flags.anonymous = true;
+        shown.flags.replaced = true;
+        shown.pseudo = which;
+        shown.picture = had;
+        shown.density = chosen.density;
+        try b.attach(box, shown);
+        try b.placed(shown);
+    }
 };
 
-/// What a `content` list says, as text: strings, attributes, counters
-/// in `view` and quotes, `quote_depth` the quotes open; pictures are row
-/// 8's.
-fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.View, quote_depth: *u32, w: *counters_mod.Writer) void {
+/// What a `content` list says, as text, of its items `from` to `to`:
+/// strings, attributes, counters in `view` and quotes, `quote_depth` the
+/// quotes open; its pictures are boxes of their own.
+fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.View, quote_depth: *u32, w: *counters_mod.Writer, from: usize, to: usize) void {
     const g = style.generated;
     const items = g.content_items orelse return;
-    for (items[0..g.content_count]) |item| switch (item.kind) {
+    const end = @min(to, g.content_count);
+    if (from >= end) return;
+    for (items[from..end]) |item| switch (item.kind) {
         .string => w.write(mem.span(item.text)),
         .attr => if (tree.attributeValue(node, mem.span(item.text))) |v| w.write(v),
         .counter => counters_mod.format(mem.span(item.style), view.value(mem.span(item.text)), w),
@@ -1106,6 +2017,37 @@ fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.V
         .url => {},
     };
 }
+
+/// The picture of item `i` of a `content` list - `image-set()`'s
+/// choice - and its density; null where the item is no address.
+fn contentImage(style: *const css.Style, i: usize) ?sources.Chosen {
+    const e = style.effects;
+    const images = e.content_images orelse return null;
+    if (i >= e.content_image_count) return null;
+    const chosen = sources.ofImageSet(images[i]) orelse return null;
+    if (chosen.image.kind != .url) return null;
+    return chosen;
+}
+
+/// The first item of a `content` list that is a picture; null for none.
+fn firstPicture(style: *const css.Style) ?usize {
+    const g = style.generated;
+    const items = g.content_items orelse return null;
+    for (items[0..g.content_count], 0..) |item, i| {
+        if (item.kind == .url) return i;
+    }
+    return null;
+}
+
+/// The initial values of the groups an anonymous box does not inherit
+/// (`plainStyle`).
+const plain_box = css.Box{};
+const plain_edges = css.Edges{};
+const plain_position = css.Position{};
+const plain_background = css.Background{};
+const plain_shape = css.Shape{};
+const plain_generated = css.Generated{};
+const plain_layout = css.Layout{};
 
 /// A list item's marker where its `content` is `normal`: the string of
 /// its `list-style-type`, or `list-item` in that counter style.
@@ -1207,12 +2149,12 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
             .inline_end => if (rtl) .float_left else .float_right,
         },
     };
-    // A flex container's child in the flow is a flex item: it floats
+    // A flex or grid container's child in the flow is an item: it floats
     // not, it lays out what it holds as a flow root, and its `z-index`
     // makes a stacking context, positioned or not (CSS Flexbox 1's 4,
-    // 4.3).
+    // 4.3; CSS Grid 2's 6.1, 6.4).
     const d = parent.?.box.display;
-    if (d.box == .normal and d.inside == .flex and !box.out.absolutely()) {
+    if (d.box == .normal and (d.inside == .flex or d.inside == .grid) and !box.out.absolutely()) {
         box.out = .none;
         box.flags.flow_root = true;
         if (!l.z_index_auto) box.flags.stacking = true;
@@ -1222,6 +2164,13 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
         // An atomic inline taken out of the flow is a block (CSS 2's 9.7).
         if (box.kind == .inline_block) box.kind = .block;
     }
+    // Layout and paint containment make a formatting context of its own
+    // (CSS Contain 2's 3.2, 3.4), and so does a size container.
+    if (box.kind == .block and (box_mod.layoutContained(box) or box_mod.sizeContainer(box))) box.flags.flow_root = true;
+    // `content-visibility: hidden` skips what it holds (CSS Contain 2's
+    // 4): a box it contains - not a table's.
+    box.flags.skipped = style.containment.content_visibility == .hidden and box.part == .none and
+        box_mod.containOf(box) & css.CSSCN_PAINT != 0;
 }
 
 /// What a box's style makes of it beside its place: positioned; a
@@ -1229,29 +2178,35 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
 /// one besides - opacity, a transform, a filter, `isolation`, a blend,
 /// `will-change`); what is inside it cut off at its edges, and scrolled
 /// (CSS Overflow 3), the root's overflow being the viewport's - and the
-/// body's, where it is taken there (`overflows` false).
+/// body's, where it is taken there (`overflows` false). Layout and paint
+/// containment make a stacking context; paint containment cuts off what
+/// it holds as `overflow: clip` does (CSS Contain 2's 3.2, 3.4).
 fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) void {
     const l = style.layout;
     const b = style.box;
     if (box.kind == .text or box.kind == .line_break) return;
+    const contained = box_mod.containOf(box);
     box.flags.positioned = l.position != .static;
     box.flags.stacking = root or
         (box.flags.positioned and !l.z_index_auto) or
         l.position == .fixed or l.position == .sticky or
         b.opacity < 1 or b.transform_count > 0 or b.filter_count > 0 or
+        !style.effects.translate.none or !style.effects.rotate.none or !style.effects.scale.none or
+        style.effects.offset_path.kind != .none or style.effects.backdrop_filter_count > 0 or style.effects.clip_path.kind != .none or
+        style.effects.mask_image_count > 0 and style.effects.mask_images.?[0].kind != .none or
         b.isolation == .isolate or b.mix_blend_mode != .normal or
         b.clip_path != null or b.mask_image != null or
-        l.will_change.stacking;
+        l.will_change.stacking or contained & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
     if (root or !overflows) return;
     // Overflow is a block container's or an inline block's.
     if (box.kind == .@"inline" or box.flags.replaced) return;
     const o = box_mod.usedOverflow(b.overflow_x, b.overflow_y);
-    box.flags.clips = o[0] != .visible or o[1] != .visible;
+    box.flags.clips = o[0] != .visible or o[1] != .visible or contained & css.CSSCN_PAINT != 0;
     box.flags.scrolls = box_mod.scrollsAlong(o[0]) or box_mod.scrollsAlong(o[1]);
 }
 
 /// A block that begins a block formatting context: the root, a flow
-/// root, a table, a flex box, a grid laid out as a block for now, one whose
+/// root, a table, a flex box, a grid, one whose
 /// overflow scrolls - `clip` makes none (CSS Overflow 3's 3.1) -, where
 /// it is its own (`overflows`).
 fn establishesFlowRoot(style: *const css.Style, root: bool, overflows: bool) bool {
@@ -1261,6 +2216,31 @@ fn establishesFlowRoot(style: *const css.Style, root: bool, overflows: bool) boo
     if (d.internal != .none) return true;
     if (!overflows) return false;
     return box_mod.scrollsAlong(style.box.overflow_x) or box_mod.scrollsAlong(style.box.overflow_y);
+}
+
+/// A details's first summary child: the one it shows above its content.
+fn firstSummary(node: *const Node) ?*const Node {
+    var child = node.first;
+    while (child) |c| : (child = c.next) {
+        if (tree.isHtml(c, .summary)) return c;
+    }
+    return null;
+}
+
+/// An option's label where it shows it in place of its text: an option
+/// of a list, or of a group in one, whose `label` is not empty.
+fn listLabel(option: *const Node) ?[]const u8 {
+    const label = tree.attributeValue(option, "label") orelse return null;
+    if (label.len == 0) return null;
+    const parent = option.parent orelse return null;
+    if (tree.isHtml(parent, .select)) return if (fields.isList(parent)) label else null;
+    return if (tree.isHtml(parent, .optgroup) and inList(parent)) label else null;
+}
+
+/// A group of options in a select shown as a list.
+fn inList(group: *const Node) bool {
+    const select = group.parent orelse return false;
+    return tree.isHtml(select, .select) and fields.isList(select);
 }
 
 /// The elements whose content is not laid out as boxes.
@@ -1274,8 +2254,13 @@ fn isReplaced(node: *const Node) bool {
 
 /// Whether a box is text of nothing but white space that collapses.
 fn isCollapsibleSpace(box: *const Box) bool {
-    if (box.kind != .text or box.pseudo != .none) return false;
     if (box.style.text.white_space_collapse != .collapse) return false;
+    return isSpaceText(box);
+}
+
+/// A text of white space alone, which `white-space` acts on.
+fn isSpaceText(box: *const Box) bool {
+    if (box.kind != .text or box.pseudo != .none) return false;
     for (box.text[box.text_from..]) |c| switch (c) {
         ' ', '\t', '\n', '\r', '\x0C' => {},
         else => return false,

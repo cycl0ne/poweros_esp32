@@ -181,6 +181,43 @@ pub fn over(src: Pen, dst: Pen) Pen {
     return Mix.of(src).over(dst);
 }
 
+/// Whether a surface keeps its alpha as it is drawn on (`PIXMAPF_ALPHA`,
+/// since 0.63): only one whose pixels have an alpha to keep.
+///
+/// INPUTS:
+/// - `surface` - the surface written.
+pub fn keepsAlpha(surface: *const rtg.Surface) bool {
+    return surface.flags & rtg.bitmaps.PIXMAPF_ALPHA != 0 and
+        (surface.format == .bgra32 or surface.format == .rgba32);
+}
+
+/// `src` over `dst` as one layer over another: the colour mixed by both
+/// alphas, the alpha `a + under * (1 - a)` - what a surface that keeps
+/// its alpha takes. Under something opaque it is `over`, to the bit.
+///
+/// INPUTS:
+/// - `src` - the colour laid on top, 0xAARRGGBB, not premultiplied.
+/// - `dst` - the colour under it, the same.
+pub fn overKept(src: Pen, dst: Pen) Pen {
+    const sa: u32 = src >> 24;
+    const da: u32 = dst >> 24;
+    if (sa == 0xFF or da == 0) return src;
+    if (sa == 0) return dst;
+    if (da == 0xFF) return Mix.of(src).over(dst);
+    // Out of 255 * 255: the source's share, then what shows of the one
+    // under it.
+    const top = sa * 255;
+    const under = da * (255 - sa);
+    const whole = top + under;
+    var out: u32 = ((whole + 127) / 255) << 24;
+    inline for (.{ 0, 8, 16 }) |shift| {
+        const cs = src >> shift & 0xFF;
+        const cd = dst >> shift & 0xFF;
+        out |= ((cs * top + cd * under + whole / 2) / whole) << shift;
+    }
+    return out;
+}
+
 /// x / 255 rounded down, for x up to 255 * 255 + 255: what every mix of
 /// two colours ends in, without a division.
 ///
@@ -217,6 +254,11 @@ pub const Mix = struct {
     g: u32,
     /// What is under it counts by 255 less the alpha.
     inverse: u32,
+    /// The colour itself, and whether the surface keeps its alpha
+    /// (`keepsAlpha`): then a pixel under it that is not opaque takes
+    /// `overKept`.
+    pen: Pen = 0,
+    keep: bool = false,
 
     /// What laying `pen` takes.
     ///
@@ -228,7 +270,19 @@ pub const Mix = struct {
             .rb = ((pen >> 16 & 0xFF) * a + 127) << 16 | ((pen & 0xFF) * a + 127),
             .g = (pen >> 8 & 0xFF) * a + 127,
             .inverse = 255 - a,
+            .pen = pen,
         };
+    }
+
+    /// The same, for a surface that keeps its alpha where `keep` says.
+    ///
+    /// INPUTS:
+    /// - `pen` - the colour, 0xAARRGGBB, its alpha 1 to 254.
+    /// - `keep` - whether the surface keeps its alpha (`keepsAlpha`).
+    pub fn on(pen: Pen, keep: bool) Mix {
+        var m = of(pen);
+        m.keep = keep;
+        return m;
     }
 
     /// The colour over `under`, opaque.
@@ -237,6 +291,7 @@ pub const Mix = struct {
     /// - `m` - the colour, made ready.
     /// - `under` - what is there, 0xAARRGGBB.
     pub inline fn over(m: Mix, under: Pen) Pen {
+        if (m.keep and under >> 24 != 0xFF) return overKept(m.pen, under);
         const rb = (under & 0x00FF_00FF) * m.inverse + m.rb;
         const g = (under >> 8 & 0xFF) * m.inverse + m.g;
         return 0xFF00_0000 | div255Pair(rb) | div255(g) << 8;
@@ -265,14 +320,16 @@ pub const Brush = struct {
     /// Only for `.blend`.
     mix: Mix,
 
-    /// A pen as this RastPort's mode lays it on a surface of `format`.
+    /// A pen as this RastPort's mode lays it on `surface`.
     ///
     /// INPUTS:
     /// - `rp` - the RastPort. Its draw mode decides how the pen lands.
-    /// - `format` - the surface's format.
+    /// - `surface` - the surface: its format, and whether it keeps its
+    ///   alpha.
     /// - `pen` - the colour, 0xAARRGGBB.
     /// - `packed_pen` - the same colour in that format.
-    pub fn of(rp: *const RastPort, format: PixelFormat, pen: Pen, packed_pen: u32) Brush {
+    pub fn of(rp: *const RastPort, surface: *const rtg.Surface, pen: Pen, packed_pen: u32) Brush {
+        const format = surface.format;
         const lay: Lay = if (rp.draw_mode & graphics.DRMD_COMPLEMENT != 0)
             .complement
         else if (rp.draw_mode & graphics.DRMD_BLEND != 0 and !graphics.penIsOpaque(pen))
@@ -284,7 +341,7 @@ pub const Brush = struct {
             .bytes = pixelBytes(format),
             .lay = lay,
             .packed_pen = packed_pen,
-            .mix = if (lay == .blend) Mix.of(pen) else undefined,
+            .mix = if (lay == .blend) Mix.on(pen, keepsAlpha(surface)) else undefined,
         };
     }
 
@@ -292,22 +349,22 @@ pub const Brush = struct {
     ///
     /// INPUTS:
     /// - `rp` - the RastPort.
-    /// - `format` - the surface's format.
+    /// - `surface` - the surface.
     /// - `back` - whether it is the background pen.
-    pub fn either(rp: *const RastPort, format: PixelFormat, back: bool) Brush {
-        return if (back) of(rp, format, rp.bg_pen, rp.bg_packed) else of(rp, format, rp.fg_pen, rp.fg_packed);
+    pub fn either(rp: *const RastPort, surface: *const rtg.Surface, back: bool) Brush {
+        return if (back) of(rp, surface, rp.bg_pen, rp.bg_packed) else of(rp, surface, rp.fg_pen, rp.fg_packed);
     }
 
     /// The pen the line pattern's `ink` stands for, or null for none.
     ///
     /// INPUTS:
     /// - `rp` - the RastPort.
-    /// - `format` - the surface's format.
+    /// - `surface` - the surface.
     /// - `ink` - which of the pens, if any.
-    pub fn inked(rp: *const RastPort, format: PixelFormat, ink: Ink) ?Brush {
+    pub fn inked(rp: *const RastPort, surface: *const rtg.Surface, ink: Ink) ?Brush {
         return switch (ink) {
-            .foreground => either(rp, format, false),
-            .background => either(rp, format, true),
+            .foreground => either(rp, surface, false),
+            .background => either(rp, surface, true),
             .nothing => null,
         };
     }
@@ -523,7 +580,7 @@ pub fn fillSoftware(gb: *GraphicsBase, rp: *RastPort, p: Piece) void {
     // filled rectangle is not one. Which pen it uses still follows
     // DRMD_INVERSVID, so an inverted fill is the background colour.
     const inverse = rp.draw_mode & graphics.DRMD_INVERSVID != 0;
-    fillRows(gb, Brush.either(rp, p.surface.format, inverse), p.surface, p.on(p.rect));
+    fillRows(gb, Brush.either(rp, p.surface, inverse), p.surface, p.on(p.rect));
 }
 
 /// A rectangle of a surface in one pen, its rows in bands on every core
@@ -592,8 +649,9 @@ pub fn fillByEngine(gb: *GraphicsBase, rp: *RastPort, p: Piece) bool {
         .height = on.height(),
     };
     if (!graphics.penIsOpaque(rp.fg_pen)) {
-        // Composed by its alpha, as plotPen composes it, or not at all.
-        if (rp.draw_mode & graphics.DRMD_BLEND == 0) return false;
+        // Composed by its alpha, as plotPen composes it, or not at all;
+        // on a surface that keeps its alpha, here.
+        if (rp.draw_mode & graphics.DRMD_BLEND == 0 or keepsAlpha(p.surface)) return false;
         return gb.rtg_base.BlendRect(bitmap, &r, rp.fg_pen) == rtg.errors.RTGERR_OK;
     }
     return gb.rtg_base.FillRect(bitmap, &r, rp.fg_packed) == rtg.errors.RTGERR_OK;
@@ -617,7 +675,7 @@ pub fn fillByEngine(gb: *GraphicsBase, rp: *RastPort, p: Piece) bool {
 /// - `pen` - the colour, 0xAARRGGBB.
 /// - `packed_pen` - the same colour in the surface's format.
 fn plotPen(rp: *RastPort, p: Piece, x: i32, y: i32, pen: graphics.Pen, packed_pen: u32) void {
-    const brush = Brush.of(rp, p.surface.format, pen, packed_pen);
+    const brush = Brush.of(rp, p.surface, pen, packed_pen);
     brush.put(address(p, x, y));
 }
 
@@ -659,7 +717,7 @@ pub fn plotOver(p: Piece, x: i32, y: i32, pen: Pen) void {
     const surface = p.surface;
     const bytes = pixelBytes(surface.format);
     const at = address(p, x, y);
-    const mixed = if (alpha == 0xFF) pen else Mix.of(pen).over(rastport.unpackPen(surface.format, rows.load(at, bytes)));
+    const mixed = if (alpha == 0xFF) pen else Mix.on(pen, keepsAlpha(surface)).over(rastport.unpackPen(surface.format, rows.load(at, bytes)));
     rows.store(at, bytes, rastport.packPen(surface.format, mixed) orelse return);
 }
 
@@ -808,7 +866,7 @@ pub fn line(rp: *RastPort, p: Piece, x0: i32, y0: i32, x1: i32, y1: i32, step: *
     if (solidInk(rp)) |ink| {
         const length: u32 = @max(@abs(x1 - x0), @abs(y1 - y0)) + 1;
         step.* +%= length;
-        const brush = Brush.inked(rp, p.surface.format, ink) orelse return;
+        const brush = Brush.inked(rp, p.surface, ink) orelse return;
         if (y0 == y1) return brush.run(address(p, @min(x0, x1), y0), brush.bytes, length);
         if (x0 == x1) return brush.run(address(p, x0, @min(y0, y1)), p.surface.pitch, length);
         return brush.walk(p, x0, y0, x1, y1);
@@ -858,7 +916,7 @@ pub fn span(gb: *GraphicsBase, rp: *RastPort, from: Rect, horizontal: bool) void
     while (it.next()) |r| {
         if (solid) |ink| {
             // One pen all along: rows, or columns a pitch at a time.
-            if (Brush.inked(rp, r.surface.format, ink)) |brush| {
+            if (Brush.inked(rp, r.surface, ink)) |brush| {
                 if (horizontal) {
                     var y: i32 = r.rect.min_y;
                     while (y < r.rect.max_y) : (y += 1) brush.run(address(r, r.rect.min_x, y), brush.bytes, @intCast(r.rect.width()));
@@ -921,7 +979,7 @@ pub fn fillSpan(rp: *RastPort, x0: i32, x1: i32, y: i32, bound: *Rect, any: *boo
     const inverse = rp.draw_mode & graphics.DRMD_INVERSVID != 0;
     var it = visible(rp, .{ .min_x = x0, .min_y = y, .max_x = x1, .max_y = y + 1 });
     while (it.next()) |r| {
-        const brush = Brush.either(rp, r.surface.format, inverse);
+        const brush = Brush.either(rp, r.surface, inverse);
         brush.run(address(r, r.rect.min_x, y), brush.bytes, @intCast(r.rect.width()));
         grow(bound, y, any);
     }
@@ -1597,6 +1655,53 @@ test "Mix lays a colour as the sums divided by 255 lay it" {
     // The ends are not mixed at all.
     try testing.expectEqual(@as(Pen, 0xFF12_3456), over(0xFF12_3456, 0xFF65_4321));
     try testing.expectEqual(@as(Pen, 0xFF65_4321), over(0x0012_3456, 0xFF65_4321));
+}
+
+test "overKept lays one layer over another: the colour by both alphas, the alpha a + under * (1 - a)" {
+    // Worked out in fractions and rounded to the nearest.
+    const exact = struct {
+        fn over(src: u32, dst: u32) u32 {
+            const sa: f64 = @floatFromInt(src >> 24);
+            const da: f64 = @floatFromInt(dst >> 24);
+            const top = sa * 255;
+            const under = da * (255 - sa);
+            const whole = top + under;
+            var out: u32 = @intFromFloat(@round(whole / 255));
+            out <<= 24;
+            inline for (.{ 0, 8, 16 }) |shift| {
+                const cs: f64 = @floatFromInt(src >> shift & 0xFF);
+                const cd: f64 = @floatFromInt(dst >> shift & 0xFF);
+                out |= @as(u32, @intFromFloat(@round((cs * top + cd * under) / whole))) << shift;
+            }
+            return out;
+        }
+    }.over;
+    for ([_]u32{ 1, 2, 64, 128, 200, 254 }) |sa| for ([_]u32{ 1, 3, 77, 128, 254 }) |da| {
+        for ([_]u32{ 0, 1, 90, 128, 255 }) |c| for ([_]u32{ 0, 2, 160, 255 }) |u| {
+            const src = sa << 24 | c << 16 | (255 - c) << 8 | c / 2;
+            const dst = da << 24 | u << 16 | u / 3 << 8 | (255 - u);
+            const got = overKept(src, dst);
+            const want = exact(src, dst);
+            // The integer sums round where the fractions do, but for a
+            // half that falls on the other side.
+            inline for (.{ 0, 8, 16, 24 }) |shift| {
+                const g: i32 = @intCast(got >> shift & 0xFF);
+                const w: i32 = @intCast(want >> shift & 0xFF);
+                try testing.expect(@abs(g - w) <= 1);
+            }
+        };
+    };
+    // Over nothing it is itself; nothing over anything leaves it; under
+    // something opaque it is `over`, to the bit.
+    try testing.expectEqual(@as(Pen, 0x8012_3456), overKept(0x8012_3456, 0x0065_4321));
+    try testing.expectEqual(@as(Pen, 0x4065_4321), overKept(0x0012_3456, 0x4065_4321));
+    try testing.expectEqual(over(0x8012_3456, 0xFF65_4321), overKept(0x8012_3456, 0xFF65_4321));
+    // A Mix for a surface that keeps its alpha takes it where the pixel
+    // under is not opaque, and is the plain mix where it is.
+    const kept = Mix.on(0x80FF_0000, true);
+    try testing.expectEqual(@as(Pen, 0x80FF_0000), kept.over(0));
+    try testing.expectEqual(Mix.of(0x80FF_0000).over(0xFF00_00FF), kept.over(0xFF00_00FF));
+    try testing.expectEqual(overKept(0x80FF_0000, 0x8000_00FF), kept.over(0x8000_00FF));
 }
 
 test "a fill in bands: every row once, in a pen put, laid over and turned over" {

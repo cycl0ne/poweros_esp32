@@ -12900,6 +12900,203 @@ test "the pointer: seen once a mouse is, the active window's, busy now or after 
     try tearDown(ib);
 }
 
+/// A gadget that keeps what `GM_HOVER` told it, and answers the hand.
+const HoverSeen = extern struct { moves: u32, leaves: u32, x: i32, y: i32 };
+
+fn hoverDispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+    const cl: *Class = @ptrCast(hook);
+    const ib: *IntuitionBase = @ptrFromInt(cl.user_data);
+    const msg: *Msg = @ptrCast(@alignCast(message.?));
+    const o: ?*Object = @ptrCast(object);
+    if (msg.method_id == intuition.gadgetclass.GM_HOVER) {
+        const h: *intuition.gadgetclass.GpHover = @ptrCast(@alignCast(msg));
+        const seen = intuition.instData(HoverSeen, cl, o.?);
+        if (h.flags & intuition.gadgetclass.GMHF_LEAVE != 0) {
+            seen.leaves += 1;
+        } else {
+            seen.moves += 1;
+        }
+        seen.x = h.mouse.x;
+        seen.y = h.mouse.y;
+        return intuition.windows.POINTERTYPE_LINK;
+    }
+    if (msg.method_id == classusr.OM_NEW) {
+        const made = ib.iface().SendSuperMessage(cl, o, msg);
+        if (made != 0) intuition.instData(HoverSeen, cl, @ptrFromInt(made)).* = .{ .moves = 0, .leaves = 0, .x = 0, .y = 0 };
+        return made;
+    }
+    return ib.iface().SendSuperMessage(cl, o, msg);
+}
+
+test "the pointer: the system's by name, and the one the gadget under it answers (1.124)" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const wn = intuition.windows;
+    const gc = intuition.gadgetclass;
+    const ie = sdk.devices.inputevent;
+    const it = ib.iface();
+    const display = try Display.up(ib);
+    const log = &display.state.log;
+    const pointer = @import("input/pointer.zig");
+
+    // A gadget told of the moves over it, a button that is not, and a
+    // line of text, told of them unless made without.
+    const cl = it.MakeClass(null, classusr.GADGETCLASS, null, @sizeOf(HoverSeen)).?;
+    cl.dispatcher.entry = &hoverDispatch;
+    cl.user_data = @intFromPtr(ib);
+    const told = it.NewObjectTagList(cl, null, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 2 },
+        .{ .tag = gc.GA_Top, .data = 14 },
+        .{ .tag = gc.GA_Width, .data = 20 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.GA_HoverMoves, .data = 1 },
+        .{},
+    }).?;
+    const plain = it.NewObjectTagList(null, classusr.FRBUTTONCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 30 },
+        .{ .tag = gc.GA_Top, .data = 14 },
+        .{ .tag = gc.GA_Width, .data = 20 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.GA_Previous, .data = @intFromPtr(told) },
+        .{},
+    }).?;
+    const field = it.NewObjectTagList(null, classusr.STRGCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 2 },
+        .{ .tag = gc.GA_Top, .data = 26 },
+        .{ .tag = gc.GA_Width, .data = 50 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.STRINGA_MaxChars, .data = 16 },
+        .{ .tag = gc.GA_Previous, .data = @intFromPtr(plain) },
+        .{},
+    }).?;
+    const quiet = it.NewObjectTagList(null, classusr.STRGCLASS, &[_]TagItem{
+        .{ .tag = gc.STRINGA_MaxChars, .data = 4 },
+        .{ .tag = gc.GA_HoverMoves, .data = 0 },
+        .{},
+    }).?;
+    var got: usize = 9;
+    _ = it.GetAttr(gc.GA_HoverMoves, field, &got);
+    try testing.expectEqual(@as(usize, 1), got);
+    _ = it.GetAttr(gc.GA_HoverMoves, plain, &got);
+    try testing.expectEqual(@as(usize, 0), got);
+    _ = it.GetAttr(gc.GA_HoverMoves, quiet, &got);
+    try testing.expectEqual(@as(usize, 0), got);
+    _ = it.SetAttrsTagList(quiet, &[_]TagItem{ .{ .tag = gc.GA_HoverMoves, .data = 1 }, .{} });
+    _ = it.GetAttr(gc.GA_HoverMoves, quiet, &got);
+    try testing.expectEqual(@as(usize, 1), got);
+
+    // A window opened with the text pointer has it.
+    const w = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Left, .data = 0 },
+        .{ .tag = wn.WA_Top, .data = 0 },
+        .{ .tag = wn.WA_Width, .data = 60 },
+        .{ .tag = wn.WA_Height, .data = 40 },
+        .{ .tag = wn.WA_Gadgets, .data = @intFromPtr(told) },
+        .{ .tag = wn.WA_Activate, .data = 1 },
+        .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_TEXT },
+        .{},
+    }).?;
+    try testing.expectEqual(pointer.Kind.system, ib.pointer.kind);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    try testing.expectEqual(@as(u32, 9), log.pointer_image.?.width);
+    // Placed by its point, the middle of the I-beam's stem.
+    pointer.mouseSeen(ib);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 56, 37);
+    try testing.expect(log.pointer_shown);
+    try testing.expectEqual(@as(i32, 52), log.pointer_left);
+    try testing.expectEqual(@as(i32, 27), log.pointer_top);
+
+    // Another by name; busy and hidden before it; busy and none by name;
+    // a number past them the arrow.
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_LINK }, .{} });
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_LINK), ib.pointer.named);
+    try testing.expectEqual(@as(u32, 17), log.pointer_image.?.width);
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_LINK }, .{ .tag = wn.WA_BusyPointer, .data = 1 }, .{} });
+    try testing.expectEqual(pointer.Kind.busy, ib.pointer.kind);
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_BUSY }, .{} });
+    try testing.expectEqual(pointer.Kind.busy, ib.pointer.kind);
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_NONE }, .{} });
+    try testing.expectEqual(pointer.Kind.hidden, ib.pointer.kind);
+    try testing.expect(!log.pointer_shown);
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = 99 }, .{} });
+    try testing.expectEqual(pointer.Kind.default, ib.pointer.kind);
+    try testing.expect(log.pointer_shown);
+    // Every one of them has a picture the board takes.
+    var named: u32 = 0;
+    while (named < wn.POINTERTYPE_COUNT) : (named += 1) {
+        it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = named }, .{} });
+        const want: pointer.Kind = switch (named) {
+            wn.POINTERTYPE_NORMAL => .default,
+            wn.POINTERTYPE_BUSY => .busy,
+            wn.POINTERTYPE_NONE => .hidden,
+            else => .system,
+        };
+        try testing.expectEqual(want, ib.pointer.kind);
+    }
+    it.SetWindowPointerA(w, null);
+    try testing.expectEqual(pointer.Kind.default, ib.pointer.kind);
+
+    // Over the gadget that is told: each move, where in its box, and its
+    // answer shown.
+    const seen = intuition.instData(HoverSeen, cl, told);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 18);
+    try testing.expectEqual(@as(u32, 1), seen.moves);
+    try testing.expectEqual(@as(i32, 8), seen.x);
+    try testing.expectEqual(@as(i32, 4), seen.y);
+    try testing.expectEqual(pointer.Kind.system, ib.pointer.kind);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_LINK), ib.pointer.named);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 12, 19);
+    try testing.expectEqual(@as(u32, 2), seen.moves);
+    try testing.expectEqual(@as(i32, 10), seen.x);
+    try testing.expectEqual(@as(i32, 5), seen.y);
+    // Onto the line of text: the gadget told it left, the text pointer.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 30);
+    try testing.expectEqual(@as(u32, 1), seen.leaves);
+    try testing.expectEqual(@as(u32, 2), seen.moves);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    // Over the button the window's own again; the window's by name there,
+    // the gadget's before it over the line of text.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 40, 18);
+    try testing.expectEqual(pointer.Kind.default, ib.pointer.kind);
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_CROSSHAIR }, .{} });
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_CROSSHAIR), ib.pointer.named);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 30);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    // The window busy is busy over it too; not busy, the gadget's again.
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_BusyPointer, .data = 1 }, .{} });
+    try testing.expectEqual(pointer.Kind.busy, ib.pointer.kind);
+    it.SetWindowPointerA(w, &[_]TagItem{ .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_CROSSHAIR }, .{} });
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    // Off the gadgets, the window's.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 56, 37);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_CROSSHAIR), ib.pointer.named);
+
+    // Taken out of the window while the pointer is over it: told it left.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 18);
+    try testing.expectEqual(@as(u32, 3), seen.moves);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_LINK), ib.pointer.named);
+    _ = it.RemoveGList(w, told, 1);
+    try testing.expectEqual(@as(u32, 2), seen.leaves);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_CROSSHAIR), ib.pointer.named);
+    _ = it.AddGList(w, told, 0, 1);
+
+    // Closing the window while over it: told it left, and the arrow up.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 11, 18);
+    try testing.expectEqual(@as(u32, 4), seen.moves);
+    const screen: *intuition.Screen = @ptrFromInt(windowAttr(ib, w, wn.WA_Screen));
+    it.CloseWindow(w);
+    try testing.expectEqual(@as(u32, 3), seen.leaves);
+    try testing.expectEqual(@as(u8, 0), ib.pointer.hover);
+    try testing.expect(it.CloseScreen(screen));
+    it.DisposeObject(told);
+    it.DisposeObject(plain);
+    it.DisposeObject(field);
+    it.DisposeObject(quiet);
+    try testing.expect(it.FreeClass(cl));
+    display.down(ib);
+    try tearDown(ib);
+}
+
 test "a drag: the picture on the board following the pointer, the screen saying so, the window under the drop, flown back, ended by a close" {
     const ib = try setUp();
     defer kexec.deinit();

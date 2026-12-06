@@ -33,7 +33,9 @@
 //! (`MarkPage`), each drawn as the page's style sheets say. Since 1.3
 //! its text reads in both directions: each line put in the order it is
 //! drawn in by Unicode's bidirectional algorithm, as `direction` and
-//! `unicode-bidi` ask.
+//! `unicode-bidi` ask. Since 1.5 boxes are laid out in grids and
+//! subgrids, as CSS Grid 2 has them. Since 1.6 a form's fields are laid
+//! out and drawn as the browsers' are, in their states.
 
 /// The name to open it by.
 pub const HTMLNAME = "html.library";
@@ -42,6 +44,7 @@ pub const HTML_VERSION = 1;
 
 const utility = @import("../utility/utility.zig");
 const css = @import("../css/css.zig");
+const graphics = @import("../graphics/graphics.zig");
 
 // --- what a node is ----------------------------------------------------------
 
@@ -464,11 +467,15 @@ pub const Screen = extern struct {
 /// How a page fetches what it names (`HPA_Fetch`): a style sheet a
 /// `<link rel="stylesheet">` names, and the pictures an `<img>` and a
 /// background name (since 1.1), which datatypes.library makes from the
-/// bytes; from row to row of the plan its fonts. The hook is called as
-/// the page wants the bytes: by `CreatePageTagList` for the style
-/// sheets, by the first `LayoutPage` that lays out an `<img>` or paints
-/// a background for it. Each address is fetched once for the page's
-/// life.
+/// bytes; the font files its `@font-face` rules name (since 1.7), which
+/// diskfont.library adds from memory (`AddFontData`) - TrueType,
+/// OpenType, collections, WOFF and WOFF2. The hook is called as the page
+/// wants the bytes: by `CreatePageTagList` for the style sheets, by the
+/// first `LayoutPage` that lays out an `<img>` or paints a background
+/// for it, or lays out a text with a character a face's `unicode-range`
+/// holds. Each address is fetched once for the page's life; a page
+/// waits for its fonts, whatever `font-display` says, as long as the
+/// hook takes.
 pub const FetchHook = extern struct {
     /// The bytes at `address` - read already as a browser reads it:
     /// against the page's address and its `<base>`, or a picture a
@@ -503,6 +510,11 @@ pub const Hit = extern struct {
     /// What of the page the point is on (`HTMLHP_*`): its content, or a
     /// scroll bar of `scroller` - its track or its thumb. Since 1.2.
     part: u32 = HTMLHP_CONTENT,
+    /// The pointer the point asks for: its `cursor`, a `css.Cursor`, with
+    /// `auto` worked out - `text` over text that may be marked and in a
+    /// field that is typed into, `default` elsewhere -; `default` over a
+    /// scroll bar. Since 1.6.
+    cursor: u32 = @intFromEnum(css.Cursor.default),
 };
 
 /// `Hit.part`: the page's content.
@@ -554,6 +566,9 @@ pub const HPA_UserSheet = HPA_Dummy + 3;
 /// `HTMLLOOK_*`: the look of a page that brings no style sheet of its
 /// own. Default `HTMLLOOK_SYSTEM`.
 pub const HPA_Look = HPA_Dummy + 4;
+/// `bool`: the user wants less motion - `prefers-reduced-motion: reduce`
+/// holds in the page's style sheets (since 1.12). Default false.
+pub const HPA_ReducedMotion = HPA_Dummy + 5;
 
 /// `HPA_Look`: a page with no look of its own - no style sheet, no
 /// `style` attribute, no colour attribute - in the system's look for
@@ -585,3 +600,92 @@ pub const HTMLSTATE_FOCUS: u32 = 1 << 2;
 /// `:target-within` for it and every element it is in. A program sets
 /// it as it goes to the place (`DTM_GOTO`).
 pub const HTMLSTATE_TARGET: u32 = 1 << 3;
+
+// --- forms used (since 1.6) ----------------------------------------------------
+
+/// What a press (`ActivateNode`) or a key (`PageKey`) did. Nothing the
+/// page does with it: a key the program may use itself.
+pub const HTMLACT_NONE: u32 = 0;
+/// The page changed - the focus moved, a box ticked, text typed, a
+/// `<details>` opened -: what to draw again is in `damage`.
+pub const HTMLACT_CHANGED: u32 = 1;
+/// A form is to be sent: `FormSubmission` says where and what.
+pub const HTMLACT_SUBMIT: u32 = 2;
+/// A file field wants files: the program asks the user for them and
+/// gives their names to `SetFieldValue`. `FormSubmission`'s `node` is
+/// the field.
+pub const HTMLACT_FILE: u32 = 3;
+/// A link is followed: `FormSubmission`'s `address` is where it goes,
+/// its `node` the link.
+pub const HTMLACT_LINK: u32 = 4;
+
+/// What the last press or key that answered `HTMLACT_SUBMIT`, `_FILE`
+/// or `_LINK` asks of the program (`FormSubmission`). Its strings and
+/// body are the page's until the next `ActivateNode` or `PageKey`.
+pub const Submission = extern struct {
+    /// `HTMLACT_SUBMIT`, `_FILE` or `_LINK`.
+    action: u32 = HTMLACT_NONE,
+    /// The element it came from: the button that sent the form - the
+    /// form, for one sent by Enter with no button -, the file field, the
+    /// link.
+    node: ?*const Node = null,
+    /// `"GET"` or `"POST"`.
+    method: [*:0]const u8 = "GET",
+    /// Where it goes: the form's action or the link's address read
+    /// against the page's own and its `<base>`; a GET's entries its
+    /// query. Null for a file field.
+    address: ?[*:0]const u8 = null,
+    /// A POST's body and its `Content-Type`:
+    /// `application/x-www-form-urlencoded`, `multipart/form-data` with
+    /// its boundary, or `text/plain;charset=UTF-8`.
+    content_type: ?[*:0]const u8 = null,
+    body: ?[*]const u8 = null,
+    body_length: usize = 0,
+};
+
+/// `PageKey`'s `key`: a character typed is its code point; a key that
+/// types none is one of these, beyond them. `HTMLKEYF_*` are or'd in for
+/// the qualifiers held with it.
+pub const HTMLKEY_TAB: u32 = 0x110001;
+pub const HTMLKEY_ENTER: u32 = 0x110002;
+pub const HTMLKEY_ESCAPE: u32 = 0x110003;
+pub const HTMLKEY_BACKSPACE: u32 = 0x110004;
+pub const HTMLKEY_DELETE: u32 = 0x110005;
+pub const HTMLKEY_LEFT: u32 = 0x110006;
+pub const HTMLKEY_RIGHT: u32 = 0x110007;
+pub const HTMLKEY_UP: u32 = 0x110008;
+pub const HTMLKEY_DOWN: u32 = 0x110009;
+pub const HTMLKEY_HOME: u32 = 0x11000A;
+pub const HTMLKEY_END: u32 = 0x11000B;
+pub const HTMLKEY_PAGEUP: u32 = 0x11000C;
+pub const HTMLKEY_PAGEDOWN: u32 = 0x11000D;
+/// The key without its qualifiers.
+pub const HTMLKEY_MASK: u32 = 0x1FFFFF;
+/// Shift held: Tab goes back, the arrows mark text.
+pub const HTMLKEYF_SHIFT: u32 = 1 << 24;
+/// Control held: Control-A marks a field's whole text; a character typed
+/// with it types nothing.
+pub const HTMLKEYF_CONTROL: u32 = 1 << 25;
+/// Alt held: a character typed with it types nothing.
+pub const HTMLKEYF_ALT: u32 = 1 << 26;
+
+/// Where to scroll (`ScrollTarget`, `RevealNode`), which the program
+/// then does - with `ScrollNode`, at once or a little at a time. Since
+/// 1.6.
+pub const ScrollTo = extern struct {
+    /// The element whose box scrolls; null for the viewport.
+    node: ?*const Node = null,
+    /// Where to scroll it to, in pixels, as `ScrollNode` takes it.
+    x: i32 = 0,
+    y: i32 = 0,
+    /// `HTMLSCROLLF_*`.
+    flags: u32 = 0,
+    /// `RevealNode`: where the boxes inside the viewport that it
+    /// scrolled already changed what is drawn, in pixels; empty for
+    /// none.
+    damage: graphics.Rect = .{},
+};
+
+/// `ScrollTo.flags`: its `scroll-behavior` is `smooth`: the program
+/// moves it there a little at a time.
+pub const HTMLSCROLLF_SMOOTH: u32 = 1 << 0;

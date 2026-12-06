@@ -89,6 +89,51 @@ pub const PDTA_ShrunkBy = PDTA_Dummy + 26;
 /// for is still kept smaller (`PDTA_ShrunkBy`).
 pub const PDTA_WantedWidth = PDTA_Dummy + 27;
 pub const PDTA_WantedHeight = PDTA_Dummy + 28;
+/// u32, 1 to 8: which way the camera was held, as Exif says it (since
+/// 1.2 of picture.datatype; the jpeg, png and webp classes read it from
+/// a photo's Exif block, `sdk.datatypes.exif`). A format's class sets
+/// it once the pixels are in, and the picture is turned and mirrored
+/// then to stand up - its size, its source size and its pixels with it
+/// -, once: a second setting does nothing. Read, it says how the kept
+/// pixels were turned from the file's: 1 when they are as the file has
+/// them, also where there was no memory to turn them. CSS's
+/// `image-orientation: from-image`, which is what browsers do unasked;
+/// a program that wants the file's own pixels (`image-orientation:
+/// none`) turns them back by it.
+pub const PDTA_Orientation = PDTA_Dummy + 29;
+
+/// What CSS sizes a picture by where the file need not say its size - an
+/// SVG file's (since 1.10 of svg.datatype; CSS Images 4's 5.2). Read
+/// only, u32, in pixels as 16.16 fixed point: the natural width and
+/// height, 0 for a side the file gives none of - an SVG root's `width`
+/// or `height` left out or a percentage -, and the natural ratio, its
+/// width over its height, 0 for none: the root's `width` over its
+/// `height` where it has both, else its `viewBox`'s. A class whose
+/// pictures are the size of their pixels does not answer them - the
+/// storage is left as it was -: their natural size is their source size
+/// (`PDTA_SourceWidth`, `PDTA_SourceHeight`), and its ratio theirs.
+pub const PDTA_NaturalWidth = PDTA_Dummy + 30;
+pub const PDTA_NaturalHeight = PDTA_Dummy + 31;
+/// u32, pixels as 16.16 fixed point: at `OM_NEW`, the box a picture
+/// drawn from a description is drawn into (since 1.10 of svg.datatype) -
+/// the size of the box a page shows it in, as CSS Images 4 draws an SVG
+/// picture at its concrete size, a fraction of a pixel too. It fills
+/// it: an SVG root's own `width` and `height` give way, its `viewBox`
+/// fitted into the box as its `preserveAspectRatio` says - one without a
+/// `viewBox` and with both sides scaled from them -, and its percentages
+/// are of the box. Its pixels, and its source size, are the box's size
+/// to the nearest whole pixel, the box stretched to them. Either alone:
+/// the other follows from the picture's ratio. `PDTA_WantedWidth` and
+/// `PDTA_WantedHeight` are passed by when they are given.
+pub const PDTA_ViewportWidth = PDTA_Dummy + 32;
+pub const PDTA_ViewportHeight = PDTA_Dummy + 33;
+/// Bool: at `OM_NEW`, the picture is made as a page's `<img>` or
+/// `background-image` is (since 1.10 of svg.datatype; HTML's and SVG 2's
+/// secure animated mode): nothing it names is read but what a `data:`
+/// address holds - no file, beside it or on a volume.
+pub const PDTA_AsImage = PDTA_Dummy + 34;
+/// u32, 16.16 fixed point: see `PDTA_NaturalWidth`.
+pub const PDTA_NaturalRatio = PDTA_Dummy + 35;
 
 // --- what the pixels look like ----------------------------------------------
 

@@ -367,4 +367,11 @@ i32 BlendBitMapRect(*rtg.RtgBitMap dest, *const rtg.RtgRect area, graphics.Pen p
 /// lies in `dest_area` written. A page's background in one call: small
 /// copies are made once at each size and laid by rows on every core.
 void TilePixelArray(*graphics.RastPort rp, [*]const u8 pixels, u32 pitch, u32 format, *const graphics.Rect src_area, *const graphics.Tiling tiling, *const graphics.Rect dest_area)
+// The glyphs of a text
+/// The glyphs Text would draw `string` with on `rp`, with its font,
+/// style, spacing and direction: each with the font of the chain it is
+/// of, the character or number it is there, its cluster and where its
+/// origin is from the point. At most `room` of them in `glyphs`; the
+/// answer is how many there are.
+u32 TextGlyphs(*graphics.RastPort rp, [*]const u8 string, u32 count, ?[*]graphics.TextGlyph glyphs, u32 room)
 ##end

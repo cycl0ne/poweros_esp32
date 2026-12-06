@@ -165,6 +165,16 @@ gb.Text(rp, "Hello", 5);
   makes one (`utility.unicode.clusterEnd` cuts a text into them) - so
   a cursor never stands between a letter and its mark or inside a
   conjunct. They work with every font.
+- **The glyphs a text is drawn with** are `TextGlyphs`' to tell (since
+  0.64): each with the font of the chain it comes from, what it is in
+  that font - a character, or with `GLYPHREQ_NUMBER` a number of the
+  font's own - and where its origin is from the point, as `Text` lays
+  the text out with the RastPort's spacing and direction. A program
+  draws them itself on those places: a font `OpenDiskFont` made of an
+  outline is opened as the outline with its name and its `tags`
+  (`OpenOutlineFontTagList`), and truetype.library's `GlyphSegments`
+  gives each glyph's outline to stroke - a page's text outlined, over
+  or under the text `Text` draws.
 - **Each character has its own width.** `TextLength` adds the advances up;
   `TextExtent` also says where the ink goes (a kern back makes
   `extent.min_x` negative, bold and italic can carry it past `width`);
@@ -562,7 +572,47 @@ them - finds and opens a face with three calls (since 1.16):
   names after that - the later of two for an axis winning, so a
   document's own settings come last. The outline is closed with
   `CloseOutlineFont`; truetype.library's `FontMetrics` says the weight
-  and width it is drawn at.
+  and width it is drawn at. `DFA_Palette` and `DFA_PaletteColours`
+  (diskfont.library 1.19) open it in another palette of its `CPAL`
+  table, colours of it replaced - CSS's `font-palette` and
+  `@font-palette-values` -, for a program that paints its glyphs in
+  colour (`GlyphPaints`): another outline of the one file in memory.
+
+**A font from memory** (diskfont.library 1.19). `AddFontData(data,
+length, tags)` adds a font a program has in memory - a page's
+`@font-face`, as TrueType, OpenType, a collection, WOFF or WOFF2 - and
+answers a handle, a `FontData`; `DFA_FontData` names it in the tags of
+`OpenDiskFont` and `OpenOutlineFontTagList` in place of a family's
+files, and the name asked only names the font made of it. The library
+keeps its own copy: WOFF's tables unpacked by zlib, WOFF2's stream by
+Brotli (compression.library 1.2) and its transformed glyphs and widths
+written out again as TrueType has them. `RemFontData` removes it: what
+nobody holds of it is freed at once, and the copy with the last size or
+outline of it.
+
+```zig
+const font = dfb.AddFontData(woff2.ptr, @intCast(woff2.len), null) orelse return error.NotAFont;
+defer dfb.RemFontData(font);
+const tags = [_]utility.TagItem{
+    .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(font) },
+    .{ .tag = diskfont.DFA_Weight, .data = 700 },
+    .{ .tag = diskfont.DFA_Em, .data = 16 * 64 },
+    .{ .tag = utility.TAG_DONE, .data = 0 },
+};
+const size = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 16, .tags = &tags }) orelse return;
+defer gb.CloseFont(size);
+```
+
+`OpenDiskFont` makes a size of the same face from the same tags in
+`TextAttr.tags`, and since 1.19 shapes its texts as CSS asks:
+`DFA_Features` and `DFA_FeatureCount` switch the font's features on or
+off (`font-feature-settings`, `font-variant-*`, `font-kerning`), and
+`DFA_Language` names the language as BCP 47 writes it (`lang`), for the
+forms a font has for it. Its `shape` hook passes both to
+truetypeshaping.library's `ShapeText`, and its fallbacks are shaped the
+same. A face asked again with the same features in the same order, a
+language of the same four letters and the same palette is the face made
+before; the face's own tags say what it was made with.
 
 ```zig
 var family: [64]u8 = undefined;
@@ -575,6 +625,40 @@ const tags = [_]utility.TagItem{
 const font = dfb.OpenOutlineFontTagList(@ptrCast(&family), &tags) orelse return;
 defer dfb.CloseOutlineFont(font);
 ```
+
+**A page's own fonts** (html.library 1.7) are made of these calls. The
+faces a page's `@font-face` rules name (css.library 1.12's `FontFace`)
+come before the system's families of the same name: of a family's faces
+those CSS takes for a font group - the nearest width, slant and weight -
+make one font, each character drawn in the first face whose
+`unicode-range` holds it and the rest in the families after it in the
+list. A face's file is fetched through the page's `html.FetchHook` the
+first time a text has a character of its range, once for every face
+that names the same address, added with `AddFontData` and removed when
+the page is disposed of; `local()` names a family on FONTS:. A face is
+opened at the em times its `size-adjust`, at its weight and width held
+to its ranges, its `ascent-override`, `descent-override` and
+`line-gap-override` the measures of its line. Every face, the system's
+too, is opened with the features `font-kerning`, `font-variant-*`,
+`font-variant-alternates` and `font-feature-settings` ask for - in CSS's
+order, the face's own `font-feature-settings` first -, the language of
+`font-language-override`, the palette of `font-palette` (a
+`@font-palette-values` rule's for the faces of its families alone), and
+on its axes where it varies (`DFA_Axes`): the optical size at the font's
+size in pixels unless `font-optical-sizing` is `none`, then the face's
+own `font-variation-settings`, then the property's. Where
+a font has no small capitals of its own (`smcp`, `c2sc`, `pcap`, `c2pc`
+in its `GSUB`), they are made of its capitals at 70% of the size, unless
+`font-synthesis-small-caps` is `none`. Where a family has no face as
+heavy or as slanted as asked, graphics' soft styles draw the rest over
+the face it has (html.library 1.7), as Blink makes them: a bold where
+the face is more than 200 lighter than asked - a page's own font where
+600 or more is asked of a rule under 600 -, an italic where the face is
+upright and a slant is asked, unless `font-synthesis-weight` or
+`font-synthesis-style` is `none`. A bold made is a pixel wider a
+character. A font with glyphs in colour
+(`COLR`) has them painted from `GlyphPaints` by vector.library, in the
+palette it was opened in.
 
 ## Outline fonts
 
@@ -750,7 +834,11 @@ and hands out how - for a program that draws vector shapes, as
 svg.datatype does; `RenderGlyph` draws the outline.
 
 - `GlyphPaints`: the glyph's layers of the `COLR` table, coloured from
-  the first palette of `CPAL`, as steps (`STEP_*`, a `PaintStep` each)
+  a palette of `CPAL` - the first, or the one `OpenOutline` was given
+  (`TTA_Palette`, 1.19: a number, or the first the font marks for a
+  light or a dark ground, `PALETTE_LIGHT` and `PALETTE_DARK`), with
+  colours of it replaced (`TTA_PaletteColours`) as CSS's
+  `@font-palette-values` replaces them -, as steps (`STEP_*`, a `PaintStep` each)
   in the font's units, y up: other glyphs' outlines filled with a
   colour or a linear, radial or sweeping gradient, inside clips of
   outlines and of boxes, through transforms, on layers put down in one

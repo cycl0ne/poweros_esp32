@@ -53,6 +53,8 @@ pub const M_SOS: u8 = 0xDA;
 pub const M_DQT: u8 = 0xDB;
 pub const M_DRI: u8 = 0xDD;
 pub const M_RST0: u8 = 0xD0;
+/// Exif's segment, and XMP's.
+pub const M_APP1: u8 = 0xE1;
 pub const M_RST7: u8 = 0xD7;
 
 /// The order the sixty-four numbers of a block are written in: out from
@@ -202,6 +204,40 @@ pub fn readHeaders(file: []const u8, work: *Work) Error!void {
         at += 2 + length;
     }
     return Error.Corrupt;
+}
+
+/// The Exif block's TIFF structure, from the first `APP1` segment that
+/// is Exif's - `Exif`, two zeroes, then the structure; XMP's is an
+/// `APP1` too -, for `sdk.datatypes.exif` to read the camera's
+/// orientation out of. Null for a file without one. The segments are
+/// walked as `readHeaders` walks them, as far as the first scan.
+pub fn exifOf(file: []const u8) ?[]const u8 {
+    if (file.len < 4 or file[0] != 0xFF or file[1] != M_SOI) return null;
+    var at: usize = 2;
+    while (at + 4 <= file.len and file[at] == 0xFF) {
+        const marker = file[at + 1];
+        if (marker == 0xFF) {
+            at += 1;
+            continue;
+        }
+        if (marker == M_SOS or marker == M_EOI) return null;
+        const length = half(file[at + 2 ..]);
+        if (length < 2 or at + 2 + length > file.len) return null;
+        const body = file[at + 4 ..][0 .. length - 2];
+        if (marker == M_APP1 and body.len > 6 and std.mem.eql(u8, body[0..6], "Exif\x00\x00")) return body[6..];
+        at += 2 + length;
+    }
+    return null;
+}
+
+test "the Exif block found among the segments before the scan, past XMP's" {
+    const xmp = "\xFF\xE1\x00\x0Chttp://ns\x00";
+    const exif = "\xFF\xE1\x00\x0EExif\x00\x00MM\x00\x2A\x00\x00";
+    const file = "\xFF\xD8" ++ xmp ++ exif ++ "\xFF\xDA\x00\x02";
+    try testing.expectEqualStrings("MM\x00\x2A\x00\x00", exifOf(file).?);
+    try testing.expect(exifOf("\xFF\xD8" ++ xmp ++ "\xFF\xDA\x00\x02") == null);
+    try testing.expect(exifOf("\xFF\xD8\xFF\xDA\x00\x02" ++ exif) == null);
+    try testing.expect(exifOf("GIF89a") == null);
 }
 
 /// `DQT`: how finely each of a block's sixty-four numbers was kept.

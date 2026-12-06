@@ -135,13 +135,22 @@ pub const LIBRARY_VERSION = 0;
 /// RastPort is put on another buffer (`SetRPAttrs`' `RPTAG_BitMap`,
 /// `RPTAG_Surface`), for a window's that follows its screen to another
 /// display - main's 0.58, made beside the css branch's 0.58 to 0.61 and
-/// joined with them. The version stays 0 until there is something to
-/// demand of it.
-pub const LIBRARY_REVISION = 62;
+/// joined with them. 63: a surface keeps its alpha (`PIXMAPF_ALPHA`,
+/// made by `AllocBitMapTagList`'s `BMTAG_Alpha` cleared to nothing):
+/// a pen, a glyph's edge or a picture laid on it lands as one layer over
+/// another, the alpha `a + under * (1 - a)`, so a page's group with
+/// opacity or a shadow is drawn on a layer of its own and laid over the
+/// window afterwards. 64: the glyphs a text is drawn with told
+/// (`TextGlyphs`, LVO -376) - each with the font of the chain it is of,
+/// what it is in that font and where its origin is from the point -, so
+/// a program draws them itself where `Text` puts them: their outlines
+/// stroked. The version stays 0 until there is something to demand of
+/// it.
+pub const LIBRARY_REVISION = 64;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "03.12.2026";
+const BUILD_DATE = "04.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

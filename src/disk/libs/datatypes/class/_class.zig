@@ -100,8 +100,11 @@ pub const Data = extern struct {
     fetch_hook: ?*const dtc.FetchHook = null,
 };
 
-/// `DTA_Link` of a class that has no links, or none pressed.
+/// `DTA_Link` of a class that has no links, or none pressed; and
+/// `DTA_LinkType` of one with no forms.
 const no_link: [*:0]const u8 = "";
+/// `DTA_LinkMethod` of a class with no forms.
+const link_get: [*:0]const u8 = "GET";
 
 /// A string copied into memory of its own, and the old copy given back.
 pub fn takeString(db: *DataTypesBase, into: *?[*:0]u8, text: ?[*:0]const u8) void {
@@ -254,6 +257,11 @@ fn getAttr(own: *Data, attr: utility.Tag, storage: *usize) bool {
         dtc.DTA_SourceAddress => @intFromPtr(own.source_address orelse own.name),
         dtc.DTA_FetchHook => @intFromPtr(own.fetch_hook),
         dtc.DTA_Link => @intFromPtr(no_link),
+        // Every link of a class with no forms is fetched as it is.
+        dtc.DTA_LinkMethod => @intFromPtr(link_get),
+        dtc.DTA_LinkBody => 0,
+        dtc.DTA_LinkBodyLength => 0,
+        dtc.DTA_LinkType => @intFromPtr(no_link),
         dtc.DTA_DataType => @intFromPtr(own.data_type),
         dtc.DTA_BaseName => if (own.data_type) |dt| @intFromPtr(dt.header.base_name) else 0,
         dtc.DTA_GroupID => if (own.data_type) |dt| dt.header.group_id else 0,

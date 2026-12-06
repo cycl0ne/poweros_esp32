@@ -109,6 +109,7 @@ const utf8 = @import("sdk").utility.utf8;
 const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
 const seam = @import("seam.zig");
+const pictures_mod = @import("pictures.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const counters = @import("counters.zig");
@@ -580,11 +581,15 @@ const Content = struct {
                     least = width;
                     const outer = b.margin[top] + b.height + b.margin[bottom];
                     // Its baseline: its last line's, else its bottom
-                    // margin edge - a flex container's first (CSS Flexbox
-                    // 1's 8.5), whatever its overflow, and a table's its
-                    // first row's (CSS 2's 10.8.1).
-                    const baseline: i32 = if (box_mod.isFlexContainer(b) or b.part == .wrapper)
+                    // margin edge - a flex or grid container's first (CSS
+                    // Flexbox 1's 8.5, CSS Grid 2's 10.8), whatever its
+                    // overflow, and a table's its first row's (CSS 2's
+                    // 10.8.1).
+                    const field_baseline = fieldBaseline(b);
+                    const baseline: i32 = if (box_mod.holdsItems(b) or b.part == .wrapper)
                         (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
+                    else if (field_baseline != null)
+                        b.margin[top] + field_baseline.?
                     else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
                     v.ascent = baseline;
                     v.descent = outer - baseline;
@@ -962,6 +967,16 @@ pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32
 
 /// The used line height of a box in `face`: `normal` the font's own,
 /// a number times the font's size, a length as it is.
+/// A field's baseline, whatever its overflow: its first line's - a line
+/// of text's, a select's, a button's, as Blink has them. A text field of
+/// lines and a list, which scroll, have the bottom of their margin box.
+fn fieldBaseline(b: *const Box) ?i32 {
+    return switch (b.field) {
+        .text, .button, .menu, .file => b.first_baseline,
+        else => null,
+    };
+}
+
 pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
     const lh = style.font.line_height;
     return switch (lh.kind) {
@@ -1113,6 +1128,40 @@ fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
 /// inline block's character. Unicode's rules read the whole text in each
 /// tailoring the items ask for, one in most blocks.
 fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
+    try unicodeBreaks(c, breaks);
+    // `break-spaces`: one after every space too, between two as well
+    // (CSS Text 3's 5.1).
+    const m = c.l.memory;
+    const text = c.text.items();
+    var spaces: List(u32) = .{};
+    defer spaces.deinit(m);
+    for (c.items.items()) |item| {
+        if (item.kind != .text or item.style.text.white_space_collapse != .break_spaces) continue;
+        var at = item.start;
+        while (at < item.end) : (at += 1) {
+            if (text[at] == ' ' and at + 1 < text.len) try spaces.append(m, at + 1);
+        }
+    }
+    if (spaces.len == 0) return;
+    var merged: List(u32) = .{};
+    defer merged.deinit(m);
+    const found = breaks.items();
+    const more = spaces.items();
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < found.len or j < more.len) {
+        const next = if (j == more.len or (i < found.len and found[i] <= more[j])) found[i] else more[j];
+        if (i < found.len and found[i] == next) i += 1;
+        if (j < more.len and more[j] == next) j += 1;
+        try merged.append(m, next);
+    }
+    breaks.len = 0;
+    for (merged.items()) |at| try breaks.append(m, at);
+}
+
+/// The soft wrap opportunities UAX 14 finds, each character's by its
+/// own box's tailoring.
+fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
     const m = c.l.memory;
     const text = c.text.items();
     const items = c.items.items();
@@ -2768,6 +2817,8 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     var line_hang: i32 = 0;
     // What of that hangs away from the greatest width: spaces not kept.
     var line_gone: i32 = 0;
+    // What of it the floats met on it take.
+    var line_floats: i32 = 0;
     const indent = l.length(block.style.text.text_indent.value, 0);
     line_width = indent;
     for (units.items()) |u| {
@@ -2777,7 +2828,14 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             // alone, its greatest on the line (Blink's).
             if (out.box.out.floats()) {
                 s.min = @max(s.min, u.least);
+                // One that clears them goes below those before it.
+                if (out.box.style.layout.clear != .none) {
+                    s.max = @max(s.max, line_width);
+                    line_width -= line_floats;
+                    line_floats = 0;
+                }
                 line_width += out.width;
+                line_floats += out.width;
             }
             continue;
         }
@@ -2808,6 +2866,7 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             line_width = 0;
             line_hang = 0;
             line_gone = 0;
+            line_floats = 0;
             s.min = @max(s.min, run - run_hang);
             run = 0;
         }
@@ -2825,12 +2884,38 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     const marker = item.marker orelse return;
     if (!item.flags.marker_outside) return;
     const run = marker.first orelse return;
+    const content_start = item.border[left] + item.padding[left];
+    if (run.picture) |picture| {
+        // A picture - `list-style-image`'s, or the marker's `content` -:
+        // its natural size, its bottom on the first line's baseline;
+        // `list-style-image`'s 7 pixels from the text, as Blink sets it.
+        // A drawn picture without a size an em square by default (CSS
+        // Lists 3's 3.1).
+        const em = seam.fromPx(run.style.font.size);
+        const size = pictures_mod.concrete(picture.naturalAt(run.style.effects.image_orientation_none, run.density), null, null, .{ em, em });
+        run.x = 0;
+        run.y = 0;
+        run.width = size[0];
+        run.height = size[1];
+        marker.width = size[0];
+        marker.height = size[1];
+        const offset = size[0] + if (marker.style.generated.content == .normal) 7 * seam.unit else 0;
+        marker.x = if (item.style.text.direction == .rtl) item.width - item.border[right] - item.padding[right] + offset - size[0] else content_start - offset;
+        // Without a line of its own, on the baseline of the empty line
+        // the marker makes, its strut's.
+        const baseline = item.first_baseline orelse blk: {
+            const strut = try l.face(item.style.font);
+            break :blk item.border[top] + item.padding[top] + verticalOf(l, item.style, strut).ascent;
+        };
+        marker.y = baseline - size[1];
+        marker.first_baseline = size[1];
+        return;
+    }
     const face = try l.face(marker.style.font);
     const spacing = spacingOf(l, marker.style);
     const w = l.fonts.width(face.font, run.text, spacing);
     const a = face.metrics.ascent;
     const symbol = marker.style.generated.content == .normal and marker.style.list.list_style_type.kind == .counter_style and counters.isSymbolic(mem.span(marker.style.list.list_style_type.name));
-    const content_start = item.border[left] + item.padding[left];
     const offset: i32 = if (symbol) (@divTrunc(@divTrunc(a, seam.unit) * 2, 3) + 8) * seam.unit else w;
     marker.width = w;
     marker.height = a + face.metrics.descent;

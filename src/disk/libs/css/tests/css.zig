@@ -1088,3 +1088,221 @@ test "the calls that read: on the library's stack, made by the first and kept fo
     // The last closer gives it back: `close` finds the memory whole.
     try rig.close();
 }
+
+test "a fragment's text found (1.11): StyleOver styles ::target-text where a rule names it, and only there" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\p::target-text { color: lime; background-color: green }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+
+    const div_style = cb.StyleElement(cascade, &div).?;
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_TARGET_TEXT, 0, div_style) == null);
+    const p_style = cb.StyleElement(cascade, &p).?;
+    const found = cb.StyleOver(cascade, css.CSSPE_TARGET_TEXT, 0, p_style).?;
+    try testing.expectEqual(@as(u32, 0xFF00FF00), found.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF008000), found.background.color.argb);
+    // Not a selection's.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_SELECTION, 0, p_style) == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "a page's own fonts (1.12): FontFace answers the sheets' @font-face faces, a style its features and palette" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\@font-face { font-family: Page Sans; src: url(a.woff2) format(woff2), url(a.eot) format(embedded-opentype); font-weight: 700 300 }
+        \\@supports font-format(woff) and font-tech(palettes) { @font-face { font-family: Page Serif; src: url(b.woff) format(woff) } }
+        \\@font-face { font-family: Page Mono }
+        \\p { font-feature-settings: "smcp", "onum" 0; font-palette: dark }
+    ;
+    const address = "styles/site.css";
+    const tags = [_]utility.TagItem{ .{ .tag = css.CSSA_Address, .data = @intFromPtr(address) }, .{} };
+    const sheet = cb.ParseSheetTagList(page, page.len, &tags).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    // The faces in their order, the source the library does not answer
+    // for left out; a rule without a source no face.
+    const sans = cb.FontFace(cascade, 0).?;
+    try testing.expectEqualStrings("Page Sans", std.mem.span(sans.family));
+    try testing.expectEqualStrings(address, std.mem.span(sans.base.?));
+    try testing.expectEqual(@as(u32, 1), sans.source_count);
+    try testing.expectEqualStrings("a.woff2", std.mem.span(sans.sources[0].text));
+    try testing.expectEqual(css.FontFormat.woff2, sans.sources[0].format);
+    try testing.expectEqual([2]f32{ 300, 700 }, sans.weight);
+    const serif = cb.FontFace(cascade, 1).?;
+    try testing.expectEqualStrings("Page Serif", std.mem.span(serif.family));
+    try testing.expect(cb.FontFace(cascade, 2) == null);
+
+    const p = css.Element{ .name = "p", .flags = .{ .root = true } };
+    const style = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 2), style.font.feature_count);
+    try testing.expectEqual(css.FeatureSetting{ .tag = "onum".*, .value = 0 }, style.font.features.?[0]);
+    try testing.expectEqual(css.FeatureSetting{ .tag = "smcp".* }, style.font.features.?[1]);
+    try testing.expectEqual(css.FontPaletteKind.dark, style.font.palette.kind);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "what a state reaches (1.14): StateEffects answers from the compounds that test it, nested, through & and :has()" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\a:hover { color: red }
+        \\nav li:hover > ul { display: block }
+        \\.card:focus-within + .card { outline: 1px solid }
+        \\:is(.menu:hover, .bar) span { color: blue }
+        \\.tab { &:checked ~ .panel { display: block } }
+        \\p:hover::before { content: "x" }
+        \\:read-only { color: grey }
+        \\@media (width > 100000px) { em:active { color: red } }
+        \\li:nth-child(odd of :focus) { color: red }
+        \\li:nth-last-child(1 of .x:focus-visible) { color: red }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const hover = css.ElementState{ .hover = true };
+
+    // The subject: the element itself; one of its pseudo-elements too.
+    const a = css.Element{ .name = "a" };
+    try testing.expectEqual(css.CSSSE_SELF, cb.StateEffects(cascade, &a, &hover));
+    try testing.expectEqual(css.CSSSE_SELF, cb.StateEffects(cascade, &css.Element{ .name = "p" }, &hover));
+    // Followed by a child combinator: what it holds.
+    try testing.expectEqual(css.CSSSE_DESCENDANTS, cb.StateEffects(cascade, &css.Element{ .name = "LI" }, &hover));
+    // By its class, in a list a compound holds that is not the subject.
+    const menu_classes = [_][*:0]const u8{ "x", "menu" };
+    const menu = css.Element{ .name = "div", .classes = &menu_classes, .class_count = 2 };
+    try testing.expectEqual(css.CSSSE_DESCENDANTS, cb.StateEffects(cascade, &menu, &hover));
+    // A sibling combinator after it: its later siblings.
+    const card_classes = [_][*:0]const u8{"card"};
+    const card = css.Element{ .name = "section", .classes = &card_classes, .class_count = 1 };
+    try testing.expectEqual(css.CSSSE_SIBLINGS, cb.StateEffects(cascade, &card, &.{ .focus_within = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &card, &hover));
+    // Through `&`: the outer rule's compound, before `~`.
+    const tab_classes = [_][*:0]const u8{"tab"};
+    const tab = css.Element{ .name = "input", .classes = &tab_classes, .class_count = 1 };
+    try testing.expectEqual(css.CSSSE_SIBLINGS, cb.StateEffects(cascade, &tab, &.{ .checked = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "input" }, &.{ .checked = true }));
+    // `:read-only` tests `read_write`; a rule that does not hold, nothing.
+    try testing.expectEqual(css.CSSSE_SELF, cb.StateEffects(cascade, &css.Element{ .name = "input" }, &.{ .read_write = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "em" }, &.{ .active = true }));
+    // An element no compound may match, and a state no rule tests.
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "div" }, &hover));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &a, &.{ .target = true }));
+    // Counted by `:nth-child(... of S)`: the later siblings too; by
+    // `:nth-last-child()`, the earlier: any element, where it may be
+    // one of S.
+    try testing.expectEqual(css.CSSSE_SELF | css.CSSSE_SIBLINGS, cb.StateEffects(cascade, &css.Element{ .name = "li" }, &.{ .focus = true }));
+    const all_four = css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS;
+    const x_classes = [_][*:0]const u8{"x"};
+    try testing.expectEqual(all_four, cb.StateEffects(cascade, &css.Element{ .name = "b", .classes = &x_classes, .class_count = 1 }, &.{ .focus_visible = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &a, &.{ .focus_visible = true }));
+
+    // A state in `:has()` reaches any element, from the elements its
+    // compound may match: the sheets asked again once one is added.
+    const more = "main:has(img:hover) { color: red } @scope (.box:focus) { p { color: red } }";
+    const second = cb.ParseSheetTagList(more, more.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, second));
+    const all = css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS;
+    try testing.expectEqual(all, cb.StateEffects(cascade, &css.Element{ .name = "img" }, &hover));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "div" }, &hover));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "img" }, &.{ .target = true }));
+    const box_classes = [_][*:0]const u8{"box"};
+    try testing.expectEqual(all, cb.StateEffects(cascade, &css.Element{ .name = "div", .classes = &box_classes, .class_count = 1 }, &.{ .focus = true }));
+
+    // In `:not()`, of the element the compound that holds it is of: an
+    // element that cannot be a `.stack` reaches nothing by it.
+    const third_text = ".stack:not(:active) > .more { color: red } :is(.right .body):active:not([x]) .avatar { color: red } .icon:where(:not(:active)) { color: red }";
+    const third = cb.ParseSheetTagList(third_text, third_text.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, third));
+    const stack_classes = [_][*:0]const u8{"stack"};
+    try testing.expectEqual(css.CSSSE_DESCENDANTS, cb.StateEffects(cascade, &css.Element{ .name = "div", .classes = &stack_classes, .class_count = 1 }, &.{ .active = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "html" }, &.{ .active = true }));
+    // `defined`, true by default, changes where it is given false.
+    const fourth_text = "x-y:not(:defined) + p { color: red }";
+    const fourth = cb.ParseSheetTagList(fourth_text, fourth_text.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, fourth));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "x-y" }, &.{ .hover = true }));
+    try testing.expectEqual(css.CSSSE_SIBLINGS, cb.StateEffects(cascade, &css.Element{ .name = "x-y" }, &.{ .defined = false }));
+    // `:where()` names nothing itself: `.icon` holds it.
+    const icon_classes = [_][*:0]const u8{"icon"};
+    try testing.expectEqual(css.CSSSE_SELF, cb.StateEffects(cascade, &css.Element{ .name = "span", .classes = &icon_classes, .class_count = 1 }, &.{ .active = true }));
+    // Its name in `:is()`.
+    const body_classes = [_][*:0]const u8{"body"};
+    try testing.expectEqual(css.CSSSE_DESCENDANTS, cb.StateEffects(cascade, &css.Element{ .name = "div", .classes = &body_classes, .class_count = 1 }, &.{ .active = true }));
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(fourth);
+    cb.DisposeSheet(third);
+    cb.DisposeSheet(second);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "a walk begun again (1.14): RestartCascade keeps the styles, the same style answered as the same pointer" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    // A calculation the same each time too: kept once.
+    const page = "a { color: blue } a:hover { color: red } p + a { color: green } p { width: min(100%, 30em) }";
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const root = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const first = css.Element{ .name = "p", .index = 1, .count = 3 };
+    var link = css.Element{ .name = "a", .index = 2, .count = 3 };
+    const last = css.Element{ .name = "a", .index = 3, .count = 3 };
+    const styles = struct {
+        fn walk(b: *CSSBase, c: *css.Cascade, r: *const css.Element, kids: [3]*const css.Element) [4]*const css.Style {
+            var out: [4]*const css.Style = undefined;
+            out[0] = b.StyleElement(c, r).?;
+            for (kids, 1..) |kid, i| {
+                out[i] = b.StyleElement(c, kid).?;
+                b.LeaveElement(c);
+            }
+            b.LeaveElement(c);
+            return out;
+        }
+    };
+    const was = styles.walk(cb, cascade, &root, .{ &first, &link, &last });
+    try testing.expectEqual(@as(u32, 0xFF008000), was[2].text.color.argb);
+    try testing.expectEqual(css.LengthKind.expression, was[1].box.width.value.kind);
+
+    // Again, the link hovered: its style new, the others' the same, the
+    // old one kept; the sibling before it entered first as before.
+    cb.RestartCascade(cascade);
+    link.state.hover = true;
+    const now = styles.walk(cb, cascade, &root, .{ &first, &link, &last });
+    try testing.expect(now[0] == was[0]);
+    try testing.expect(now[1] == was[1]);
+    try testing.expect(now[2] != was[2]);
+    try testing.expect(now[3] == was[3]);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), now[2].text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF008000), was[2].text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), now[3].text.color.argb);
+
+    // Left again: the first walk's style answered again.
+    cb.RestartCascade(cascade);
+    link.state.hover = false;
+    const back = styles.walk(cb, cascade, &root, .{ &first, &link, &last });
+    try testing.expect(back[2] == was[2]);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}

@@ -173,6 +173,12 @@ pub fn PointerMap(comptime V: type) type {
             memory.free(Entry, map.room);
             map.* = .{};
         }
+
+        /// Every entry taken out, the room kept.
+        pub fn clear(map: *Self) void {
+            for (map.room) |*e| e.* = .{};
+            map.count = 0;
+        }
     };
 }
 
@@ -186,7 +192,10 @@ pub const Pool = struct {
     chunk: ?*Chunk = null,
     used: usize = 0,
 
-    const chunk_bytes = 32 * 1024;
+    /// A chunk's room: with its head, 32 KB - the largest block of a
+    /// class of the heap html.library gives a page (libs/heap's
+    /// `most_class`).
+    const chunk_bytes = 32 * 1024 - @sizeOf(Chunk);
 
     const Chunk = extern struct {
         next: ?*Chunk,
@@ -196,6 +205,14 @@ pub const Pool = struct {
 
     pub fn init(memory: Memory) Pool {
         return .{ .memory = memory };
+    }
+
+    /// The bytes its chunks take of the caller's memory.
+    pub fn held(pool: *const Pool) usize {
+        var sum: usize = 0;
+        var chunk = pool.chunk;
+        while (chunk) |c| : (chunk = c.next) sum += @sizeOf(Chunk) + c.size;
+        return sum;
     }
 
     /// Every block given back.

@@ -191,6 +191,7 @@ test {
     _ = @import("libs/css/tests/css.zig");
     _ = @import("libs/html/tests/html.zig");
     _ = @import("libs/html/tests/page.zig");
+    _ = @import("libs/html/page/_measures.zig");
     _ = @import("libs/asl/tests/asl.zig");
     _ = @import("libs/iffparse/tests/iffparse.zig");
     _ = @import("libs/locale/tests/locale.zig");
@@ -278,9 +279,12 @@ test {
     _ = @import("classes/datatypes/svg/tests/svg.zig");
     _ = @import("classes/datatypes/ilbm/planes.zig");
     _ = @import("classes/datatypes/picture/tests/save.zig");
+    _ = @import("classes/datatypes/picture/tests/orientation.zig");
     _ = @import("classes/datatypes/bmp/decode.zig");
     _ = @import("classes/datatypes/bmp/icon.zig");
-    _ = @import("classes/datatypes/markdown/parse.zig");
+    _ = @import("classes/datatypes/markdown2/parse.zig");
+    _ = @import("classes/datatypes/markdown/commonmark.zig");
+    _ = @import("classes/datatypes/markdown/tests/spec.zig");
     _ = @import("classes/datatypes/text/layout.zig");
     _ = @import("classes/datatypes/html1/elements.zig");
     _ = @import("classes/datatypes/html1/tokens.zig");

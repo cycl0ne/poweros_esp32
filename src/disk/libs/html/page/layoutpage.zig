@@ -55,6 +55,90 @@ const _page = @import("_page.zig");
 /// by its paragraph's direction - each paragraph's own by its first
 /// letter of a direction under `unicode-bidi: plaintext`.
 ///
+/// Since 1.5 a grid is laid out as CSS Grid 2 lays it out: its explicit
+/// grid the tracks, line names and areas `grid-template` gives -
+/// `repeat()` with `auto-fill` and `auto-fit` filled to its room -; its
+/// items placed by their lines, names and areas, the others in turn as
+/// `grid-auto-flow` says, sparse or dense, in the tracks `grid-auto-rows`
+/// and `grid-auto-columns` add; its tracks sized by what their items ask
+/// and their shares (`fr`), the room left put between them by
+/// `justify-content` and `align-content`; each item in its area as
+/// `justify-self` and `align-self` say - stretched, at a side, centred or
+/// on its row's baseline. A box positioned absolutely in a grid is held
+/// in the area its lines make. A grid's and a flex box's items are
+/// painted in their `order`. A grid item whose columns or rows are
+/// `subgrid` takes the tracks it spans for its own there: its lines named
+/// as its list and the grid's name them, its items sized with the grid's
+/// - its margin, border and padding at its edges and half the difference
+/// of its gaps and the grid's within -, their baselines shared with the
+/// grid's items in its rows.
+///
+/// Since 1.6 a form's fields are laid out and drawn as the browsers'
+/// are: a line of text, a text field of lines, a select, a file field
+/// and an `<input>`'s button each a block of its value - or of its
+/// `::placeholder`, its `::file-selector-button` -, as wide as its
+/// `size`, `cols` or widest option and as high as its `rows` or its
+/// list's `size` say, its text in the middle of its height; a `<button>`
+/// and a list of options show their children. A checkbox, a radio
+/// button, a range, a colour, `<meter>` and `<progress>` are drawn by the
+/// library in their state, in the page's `accent-color`, each as large
+/// as the browsers make it unless the page gives it a size;
+/// `appearance: none` leaves a field to the page's style alone, and a
+/// field the page gives a border or background of its own is drawn as
+/// the page says. `field-sizing: content` makes a field as large as what
+/// it holds. A `<details>` shows its `<summary>` and, open, its
+/// `::details-content`, the summary's marker a triangle turned as the
+/// details are.
+///
+/// Since 1.10 a box is contained as CSS Contain 2 says (`contain`, and
+/// what `container-type` - size containment and style, a formatting
+/// context of its own - and `content-visibility` add): its layout - a
+/// formatting context, a stacking context and the containing block of
+/// what is positioned in it of its own, no baseline to be aligned by,
+/// what it holds no one's to scroll to -; its painting - that and what
+/// it holds cut off at its overflow clip edge -; its size - as large as
+/// `contain-intrinsic-size` says, else as if it held nothing, a grid's
+/// tracks sized without its items -; its style - the counters and quotes
+/// in it its own. Neither the root nor the body contained gives its
+/// background or its overflow to the viewport. `content-visibility:
+/// hidden` lays out, draws and finds nothing of what a box holds. Where
+/// the page has size containers (CSS Conditional 5's container
+/// queries), it is styled again with their content boxes as they were
+/// laid out - for `@container` and the `cq` units of what they hold -
+/// and laid out again, until they stay, four times at most: the sizes
+/// kept with the page for the next layout. A scroll bar a container has
+/// for what it holds does not count against its size; one it always
+/// has does. `content-visibility: auto` skips what a box holds while it
+/// is far from the view - it is as large as `contain-intrinsic-size`
+/// says -, and lays it out once it is within half the viewport's height
+/// and width of the view, or holds the focus or the target, from then
+/// on; the page is laid out again until none more comes near. Where it
+/// was laid out at the same size and only parts came near since
+/// (`PageStale`), it is laid out again as it was styled, and the view
+/// kept on what it shows where parts above it grew.
+///
+/// Since 1.11 a block with `column-count` or `column-width` lays its
+/// content out in columns (CSS Multi-column Layout 1): as many and as
+/// wide as its width, the count and the width and `column-gap` make
+/// them, its content one flow as wide as a column, broken between its
+/// blocks and lines - not in a box that is monolithic, as `break-before`,
+/// `break-after`, `break-inside`, `orphans` and `widows` force or avoid -
+/// and anywhere in a block's room below what it holds or in a float that
+/// holds nothing. The columns are balanced, as Blink balances them,
+/// where its height is not given; filled one after another where it is,
+/// or where `max-height` holds it and `column-fill` is `auto`, more
+/// columns past its end where the flow does not fit. `column-span: all`
+/// lays a block in the flow - in blocks that begin no formatting context
+/// too - across all the columns, parting them into sets, each balanced
+/// alone; a fieldset's legend stays above its columns, a button's
+/// content has them. `column-rule` is drawn between the columns that
+/// hold something, the last set's to the content box's end where the
+/// height is given; a line, or a box painted whole, is drawn in the
+/// column it begins in, all of it, and what is positioned in the flow
+/// is broken across the columns as the flow is. What is at a point and
+/// where a node is are found through the columns; a column that holds a
+/// multi-column container breaks it not.
+///
 /// An `<img>` is as large as its picture, a side the page gives the
 /// other by the picture's ratio, held in by `min-width` and `max-width`
 /// as CSS 2 holds a replaced element, on the baseline where it is
@@ -114,6 +198,6 @@ const _page = @import("_page.zig");
 pub fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32 {
     _ = hb;
     const h = _page.heldOf(page);
-    h.page.layOut(width, height) catch return html.HTMLERR_NOMEM;
+    h.page.layOutAsked(width, height) catch return html.HTMLERR_NOMEM;
     return html.HTML_OK;
 }

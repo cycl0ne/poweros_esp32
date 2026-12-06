@@ -249,6 +249,38 @@ pub const Canvas = struct {
         return result;
     }
 
+    /// `pushBlendLayer`, the layer starting as a copy of what lies under
+    /// it (since 1.6): of the layer under it, as far as that was drawn
+    /// on, or of all of the caller's pens. CSS's `backdrop-filter` -
+    /// the copy filtered (`filterLayer`) and put down again.
+    pub fn pushBackdropLayer(canvas: *Canvas, opacity: f32, mode: u32) i32 {
+        const under = canvas.drawTarget();
+        const pushed = canvas.depth;
+        const result = canvas.pushBlendLayer(opacity, mode);
+        if (canvas.depth == pushed) return result;
+        const layer = &canvas.layers[pushed];
+        const own = layer.pens orelse return result;
+        if (under.pens == null) return result;
+        var top: u32 = 0;
+        var bottom = canvas.height;
+        var left: u32 = 0;
+        var right = canvas.width;
+        if (under.layer) |below| {
+            top = below.top;
+            bottom = @min(below.bottom, canvas.height);
+            left = below.left;
+            right = @min(below.right, canvas.width);
+        }
+        if (top >= bottom or left >= right) return result;
+        var y = top;
+        while (y < bottom) : (y += 1) {
+            const row = rowOf(under, y);
+            @memcpy(own[@as(usize, y) * canvas.width + left ..][0 .. right - left], row[left..right]);
+        }
+        layer.mark(top, bottom, left, right);
+        return result;
+    }
+
     /// The last layer pushed put down on what is under it, and given back.
     pub fn popLayer(canvas: *Canvas) void {
         if (canvas.beyond > 0) {
@@ -639,7 +671,7 @@ pub const Canvas = struct {
                     canvas.ramp = made;
                     break :made made;
                 };
-                gradient.fillRamp(ramp, paint.stops.?[0..paint.stop_count], paint.flags & vector.PAINTF_LINEARRGB != 0);
+                gradient.fillRamp(ramp, paint.stops.?[0..paint.stop_count], gradient.Mixing.of(paint));
             },
         }
         return .{ .kind = kind, .opacity = paint.opacity * fade, .aliased = paint.flags & vector.PAINTF_ALIASED != 0 };
@@ -1141,6 +1173,45 @@ test "shapes on a layer overlap at its opacity once; without the memory for it, 
         try testing.expectEqual(@as(Pen, 0), pens[1 * 10 + 8]);
     }
     refused_size = 0;
+}
+
+test "a backdrop layer starts as what is under it: the caller's pens, or as much of the layer under as was drawn on" {
+    const canvas = Canvas.create(test_memory, 10, 10).?;
+    defer canvas.destroy();
+    var pens: [100]Pen = @splat(0xFFFF_0000);
+    canvas.setPens(&pens, 0);
+    const square = Path.create(test_memory).?;
+    defer square.destroy();
+    addSquare(square, 2, 2, 4);
+
+    // A copy of the red, put down on it again: nothing changes.
+    try testing.expectEqual(vector.VECTOR_OK, canvas.pushBackdropLayer(1, vector.BLEND_NORMAL));
+    try testing.expectEqual(@as(Pen, 0xFFFF_0000), canvas.layers[0].pens.?[7 * 10 + 7]);
+    canvas.popLayer();
+    for (pens) |pen| try testing.expectEqual(@as(Pen, 0xFFFF_0000), pen);
+
+    // Blue drawn on the copy, the copy put down at a half: the red is red
+    // outside the square, and half blue inside it.
+    _ = canvas.pushBackdropLayer(0.5, vector.BLEND_NORMAL);
+    _ = canvas.fill(square, .{}, &solid(0, 0, 1), vector.RULE_NONZERO);
+    canvas.popLayer();
+    try testing.expectEqual(@as(Pen, 0xFFFF_0000), pens[0]);
+    try testing.expectEqual(@as(Pen, 0xFF80_0080), pens[3 * 10 + 3]);
+
+    // On a layer drawn on only in the square, the copy is that much.
+    @memset(&pens, 0);
+    _ = canvas.pushLayer(1);
+    _ = canvas.fill(square, .{}, &solid(0, 1, 0), vector.RULE_NONZERO);
+    _ = canvas.pushBackdropLayer(1, vector.BLEND_NORMAL);
+    const copy = canvas.layers[1];
+    try testing.expectEqual(@as(Pen, 0xFF00_FF00), copy.pens.?[3 * 10 + 3]);
+    try testing.expectEqual(@as(Pen, 0), copy.pens.?[8 * 10 + 8]);
+    try testing.expectEqual(@as(u32, 2), copy.top);
+    try testing.expectEqual(@as(u32, 6), copy.bottom);
+    canvas.popLayer();
+    canvas.popLayer();
+    try testing.expectEqual(@as(Pen, 0xFF00_FF00), pens[3 * 10 + 3]);
+    try testing.expectEqual(@as(Pen, 0), pens[8 * 10 + 8]);
 }
 
 test "Porter and Duff's operators: a layer in clears what it is not over, one out cuts a hole, a clip keeps the rest" {

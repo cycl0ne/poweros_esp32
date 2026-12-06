@@ -49,6 +49,10 @@ const CSSBase = _base.CSSBase;
 /// and `visibility`; the first letter its margins, paddings, borders
 /// and `float` besides. 1.6 took every property.
 ///
+/// Since 1.15 its `@container` conditions and `cq` units ask the
+/// containers from its element on: the element may be its
+/// pseudo-element's container.
+///
 /// CONTEXT:
 /// - Waits: only if the font hook waits.
 /// - Interrupts: no.

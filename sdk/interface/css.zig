@@ -43,6 +43,13 @@ pub const LVO = struct {
     pub const ScopeElement = libraries.lvo(29);
     pub const SystemColour = libraries.lvo(30);
     pub const StyleOver = libraries.lvo(31);
+    pub const MatchMediaA = libraries.lvo(32);
+    pub const SourceSizeA = libraries.lvo(33);
+    pub const FontFace = libraries.lvo(34);
+    pub const StateEffects = libraries.lvo(35);
+    pub const RestartCascade = libraries.lvo(36);
+    pub const StartTransitions = libraries.lvo(37);
+    pub const FreeTransitions = libraries.lvo(38);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -76,6 +83,13 @@ pub const Fn = struct {
     pub const ScopeElement = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
     pub const SystemColour = *const fn (*CSSBase, *const css.Cascade, ?*const css.Style, u32) callconv(.c) u32;
     pub const StyleOver = *const fn (*CSSBase, *css.Cascade, u32, u32, *const css.Style) callconv(.c) ?*const css.Style;
+    pub const MatchMediaA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) bool;
+    pub const SourceSizeA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) f32;
+    pub const FontFace = *const fn (*CSSBase, *css.Cascade, u32) callconv(.c) ?*const css.FontFace;
+    pub const StateEffects = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.ElementState) callconv(.c) u32;
+    pub const RestartCascade = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
+    pub const StartTransitions = *const fn (*CSSBase, *css.Cascade, *css.Element, *const css.Style, *const css.Style) callconv(.c) bool;
+    pub const FreeTransitions = *const fn (*CSSBase, *css.Cascade, ?*css.Transitions) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -224,5 +238,40 @@ pub const CSSBase = opaque {
     /// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
     pub fn StyleOver(self: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) ?*const css.Style {
         return libraries.call(self, LVO.StyleOver, Fn.StyleOver, .{ cascade, pseudo, up, parent });
+    }
+
+    /// Whether a media query list, as `<source media>` or `matchMedia()` writes it, holds for the cascade's screen; an empty list does. False for one it cannot read, and without the memory.
+    pub fn MatchMediaA(self: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) bool {
+        return libraries.call(self, LVO.MatchMediaA, Fn.MatchMediaA, .{ cascade, query });
+    }
+
+    /// The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels: its first entry whose media condition holds, its length worked out; -1 where none does (the caller takes the viewport's width), and without the memory.
+    pub fn SourceSizeA(self: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) f32 {
+        return libraries.call(self, LVO.SourceSizeA, Fn.SourceSizeA, .{ cascade, sizes });
+    }
+
+    /// The `index`th face of the cascade's `@font-face` rules that hold, in their order, with a family and a source the library answers for; null past the last, and without the memory to put the sheets in order. The cascade's until its sheets are put in order again.
+    pub fn FontFace(self: *CSSBase, cascade: *css.Cascade, index: u32) ?*const css.FontFace {
+        return libraries.call(self, LVO.FontFace, Fn.FontFace, .{ cascade, index });
+    }
+
+    /// The elements whose styles a change of `states` of the element `element` describes may change, as `css.CSSSE_*` or'd: itself, those inside it, its later siblings, any; 0 for none. The element's own states are not read.
+    pub fn StateEffects(self: *CSSBase, cascade: *css.Cascade, element: *const css.Element, states: *const css.ElementState) u32 {
+        return libraries.call(self, LVO.StateEffects, Fn.StateEffects, .{ cascade, element, states });
+    }
+
+    /// The walk begun again, the styles the cascade answered kept: an element styled as before is answered the same style. Kept until `ResetCascade`.
+    pub fn RestartCascade(self: *CSSBase, cascade: *css.Cascade) void {
+        return libraries.call(self, LVO.RestartCascade, Fn.RestartCascade, .{cascade});
+    }
+
+    /// The element's transitions kept up as its style changes from `before` to `after` at `element.time`: those done ended, those of properties `after` no longer transitions cancelled, and one started for each property `after` transitions whose value changed; `element.transitions` made, changed or given back. True while one runs. With `before` the same as `after` it only ends what is done.
+    pub fn StartTransitions(self: *CSSBase, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+        return libraries.call(self, LVO.StartTransitions, Fn.StartTransitions, .{ cascade, element, before, after });
+    }
+
+    /// The transitions given back; null is none.
+    pub fn FreeTransitions(self: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) void {
+        return libraries.call(self, LVO.FreeTransitions, Fn.FreeTransitions, .{ cascade, transitions });
     }
 };

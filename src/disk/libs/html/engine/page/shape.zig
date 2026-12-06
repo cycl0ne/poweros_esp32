@@ -143,13 +143,20 @@ fn cornerInset(r: [2]i32, d: i32) i32 {
 /// one not drawn yet. Kept in `pool`.
 pub fn of(l: *flow.Layout, box: *const Box, x: i32, y: i32) ?*Shape {
     const so = box.style.layout.shape_outside;
+    return shapeOf(l, box, so, so.box, x, y);
+}
+
+/// A basic shape `so` on `box`'s reference box `which`, its margin box's
+/// corner at (`x`, `y`): for `shape-outside`, and for `clip-path`
+/// (CSS Masking 1), which lays the same shapes on a box. Null for one
+/// not taken yet.
+pub fn shapeOf(l: *flow.Layout, box: *const Box, so: css.ShapeOutside, which: css.ShapeBox, x: i32, y: i32) ?*Shape {
     if (so.kind == .none or so.kind == .path or so.kind == .shape or so.kind == .image) return null;
     const mw = box.margin[left] + box.width + box.margin[right];
     const mh = box.margin[top] + box.height + box.margin[bottom];
     const clip = [4]i32{ x, y, x + mw, y + mh };
     // The reference box.
     var ref = clip;
-    const which: css.ShapeBox = so.box;
     if (which != .margin_box) {
         ref = .{ x + box.margin[left], y + box.margin[top], x + box.margin[left] + box.width, y + box.margin[top] + box.height };
         if (which == .padding_box or which == .content_box) {

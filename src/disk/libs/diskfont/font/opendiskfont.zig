@@ -28,7 +28,8 @@ const Contents = _font.Contents;
 /// SINCE: 1.0, fallback fonts since 1.8, an outline's glyphs made when
 /// wanted since 1.9, a variable font's own bold and italic since 1.13,
 /// a face by its tags and a size at an em since 1.17, a face's glyphs
-/// all made when wanted since 1.18. LVO -20.
+/// all made when wanted since 1.18, its features, language and palette
+/// since 1.19. LVO -20.
 ///
 /// INPUTS:
 /// - `text_attr` - the font's name ("spleen.font", or a path to its
@@ -40,7 +41,15 @@ const Contents = _font.Contents;
 ///     them; the weight is 700 where it is not given and `FSF_BOLD` is
 ///     asked, italic where `FSF_ITALIC` is;
 ///   - `DFA_Em` (u32) - the size as the em in 64ths of a pixel, in
-///     place of the height.
+///     place of the height;
+///   - `DFA_Features` (`[*]const truetypeshaping.Feature`) and
+///     `DFA_FeatureCount` (u32) - features its texts are shaped with
+///     (since 1.19);
+///   - `DFA_Language` (`[*:0]const u8`) - the language they are shaped
+///     in, as BCP 47 writes it (since 1.19);
+///   - `DFA_Palette` (u32), `DFA_PaletteColours` and
+///     `DFA_PaletteColourCount` - the palette its outline is opened in,
+///     as `OpenOutlineFontTagList` takes them (since 1.19).
 ///
 /// RESULT:
 /// The font, open: close it with graphics' `CloseFont`. Null if there is
@@ -59,14 +68,24 @@ const Contents = _font.Contents;
 /// line and not the em. A face made already at that size is the one
 /// answered. The font is called by the family's name and described by
 /// the `DFA_` tags as it is drawn - its weight, width and slant, its
-/// em, its place on its axes (`TextFont.tags`), which `AskFont` answers
-/// and which open it again, here and with graphics' `OpenFont`. What
+/// em, its place on its axes, its features, language and palette
+/// (`TextFont.tags`), which `AskFont` answers and which open it again,
+/// here and with graphics' `OpenFont`. What
 /// was asked and is not drawn - a bold the family has no face for - a
 /// program draws itself with the soft styles, if it will. A face's
 /// image holds no glyph but its missing one (since 1.18): every glyph
 /// is made the first time a text draws or measures it, and kept with
 /// the face (`TextFont.render`) - a page asks for faces at many sizes
-/// and draws a few dozen characters in each. graphics' text calls draw
+/// and draws a few dozen characters in each. A face's texts are shaped
+/// with its features and in its language where its outline has layout
+/// tables (since 1.19): its `shape` hook passes them to
+/// truetypeshaping.library's `ShapeText`, the features as a face keeps
+/// them - of two for one tag and the same characters the later, at most
+/// 32 - and the language as the four letters fonts list it under
+/// (`languageOf`), so "de" and "de-AT" ask for the one face. A face
+/// asked again with features, a language or a palette is the one made
+/// with the same ones: the features in the same order with the same
+/// values, the palette's colours too. graphics' text calls draw
 /// a face like any font; a program that reads a font's image itself
 /// asks without tags, and is given a size whose image is whole. A
 /// family with no outline at all is opened as below, its bold and
@@ -127,7 +146,7 @@ const Contents = _font.Contents;
 /// order written, so graphics' text calls take a character the font has
 /// no glyph for from the first of them that has one. A family of the
 /// list is itself given the families after it. A face's fallbacks are
-/// faces at its size. A family that is not
+/// faces at its size, with its features and language. A family that is not
 /// installed, cannot be had at the height, or is in memory as a font a
 /// program added, is passed over; a font of the ROM's at the height is
 /// taken as it is, and ends the chain. The file is read at each call
@@ -191,7 +210,9 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
         const asked = _face.askedOf(ub, tags, text_attr.style);
         const em: u32 = @intCast(@min(ub.GetTagData(diskfont.DFA_Em, 0, tags), ~truetype.TTSIZE_EM));
         const size = if (em != 0) truetype.TTSIZE_EM | em else want.y_size;
-        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size);
+        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &.{ .features = asked.features, .language = asked.language });
+        // A font added from memory is that font or none.
+        if (asked.data != null) return null;
         // A family of bitmaps alone: the face's bold and italic are
         // styles, and the em whole pixels.
         if (asked.weight >= 600) want.style |= graphics.FSF_BOLD;
@@ -210,7 +231,8 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
 }
 
 /// Whether `tags` ask for a face: a weight, a width, a slant, values on
-/// axes, or a size at an em.
+/// axes, features, a language, a palette, a font added from memory, or
+/// a size at an em.
 fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagItem) bool {
     if (tags == null) return false;
     for (_face.face_tags) |tag| {
@@ -225,7 +247,7 @@ fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagI
 /// the load lock.
 pub fn openFamilyFace(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const _face.Asked, size: u32, rows: u16) ?*TextFont {
     const family = dfb.dos_base.FilePart(name);
-    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size);
+    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size, &.{ .features = asked.features, .language = asked.language });
     const want = TextAttr{ .name = family, .y_size = rows };
     return openFamily(dfb, &want, name);
 }

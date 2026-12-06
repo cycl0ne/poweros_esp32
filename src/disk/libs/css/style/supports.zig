@@ -32,22 +32,24 @@ fn noSelectors(context: ?*anyopaque, values: *const syntax.Values, range: syntax
     return false;
 }
 
-/// The font technologies css.library 1.0 answers for: what
-/// truetype.library and truetypeshaping read. Palettes come with
-/// `font-palette` (row 11); AAT's and Graphite's tables are not read.
-const font_techs = [_]struct { []const u8, bool }{
+/// The font technologies the library answers for: what truetype.library
+/// and truetypeshaping read; palettes since 1.12, with `font-palette`
+/// (truetype.library 1.19). AAT's and Graphite's tables are not read, a
+/// font is not fetched in pieces. `@font-face`'s `tech()` keeps a source
+/// only where all it names are answered for (`fontrules.zig`).
+pub const font_techs = [_]struct { []const u8, bool }{
     .{ "features-opentype", true }, .{ "features-aat", false }, .{ "features-graphite", false },
     .{ "color-colrv0", true },      .{ "color-colrv1", true },  .{ "color-svg", true },
     .{ "color-sbix", true },        .{ "color-cbdt", true },    .{ "variations", true },
-    .{ "palettes", false },         .{ "incremental", false },
+    .{ "palettes", true },          .{ "incremental", false },
 };
 
-/// The font formats: TrueType and OpenType, alone or in a collection;
-/// WOFF and WOFF2 come with `@font-face` (row 11).
-const font_formats = [_]struct { []const u8, bool }{
+/// The font formats: TrueType and OpenType, alone or in a collection,
+/// and since 1.12 WOFF and WOFF2, which diskfont.library 1.19 unpacks.
+pub const font_formats = [_]struct { []const u8, bool }{
     .{ "collection", true }, .{ "embedded-opentype", false }, .{ "opentype", true },
-    .{ "svg", false },       .{ "truetype", true },           .{ "woff", false },
-    .{ "woff2", false },
+    .{ "svg", false },       .{ "truetype", true },           .{ "woff", true },
+    .{ "woff2", true },
 };
 
 /// A condition's answer: true, false, or not a condition at all.
@@ -270,7 +272,9 @@ test "conditions" {
     try expectAnswer("selector(:made-up)", .no);
     try expectAnswer("font-tech(color-COLRv1)", .yes);
     try expectAnswer("font-tech(incremental)", .no);
-    try expectAnswer("font-format(woff2)", .no);
+    try expectAnswer("font-format(woff2)", .yes);
+    try expectAnswer("font-format(embedded-opentype)", .no);
+    try expectAnswer("font-tech(palettes)", .yes);
     try expectAnswer("font-format(truetype)", .yes);
     try expectAnswer("unknown(foo)", .no);
     try expectAnswer("(foo bar)", .no);

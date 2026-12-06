@@ -19,10 +19,13 @@ Generated from the source by `./zig build autodoc`.
 - [DisposeSelector](#disposeselector) - A selector list given back. Null does nothing.
 - [DisposeSheet](#disposesheet) - A sheet given back with the sheets imported into it. Null does nothing.
 - [EnterShadowTree](#entershadowtree) - A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
+- [FontFace](#fontface) - A face of the cascade's `@font-face` rules: the fonts a page brings, for the program to fetch and to match the families of `css.Font` against before the system's.
+- [FreeTransitions](#freetransitions) - An element's transitions given back: for a program that drops the element, or the page, while some still run.
 - [ImportSheet](#importsheet) - The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
 - [LeaveElement](#leaveelement) - The element entered last and not yet left, left, once its children are done.
 - [LeaveShadowTree](#leaveshadowtree) - The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
 - [MarkElement](#markelement) - The element reached in the walk that looks ahead: its answers to the sheets' questions about what comes after it set in its marks.
+- [MatchMediaA](#matchmediaa) - Whether a media query list holds for the screen the cascade was made with: its width and height, its colour scheme, its dots per inch, the font size its `em` is.
 - [MatchSelector](#matchselector) - Whether the element entered last is one the selector list names.
 - [ParseColour](#parsecolour) - A CSS colour into `colour` as 0xAARRGGBB in sRGB; false when the text is none.
 - [ParseDeclarations](#parsedeclarations) - A declaration block on its own - a `style` attribute, an element's presentational hints - read; null without the memory.
@@ -30,10 +33,14 @@ Generated from the source by `./zig build autodoc`.
 - [ParseSelector](#parseselector) - A selector list read on its own; null when it is none or without the memory.
 - [ParseSheetTagList](#parsesheettaglist) - `length` bytes of CSS read into a sheet; null without the memory.
 - [ResetCascade](#resetcascade) - The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
+- [RestartCascade](#restartcascade) - The walk begun again, the styles the cascade answered kept: for a program that styles some elements of a tree again - those a state reaches (`StateEffects`) - while what it made of the old styles still holds them.
 - [ScopeElement](#scopeelement) - The element entered last made `:scope` to `MatchSelector` until it is left.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
+- [SourceSizeA](#sourcesizea) - The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
+- [StartTransitions](#starttransitions) - An element's transitions kept up as its style changes (CSS Transitions 1 §3): for a program that styles an element again - a state changed, a class, the page's size - and is to show its values going over from the old style to the new.
+- [StateEffects](#stateeffects) - The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
-- [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
+- [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
 - [SystemColour](#systemcolour) - A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
 
@@ -409,7 +416,8 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
 
 **SINCE**
 
-1.0, `CSSA_MonospaceSize` since 1.4. LVO -44.
+1.0, `CSSA_MonospaceSize` since 1.4, `CSSA_ReducedMotion`
+since 1.17. LVO -44.
 
 **INPUTS**
 
@@ -435,6 +443,8 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
   - `CSSA_Language` - the document's language where its root names
     none (`[*:0]const u8`, none), HTTP's `Content-Language`, for
     `:lang()`.
+  - `CSSA_ReducedMotion` - the user prefers less motion (false):
+    `prefers-reduced-motion: reduce`.
 
 **RESULT**
 
@@ -785,6 +795,149 @@ cb.LeaveShadowTree(cascade);
 cb.LeaveElement(cascade);
 ```
 
+## FontFace
+
+A face of the cascade's `@font-face` rules: the fonts a page brings, for the program to fetch and to match the families of `css.Font` against before the system's.
+
+**SYNOPSIS**
+
+```zig
+fn FontFace(cb: *CSSBase, cascade: *css.Cascade, index: u32) ?*const css.FontFace
+```
+
+**SINCE**
+
+1.12. LVO -140.
+
+**INPUTS**
+
+- `cascade` - the cascade, with its sheets added.
+- `index` - which face, from 0.
+
+**RESULT**
+
+The `index`th face, in the order of the rules in the sheets as they
+were added - a sheet's imports before its own rules -; null past the
+last, and when there was not the memory to put the sheets in order.
+
+**BEHAVIOR**
+
+The sheets are put in order here if they were not yet, and their
+`@font-face` rules read as CSS Fonts 4 §4 reads them. A rule counts
+where it holds: at the top of its sheet or in a group rule whose
+condition holds for the cascade's screen - `@media`, `@supports`,
+`@layer` (not `@container`, which nothing is laid out for here) - in
+a sheet whose media hold. It is a face when it has a family and a
+source: `src`'s entries are read each on its own, and one that is
+none, or that asks a format or a technology the library does not
+answer for (`@supports font-format()`, `font-tech()`: TrueType,
+OpenType, collections, WOFF and WOFF2; OpenType's features,
+variations, palettes and each kind of glyphs in colour), is left out.
+The other descriptors are read when they are sound, as if they were
+not written when not: ranges in order, the lower first; `auto` noted
+in `css.FontFace.auto`, matched as the initial value;
+`unicode-range`'s ranges as written. A face's `url()`s are read
+against its sheet's address (`base`).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The face is the cascade's: it stays until the sheets are put in
+order again - `AddSheet`, `AddSelector`, `ResetCascade` with a screen
+of other media or quirks - or the cascade is disposed of.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`. CSS
+Fonts 4 §5.1 picks among the faces of a family the nearest in width,
+style and weight, in that order, and of two as near the later. The
+faces a family's text takes are those whose `unicode-range` holds its
+characters; one is fetched only when such a text is drawn.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StyleElement`, `css.FontFace`, diskfont.library's `AddFontData`
+
+**EXAMPLES**
+
+```zig
+var index: u32 = 0;
+while (cb.FontFace(cascade, index)) |face| : (index += 1) {
+    const family = std.mem.span(face.family);
+    for (face.sources[0..face.source_count]) |source| {
+        if (source.kind == .url) fetchFont(family, face.base, source.text);
+    }
+}
+```
+
+## FreeTransitions
+
+An element's transitions given back: for a program that drops the element, or the page, while some still run.
+
+**SYNOPSIS**
+
+```zig
+fn FreeTransitions(cb: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) void
+```
+
+**SINCE**
+
+1.17. LVO -156.
+
+**INPUTS**
+
+- `cascade` - the cascade whose `StartTransitions` made them.
+- `transitions` - `css.Element.transitions`; null is none.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+The transitions and the values they kept are given back.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`transitions` is not to be used after it; the caller sets the
+element's to null.
+
+**NOTES**
+
+Before `DisposeCascade`: the transitions are in the cascade's memory.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StartTransitions`
+
+**EXAMPLES**
+
+```zig
+cb.FreeTransitions(cascade, element.transitions);
+element.transitions = null;
+```
+
 ## ImportSheet
 
 The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
@@ -1059,6 +1212,73 @@ fn markTree(cb: *CSSBase, cascade: *css.Cascade, node: *Node) void {
     for (node.children) |child| markTree(cb, cascade, child);
     cb.LeaveElement(cascade);
 }
+```
+
+## MatchMediaA
+
+Whether a media query list holds for the screen the cascade was made with: its width and height, its colour scheme, its dots per inch, the font size its `em` is.
+
+**SYNOPSIS**
+
+```zig
+fn MatchMediaA(cb: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) bool
+```
+
+**SINCE**
+
+1.9. LVO -132.
+
+**INPUTS**
+
+- `cascade` - the cascade whose screen is asked about.
+- `query` - a media query list as `<source media>`, `<link media>`
+  or `matchMedia()` writes one, in UTF-8: `(min-width: 600px)`,
+  `screen and (prefers-color-scheme: dark), print`.
+
+**RESULT**
+
+True where one of its queries holds, and for an empty list; false
+where none does, for a list it cannot read, and when there was not
+the memory.
+
+**BEHAVIOR**
+
+The list is read and matched as a sheet's `@media` is
+(`CSSA_Media`): a query that comes to unknown - a feature it does not
+know - does not hold, nor does one it cannot read, while the others
+of the list still may. Math functions are worked out against the
+screen: `calc(30em + 10vw)`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands: `query` is read during the call alone.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does. html.library asks it of a `<picture>`'s
+`<source media>`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SourceSizeA`, `CreateCascadeTagList`, `ResetCascade`
+
+**EXAMPLES**
+
+```zig
+// <source media="(min-width: 800px)" srcset="wide.jpg">
+if (cb.MatchMediaA(cascade, "(min-width: 800px)")) choose("wide.jpg");
 ```
 
 ## MatchSelector
@@ -1585,6 +1805,77 @@ cb.ResetCascade(cascade, &tags);
 styleTree(cascade, root);
 ```
 
+## RestartCascade
+
+The walk begun again, the styles the cascade answered kept: for a program that styles some elements of a tree again - those a state reaches (`StateEffects`) - while what it made of the old styles still holds them.
+
+**SYNOPSIS**
+
+```zig
+fn RestartCascade(cb: *CSSBase, cascade: *css.Cascade) void
+```
+
+**SINCE**
+
+1.14. LVO -148.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+Any walk still open is closed, as `ResetCascade` closes it - one that
+looks ahead (`MarkElement`) with its roots' questions answered -, and
+the next `StyleElement` begins a tree: its elements are entered from
+the root down, each after the siblings before it, as in the first
+walk. The settings, the sheets and every style answered stay: an
+element styled as it was before is answered the same style, the same
+pointer, so that a program sees what changed by comparing them. The
+marks of the walk that looked ahead last are the caller's, to be
+handed in again (`css.Element.marks`).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The styles answered before stay the cascade's, and valid, until
+`ResetCascade` or `DisposeCascade`. The styles a walk after it makes
+that are not among them are kept with them: a program that restarts
+often resets now and then, when it styles the whole tree again.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`.
+html.library 1.9 restarts its page's cascade where `SetNodeState`
+styles again only what a state reaches.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ResetCascade`, `StateEffects`, `StyleElement`
+
+**EXAMPLES**
+
+```zig
+const was = styleOf(link);
+cb.RestartCascade(cascade);
+const now = styleAgain(link); // its ancestors and the siblings before them entered first
+if (now != was) repaint(link, now);
+```
+
 ## ScopeElement
 
 The element entered last made `:scope` to `MatchSelector` until it is left.
@@ -1720,6 +2011,275 @@ while (cb.SheetImport(sheet, index)) |address| : (index += 1) {
 }
 ```
 
+## SourceSizeA
+
+The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
+
+**SYNOPSIS**
+
+```zig
+fn SourceSizeA(cb: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) f32
+```
+
+**SINCE**
+
+1.9. LVO -136.
+
+**INPUTS**
+
+- `cascade` - the cascade whose screen the lengths and the
+  conditions are worked out for.
+- `sizes` - an `<img>`'s or a `<source>`'s `sizes`, in UTF-8:
+  `(max-width: 600px) 100vw, 50vw`.
+
+**RESULT**
+
+The length of the first entry whose media condition holds - or that
+has none -, in CSS pixels; -1 where no entry does, and when there was
+not the memory: the caller then takes the viewport's width, `100vw`,
+as HTML does.
+
+**BEHAVIOR**
+
+The attribute is split at its commas. An entry is a media condition
+- not a media type: `screen and (...)` is no entry - and a length
+after it, or a length alone. An entry whose length is not one - a
+percentage, a negative length, a word - is passed over, and so is
+`auto`, which HTML gives the width the picture is laid out at only
+where it is loaded lazily. Lengths relative to the viewport (`vw`)
+and the font (`em`) and math functions are worked out against the
+screen the cascade was made with.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands: `sizes` is read during the call alone.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`.
+html.library divides the widths of a `srcset`'s `w` candidates by
+it to have their densities.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MatchMediaA`
+
+**EXAMPLES**
+
+```zig
+// 1024 pixels wide: 50vw is 512.
+const width = cb.SourceSizeA(cascade, "(max-width: 600px) 100vw, 50vw");
+const shown = if (width >= 0) width else viewport_width;
+```
+
+## StartTransitions
+
+An element's transitions kept up as its style changes (CSS Transitions 1 §3): for a program that styles an element again - a state changed, a class, the page's size - and is to show its values going over from the old style to the new.
+
+**SYNOPSIS**
+
+```zig
+fn StartTransitions(cb: *CSSBase, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool
+```
+
+**SINCE**
+
+1.17. LVO -152.
+
+**INPUTS**
+
+- `cascade` - the cascade that styled the element.
+- `element` - the element as it was styled: `time` the time the
+  change happens at, in seconds on the page's clock; `transitions`
+  the transitions this call left it, or null.
+- `before` - the style the element had, as it was shown: its
+  transitions in it.
+- `after` - the style the cascade answered it now.
+
+**RESULT**
+
+True while one of its transitions runs: the element is to be styled
+again as its time goes on.
+
+**BEHAVIOR**
+
+The transitions done by `time` end. With `before` the same as `after`
+that is all; otherwise those of properties `after`'s
+`transition-property` no longer names are cancelled, and each
+property it names (`all` every one that animates, a shorthand its
+longhands) whose value changed starts one from its value in `before`
+to that in `after`, after `transition-delay`, over
+`transition-duration`, eased by `transition-timing-function` - but
+where the two are not interpolated and `transition-behavior` is not
+`allow-discrete`, where its duration and delay together are not more
+than 0, and for a property one of `after`'s animations gives (CSS
+Animations 1 §4: an animation's change starts none). A transition
+still running goes on while its end is the property's value; one
+whose property changed again is replaced, by one from where it was,
+a reversal shortened as much as the one before had run (CSS
+Transitions 1 §3's reversing shortening factor). `element.transitions`
+is made, changed, or given back when none is left.
+
+The cascade shows each transition when it styles the element: at
+`element.time`, between its two values, while the value the element
+would have without it is still its end; before its delay is over its
+first value (a transition fills backwards). Transitions are put over
+animations and every declaration (CSS Cascade 5 §6.1).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The transitions are the library's, the values they go between
+copied: they outlive the styles, and a `ResetCascade`. They are given
+back by this call once none is left, or with `FreeTransitions` -
+before the cascade is disposed of.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`. A
+value with a calculation or a gradient in it is not copied: such a
+property does not transition. Without the memory for one, no
+transition starts. An element first styled transitions from its
+starting style: styled before with `css.ElementFlags.starting_style`,
+as `@starting-style` rules hold for it.
+
+**BUGS**
+
+Transforms of different functions are not mixed through a matrix;
+they go over half way.
+
+**SEE ALSO**
+
+`FreeTransitions`, `StyleElement`, `RestartCascade`
+
+**EXAMPLES**
+
+```zig
+element.time = clock.seconds();
+const now = styleAgain(node);
+if (cb.StartTransitions(cascade, &element, node.style, now)) schedule(node);
+node.style = now;
+```
+
+## StateEffects
+
+The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
+
+**SYNOPSIS**
+
+```zig
+fn StateEffects(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element, states: *const css.ElementState) u32
+```
+
+**SINCE**
+
+1.14. LVO -144.
+
+**INPUTS**
+
+- `cascade` - the cascade, with its sheets added.
+- `element` - the element whose states change, described as for
+  `StyleElement`: its name, id, classes and attributes are read, its
+  own states not.
+- `states` - the states that change, each given otherwise than
+  `css.ElementState`'s default: `hover`, `focus` ... true, `defined`
+  false.
+
+**RESULT**
+
+`css.CSSSE_*` or'd: `CSSSE_SELF` the element and its
+pseudo-elements, `CSSSE_DESCENDANTS` the elements inside it,
+`CSSSE_SIBLINGS` its later siblings and those inside them,
+`CSSSE_ANCESTORS` elements above it or before it - any element of the
+tree. 0 where no rule's style can change with them. All four without
+the memory to put the sheets in order.
+
+**BEHAVIOR**
+
+The sheets are put in order here if they were not yet, and the first
+call finds, among the selectors of the rules that hold, each compound
+that tests one of the states with a pseudo-class (`:hover`,
+`:focus-within`, `:checked` ...; `:read-only` and `:any-link` test
+`read_write` and `link`), in the selector itself, in a list one of
+its compounds holds (`:is()`, `:not()`, `:nth-child(... of S)`) or
+through `&` in the rule it is nested in.
+
+A compound answers when the element may match it: its name, id,
+classes and attributes' names are those the compound names, in any
+case - its own, and those of a subject of its `:is()` and `:where()`
+and of the rule `&` names -, its other pseudo-classes taken to match.
+The subject of a selector in `:is()`, `:not()`, `:where()` or in the
+rule `&` names is of the same element as the compound that holds it,
+which the element must then match too.
+
+What it answers is what an element it matches reaches: itself where
+it is the selector's subject, what is inside it where a descendant
+or child combinator follows it, its later siblings where a sibling
+combinator does; in a list a compound holds, what that compound
+reaches where it is the list's subject, and in `:nth-child(... of S)`
+the later siblings too. A compound in `:has()`, in
+`:nth-last-child(... of S)`, in `@scope`'s roots and limits or in
+`::slotted()` and `::cue()` reaches any element - an element above
+the one it matches, or before it, may be styled by it -:
+`CSSSE_ANCESTORS` and the rest.
+
+The answer may name more than changes - a rule whose other
+conditions do not hold for the element -, never less, for the rules
+that hold now: added sheets, or a screen of other media
+(`ResetCascade`), are asked about again.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing the caller gives is kept. What the first call finds is the
+cascade's until its sheets are put in order again.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`; it may
+be called between walks, or in one. html.library 1.9 styles again,
+for a state the user gives an element, only the elements this
+answers for - `CSSSE_ANCESTORS` the whole page.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StyleElement`, `css.ElementState`
+
+**EXAMPLES**
+
+```zig
+const link = css.Element{ .name = "a", .attribute_count = 1, .attributes = &.{.{ .name = "href", .value = "/" }} };
+const reach = cb.StateEffects(cascade, &link, &.{ .hover = true });
+if (reach & css.CSSSE_ANCESTORS != 0) restyleAll() else if (reach != 0) restyleFrom(link, reach);
+```
+
 ## StyleElement
 
 The element reached: matched, cascaded and computed against the one it is in; null without the memory.
@@ -1741,8 +2301,10 @@ fn StyleElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element
   namespace, id, classes and attributes; its `style` attribute and its
   presentational hints, each a `css.Declarations`; its state (hover,
   focus, checked ...); its place among its siblings and among those of
-  its name, and how many there are; its language; and the marks of the
-  walk that looked ahead.
+  its name, and how many there are; its language; the marks of the
+  walk that looked ahead; and, for a size container laid out, its
+  content box (`container_width`, `container_height` and
+  `flags.container_laid`, 1.15).
 
 **RESULT**
 
@@ -1768,6 +2330,18 @@ children inherit and `var()` puts in. The style's `custom` group holds
 them all, sorted by name. The values are computed against the
 parent's style, inherited where nothing is declared and the property
 inherits, initial where it does not.
+
+Since 1.15 a rule under `@container` applies where its condition
+holds for the element: each condition of its list asks the nearest
+element above it with the name it gives, and a size container
+(`container-type`) on each axis its query asks the size of - its
+content box as given when it was entered -; `style()` asks that
+element's custom properties. The `cq` units are of the nearest size
+container above the element on their axis, the small viewport's
+without. A query or unit that asks a container not yet laid out is
+unknown, or the small viewport's, and the style's
+`containment.queried` says it asked: the caller styles the element
+again once the container is laid out.
 
 **CONTEXT**
 
@@ -1816,7 +2390,7 @@ fn walk(cb: *CSSBase, cascade: *css.Cascade, node: *Node) void {
 
 ## StyleOver
 
-The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
+The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 
 **SYNOPSIS**
 
@@ -1832,11 +2406,11 @@ fn StyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: 
 
 - `cascade` - the cascade, an element entered and not yet left.
 - `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
-  `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_FIRST_LINE` or
-  `CSSPE_FIRST_LETTER`.
+  `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` (since 1.11),
+  `CSSPE_FIRST_LINE` or `CSSPE_FIRST_LETTER`.
 - `up` - which element: 0 the one entered last, 1 the one it is in
-  ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER` and
-  `CSSPE_SELECTION`.
+  ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER`,
+  `CSSPE_SELECTION` and `CSSPE_TARGET_TEXT`.
 - `parent` - the style it inherits from, in place of its element's
   or its parent's: a style of this cascade.
 
@@ -1846,9 +2420,12 @@ The style; null where no rule names that pseudo-element for that
 element - `::before` and `::after` where no rule gives them content,
 as `StylePseudo` has them; `::selection` where the sheets name none
 for it, so that a page's text is marked in the system's colours
-(`CSSSC_HIGHLIGHT`) without a style made for each element -, for
+(`CSSSC_HIGHLIGHT`) without a style made for each element, and
+`::target-text` likewise, in `CSSSC_MARK` -, for
 `CSSPE_NONE` once an element has
-been left since the one entered last was, for any other `pseudo` or
+been left since the one entered last was, for `CSSPE_NONE` with
+`css.ElementFlags.starting_style` where no `@starting-style` rule
+holds for the element (since 1.17: it has no starting style), for any other `pseudo` or
 an `up` past the elements entered, in a walk that looks ahead
 (`MarkElement`), and when there was not the memory.
 
@@ -1875,6 +2452,13 @@ decorations, `line-height`, `vertical-align` and `visibility`; the
 first letter its margins, paddings, borders and `float` besides.
 Custom properties are the element entered last's, or for
 `CSSPE_NONE` its parent's.
+
+Since 1.17, `CSSPE_NONE` styles the element for its starting style
+where the `css.Element` it was entered with has
+`flags.starting_style`, set by the caller now: the rules under
+`@starting-style` hold too (CSS Transitions 2 §3.1), over `parent` -
+the style its parent had before -, its custom properties, which its
+children take, left as its own style made them.
 
 `::after` is styled as the element is entered, as `StylePseudo`
 styles it: what the element holds is entered and left before its
@@ -1963,6 +2547,10 @@ fonts, the colour, opacity, the backgrounds, the spacing,
 `text-transform`, the decorations, `line-height`, `vertical-align`
 and `visibility`; the first letter its margins, paddings, borders
 and `float` besides. 1.6 took every property.
+
+Since 1.15 its `@container` conditions and `cq` units ask the
+containers from its element on: the element may be its
+pseudo-element's container.
 
 **CONTEXT**
 

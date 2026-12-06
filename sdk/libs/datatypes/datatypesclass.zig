@@ -126,7 +126,28 @@ pub const DTA_FetchHook = DTA_Dummy + 128;
 /// against `DTA_SourceAddress`; empty where none was. From any class
 /// that has links, so a program need not know which one it shows.
 /// Read only; the object's, until the next press (since 1.6).
+///
+/// A form sent is a link too (since 1.7): its address, a GET's entries
+/// in its query - which the program follows as any link -, or a POST's
+/// address with `DTA_LinkMethod` `"POST"` and the body to send in
+/// `DTA_LinkBody`, `DTA_LinkBodyLength` and `DTA_LinkType`. All four are
+/// read at the same gadget-up, and are the object's until the next.
 pub const DTA_Link = DTA_Dummy + 129;
+/// How `DTA_Link` is to be fetched (a C string): `"GET"`, which every
+/// link is, or `"POST"`, a form whose body is sent. Read only; since
+/// 1.7, `"GET"` from a class with no forms.
+pub const DTA_LinkMethod = DTA_Dummy + 130;
+/// A POST's body (`*const u8`), `DTA_LinkBodyLength` bytes: the form's
+/// entries as `DTA_LinkType` says. Null for a GET. Read only; since 1.7.
+pub const DTA_LinkBody = DTA_Dummy + 131;
+/// How many bytes `DTA_LinkBody` has (u32); 0 for a GET. Read only;
+/// since 1.7.
+pub const DTA_LinkBodyLength = DTA_Dummy + 132;
+/// The body's `Content-Type` (a C string), sent with it:
+/// `application/x-www-form-urlencoded`, `multipart/form-data` with its
+/// boundary, or `text/plain;charset=UTF-8`; empty for a GET. Read only;
+/// since 1.7.
+pub const DTA_LinkType = DTA_Dummy + 133;
 
 /// How an object fetches what its contents name (`DTA_FetchHook`): the
 /// bytes at an address, read already against the address the contents

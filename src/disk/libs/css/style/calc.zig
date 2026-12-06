@@ -545,9 +545,24 @@ pub const Environment = struct {
     dynamic: [2]f64 = .{ 800, 600 },
     /// The element's lines run down the page: vi and vb swap.
     vertical: bool = false,
+    /// The `cq` units' containers, width and height (row 13): whether
+    /// there is a size container on the axis, and its size once laid
+    /// out; the small viewport's is taken without. A `cq` unit of an axis
+    /// with a container sets `queried`.
+    container_found: [2]bool = .{ false, false },
+    container: [2]?f64 = .{ null, null },
+    queried: ?*bool = null,
     sibling_index: f64 = 1,
     sibling_count: f64 = 1,
     channels: []const f64 = &.{},
+
+    /// One `cq` unit of an axis, 0 width and 1 height, in px.
+    fn containerPx(env: *const Environment, axis: usize) f64 {
+        if (env.container_found[axis]) {
+            if (env.queried) |q| q.* = true;
+        }
+        return (env.container[axis] orelse env.small[axis]) / 100;
+    }
 
     /// A unit that needs the element, in px; null for one that does
     /// not.
@@ -573,12 +588,18 @@ pub const Environment = struct {
             .vb, .lvb => env.large[block_axis] / 100,
             .vmin, .lvmin => @min(env.large[0], env.large[1]) / 100,
             .vmax, .lvmax => @max(env.large[0], env.large[1]) / 100,
-            .svw, .cqw => env.small[0] / 100,
-            .svh, .cqh => env.small[1] / 100,
-            .svi, .cqi => env.small[inline_axis] / 100,
-            .svb, .cqb => env.small[block_axis] / 100,
-            .svmin, .cqmin => @min(env.small[0], env.small[1]) / 100,
-            .svmax, .cqmax => @max(env.small[0], env.small[1]) / 100,
+            .svw => env.small[0] / 100,
+            .svh => env.small[1] / 100,
+            .svi => env.small[inline_axis] / 100,
+            .svb => env.small[block_axis] / 100,
+            .svmin => @min(env.small[0], env.small[1]) / 100,
+            .svmax => @max(env.small[0], env.small[1]) / 100,
+            .cqw => env.containerPx(0),
+            .cqh => env.containerPx(1),
+            .cqi => env.containerPx(inline_axis),
+            .cqb => env.containerPx(block_axis),
+            .cqmin => @min(env.containerPx(inline_axis), env.containerPx(block_axis)),
+            .cqmax => @max(env.containerPx(inline_axis), env.containerPx(block_axis)),
             .dvw => env.dynamic[0] / 100,
             .dvh => env.dynamic[1] / 100,
             .dvi => env.dynamic[inline_axis] / 100,
@@ -811,6 +832,24 @@ fn simplifyProduct(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
         }
         out[m] = kid;
         m += 1;
+    }
+    // A number and one value among what is not known (`sibling-index()`):
+    // the number multiplied into the value, as browsers do.
+    if (number_at) |at| {
+        var value_at: ?usize = null;
+        var values: usize = 0;
+        for (out[0..m], 0..) |kid, i| {
+            if (to.node(kid).isValue() and !to.node(kid).isNumber()) {
+                value_at = i;
+                values += 1;
+            }
+        }
+        if (values == 1 and m > 2) {
+            const v = to.node(out[value_at.?]);
+            out[value_at.?] = try to.value(memory, v.number * to.node(out[at]).number, v.unit);
+            std.mem.copyForwards(u32, out[at .. m - 1], out[at + 1 .. m]);
+            m -= 1;
+        }
     }
     const factors = out[0..m];
     if (factors.len == 1) return factors[0];

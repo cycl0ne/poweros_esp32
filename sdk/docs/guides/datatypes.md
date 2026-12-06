@@ -545,7 +545,8 @@ for the text and `CODE` for `TDFONT_FIXED` (see the fonts guide).
 `DTA_TextAttr` given to the object takes the place of `DOCUMENT`. The
 other `TDFONT_` sizes are steps of it, as a heading needs them.
 
-`markdown.datatype` is that and nothing more: it reads the document as
+`markdown.datatype` 2.2, on the ESP32s' disks, is that and nothing
+more: it reads the document as
 GitHub does - CommonMark's blocks, lists inside lists and quotes, tight
 and loose lists, fenced and indented listings, tables with their
 columns' alignment, task lists, emphasis, `~~struck~~` text, code,
@@ -553,6 +554,18 @@ links, autolinks, entities and the HTML tags that say how text looks -
 and hands over the text, the runs and the blocks. A picture is not
 fetched: what its text says it is stands in its place. `ascii.datatype`
 sets a plain file in `CODE`'s font, one run, no blocks.
+
+On the 64-bit machines' disks `markdown.datatype` 3 is a subclass of
+`html.datatype` 2 instead. It makes the document the HTML CommonMark
+0.31.2 says it is - with GitHub's extensions: tables, `~~struck~~`
+text, task lists, addresses found in the text, the tags GitHub filters
+written as text - its headings named as GitHub names them, so a link to
+`#a-heading` finds its place, and hands that over as the bytes the
+object is made from (`DTST_MEMORY`). html.library lays it out and draws
+it in its look for documents: GitHub's, in `DOCUMENT`'s and `CODE`'s
+fonts, dark on a dark screen. A picture it names is fetched from beside
+it as a page's is, its first heading is its title, and it is marked,
+copied and searched as a page is.
 
 Text is UTF-8 inside the object, and a stretch is wrapped, marked and
 copied in whole characters. A stretch that is marked stays where it
@@ -849,7 +862,9 @@ about what a step does.
 
 A link on a page is followed. A press let go on the object is reported
 (`GA_RelVerify`, which the window object answers with `WMHI_GADGETUP`
-and the object's `GA_ID`), and MultiView reads `TDTA_Link`: a place on
+and the object's `GA_ID`), and MultiView reads `DTA_Link` - which every
+class with links answers since datatypes.library 1.6, `TDTA_Link` of an
+older text.datatype -: a place on
 the page is gone to with `DTM_GOTO`; another page - a file, named from
 the drawer this one is in, or an address on the web, read against this
 page's own - opens in the same window at the same size, and its place
@@ -866,6 +881,37 @@ link that leads nowhere - no such file, no such page, no place of that
 name, or a mail address or a script, which MultiView does not go to -
 says so in a requester, with why: what dos said of the file, or the
 server's answer.
+
+A form is sent the same way (datatypes.library 1.7, MultiView 1.11).
+html.datatype 2.1 lets the reader fill a page's form in - a press done
+as a browser does it, the keys typed into the field pressed -, and a
+form sent is told as a link is: a GET's address with its entries in the
+query, followed as any link; a POST's with `DTA_LinkMethod` `"POST"`,
+the body in `DTA_LinkBody` and `DTA_LinkBodyLength` and its
+`Content-Type` in `DTA_LinkType`, all four read at the gadget-up and the
+object's until the next. A class with no forms answers `"GET"` and no
+body. MultiView copies the body and sends it with http.library
+(`HTTP_Body`), and shows the page that answers as it shows one fetched:
+
+```zig
+var method: usize = 0;
+_ = ib.GetAttr(dtc.DTA_LinkMethod, object, &method);
+if (std.mem.eql(u8, std.mem.span(@as([*:0]const u8, @ptrFromInt(method))), "POST")) {
+    var body: usize = 0;
+    var length: usize = 0;
+    var kind: usize = 0;
+    _ = ib.GetAttr(dtc.DTA_LinkBody, object, &body);
+    _ = ib.GetAttr(dtc.DTA_LinkBodyLength, object, &length);
+    _ = ib.GetAttr(dtc.DTA_LinkType, object, &kind);
+    // OpenRequest(client, "POST", link, HTTP_Body = body,
+    // HTTP_BodyLength = length, a Content-Type header of kind)
+}
+```
+
+A file field asks for its files itself, in an ASL file requester on the
+object's screen. A name `DTM_GOTO` is given may carry text directives
+after `:~:` (`#:~:text=braune%20Fuchs`): html.datatype marks the text
+they name and puts the first found in the middle of the view.
 
 ## Writing a class
 

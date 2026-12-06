@@ -65,7 +65,9 @@ const _page = @import("_page.zig");
 /// ```
 pub fn PageText(hb: *HTMLBase, page: *html.Page, from: *const html.Place, to: *const html.Place, buffer: ?[*]u8, size: usize) usize {
     const h = _page.heldOf(page);
-    const memory = _base.memoryOf(hb);
+    _ = hb;
+    // What the engine fills, in its page's memory.
+    const memory = h.page.memory;
     var out: engine.memory.List(u8) = .{};
     defer out.deinit(memory);
     h.page.text(from.*, to.*, &out) catch {

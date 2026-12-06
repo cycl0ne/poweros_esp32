@@ -79,7 +79,23 @@ pub const Part = enum(u8) {
 /// pseudo-element's, or `alt` - the text an `<img>` shows where its
 /// picture cannot be had. A first letter's box is around a text's
 /// first letter, which is the text's own.
-pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter };
+/// What a box is made for besides its element: `::before` and the like,
+/// an `<img>`'s alternative text; since row 10 a field's value, its
+/// placeholder (`::placeholder`), a file field's button
+/// (`::file-selector-button`) and what a `<details>` shows below its
+/// summary (`::details-content`).
+/// `picker`: a select's list, open (`ActivateNode`) - the box of its
+/// options, the library's own as a browser's is.
+pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter, value, placeholder, file_selector_button, details_content, backdrop, picker };
+
+/// What kind of form control a box is (HTML's §4.10, its rendering
+/// §15.3.10 and §15.5): a line of text (`text`), a text field of lines
+/// (`textarea`), a button - an `<input>`'s or a `<button>` -, a select
+/// shown as its chosen option with a list to open (`menu`) or as a list
+/// (`list`), a file field, and the fields drawn whole, replaced:
+/// checkboxes, radio buttons, ranges, colours, meters and progress
+/// bars. `none` for any other box.
+pub const Field = enum(u8) { none, text, textarea, button, menu, list, file, checkbox, radio, range, color, meter, progress };
 
 pub const Flags = packed struct(u32) {
     /// Made by CSS around inline content, or for text: it has no
@@ -132,7 +148,30 @@ pub const Flags = packed struct(u32) {
     /// After the last line a `line-clamp` keeps: laid out, but neither
     /// drawn nor found, nor anything in it.
     clamped: bool = false,
-    _: u15 = 0,
+    /// A `line-clamp` container, with lines past where it clamps them or
+    /// not: what floats in it is cut off where its content ends.
+    clamps: bool = false,
+    /// A field's inner block (`fields.zig`): anonymous, but with paddings
+    /// of its own, which its style holds - a select's room for its arrow.
+    field_inner: bool = false,
+    /// In the page's top layer (`top.zig`): a modal dialog, a popover
+    /// showing or the `::backdrop` of one, a child of the root's box,
+    /// drawn above all else in the order shown.
+    top_layer: bool = false,
+    /// Its contents skipped (`content-visibility: hidden`, and `auto`
+    /// where it is not near the view, CSS Contain 2's 4): it is laid out
+    /// as size containment makes it, what it holds neither laid out, nor
+    /// drawn, nor found.
+    skipped: bool = false,
+    /// A multi-column container (CSS Multi-column Layout 1): a block
+    /// container whose `column-count` or `column-width` is not `auto`,
+    /// a flow root, its content laid out in columns (`columns.zig`).
+    multicol: bool = false,
+    /// A box of `column-span: all` in the flow of a multi-column
+    /// container, its child: across all its columns, between the
+    /// column sets before and after it; a flow root.
+    spanner: bool = false,
+    _: u9 = 0,
 };
 
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side
@@ -162,6 +201,121 @@ pub fn isFlexContainer(box: *const Box) bool {
     if (box.kind != .block and box.kind != .inline_block) return false;
     const d = box.style.box.display;
     return d.box == .normal and d.inside == .flex;
+}
+
+/// Whether a box lays out its children as a grid container (CSS Grid
+/// 2's 5): an element's block or inline block whose display is `grid`,
+/// not a picture's - nor an anonymous box in the style of one.
+pub fn isGridContainer(box: *const Box) bool {
+    if (box.flags.replaced or box.flags.anonymous or box.part != .none) return false;
+    if (box.kind != .block and box.kind != .inline_block) return false;
+    const d = box.style.box.display;
+    return d.box == .normal and d.inside == .grid;
+}
+
+/// Whether a box's children are its items: a flex or a grid container's.
+pub fn holdsItems(box: *const Box) bool {
+    return isFlexContainer(box) or isGridContainer(box);
+}
+
+/// A box whose style makes it a multi-column container, `kind` its kind:
+/// a block container - not a flex or grid container, a table's part, a
+/// picture - whose `column-count` or `column-width` is not `auto` (CSS
+/// Multi-column Layout 1's 2).
+pub fn multicolOf(style: *const css.Style, kind: Kind) bool {
+    if (kind != .block and kind != .inline_block) return false;
+    const c = style.columns;
+    if (c.count == 0 and c.width_auto) return false;
+    const d = style.box.display;
+    return d.internal == .none and (d.inside == .flow or d.inside == .flow_root);
+}
+
+/// The kinds of containment an element's style asks for (CSS Contain 2's
+/// 3, as `css.CSSCN_*`): `contain`'s, a container's (`container-type`:
+/// size or inline-size containment and style - not layout, which CSS
+/// Conditional 5 no longer asks for, as Blink has it) and those of
+/// `content-visibility` (layout, style and paint; `hidden` size too) -
+/// whatever box it makes.
+pub fn containmentOf(style: *const css.Style) u32 {
+    const c = style.containment;
+    var bits = c.contain;
+    switch (c.container_type) {
+        .normal => {},
+        .size => bits |= css.CSSCN_SIZE | css.CSSCN_STYLE,
+        .inline_size => bits |= css.CSSCN_INLINE_SIZE | css.CSSCN_STYLE,
+    }
+    switch (c.content_visibility) {
+        .visible => {},
+        .auto => bits |= css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT,
+        .hidden => bits |= css.CSSCN_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT,
+    }
+    return bits;
+}
+
+/// The containment a box has (CSS Contain 2's 3): its element's, where
+/// it applies. None of size, layout and paint applies to a box that is
+/// not its element's principal box - a run of text, an anonymous box -,
+/// nor to an inline box that is not atomic, nor to ruby's boxes inside
+/// it, nor to a table's internal boxes - but a cell's layout and paint
+/// -; size containment not to a table, its wrapper or its box, but to
+/// its caption. Style containment applies to all (the walk keeps an
+/// element's counters and quotes in it, `counters.zig`). A box whose
+/// contents are skipped has size containment too (`content-visibility:
+/// auto` far from the view).
+pub fn containOf(box: *const Box) u32 {
+    const bits = containmentOf(box.style) | @as(u32, if (box.flags.skipped) css.CSSCN_SIZE else 0);
+    if (bits & ~css.CSSCN_STYLE == 0) return bits;
+    if (box.flags.anonymous or box.kind == .text or box.kind == .line_break or box.kind == .@"inline") return bits & css.CSSCN_STYLE;
+    switch (box.style.box.display.internal) {
+        .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => return bits & css.CSSCN_STYLE,
+        else => {},
+    }
+    var kept = bits;
+    if (box.part != .none and box.part != .caption) kept &= ~(css.CSSCN_SIZE | css.CSSCN_INLINE_SIZE);
+    if (box.part.internal() and box.part != .cell) kept &= ~(css.CSSCN_LAYOUT | css.CSSCN_PAINT);
+    return kept;
+}
+
+/// A box whose size is contained along its width (size or inline-size
+/// containment): its content counts for nothing in it but what
+/// `contain-intrinsic-width` says.
+pub fn widthContained(box: *const Box) bool {
+    return containOf(box) & (css.CSSCN_SIZE | css.CSSCN_INLINE_SIZE) != 0;
+}
+
+/// A box whose size is contained along its height: size containment.
+pub fn heightContained(box: *const Box) bool {
+    return containOf(box) & css.CSSCN_SIZE != 0;
+}
+
+/// A box whose layout is contained, or its painting: a formatting
+/// context of its own, a stacking context, the containing block of what
+/// is positioned in it, absolutely or fixed.
+pub fn layoutContained(box: *const Box) bool {
+    return containOf(box) & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
+}
+
+/// A size container (`container-type` not `normal`) where its size may
+/// be contained: a formatting context of its own (CSS Conditional 5's
+/// 2.1).
+pub fn sizeContainer(box: *const Box) bool {
+    return box.style.containment.container_type != .normal and containOf(box) & (css.CSSCN_SIZE | css.CSSCN_INLINE_SIZE) != 0;
+}
+
+/// The width or height `contain-intrinsic-*` gives a box whose size is
+/// contained, in 64ths: its length, or nothing.
+pub fn intrinsicOf(box: *const Box, height: bool) i32 {
+    const c = box.style.containment;
+    const size = if (height) c.intrinsic_height else c.intrinsic_width;
+    if (size.none) return 0;
+    return seam.fromPx(size.length);
+}
+
+/// Whether an inline box has effects a block put out of it (CSS 2's
+/// 9.2.1.1) is painted with: `opacity`, `filter`, `mix-blend-mode`.
+pub fn splitEffects(style: *const css.Style) bool {
+    const b = style.box;
+    return b.opacity < 1 or b.filter_count > 0 or b.mix_blend_mode != .normal;
 }
 
 /// `overflow-x` and `overflow-y` as they are used: where one scrolls, a
@@ -224,6 +378,8 @@ pub const Box = struct {
     flags: Flags = .{},
     pseudo: Pseudo = .none,
     part: Part = .none,
+    /// The form control it is, since row 10.
+    field: Field = .none,
     /// The element it is the box of; for text its text node; for a
     /// pseudo-element its element; null for an anonymous block.
     node: ?*const Node = null,
@@ -250,12 +406,20 @@ pub const Box = struct {
     /// of the nearest element above it that has one; null for the
     /// system's.
     selection: ?*const css.Style = null,
+    /// Text's colours where a fragment's text found is marked
+    /// (`TargetText`): the `::target-text` of the nearest element above
+    /// it that has one; null for the system's `Mark` and `MarkText`.
+    target_text: ?*const css.Style = null,
     /// A list item's marker, an inline box of its text, outside the
     /// children: laid out beside the item's first line, or as the first
     /// of its inline content where it is inside.
     marker: ?*Box = null,
-    /// A replaced element's picture: an `<img>`'s, where it was had.
+    /// A replaced element's picture: an `<img>`'s, an `<embed>`'s or an
+    /// `<object>`'s, or the one `content` names, where it was had.
     picture: ?*const pictures.Picture = null,
+    /// The pixels of its file to a CSS pixel it is had at (`srcset`'s,
+    /// `image-set()`'s): its natural size is its file's divided by it.
+    density: f32 = 1,
     /// Floated, or positioned absolutely: out of the flow.
     out: Out = .none,
     /// A block put out of inline boxes (CSS 2's 9.2.1.1): the innermost
@@ -295,12 +459,39 @@ pub const Box = struct {
     /// for nothing.
     clamp_lines: u32 = std.math.maxInt(u32),
     clamp_ellipsis: ?[]const u8 = null,
+    /// A flex or grid item's last layout, given again where it is laid
+    /// out once more within the same before anything in it is laid out
+    /// otherwise (`flow.layoutBlock`); in the layout's pool.
+    laid: ?*@import("flow.zig").Laid = null,
+    /// A multi-column container's columns as laid out (`columns.zig`):
+    /// where the pieces of its flow are shown, and its rules; null where
+    /// it holds nothing.
+    multicol: ?*Multicol = null,
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;
         child.next = null;
         if (parent.last) |l| l.next = child else parent.first = child;
         parent.last = child;
+    }
+
+    /// `child` put in before `before`; at the end where `before` is not
+    /// one of its children.
+    pub fn insertBefore(parent: *Box, child: *Box, before: *Box) void {
+        if (before.parent != parent) return parent.append(child);
+        child.parent = parent;
+        child.next = before;
+        if (parent.first == before) {
+            parent.first = child;
+            return;
+        }
+        var at = parent.first;
+        while (at) |c| : (at = c.next) {
+            if (c.next == before) {
+                c.next = child;
+                return;
+            }
+        }
     }
 
     pub fn isBlockLevel(box: *const Box) bool {
@@ -348,6 +539,64 @@ pub const Face = struct {
 /// are cut from: the text of all its inline content, white space
 /// collapsed as CSS Text says, one string (`text`), each item of the
 /// content a range of it or a mark in it.
+/// A multi-column container's content as it is shown (`Box.multicol`):
+/// laid out as one flow as wide as a column, then cut into pieces - its
+/// columns, and the boxes spanning them - each shown moved to its place.
+pub const Multicol = struct {
+    pieces: []Piece = &.{},
+    rules: []Rule = &.{},
+};
+
+/// A piece of a multi-column container's flow, from `top` to `bottom`
+/// down its border box: shown moved across by `dx` and down by `dy`, a
+/// column's from `left` - in its border box too - `width` across, a
+/// spanner's across its content box.
+pub const Piece = struct {
+    top: i32,
+    bottom: i32,
+    dx: i32,
+    dy: i32,
+    left: i32,
+    width: i32,
+};
+
+/// A column rule (`column-rule`) between two columns: its rectangle in
+/// the container's border box.
+pub const Rule = struct { x: i32, y: i32, width: i32, height: i32 };
+
+/// The piece a place `y` down a multi-column container's flow is in -
+/// the first or the last where it is before or after them all -, as how
+/// far it is shown moved: across and down.
+pub fn shiftOf(m: *const Multicol, y: i32) [2]i32 {
+    if (m.pieces.len == 0) return .{ 0, 0 };
+    for (m.pieces) |p| {
+        if (y < p.bottom) return .{ p.dx, p.dy };
+    }
+    const last = m.pieces[m.pieces.len - 1];
+    return .{ last.dx, last.dy };
+}
+
+/// The piece a point shown at (`x`, `y`) in a multi-column container's
+/// border box is in, or the nearest, as how far it is shown moved: what
+/// is subtracted to have where in the flow it is.
+pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
+    var best: ?Piece = null;
+    var best_far: i64 = std.math.maxInt(i64);
+    for (m.pieces) |p| {
+        const t = p.top + p.dy;
+        const b = p.bottom + p.dy;
+        const far_y: i64 = if (y < t) t - y else if (y >= b) y - b + 1 else 0;
+        const far_x: i64 = if (x < p.left) p.left - x else if (x >= p.left + p.width) x - (p.left + p.width) + 1 else 0;
+        const far = far_x + far_y * 4;
+        if (far < best_far) {
+            best_far = far;
+            best = p;
+        }
+    }
+    const p = best orelse return .{ 0, 0 };
+    return .{ p.dx, p.dy };
+}
+
 pub const Lines = struct {
     /// The block's text, and after it the hyphens its lines broken at
     /// soft hyphens end with (`Fragment.hyphen`).

@@ -180,9 +180,12 @@ pub const State = extern struct {
     help_target: ?*anyopaque = null,
     help_code: usize = 0,
     /// The gadget the pointer is over with nothing held, and its window:
-    /// the one marked `GFLG_HOVERED`.
+    /// the one marked `GFLG_HOVERED`; and where the pointer was last over
+    /// it, in its box, for `GM_HOVER`'s leave.
     hovered: ?*Object = null,
     hover_window: ?*Window = null,
+    hover_x: i32 = 0,
+    hover_y: i32 = 0,
     /// The gadget that has the input: the one marked `GFLG_FOCUSED`.
     focused: ?*Object = null,
     /// The signal another task wakes the input task with when gadgets wait
@@ -1871,7 +1874,9 @@ pub fn refreshQueued(ib: *IntuitionBase) void {
 ///
 /// A move that stays inside the box of the gadget already hovered asks
 /// nothing; only leaving it asks the window's gadgets which is under the
-/// pointer now, which keeps the price of a move to a box test.
+/// pointer now, which keeps the price of a move to a box test. A gadget
+/// made with `GA_HoverMoves` is told of each move over it (`GM_HOVER`),
+/// and the pointer it answers is shown while the pointer is over it.
 fn hover(ib: *IntuitionBase) void {
     const st = stateOf(ib);
     if (@as(*volatile u8, &ib.pointer.mouse).* == 0) return;
@@ -1881,17 +1886,34 @@ fn hover(ib: *IntuitionBase) void {
     const x = st.x - w.left;
     const y = st.y - w.top;
     if (st.hovered) |o| {
-        if (st.hover_window == w and inBox(ib, w, o, x, y)) return;
+        if (st.hover_window == w and inBox(ib, w, o, x, y)) return hoverMove(ib, w, o, x, y);
     }
     const found = gadgetUnder(ib, w, x, y) orelse return unhover(ib);
-    if (found == st.hovered) return;
+    if (found == st.hovered) return hoverMove(ib, w, found, x, y);
     unhover(ib);
     st.hovered = found;
     st.hover_window = w;
     marked(ib, w, found, gadgetclass.GFLG_HOVERED, true);
+    hoverMove(ib, w, found, x, y);
 }
 
-/// Nothing hovered any more.
+/// The pointer at (`x`, `y`) in the window over the gadget hovered:
+/// `GM_HOVER` to it where it was made with `GA_HoverMoves`, and the
+/// pointer it answers shown.
+fn hoverMove(ib: *IntuitionBase, w: *Window, o: *Object, x: i32, y: i32) void {
+    const st = stateOf(ib);
+    const g = gadgetclass.gadgetOf(ib, o);
+    if (g.flags & gc.GFLG_HOVERMOVES == 0) return pointer.hovered(ib, 0);
+    var gi = _gadget.infoFor(ib, w, o);
+    const b = _gadget.boxIn(g, gi.domain_width, gi.domain_height);
+    st.hover_x = x - gi.domain_left - b.left;
+    st.hover_y = y - gi.domain_top - b.top;
+    var msg = gc.GpHover{ .gadget_info = &gi, .mouse = .{ .x = st.hover_x, .y = st.hover_y } };
+    pointer.hovered(ib, ib.iface().SendMessage(o, @ptrCast(&msg)));
+}
+
+/// Nothing hovered any more: a gadget made with `GA_HoverMoves` told
+/// the pointer left it, and the window's own pointer shown again.
 fn unhover(ib: *IntuitionBase) void {
     const st = stateOf(ib);
     const o = st.hovered orelse return;
@@ -1900,9 +1922,15 @@ fn unhover(ib: *IntuitionBase) void {
     st.hover_window = null;
     if (w) |window| {
         marked(ib, window, o, gadgetclass.GFLG_HOVERED, false);
+        if (gadgetclass.gadgetOf(ib, o).flags & gc.GFLG_HOVERMOVES != 0) {
+            var gi = _gadget.infoFor(ib, window, o);
+            var msg = gc.GpHover{ .gadget_info = &gi, .mouse = .{ .x = st.hover_x, .y = st.hover_y }, .flags = gc.GMHF_LEAVE };
+            _ = ib.iface().SendMessage(o, @ptrCast(&msg));
+        }
     } else {
         gadgetclass.gadgetOf(ib, o).flags &= ~gadgetclass.GFLG_HOVERED;
     }
+    pointer.hovered(ib, 0);
 }
 
 /// A flag of a gadget's set or cleared, and the gadget drawn again when a

@@ -185,6 +185,9 @@ pub const Found = struct {
     /// The font the text is in, or the fallback of it the glyph was
     /// found in.
     font: *const TextFont,
+    /// The character the glyph is the font's glyph of: the one asked
+    /// for, the letter under its marks, or the font's default.
+    which: u32,
 };
 
 /// The glyph a character is drawn with, and whose it is: the font's own,
@@ -209,7 +212,7 @@ pub fn glyphOf(gb: *GraphicsBase, font: *const TextFont, code: u32) Found {
     while (unicode.base(letter)) |under| : (letter = under) {
         if (ownGlyph(gb, font, under)) |found| return found;
     }
-    return .{ .glyph = fontimage.find(font.image, font.image.default_char).?, .font = font };
+    return .{ .glyph = fontimage.find(font.image, font.image.default_char).?, .font = font, .which = font.image.default_char };
 }
 
 /// The character at `at` in `bytes`, `at` moved past it - and past each
@@ -325,13 +328,13 @@ pub fn pixelsOf(font: *const TextFont, glyph: *const Glyph) [*]const u8 {
 /// chain that was closed into a ring by mistake ends the search rather
 /// than the task.
 fn ownGlyph(gb: *GraphicsBase, font: *const TextFont, code: u32) ?Found {
-    if (glyphIn(gb, font, code)) |own| return .{ .glyph = own, .font = font };
+    if (glyphIn(gb, font, code)) |own| return .{ .glyph = own, .font = font, .which = code };
     var at = font.fallback;
     var left: u32 = graphics.FONT_FALLBACKS;
     while (at) |fallback| : (at = fallback.fallback) {
         if (left == 0) break;
         left -= 1;
-        if (glyphIn(gb, fallback, code)) |theirs| return .{ .glyph = theirs, .font = fallback };
+        if (glyphIn(gb, fallback, code)) |theirs| return .{ .glyph = theirs, .font = fallback, .which = code };
     }
     return null;
 }

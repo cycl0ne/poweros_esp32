@@ -54,4 +54,5 @@ test {
     _ = @import("blend.zig");
     _ = @import("filter.zig");
     _ = @import("measure.zig");
+    _ = @import("space.zig");
 }

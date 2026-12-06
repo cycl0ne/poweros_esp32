@@ -1841,6 +1841,80 @@ test "AllocBitMap: memory of one's own, and its format from a friend" {
     try tearDown(gb);
 }
 
+test "BMTAG_Alpha: a layer that keeps its alpha, drawn on and laid over a window as it would have been drawn there" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    const tags = [_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = 4 },
+        .{ .tag = graphics.BMTAG_Height, .data = 2 },
+        .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+        .{},
+    };
+    const layer = base(gb).AllocBitMapTagList(&tags) orelse return error.NoBitMap;
+    // bgra32, cleared to nothing, and it says it keeps its alpha.
+    try testing.expectEqual(rtg.bitmaps.PixelFormat.bgra32, layer.format);
+    try testing.expect(layer.flags & rtg.bitmaps.PIXMAPF_ALPHA != 0);
+    for (layer.pixels.?[0..layer.size_bytes]) |byte| try testing.expectEqual(@as(u8, 0), byte);
+
+    // Half red, then half blue over its left half.
+    const blend = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer) },
+        .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_BLEND },
+        .{ .tag = graphics.RPTAG_APen, .data = 0x80FF_0000 },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&blend) orelse return error.NoRastPort;
+    base(gb).RectFill(rp, &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 1 });
+    // Over nothing a pen is itself, alpha and all - not mixed with black.
+    try testing.expectEqual(@as(u32, 0x80FF_0000), pen32At(layer, 3, 0));
+    try testing.expectEqual(@as(u32, 0), pen32At(layer, 0, 1));
+    base(gb).SetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = 0x8000_00FF }, .{} });
+    base(gb).RectFill(rp, &.{ .min_x = 0, .min_y = 0, .max_x = 2, .max_y = 2 });
+    // Two halves make three quarters; the blue on top counts the more.
+    try testing.expectEqual(@as(u32, 0xC055_00AA), pen32At(layer, 0, 0));
+    try testing.expectEqual(@as(u32, 0x8000_00FF), pen32At(layer, 1, 1));
+
+    // The same two drawn straight on to a white window, and the layer laid
+    // over another white one: the two windows come out alike, to the
+    // rounding of a step.
+    var direct_pixels: [4 * 2 * 4]u8 = @splat(0xFF);
+    var direct = sizedSurface(&direct_pixels, .bgra32, 4, 2);
+    var laid_pixels: [4 * 2 * 4]u8 = @splat(0xFF);
+    var laid = sizedSurface(&laid_pixels, .bgra32, 4, 2);
+    const window = try onMemory(gb, &direct, blend[1..].ptr);
+    base(gb).RectFill(@ptrCast(window), &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 1 });
+    base(gb).SetRPAttrs(@ptrCast(window), &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = 0x8000_00FF }, .{} });
+    base(gb).RectFill(@ptrCast(window), &.{ .min_x = 0, .min_y = 0, .max_x = 2, .max_y = 2 });
+    const other = try onMemory(gb, &laid, null);
+    base(gb).BlendPixelArray(@ptrCast(other), layer.pixels.?, layer.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), 0, 0, &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 2 });
+    for (0..2) |y| for (0..4) |x| {
+        const a = pen32At(&direct, @intCast(x), @intCast(y));
+        const b = pen32At(&laid, @intCast(x), @intCast(y));
+        inline for (.{ 0, 8, 16, 24 }) |shift| {
+            const da: i32 = @intCast(a >> shift & 0xFF);
+            const db: i32 = @intCast(b >> shift & 0xFF);
+            try testing.expect(@abs(da - db) <= 1);
+        }
+    };
+
+    // A layer in a format without an alpha is refused.
+    const bad = [_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = 4 },
+        .{ .tag = graphics.BMTAG_Height, .data = 4 },
+        .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+        .{ .tag = graphics.BMTAG_Format, .data = @intFromEnum(rtg.bitmaps.PixelFormat.rgb565) },
+        .{},
+    };
+    try testing.expect(base(gb).AllocBitMapTagList(&bad) == null);
+
+    base(gb).FreeRastPort(rp);
+    base(gb).FreeRastPort(@ptrCast(window));
+    base(gb).FreeRastPort(@ptrCast(other));
+    base(gb).FreeBitMap(layer);
+    try tearDown(gb);
+}
+
 test "BltRastPort: what was covered can be kept and put back" {
     const gb = try setUp();
     defer kexec.deinit();
@@ -5098,6 +5172,106 @@ test "a text read from right to left: drawn from the point leftwards, a bracket 
     try testing.expect(pixelAt(&surface, 20, 6) != 0);
     try testing.expectEqual(@as(u32, 1), litCount(&surface));
 
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
+test "revision 64: TextGlyphs - the glyphs Text draws a text with, their fonts and their places" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const rp = base(gb).CreateRastPortTagList(&.{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) }, .{} }) orelse return error.NoRastPort;
+    var why: i32 = 0;
+    const ask_why = [_]TagItem{ .{ .tag = graphics.RPTAG_LastError, .data = @intFromPtr(&why) }, .{} };
+    var glyphs: [8]graphics.TextGlyph = undefined;
+
+    // No font: none, and it says so.
+    try testing.expectEqual(@as(u32, 0), base(gb).TextGlyphs(rp, "ab", 2, &glyphs, glyphs.len));
+    base(gb).GetRPAttrs(rp, &ask_why);
+    try testing.expectEqual(graphics.GERR_NO_FONT, why);
+
+    // A font that does not shape: a glyph a character, at the advances
+    // added up; a character none of it has is the font's default.
+    var plain = fonts.TextFont{ .node = .{ .name = "list.font" }, .image = @ptrCast(&list_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expectEqual(@as(u32, 3), base(gb).TextGlyphs(rp, "abz", 3, &glyphs, glyphs.len));
+    base(gb).GetRPAttrs(rp, &ask_why);
+    try testing.expectEqual(graphics.GERR_OK, why);
+    try testing.expectEqual(@as(u32, 'a'), glyphs[0].which);
+    try testing.expectEqual(@as(i32, 0), glyphs[0].x);
+    try testing.expectEqual(@as(u32, 'b'), glyphs[1].which);
+    try testing.expectEqual(@as(i32, 8), glyphs[1].x);
+    try testing.expectEqual(@as(u32, '?'), glyphs[2].which);
+    try testing.expectEqual(@as(u32, 2), glyphs[2].cluster);
+    try testing.expectEqual(@as(i32, 16), glyphs[2].x);
+    try testing.expect(glyphs[2].font == &plain);
+
+    // A font that shapes, with a fallback: a kerned pair, a ligature by
+    // its number, and a letter only the fallback has, of the fallback.
+    var shaper = Shaper{};
+    var shape_hook = sdk.utility.Hook{ .entry = &Shaper.shape, .data = &shaper };
+    var make_hook = sdk.utility.Hook{ .entry = &Shaper.make, .data = &shaper };
+    var tall = fonts.TextFont{ .node = .{ .name = "tall.font" }, .image = @ptrCast(&tall_font) };
+    var line = fonts.TextFont{ .node = .{ .name = "shaped.font" }, .image = @ptrCast(&shape_font), .fallback = &tall, .render = &make_hook, .shape = &shape_hook };
+    try testing.expect(base(gb).AddFont(&line));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) }, .{} });
+    // How many there are, asked with no room.
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, null, 0));
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, glyphs.len));
+    const expected = [_]struct { which: u32, flags: u32, cluster: u32, x: i32, tall: bool }{
+        .{ .which = 'A', .flags = 0, .cluster = 0, .x = 0, .tall = false },
+        .{ .which = 'V', .flags = 0, .cluster = 1, .x = 6, .tall = false },
+        .{ .which = 30, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 2, .x = 14, .tall = false },
+        .{ .which = 'o', .flags = 0, .cluster = 4, .x = 21, .tall = true },
+    };
+    for (expected, glyphs[0..4]) |e, g| {
+        try testing.expectEqual(e.which, g.which);
+        try testing.expectEqual(e.flags, g.flags);
+        try testing.expectEqual(e.cluster, g.cluster);
+        try testing.expectEqual(e.x, g.x);
+        try testing.expectEqual(@as(i32, 0), g.y);
+        try testing.expect(g.font == if (e.tall) &tall else &line);
+    }
+    // The last glyph where Text's point is before it.
+    try testing.expectEqual(base(gb).TextOffsetToX(rp, "AVfio", 5, 4), glyphs[3].x);
+    // As much as there is room for, the answer all the same.
+    glyphs[1].which = 0;
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, 1));
+    try testing.expectEqual(@as(u32, 0), glyphs[1].which);
+    // Spacing after each cluster: a pixel after each.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 64 }, .{} });
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(i32, 7), glyphs[1].x);
+    try testing.expectEqual(@as(i32, 16), glyphs[2].x);
+    try testing.expectEqual(@as(i32, 24), glyphs[3].x);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 }, .{} });
+    // A mark on its letter: two rows up, four columns back from where
+    // the letter ends.
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "\u{e9}", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(u32, 'e'), glyphs[0].which);
+    try testing.expectEqual(@as(u32, 20), glyphs[1].which);
+    try testing.expectEqual(@as(i32, 2), glyphs[1].x);
+    try testing.expectEqual(@as(i32, 2), glyphs[1].y);
+
+    // Read from right to left: from the text's left end, left of the
+    // point - the bracket, drawn as its mirror image, first.
+    var mirror = fonts.TextFont{ .node = .{ .name = "mirror.font" }, .image = @ptrCast(&mirror_font) };
+    base(gb).SetRPAttrs(rp, &.{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&mirror) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
+        .{},
+    });
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "a(", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(u32, ')'), glyphs[0].which);
+    try testing.expectEqual(@as(u32, 1), glyphs[0].cluster);
+    try testing.expectEqual(@as(i32, -8), glyphs[0].x);
+    try testing.expectEqual(@as(u32, 'a'), glyphs[1].which);
+    try testing.expectEqual(@as(i32, -4), glyphs[1].x);
+
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expect(base(gb).RemFont(&line));
     base(gb).FreeRastPort(rp);
     try tearDown(gb);
 }

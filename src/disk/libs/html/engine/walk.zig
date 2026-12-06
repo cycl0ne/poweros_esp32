@@ -13,6 +13,9 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const tree = @import("tree.zig");
 const states = @import("states.zig");
+const forms_mod = @import("page/forms.zig");
+const top_mod = @import("page/top.zig");
+const animate = @import("page/animate.zig");
 
 const Node = tree.Node;
 
@@ -73,6 +76,15 @@ pub const Walk = struct {
         var w = Walk{ .memory = memory };
         errdefer w.deinit();
         try w.push(if (top.kind == tree.ELEMENT) top else top.first, null);
+        return w;
+    }
+
+    /// A walk of what `top` holds, `top` itself not entered: no leaving
+    /// comes for it (an inline `<svg>`'s, styled while it is entered).
+    pub fn initUnder(memory: Memory, top: *const Node) Error!Walk {
+        var w = Walk{ .memory = memory };
+        errdefer w.deinit();
+        try w.push(top.first, null);
         return w;
     }
 
@@ -163,6 +175,10 @@ pub const UserStates = struct {
     target: ?*const Node = null,
 };
 
+/// The size containers laid out, by their elements: the content box of
+/// each, in pixels.
+pub const ContainerSizes = memory_mod.PointerMap([2]f32);
+
 /// Elements described as `css.Element` has them, in room reused for
 /// each: css.library copies what it keeps.
 pub const Describer = struct {
@@ -172,20 +188,44 @@ pub const Describer = struct {
     html_document: bool,
     /// What a page's program has given its elements.
     user: UserStates = .{},
+    /// What was done to a page's fields: their checkedness, options,
+    /// values and validity; none, and they are as the page was read.
+    forms: ?*const forms_mod.Forms = null,
+    /// The page's top layer: its modal dialogs (`:modal`) and its
+    /// popovers showing (`:popover-open`); none.
+    top: ?*const top_mod.TopLayer = null,
+    /// The size containers as the page's last layout laid them out
+    /// (CSS Conditional 5's container queries): each one's content box,
+    /// in pixels, which `@container` and the `cq` units of what it holds
+    /// ask; none, and none is laid out.
+    containers: ?*const ContainerSizes = null,
+    /// The page's animations and transitions (`page/animate.zig`), at
+    /// `time`: each element's times and transitions told the cascade;
+    /// none, and none runs.
+    motions: ?*animate.Motions = null,
+    time: f64 = 0,
+    /// Room for a field's value as its states are found.
+    scratch: List(u8) = .{},
     bytes: List(u8) = .{},
     classes: List([*:0]const u8) = .{},
     attributes: List(css.Attribute) = .{},
 
     pub fn deinit(d: *Describer) void {
+        d.scratch.deinit(d.memory);
         d.bytes.deinit(d.memory);
         d.classes.deinit(d.memory);
         d.attributes.deinit(d.memory);
     }
 
-    /// An element's states: those of its own, and those the program gave
-    /// it or an element in it.
-    fn stateOf(d: *const Describer, node: *const Node) css.ElementState {
+    /// An element's states: those of its own, those its fields have as
+    /// they were used, and those the program gave it or an element in it.
+    fn stateOf(d: *Describer, node: *const Node) Error!css.ElementState {
         var state = states.of(node);
+        if (node.kind == tree.ELEMENT) try forms_mod.adjust(d.forms, node, &state, &d.scratch, d.memory);
+        if (d.top) |t| {
+            state.modal = t.isModal(node);
+            state.popover_open = t.isPopoverOpen(node);
+        }
         const u = d.user;
         if (u.hover) |n| state.hover = tree.isInclusiveAncestor(node, n);
         if (u.active) |n| state.active = tree.isInclusiveAncestor(node, n);
@@ -223,7 +263,8 @@ pub const Describer = struct {
             try d.attributes.append(d.memory, .{ .name = a.name, .namespace = a.namespace, .value = a.value });
         }
         const id: ?[*:0]const u8 = if (tree.attribute(node, "id")) |a| (if (a.length > 0) a.value else null) else null;
-        return .{
+        const laid: ?*const [2]f32 = if (d.containers) |c| c.get(node) else null;
+        var e = css.Element{
             .name = node.name.?,
             .namespace = switch (node.space) {
                 tree.NS_HTML => null,
@@ -236,19 +277,24 @@ pub const Describer = struct {
             .attribute_count = @intCast(d.attributes.len),
             .attributes = if (d.attributes.len > 0) d.attributes.items().ptr else null,
             .lang = states.languageOf(node),
-            .state = d.stateOf(node),
+            .state = try d.stateOf(node),
             .index = place.index,
             .count = place.count,
             .type_index = place.type_index,
             .type_count = place.type_count,
+            .container_width = if (laid) |size| size[0] else 0,
+            .container_height = if (laid) |size| size[1] else 0,
             .flags = .{
                 .not_html = !(node.space == tree.NS_HTML and d.html_document),
                 .root = if (node.parent) |p| p.kind == tree.DOCUMENT else false,
                 .empty = isEmpty(node),
                 .rtl = states.isRightToLeft(node),
+                .container_laid = laid != null,
             },
             .marks = marks,
         };
+        if (d.motions) |ms| try ms.describe(d.memory, node, d.time, &e);
+        return e;
     }
 };
 

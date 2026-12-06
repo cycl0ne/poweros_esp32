@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! StyleOver: the element entered last, its `::before`, `::after` or
-//! `::selection`, or a first line's or a first letter's pseudo-element,
-//! styled over another parent.
+//! StyleOver: the element entered last, its `::before`, `::after`,
+//! `::selection` or `::target-text`, or a first line's or a first
+//! letter's pseudo-element, styled over another parent.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -11,7 +11,8 @@ const _base = @import("../css_base.zig");
 const CSSBase = _base.CSSBase;
 
 /// The element entered last styled again (`CSSPE_NONE`) or its
-/// `::before`, `::after` or `::selection`, or the `::first-line` or
+/// `::before`, `::after`, `::selection` or `::target-text`, or the
+/// `::first-line` or
 /// `::first-letter` of the element `up` levels above it, as if what it
 /// inherits came from `parent`.
 ///
@@ -25,11 +26,11 @@ const CSSBase = _base.CSSBase;
 /// INPUTS:
 /// - `cascade` - the cascade, an element entered and not yet left.
 /// - `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
-///   `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_FIRST_LINE` or
-///   `CSSPE_FIRST_LETTER`.
+///   `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` (since 1.11),
+///   `CSSPE_FIRST_LINE` or `CSSPE_FIRST_LETTER`.
 /// - `up` - which element: 0 the one entered last, 1 the one it is in
-///   ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER` and
-///   `CSSPE_SELECTION`.
+///   ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER`,
+///   `CSSPE_SELECTION` and `CSSPE_TARGET_TEXT`.
 /// - `parent` - the style it inherits from, in place of its element's
 ///   or its parent's: a style of this cascade.
 ///
@@ -38,9 +39,12 @@ const CSSBase = _base.CSSBase;
 /// element - `::before` and `::after` where no rule gives them content,
 /// as `StylePseudo` has them; `::selection` where the sheets name none
 /// for it, so that a page's text is marked in the system's colours
-/// (`CSSSC_HIGHLIGHT`) without a style made for each element -, for
+/// (`CSSSC_HIGHLIGHT`) without a style made for each element, and
+/// `::target-text` likewise, in `CSSSC_MARK` -, for
 /// `CSSPE_NONE` once an element has
-/// been left since the one entered last was, for any other `pseudo` or
+/// been left since the one entered last was, for `CSSPE_NONE` with
+/// `css.ElementFlags.starting_style` where no `@starting-style` rule
+/// holds for the element (since 1.17: it has no starting style), for any other `pseudo` or
 /// an `up` past the elements entered, in a walk that looks ahead
 /// (`MarkElement`), and when there was not the memory.
 ///
@@ -66,6 +70,13 @@ const CSSBase = _base.CSSBase;
 /// first letter its margins, paddings, borders and `float` besides.
 /// Custom properties are the element entered last's, or for
 /// `CSSPE_NONE` its parent's.
+///
+/// Since 1.17, `CSSPE_NONE` styles the element for its starting style
+/// where the `css.Element` it was entered with has
+/// `flags.starting_style`, set by the caller now: the rules under
+/// `@starting-style` hold too (CSS Transitions 2 §3.1), over `parent` -
+/// the style its parent had before -, its custom properties, which its
+/// children take, left as its own style made them.
 ///
 /// `::after` is styled as the element is entered, as `StylePseudo`
 /// styles it: what the element holds is entered and left before its

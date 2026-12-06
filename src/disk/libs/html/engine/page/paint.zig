@@ -13,7 +13,8 @@
 //! painted whole where it stands, as if it were a flow root of its own.
 //! A list item's marker is drawn beside its first line. A replaced
 //! box's picture is drawn where a block's lines would be (appendix E's
-//! 7.2.1), over its background and borders, scaled to its content box.
+//! 7.2.1), over its background and borders, sized and placed in its
+//! content box by `object-fit` and `object-position`.
 //!
 //! **A background** (CSS Backgrounds 3) is its colour, clipped as its
 //! bottom layer is, then its pictures from the bottom layer up, then the
@@ -27,16 +28,35 @@
 //! run on from one part into the next. A picture is found as its box is
 //! painted, so one that no box shows is never fetched.
 //!
+//! **The effects** (row 8, `fx.zig`): a box with rounded corners has
+//! its background and borders rounded, and what it cuts off cut off
+//! round; a background's gradient is drawn as its picture would be; a
+//! box's shadows go under its background (outside it) and over it
+//! (inset), a text's under it, its decorations with it; outlines are
+//! drawn after a stacking context's content and before its layers of
+//! `z-index` 0 and up, as Chrome draws them. A stacking context less
+//! opaque, transformed, filtered, filtering what is under it
+//! (`backdrop-filter`), blended, isolated, clipped to a shape
+//! (`clip-path`) or masked is a group, drawn by itself and laid down as
+//! one - filtered, then cut, masked and faded, then transformed. A box
+//! blends with what its stacking context holds alone (Compositing 1's
+//! §3.2): one in which a box blends is made a group of its own after
+//! its content is painted, the root's with the root's background but
+//! not the canvas's ground. A block put out of an inline box (CSS 2's
+//! 9.2.1.1) is painted as a layer of its own through the inline box's
+//! opacity, filter and blend, as the inline box's parts are. Each is an
+//! item that names its entry in the page's effects, which say what it
+//! is in pixels from the item's place.
+//!
 //! Each item is at its place on the page, in 64ths of a pixel; what
-//! draws it is html.library's `DrawPage` through graphics, or a host
-//! tool. Positioned boxes, stacking by `z-index`, shadows, gradients and
-//! clips come with the rows of the plan that lay them out; a background
-//! `fixed` to the viewport is placed in it as the page is at its top,
-//! one `local` to a box as `scroll`, until row 6 scrolls boxes.
+//! draws it is html.library's `DrawPage` through graphics and vector,
+//! or a host tool. A background `fixed` to the viewport is placed in it
+//! as the page is at its top, one `local` to a box as `scroll`.
 
 const std = @import("std");
 const mem = std.mem;
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -45,7 +65,14 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const pictures_mod = @import("pictures.zig");
+const sources = @import("sources.zig");
 const position = @import("position.zig");
+const fx_mod = @import("fx.zig");
+const fields = @import("fields.zig");
+const line = @import("line.zig");
+const forms_mod = @import("forms.zig");
+const shape_mod = @import("shape.zig");
+const motion = @import("motion.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -59,6 +86,12 @@ pub const Kind = enum(u8) {
     rect,
     /// A run of text: `text` in `font` from (`x`, `baseline`).
     text,
+    /// A run of text's glyphs outlined (`-webkit-text-stroke`): as a
+    /// `text` item lays them down, their outlines stroked `stroke` wide,
+    /// half within and half without, in `colour`, the corners mitred.
+    /// Before or after the `text` item of the run, as `paint-order`
+    /// says.
+    stroke,
     /// A picture, the picture seam's `picture`, scaled to fill `width`
     /// by `height` from (`x`, `y`); mixed as it is scaled where it is
     /// `smooth`, else each pixel the nearest of its own
@@ -94,6 +127,19 @@ pub const Kind = enum(u8) {
     /// bars; put in the track as far along as the box is scrolled, as
     /// long as its scrollport is of its content (`thumbOf`).
     thumb,
+    /// What the page's effects (`fx`) hold at `effect`: a box's rounded
+    /// background or border, its shadow, a background's gradient. Its
+    /// places are in pixels from (`x`, `y`) - each a whole pixel -, and
+    /// it draws within `width` by `height` from there and nowhere else.
+    effect,
+    /// What follows, to the `ungroup` that ends it, is drawn by itself,
+    /// then laid down as the effects' group at `effect` says: less
+    /// opaque, transformed. Its places are in pixels from (`x`, `y`),
+    /// `box`'s border box's corner, a whole pixel; `width` by `height`
+    /// is the border box.
+    group,
+    /// The last `group` not ended ends.
+    ungroup,
 };
 
 /// A background picture's copies, in 64ths of a pixel.
@@ -122,7 +168,15 @@ pub const Item = struct {
     spacing: seam.Spacing = .{},
     picture: ?*anyopaque = null,
     smooth: bool = true,
+    /// How the picture's pixels are turned as they are drawn, Exif's 1
+    /// to 8 (`image-orientation: none` turning them back to the file's);
+    /// 1 not at all.
+    turn: u8 = 1,
     tile: Tile = .{},
+    /// The part of the picture each copy of `tiles` is made of: left,
+    /// top, right and bottom as shares of its width and height, as
+    /// turned - a slice of a `border-image`; the whole of it otherwise.
+    source: [4]f32 = .{ 0, 0, 1, 1 },
     /// A run of a page's text: the lines it is on, and the fragment of
     /// them it draws - what a mark (`MarkPage`) is found in. Null for a
     /// marker's.
@@ -133,6 +187,23 @@ pub const Item = struct {
     /// A text read from right to left: drawn so, from its right end,
     /// and its places counted from there.
     rtl: bool = false,
+    /// An `effect`'s or a `group`'s entry in the page's effects.
+    effect: u32 = 0,
+    /// Drawn past its box, as a shadow is: the page reaches no further
+    /// for it (CSS Overflow 3's ink overflow).
+    ink: bool = false,
+    /// A `stroke`'s width, in 64ths of a pixel.
+    stroke: i32 = 0,
+};
+
+/// The caret in a text field (`Painter.caret`): the field, where the
+/// caret and the other end of what is marked are in what it shows, in
+/// bytes, and the colour that marks.
+pub const Caret = struct {
+    node: *const tree.Node,
+    at: u32,
+    anchor: u32,
+    highlight: u32,
 };
 
 /// How deep the shifts of a page's boxes are kept in each other.
@@ -161,8 +232,15 @@ pub const Shifts = struct {
                 s.stack[s.depth] = .{ s.x, s.y };
                 s.depth += 1;
                 const d = shiftOf(item.kind, item.box, s.viewport);
-                s.x += d[0];
-                s.y += d[1];
+                // What is fixed to the viewport is where it is in it,
+                // whatever scrolls what it is drawn in.
+                if (item.kind == .fixed) {
+                    s.x = d[0];
+                    s.y = d[1];
+                } else {
+                    s.x += d[0];
+                    s.y += d[1];
+                }
                 return true;
             },
             .unshift => {
@@ -237,6 +315,25 @@ pub const Area = struct {
             .height = a.height - cut[top] - cut[bottom],
         };
     }
+
+    /// The box `which` names in a scroll container's content, `a` being
+    /// what that takes (`scrolledArea`): less its padding for the content
+    /// box, as it is for the others.
+    fn scrolledInner(a: Area, box: *const Box, which: css.VisualBox) Area {
+        if (which != .content_box) return a;
+        const pad = box.padding;
+        return .{ .x = a.x + pad[left], .y = a.y + pad[top], .width = a.width - pad[left] - pad[right], .height = a.height - pad[top] - pad[bottom] };
+    }
+
+    /// What two areas share; null where they share nothing.
+    fn meet(a: Area, b: Area) ?Area {
+        const l = @max(a.x, b.x);
+        const t = @max(a.y, b.y);
+        const r = @min(a.x + a.width, b.x + b.width);
+        const bt = @min(a.y + a.height, b.y + b.height);
+        if (r <= l or bt <= t) return null;
+        return .{ .x = l, .y = t, .width = r - l, .height = bt - t };
+    }
 };
 
 const all_sides = [4]bool{ true, true, true, true };
@@ -246,13 +343,25 @@ const all_sides = [4]bool{ true, true, true, true };
 /// `fixed` keeps to, the offset of a box `sticky`.
 pub const Link = struct {
     box: *const Box,
-    kind: enum(u8) { clip, scroll, fixed, sticky },
+    /// `round`: within the rounded box of the effects' group `effect`,
+    /// its places from `area`'s corner - a box's rounded corners cutting
+    /// off what it holds (since 1.4).
+    kind: enum(u8) { clip, scroll, fixed, sticky, round },
     area: Area = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
+    effect: u32 = 0,
 };
 
 /// The most links a layer is painted within; past them, it is painted
 /// as if there were no more.
 const most_links = 64;
+
+/// A multi-column container a walk is in (`Painter.multicols`): its box
+/// and where its border box is, as the flow it is in has it.
+const Flowing = struct { box: *const Box, x: i32, y: i32 };
+
+/// The most multi-column containers in each other whose layers are
+/// shown where their pieces are; past them, as their flow has them.
+const most_multicols = 16;
 
 /// A box painted in its stacking context's order, not where the flow
 /// has it: one that makes a stacking context of its own, one
@@ -288,17 +397,53 @@ pub const Unit = struct {
     chain: [2]usize = .{ 0, 0 },
 };
 
-/// A flex container's item, whose `z-index` counts as a positioned
-/// box's does (CSS Flexbox 1's 4.3).
-fn isFlexItem(b: *const Box) bool {
+/// A flex or grid container's item, whose `z-index` counts as a
+/// positioned box's does (CSS Flexbox 1's 4.3, CSS Grid 2's 6.4).
+fn isItem(b: *const Box) bool {
     const parent = b.parent orelse return false;
-    return b.out == .none and box_mod.isFlexContainer(parent);
+    return b.out == .none and box_mod.holdsItems(parent);
+}
+
+fn orderOf(b: *const Box) i32 {
+    return if (b.flags.anonymous) 0 else b.style.layout.order;
+}
+
+/// Whether a container's children are in an order of their own.
+fn ordered(box: *const Box) bool {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (orderOf(c) != 0) return true;
+    }
+    return false;
+}
+
+fn orderedBefore(_: void, a: *const Box, b: *const Box) bool {
+    return orderOf(a) < orderOf(b);
 }
 
 /// A box painted as a layer of its stacking context: positioned, or
 /// making one of its own.
 pub fn isLayer(b: *const Box) bool {
     return b.flags.positioned or b.flags.stacking;
+}
+
+/// The band piece `i` of a multi-column container's flow is shown in,
+/// the container's border box `y` down the page: the first reaching up
+/// and the last down without end, so that what overflows them shows.
+fn bandOf(box: *const Box, m: *const box_mod.Multicol, i: usize, y: i32) ?Link {
+    const far = std.math.maxInt(i32) / 4;
+    const piece = m.pieces[i];
+    const from = if (i == 0) -far else y +| piece.top +| piece.dy;
+    const to = if (i + 1 == m.pieces.len) far else y +| piece.bottom +| piece.dy;
+    if (to <= from) return null;
+    return .{ .box = box, .kind = .clip, .area = .{ .x = -far, .y = from, .width = 2 * far, .height = to - from } };
+}
+
+/// A spanner (`column-span: all`) painted as the blocks in the flow
+/// are, though it begins a formatting context: its outline over its
+/// multi-column container's, as Blink paints it.
+fn spanned(b: *const Box) bool {
+    return b.flags.spanner and b.part == .none and !b.flags.clips and !b.flags.multicol and !box_mod.holdsItems(b) and b.field == .none;
 }
 
 fn isAncestorOrSelf(a: *const Box, b: *const Box) bool {
@@ -313,9 +458,31 @@ fn isAncestorOrSelf(a: *const Box, b: *const Box) bool {
 /// its scrollport - its padding box less its scroll bars -, or the box
 /// `overflow-clip-margin` names, grown by it, along a side it is `clip`;
 /// along a side it lets show, nothing.
+/// A background's layer `i`'s `background-attachment`.
+fn attachmentOf(bg: *const css.Background, i: u32) css.Attachment {
+    return itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll);
+}
+
+/// What a scroll container's content takes - its border box's corner at
+/// (`x`, `y`) -, as it is when not scrolled: its scrollport's corner, as
+/// wide and as tall as that or as far as what it holds reaches; where a
+/// layer `local` to it is placed and drawn.
+fn scrolledArea(box: *const Box, x: i32, y: i32) Area {
+    const port = box.scrollport();
+    const s = box.scroll.?;
+    return .{ .x = x + port[0], .y = y + port[1], .width = @max(port[2], s.width), .height = @max(port[3], s.height) };
+}
+
 pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
     const st = box.style;
-    const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+    var o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+    // Paint containment cuts off at the overflow clip edge as `clip`
+    // does (CSS Contain 2's 3.4).
+    if (box_mod.containOf(box) & css.CSSCN_PAINT != 0) {
+        for (&o) |*v| if (v.* == .visible) {
+            v.* = .clip;
+        };
+    }
     const port = box.scrollport();
     var a = Area{ .x = x + port[0], .y = y + port[1], .width = port[2], .height = port[3] };
     if (o[0] == .clip or o[1] == .clip) {
@@ -360,6 +527,59 @@ pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
 pub const List_ = List(Item);
 
 /// What paints a page into a list.
+/// A box's border box rounded, in pixels from its corner (`left`,
+/// `top`), a whole pixel of the page; its borders' and paddings'
+/// widths, top, right, bottom, left.
+const Rounded = struct {
+    left: i32,
+    top: i32,
+    outer: fx_mod.Round,
+    border: [4]f32,
+    padding: [4]f32,
+
+    /// The box `which` names, its corners as rounded as is left of them.
+    fn of(r: Rounded, which: css.VisualBox) fx_mod.Round {
+        return switch (which) {
+            .border_box => r.outer,
+            .padding_box => r.outer.inner(r.border),
+            .content_box => r.outer.inner(.{ r.border[0] + r.padding[0], r.border[1] + r.padding[1], r.border[2] + r.padding[2], r.border[3] + r.padding[3] }),
+        };
+    }
+};
+
+/// A length-percentage in pixels, its percentage of `basis` pixels: as
+/// the effects ask for one.
+/// A box whose outline is still to be drawn: its style, and its border
+/// box - or its part's, for an inline box's.
+const Outline = struct {
+    box: *const Box,
+    style: *const css.Style,
+    area: Area,
+};
+
+/// A block whose lines are painted, at (`x`, `y`) (`Painter.line_block`).
+const LineBlock = struct { box: *const Box, x: i32, y: i32 };
+
+/// What a text's shadow does to what is drawn of it (`Painter.tint`).
+const Tint = struct {
+    dx: i32,
+    dy: i32,
+    colour: u32,
+};
+
+const Lengths = struct {
+    layout: *flow.Layout,
+
+    pub fn px(l: Lengths, value: css.LengthPercentage, basis: f32) f32 {
+        return toPx(l.layout.length(value, seam.fromPx(basis)));
+    }
+};
+
+/// 64ths in pixels.
+fn toPx(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / seam.unit;
+}
+
 pub const Painter = struct {
     memory: Memory,
     layout: *flow.Layout,
@@ -371,8 +591,15 @@ pub const Painter = struct {
     /// in.
     viewport_width: i32 = 0,
     viewport_height: i32 = 0,
+    /// What measures the paths boxes are moved along; none, and they
+    /// are moved along a ray alone.
+    paths: ?seam.Paths = null,
     /// The box whose background the canvas took: it draws none itself.
     canvas_from: ?*const Box = null,
+    /// The root's opacity is the root element group's, laid over its
+    /// background and its content together: its own group then fades
+    /// nothing.
+    root_faded: bool = false,
     /// The layers' chains, end to end (`Layer.chain`), and the chain to
     /// where a walk has come.
     links: List(Link) = .{},
@@ -381,19 +608,215 @@ pub const Painter = struct {
     /// what is at a point; none kept where these are null.
     units: ?*List(Unit) = null,
     unit_links: ?*List(Link) = null,
+    /// What its effects need beyond an item: rounded boxes, gradients,
+    /// shadows, groups. None, and it paints none of them - a box with
+    /// rounded corners square, a gradient not at all.
+    fx: ?*fx_mod.Store = null,
+    /// While a text's shadow is drawn: how far its lines are moved, and
+    /// their colour.
+    tint: ?Tint = null,
+    /// The boxes with an outline painted so far in the stacking context
+    /// - or box painted whole - being painted, drawn over its content
+    /// (`drawOutlines`).
+    outlines: List(Outline) = .{},
+    /// While a background clipped to the text is painted (`background-
+    /// clip: text`): the box whose text it shows through. Only that
+    /// box's text and its descendants' is kept then, opaque, and the
+    /// clips and shifts round it (`textCoverage`).
+    coverage: ?*const Box = null,
+    /// While a text's decorations are painted as coverage: their lines
+    /// are kept too.
+    coverage_lines: bool = false,
+    /// The block whose lines are being painted, its border box's corner:
+    /// what an inline box's text is found in.
+    line_block: ?LineBlock = null,
+    /// The system's accent colour (`AccentColor`): what a field's marks
+    /// are drawn in where its `accent-color` is `auto`.
+    accent: u32 = 0xFF0075FF,
+    /// The multi-column containers a walk for layers is in, innermost
+    /// last, each with its border box's corner as their flow has it:
+    /// where the layers in their flow are shown (`shownAt`).
+    multicols: [most_multicols]Flowing = undefined,
+    multicol_depth: usize = 0,
+    /// As a piece of a multi-column container's flow is painted: where
+    /// it is shown, down the page. A line, or a box painted whole, is
+    /// painted in the piece it begins in, all of it - what overflows the
+    /// column too (`columns`).
+    slice: ?[2]i32 = null,
+    /// What was done to the page's fields; none, and they are drawn as
+    /// the page was read.
+    forms: ?*const forms_mod.Forms = null,
+    /// The caret in the text field with the focus, and what is marked in
+    /// it; none.
+    caret: ?Caret = null,
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
         p.walk.deinit(p.memory);
+        p.outlines.deinit(p.memory);
     }
 
     fn add(p: *Painter, item: Item) Error!void {
+        if (p.coverage) |owner| {
+            switch (item.kind) {
+                // The text, opaque, and nothing it is found again by.
+                .text => {
+                    if (!isAncestorOrSelf(owner, item.box)) return;
+                    var t = item;
+                    t.colour = 0xFF000000;
+                    t.lines = null;
+                    return p.list.append(p.memory, t);
+                },
+                // A decoration's line, as the text's own.
+                .rect => {
+                    if (!p.coverage_lines) return;
+                    var r = item;
+                    r.colour = 0xFF000000;
+                    return p.list.append(p.memory, r);
+                },
+                .clip, .unclip, .scroll, .fixed, .sticky, .unshift => {},
+                else => return,
+            }
+        }
         try p.list.append(p.memory, item);
     }
 
     fn rect(p: *Painter, box: *const Box, x: i32, y: i32, w: i32, h: i32, colour: u32) Error!void {
-        if (colour >> 24 == 0 or w <= 0 or h <= 0) return;
+        if (p.tint) |t| {
+            if (t.colour >> 24 == 0 or w <= 0 or h <= 0) return;
+            return p.add(.{ .kind = .rect, .box = box, .x = x +| t.dx, .y = y +| t.dy, .width = w, .height = h, .colour = t.colour, .ink = true });
+        }
+        // As coverage its shape counts, not its colour.
+        if (colour >> 24 == 0 and !p.coverage_lines or w <= 0 or h <= 0) return;
         try p.add(.{ .kind = .rect, .box = box, .x = x, .y = y, .width = w, .height = h, .colour = colour });
+    }
+
+    /// The outlines of the boxes painted since `mark` (CSS UI 4's §4),
+    /// over what they hold: round the border box, `outline-offset` out
+    /// from it, its corners rounded as the box's are spread so far.
+    /// `double` is two lines a third as wide each; the other styles are
+    /// drawn solid.
+    fn drawOutlines(p: *Painter, mark: usize) Error!void {
+        defer p.outlines.len = mark;
+        var i = mark;
+        while (i < p.outlines.len) : (i += 1) {
+            const o = p.outlines.items()[i];
+            const e = o.style.effects;
+            const colour = if (e.outline_color_auto) colourOf(o.style, .{ .current = true }) else colourOf(o.style, e.outline_color);
+            if (colour >> 24 == 0) continue;
+            const width = seam.fromPx(e.outline_width);
+            // `inset`: inside the border box by its width.
+            const offset = if (e.outline_offset_inset) -width else seam.fromPx(e.outline_offset);
+            const bands: []const [2]i32 = if (e.outline_style == .double and width >= 3 * seam.unit)
+                &.{ .{ 0, @divTrunc(width, 3) }, .{ width - @divTrunc(width, 3), width } }
+            else
+                &.{.{ 0, width }};
+            for (bands) |band| {
+                // From `band[0]` out of the edge `offset` out, to
+                // `band[1]`.
+                const in = offset + band[0];
+                const out = offset + band[1];
+                if (p.roundOf(o.box, o.style, o.area, all_sides, false)) |r| {
+                    try p.ring(o.box, r, r.outer.spread(toPx(out)), r.outer.spread(toPx(in)), colour);
+                    continue;
+                }
+                const a = o.area;
+                const ox = a.x - out;
+                const oy = a.y - out;
+                const ow = a.width + 2 * out;
+                const oh = a.height + 2 * out;
+                const t = out - in;
+                if (ow <= 0 or oh <= 0) continue;
+                try p.rect(o.box, ox, oy, ow, t, colour);
+                try p.rect(o.box, ox, oy + oh - t, ow, t, colour);
+                try p.rect(o.box, ox, oy + t, t, oh - 2 * t, colour);
+                try p.rect(o.box, ox + ow - t, oy + t, t, oh - 2 * t, colour);
+            }
+        }
+    }
+
+    /// What is between two rounded shapes, `r`'s box's corner their
+    /// (0, 0), in one colour: an item as large as the outer one.
+    fn ring(p: *Painter, box: *const Box, r: Rounded, outer: fx_mod.Round, inner: fx_mod.Round, colour: u32) Error!void {
+        const store = p.fx orelse return;
+        if (outer.width <= 0 or outer.height <= 0) return;
+        const dx = @floor(outer.x);
+        const dy = @floor(outer.y);
+        const index = try store.add(p.memory, .{ .round = .{
+            .outer = outer.moved(-dx, -dy).fitted(),
+            .inner = if (inner.width > 0 and inner.height > 0) inner.moved(-dx, -dy).fitted() else null,
+            .colours = @splat(colour),
+        } });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = (r.left + @as(i32, @intFromFloat(dx))) * seam.unit,
+            .y = (r.top + @as(i32, @intFromFloat(dy))) * seam.unit,
+            .width = @as(i32, @intFromFloat(@ceil(outer.width + outer.x - dx))) * seam.unit,
+            .height = @as(i32, @intFromFloat(@ceil(outer.height + outer.y - dy))) * seam.unit,
+            .effect = index,
+            .ink = true,
+        });
+    }
+
+    /// A text's shadows (`text-shadow`, CSS Text Decoration 3's §4),
+    /// the last listed lowest, under it: `text` - unless it is room
+    /// alone (`glyphs` false) - and its lines moved and in each shadow's
+    /// colour, blurred where it says.
+    /// A run of text: its glyphs filled, and stroked where its style
+    /// says (`-webkit-text-stroke`), the stroke under the fill where
+    /// `paint-order` puts it first. As coverage, the glyphs alone.
+    fn addText(p: *Painter, st: *const css.Style, text: Item) Error!void {
+        const stroke = if (p.coverage == null) strokeOf(st, text) else null;
+        const first = strokeFirst(st);
+        if (stroke) |s| if (first) try p.add(s);
+        try p.add(text);
+        if (stroke) |s| if (!first) try p.add(s);
+    }
+
+    fn textShadows(p: *Painter, b: *const Box, st: *const css.Style, text: Item, glyphs: bool, face: *const box_mod.Face, x: i32, baseline: i32, w: i32, first: bool) Error!void {
+        const e = st.effects;
+        const list = (e.text_shadows orelse return)[0..e.text_shadow_count];
+        var i = list.len;
+        while (i > 0) {
+            i -= 1;
+            const sh = list[i];
+            const colour = colourOf(st, sh.colour);
+            if (colour >> 24 == 0) continue;
+            const dx = seam.fromPx(sh.x);
+            const dy = seam.fromPx(sh.y);
+            var grouped = false;
+            if (sh.blur > 0) {
+                if (p.fx) |store| {
+                    const start: u32 = @intCast(store.filters.len);
+                    try store.filters.append(p.memory, .{ .kind = .blur, .deviation = sh.blur / 2 });
+                    const index = try store.add(p.memory, .{ .group = .{ .filters = .{ start, 1 } } });
+                    try p.add(.{ .kind = .group, .box = b, .x = fx_mod.pixels(text.x +| dx) * seam.unit, .y = fx_mod.pixels(text.y +| dy) * seam.unit, .effect = index });
+                    grouped = true;
+                }
+            }
+            if (glyphs) {
+                var shadow = text;
+                shadow.x +|= dx;
+                shadow.y +|= dy;
+                shadow.baseline +|= dy;
+                shadow.colour = colour;
+                shadow.lines = null;
+                shadow.ink = true;
+                try p.add(shadow);
+                // A stroked text's shadow is of its stroke too.
+                if (strokeOf(st, shadow)) |s| {
+                    var stroke = s;
+                    stroke.colour = colour;
+                    try p.add(stroke);
+                }
+            }
+            p.tint = .{ .dx = dx, .dy = dy, .colour = colour };
+            defer p.tint = null;
+            try p.decorations(b, face, x, baseline, w, first);
+            p.tint = null;
+            if (grouped) try p.add(.{ .kind = .ungroup, .box = b, .x = 0, .y = 0 });
+        }
     }
 
     /// A box's background and borders in `st`, its style, its border box
@@ -401,18 +824,613 @@ pub const Painter = struct {
     /// `sides` -, its pictures placed in `whole`, the border box its parts
     /// make put end to end, where it is given.
     fn decorate(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
-        if (box.flags.anonymous or box.flags.hidden) return;
+        if (box.flags.anonymous or box.flags.hidden or p.coverage != null) return;
+        try p.decorateBox(box, st, x, y, w, h, sides, whole);
+        // A select's arrow, over its ground, at its end.
+        if (box.field == .menu and st.ui.appearance != .none) try p.selectArrow(box, st, x, y);
+    }
+
+    /// A field's frame as the system draws it (`nativeLook`): its ground
+    /// within a line of its border's colour, the corners rounded.
+    fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area) Error!void {
+        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
+        r.outer.radii = .{ .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 } };
+        r.outer = r.outer.fitted();
+        const ground = colourOf(st, st.background.color);
+        const frame = colourOf(st, st.edges.border_color[top]);
+        try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground });
+        var inner = r.outer;
+        inner.x += 1;
+        inner.y += 1;
+        inner.width -= 2;
+        inner.height -= 2;
+        inner.radii = .{ .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } };
+        if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame });
+    }
+
+    /// A select's arrow, in the room its inner block keeps at its end
+    /// (`fields.arrowRoom`), in its text's colour.
+    fn selectArrow(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!void {
+        const room = fields.arrowRoom(seam.fromPx(st.font.size));
+        const inner_top = y + box.border[top] + box.padding[top];
+        const inner_h = box.height - box.border[top] - box.padding[top] - box.border[bottom] - box.padding[bottom];
+        const ax = if (st.text.direction == .rtl)
+            x + box.border[left] + box.padding[left]
+        else
+            x + box.width - box.border[right] - box.padding[right] - room;
+        try p.addWidget(box, ax, inner_top, room, inner_h, .{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb });
+    }
+
+    /// A field drawn whole in its content box (`fx.Widget`): a checkbox,
+    /// a radio button, a range, a meter, a progress bar, a colour's
+    /// swatch; nothing under `appearance: none`.
+    fn fieldWidget(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.flags.hidden) return;
+        const st = box.style;
+        if (st.ui.appearance == .none) return;
+        const node = box.node orelse return;
+        const cx = x + box.border[left] + box.padding[left];
+        const cy = y + box.border[top] + box.padding[top];
+        const accent = if (st.ui.accent_color_auto) p.accent else colourOf(st, st.ui.accent_color);
+        var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent) };
+        switch (box.field) {
+            .checkbox => w.checked = fields.isChecked(p.forms, node),
+            .radio => {
+                w.kind = .radio;
+                w.checked = fields.isChecked(p.forms, node);
+            },
+            .range => {
+                w.kind = .range;
+                w.value = fields.rangePosition(p.forms, node);
+                w.frame = 0xFFB2B2B2;
+            },
+            .meter => {
+                w.kind = .meter;
+                const g = fields.meterGauge(node);
+                w.value = g.at;
+                // Blink's green, yellow and red.
+                w.accent = switch (g.region) {
+                    .optimum => 0xFF107C10,
+                    .suboptimal => 0xFFFFB900,
+                    .even_less_good => 0xFFD13438,
+                };
+            },
+            .progress => {
+                w.kind = .progress;
+                w.value = fields.progressPosition(node);
+            },
+            .color => {
+                w.kind = .colour;
+                w.accent = fields.colourValue(p.forms, node);
+                w.frame = 0xFF777777;
+            },
+            else => return,
+        }
+        // Disabled: its frame and marks faded.
+        if (fields.isDisabled(node)) {
+            w.frame = (w.frame & 0x00FFFFFF) | 0x4D000000;
+            if (w.kind != .colour) w.accent = (w.accent & 0x00FFFFFF) | 0x66000000;
+        }
+        w.rtl = st.text.direction == .rtl;
+        try p.addWidget(box, cx, cy, box.contentWidth(), box.contentHeight(), w);
+    }
+
+    /// A field's drawing put in the list: over the whole pixels around
+    /// (`x`, `y`, `width`, `height`), in 64ths, `w` placed in them.
+    fn addWidget(p: *Painter, box: *const Box, x: i32, y: i32, width: i32, height: i32, w: fx_mod.Widget) Error!void {
+        const store = p.fx orelse return;
+        if (width <= 0 or height <= 0) return;
+        // As large wherever it is on the pixels.
+        const l = fx_mod.pixels(x);
+        const t = fx_mod.pixels(y);
+        const r = l + fx_mod.pixels(width);
+        const b = t + fx_mod.pixels(height);
+        if (r <= l or b <= t) return;
+        var placed = w;
+        placed.x = 0;
+        placed.y = 0;
+        placed.width = @floatFromInt(r - l);
+        placed.height = @floatFromInt(b - t);
+        const index = try store.add(p.memory, .{ .widget = placed });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = l * seam.unit,
+            .y = t * seam.unit,
+            .width = (r - l) * seam.unit,
+            .height = (b - t) * seam.unit,
+            .effect = index,
+        });
+    }
+
+    fn decorateBox(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
         // A table's wrapper draws nothing of the table's style; its parts
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
+        if (st.effects.outline_style != .none and st.effects.outline_width > 0) {
+            try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = own });
+        }
+        // Its shadows: those outside under all, those inset over its
+        // background (CSS Backgrounds 3 §7.1).
+        const shadows = p.fx != null and st.effects.box_shadow_count > 0;
+        if (shadows) try p.boxShadows(box, st, own, sides, false);
+        // A field the page leaves as the system sheet has it is drawn as
+        // the system draws it.
+        if (box.field != .none and p.fx != null and nativeLook(box, st)) return p.fieldFrame(box, st, own);
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
+        if (shadows) try p.boxShadows(box, st, own, sides, true);
+        if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
+        if (p.roundOf(box, st, own, sides, false)) |r| return p.roundBorders(box, st, r);
         const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
         if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
         if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
+    }
+
+    /// A box's border box with its corners rounded (CSS Backgrounds 3
+    /// §5): where it has radii, or for `always`; null where it has none,
+    /// or there are no effects. The corners of a part of an inline box
+    /// at the sides it lacks are square.
+    fn roundOf(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, always: bool) ?Rounded {
+        if (p.fx == null) return null;
+        var radii: fx_mod.Corners = undefined;
+        var any = false;
+        // The two sides each corner is between.
+        const at = [4][2]usize{ .{ top, left }, .{ top, right }, .{ bottom, right }, .{ bottom, left } };
+        for (st.edges.radius, at, 0..) |r, between, i| {
+            radii[i] = .{ 0, 0 };
+            if (!sides[between[0]] or !sides[between[1]]) continue;
+            const across = toPx(p.layout.length(r.horizontal, own.width));
+            const down = toPx(p.layout.length(r.vertical, own.height));
+            if (across <= 0 or down <= 0) continue;
+            radii[i] = .{ across, down };
+            any = true;
+        }
+        if (!any and !always) return null;
+        const l = fx_mod.pixels(own.x);
+        const t = fx_mod.pixels(own.y);
+        const w = fx_mod.pixels(own.x + own.width) - l;
+        const h = fx_mod.pixels(own.y + own.height) - t;
+        var out = Rounded{
+            .left = l,
+            .top = t,
+            .outer = (fx_mod.Round{ .x = 0, .y = 0, .width = @floatFromInt(@max(0, w)), .height = @floatFromInt(@max(0, h)), .radii = radii }).fitted(),
+            .border = .{ 0, 0, 0, 0 },
+            .padding = .{ 0, 0, 0, 0 },
+        };
+        // The borders' and the paddings' widths as the squares of colour
+        // put their edges.
+        const near = [4]i32{ own.y, own.x + own.width, own.y + own.height, own.x };
+        const inward = [4]i32{ 1, -1, -1, 1 };
+        for (0..4) |side| {
+            if (!sides[side]) continue;
+            const b = box.border[side];
+            const pad = box.padding[side];
+            const edge = fx_mod.pixels(near[side]);
+            const border_edge = fx_mod.pixels(near[side] + inward[side] * b);
+            const padding_edge = fx_mod.pixels(near[side] + inward[side] * (b + pad));
+            out.border[side] = @floatFromInt(@abs(border_edge - edge));
+            out.padding[side] = @floatFromInt(@abs(padding_edge - border_edge));
+        }
+        return out;
+    }
+
+    /// A rounded box filled, less `hole` where there is one: each side in
+    /// its own colour of `colours`, top, right, bottom, left.
+    fn roundFill(p: *Painter, box: *const Box, r: Rounded, shape: fx_mod.Round, hole: ?fx_mod.Round, colours: [4]u32) Error!void {
+        const store = p.fx orelse return;
+        const seen = for (colours) |c| {
+            if (c >> 24 != 0) break true;
+        } else false;
+        if (!seen or shape.width <= 0 or shape.height <= 0) return;
+        const index = try store.add(p.memory, .{ .round = .{ .outer = shape, .inner = hole, .colours = colours } });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = r.left * seam.unit,
+            .y = r.top * seam.unit,
+            .width = @as(i32, @intFromFloat(r.outer.width)) * seam.unit,
+            .height = @as(i32, @intFromFloat(r.outer.height)) * seam.unit,
+            .effect = index,
+        });
+    }
+
+    /// A box's borders, rounded: the ring between its border box and
+    /// its padding box, each side in its colour.
+    fn roundBorders(p: *Painter, box: *const Box, st: *const css.Style, r: Rounded) Error!void {
+        if (r.border[0] == 0 and r.border[1] == 0 and r.border[2] == 0 and r.border[3] == 0) return;
+        const e = st.edges;
+        var colours: [4]u32 = undefined;
+        for (&colours, 0..) |*c, side| c.* = if (r.border[side] > 0) colourOf(st, e.border_color[side]) else 0;
+        try p.roundFill(box, r, r.outer, r.of(.padding_box), colours);
+    }
+
+    /// A box's shadows (`box-shadow`), those `inset` or those not: the
+    /// first listed on top.
+    fn boxShadows(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, inset: bool) Error!void {
+        const store = p.fx orelse return;
+        const list = st.effects.box_shadows orelse return;
+        const r = p.roundOf(box, st, own, sides, true) orelse return;
+        var i = st.effects.box_shadow_count;
+        while (i > 0) {
+            i -= 1;
+            const s = list[i];
+            if (s.inset != inset) continue;
+            const colour = colourOf(st, s.colour);
+            if (colour >> 24 == 0) continue;
+            const shape = if (inset) r.of(.padding_box) else r.outer;
+            if (shape.width <= 0 or shape.height <= 0) continue;
+            // Where it may draw, from the border box's corner: inside
+            // the padding box, or as far as the shadow's blur reaches.
+            var ink = [4]f32{ shape.x, shape.y, shape.x + shape.width, shape.y + shape.height };
+            if (!inset) {
+                const reach = fx_mod.blurReach(@max(0, s.blur)) + @max(0, s.spread) + 1;
+                ink = .{
+                    @min(ink[0], ink[0] + s.x - reach),
+                    @min(ink[1], ink[1] + s.y - reach),
+                    @max(ink[2], ink[2] + s.x + reach),
+                    @max(ink[3], ink[3] + s.y + reach),
+                };
+            }
+            const l: i32 = @intFromFloat(@floor(std.math.clamp(ink[0], -1e6, 1e6)));
+            const t: i32 = @intFromFloat(@floor(std.math.clamp(ink[1], -1e6, 1e6)));
+            const w: i32 = @as(i32, @intFromFloat(@ceil(std.math.clamp(ink[2], -1e6, 1e6)))) - l;
+            const h: i32 = @as(i32, @intFromFloat(@ceil(std.math.clamp(ink[3], -1e6, 1e6)))) - t;
+            const index = try store.add(p.memory, .{ .shadow = .{
+                .box = shape.moved(@floatFromInt(-l), @floatFromInt(-t)),
+                .inset = inset,
+                .x = s.x,
+                .y = s.y,
+                .blur = @max(0, s.blur),
+                .spread = s.spread,
+                .colour = colour,
+            } });
+            try p.add(.{
+                .kind = .effect,
+                .box = box,
+                .x = (r.left + l) * seam.unit,
+                .y = (r.top + t) * seam.unit,
+                .width = w * seam.unit,
+                .height = h * seam.unit,
+                .effect = index,
+                .ink = true,
+            });
+        }
+    }
+
+    /// A stacking context opened as a group, where it is one: less
+    /// opaque, transformed - not an inline box's parts (`inline`), which
+    /// no transform moves -, filtered, blended, filtering what is under
+    /// it, or isolated. Whether it is.
+    fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool) Error!bool {
+        const store = p.fx orelse return false;
+        const st = box.style;
+        const opacity = if (box.parent == null and p.root_faded) 1 else std.math.clamp(st.box.opacity, 0, 1);
+        const matrix = if (@"inline") null else p.transformOf(box);
+        const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
+        // The root's has nothing under it within the root element group.
+        const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
+        const blend = blendOf(st.box.mix_blend_mode);
+        const clip_path = try p.clipPathOf(store, box, x, y);
+        const masks = try p.masksOf(store, box, x, y);
+        if (opacity >= 1 and matrix == null and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return false;
+        // What is under it filtered within its border box.
+        var shape: ?fx_mod.Round = null;
+        if (backdrop[1] > 0) {
+            const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+            if (p.roundOf(box, st, own, all_sides, true)) |r| shape = r.outer;
+        }
+        if (backdrop[1] > 0 or blend != vector.BLEND_NORMAL) store.backdrops = true;
+        if (blend != vector.BLEND_NORMAL) store.blending += 1;
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks } });
+        try p.add(.{
+            .kind = .group,
+            .box = box,
+            .x = fx_mod.pixels(x) * seam.unit,
+            .y = fx_mod.pixels(y) * seam.unit,
+            .width = box.width,
+            .height = box.height,
+            .effect = index,
+        });
+        return true;
+    }
+
+    /// A block put out of inline boxes (CSS 2's 9.2.1.1) seen through
+    /// their effects, as their parts on either side of it are: a group
+    /// for each of them that has some - `opacity`, `filter`,
+    /// `mix-blend-mode` -, the outermost first, over the block at
+    /// (`x`, `y`). How many.
+    fn openSplitGroups(p: *Painter, box: *const Box, x: i32, y: i32) Error!usize {
+        const store = p.fx orelse return 0;
+        var chain: [16]*const Box = undefined;
+        var n: usize = 0;
+        var at = box.split_from;
+        while (at) |c| : (at = c.parent) {
+            if (c.kind != .@"inline" or n == chain.len) break;
+            if (box_mod.splitEffects(c.style)) {
+                chain[n] = c;
+                n += 1;
+            }
+        }
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const st = chain[i].style;
+            const blend = blendOf(st.box.mix_blend_mode);
+            if (blend != vector.BLEND_NORMAL) {
+                store.backdrops = true;
+                store.blending += 1;
+            }
+            const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
+            const index = try store.add(p.memory, .{ .group = .{ .opacity = std.math.clamp(st.box.opacity, 0, 1), .filters = filters, .blend = blend } });
+            try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        }
+        return n;
+    }
+
+    /// How many groups blend and are not yet within their stacking
+    /// context's group.
+    fn blending(p: *const Painter) u32 {
+        return if (p.fx) |store| store.blending else 0;
+    }
+
+    /// A stacking context's items from `mark` on, where a group within it
+    /// blends with what is under it - more blend than `before` -, made a
+    /// group of their own (Compositing 1's §3.2: a box blends with what
+    /// its stacking context holds, nothing beyond it); `after` blend
+    /// still.
+    fn isolate(p: *Painter, box: *const Box, x: i32, y: i32, mark: usize, before: u32, after: u32) Error!void {
+        if (p.coverage != null) return;
+        const store = p.fx orelse return;
+        if (store.blending <= before) return;
+        const index = try store.add(p.memory, .{ .group = .{} });
+        try p.list.insert(p.memory, mark, .{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        store.blending = after;
+    }
+
+    /// A box's `clip-path` - a basic shape, or a box alone - in pixels
+    /// from its group's corner, its border box's at (`x`, `y`). None for
+    /// one that names a clip path by its address, which a page has none
+    /// of, or a shape not taken yet (`path()`, `shape()`).
+    fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error!?fx_mod.ClipShape {
+        const cp = box.style.effects.clip_path;
+        if (cp.kind != .shape and cp.kind != .box) return null;
+        const which: css.ShapeBox = switch (cp.box) {
+            .margin_box => .margin_box,
+            .padding_box => .padding_box,
+            .content_box => .content_box,
+            else => .border_box,
+        };
+        var so = cp.shape;
+        if (cp.kind == .box) so = .{ .kind = .box };
+        const s = shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
+        // From the group's corner, in pixels.
+        const gx = fx_mod.pixels(x) * seam.unit;
+        const gy = fx_mod.pixels(y) * seam.unit;
+        const px = struct {
+            fn of(v: i32, from: i32) f32 {
+                return toPx(v - from);
+            }
+        }.of;
+        switch (s.kind) {
+            .rect => {
+                var radii: fx_mod.Corners = undefined;
+                for (&radii, s.radii) |*r, given| r.* = .{ toPx(given[0]), toPx(given[1]) };
+                const round = (fx_mod.Round{ .x = px(s.rect[0], gx), .y = px(s.rect[1], gy), .width = @max(0, toPx(s.rect[2] - s.rect[0])), .height = @max(0, toPx(s.rect[3] - s.rect[1])), .radii = radii }).fitted();
+                return .{ .kind = .round, .round = round, .bounds = .{ round.x, round.y, round.width, round.height } };
+            },
+            .ellipse => {
+                const cx = px(s.cx, gx);
+                const cy = px(s.cy, gy);
+                const rx = toPx(s.rx);
+                const ry = toPx(s.ry);
+                return .{ .kind = .ellipse, .cx = cx, .cy = cy, .rx = rx, .ry = ry, .bounds = .{ cx - rx, cy - ry, 2 * rx, 2 * ry } };
+            },
+            .polygon => {
+                const start: u32 = @intCast(store.points.len);
+                var lo = [2]f32{ std.math.inf(f32), std.math.inf(f32) };
+                var hi = [2]f32{ -std.math.inf(f32), -std.math.inf(f32) };
+                for (s.points) |q| {
+                    const at = [2]f32{ px(q[0], gx), px(q[1], gy) };
+                    try store.points.append(p.memory, at);
+                    lo = .{ @min(lo[0], at[0]), @min(lo[1], at[1]) };
+                    hi = .{ @max(hi[0], at[0]), @max(hi[1], at[1]) };
+                }
+                if (s.points.len == 0) lo = .{ 0, 0 };
+                if (s.points.len == 0) hi = .{ 0, 0 };
+                return .{ .kind = .polygon, .points = .{ start, @intCast(s.points.len) }, .evenodd = so.fill_rule == .evenodd, .bounds = .{ lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1] } };
+            },
+        }
+    }
+
+    /// A box's mask's layers (CSS Masking 1's §6) kept in the store, its
+    /// border box at (`x`, `y`): each a picture or a gradient placed in
+    /// its origin's box as a background's is - sized, positioned and
+    /// repeated -, shown within its clip's box, from the group's corner.
+    /// A picture that cannot be had is a layer of nothing. None at all
+    /// where a layer names a mask in the page (`url(#id)`), which is
+    /// not drawn: the box is then shown whole.
+    fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error![2]u32 {
+        const e = box.style.effects;
+        const list = (e.mask_images orelse return .{ 0, 0 })[0..e.mask_image_count];
+        var any = false;
+        for (list) |image| {
+            if (image.kind == .url) {
+                const address = mem.span(image.url orelse "");
+                if (address.len > 0 and address[0] == '#') return .{ 0, 0 };
+            }
+            if (image.kind != .none) any = true;
+        }
+        if (!any) return .{ 0, 0 };
+        const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+        const gx = fx_mod.pixels(x) * seam.unit;
+        const gy = fx_mod.pixels(y) * seam.unit;
+        const start: u32 = @intCast(store.masks.len);
+        const visual = struct {
+            fn of(g: css.GeometryBox) css.VisualBox {
+                // An HTML box's fill box is its content box, its stroke
+                // and view boxes its border box (CSS Masking 1's 7.1).
+                return switch (g) {
+                    .padding_box => .padding_box,
+                    .content_box, .fill_box => .content_box,
+                    else => .border_box,
+                };
+            }
+        }.of;
+        for (list, 0..) |given, i| {
+            const at: u32 = @intCast(i);
+            // `image-set()`'s choice, at its density.
+            const chosen = sources.ofImageSet(given) orelse sources.Chosen{ .image = .{} };
+            const image = chosen.image;
+            var layer = fx_mod.MaskLayer{
+                .tiles = .{ .x = 0, .y = 0 },
+                .composite = itemOf(css.MaskComposite, e.mask_composites, e.mask_composite_count, at, .add),
+                .luminance = itemOf(css.MaskMode, e.mask_modes, e.mask_mode_count, at, .match_source) == .luminance,
+            };
+            // The size it is had at, where it is a picture.
+            var natural = pictures_mod.Natural{};
+            var had_picture: ?*const pictures_mod.Picture = null;
+            switch (image.kind) {
+                .url => {
+                    const address = mem.span(image.url orelse "");
+                    const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
+                    const pictures = p.pictures orelse return .{ 0, 0 };
+                    if (address.len == 0) {
+                        layer.none = true;
+                    } else if (try pictures.find(address, sheet)) |had| {
+                        const as_file = box.style.effects.image_orientation_none;
+                        layer.tiles.picture = had.handle;
+                        layer.tiles.turn = had.turnAs(as_file);
+                        natural = had.naturalAt(as_file, chosen.density);
+                        had_picture = had;
+                    } else layer.none = true;
+                },
+                .gradient => if (image.gradient == null) {
+                    layer.none = true;
+                },
+                else => layer.none = true,
+            }
+            if (!layer.none) {
+                const room = own.inner(box, all_sides, visual(itemOf(css.GeometryBox, e.mask_origins, e.mask_origin_count, at, .border_box)));
+                const repeat = itemOf(css.BackgroundRepeat, e.mask_repeats, e.mask_repeat_count, at, .{});
+                const size = p.tileSize(itemOf(css.BackgroundSize, e.mask_sizes, e.mask_size_count, at, .{}), natural, room, repeat);
+                if (size[0] <= 0 or size[1] <= 0) {
+                    layer.none = true;
+                } else {
+                    const place = itemOf(css.LengthPair, e.mask_positions, e.mask_position_count, at, .{});
+                    const across = along(repeat.x, room.x, room.width, size[0], p.layout.length(place.x, room.width - size[0]));
+                    const down = along(repeat.y, room.y, room.height, size[1], p.layout.length(place.y, room.height - size[1]));
+                    layer.tiles.x = toPx(across[0] - gx);
+                    layer.tiles.y = toPx(down[0] - gy);
+                    layer.tiles.step_x = toPx(across[1]);
+                    layer.tiles.step_y = toPx(down[1]);
+                    if (layer.tiles.picture != null) {
+                        layer.tiles.width = toPx(size[0]);
+                        layer.tiles.height = toPx(size[1]);
+                        // A drawn picture made at that size.
+                        if (had_picture) |had| layer.tiles.picture = p.pictures.?.in(had, size[0], size[1]);
+                    } else {
+                        layer.tiles.gradient = try fx_mod.resolveGradient(p.memory, store, image.gradient.?, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+                    }
+                    const clip_box = itemOf(css.GeometryBox, e.mask_clips, e.mask_clip_count, at, .border_box);
+                    if (clip_box != .no_clip) {
+                        const c = own.inner(box, all_sides, visual(clip_box));
+                        layer.tiles.clip = .{ .x = toPx(c.x - gx), .y = toPx(c.y - gy), .width = toPx(c.width), .height = toPx(c.height) };
+                    }
+                }
+            }
+            try store.masks.append(p.memory, layer);
+        }
+        return .{ start, @intCast(list.len) };
+    }
+
+    /// A list of filter functions - `filter`'s, `backdrop-filter`'s -
+    /// kept in the store: where they start, and how many. None for a list
+    /// that names a filter by its address, which a page has none of - the
+    /// whole list is then not run.
+    fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter, count: u32, st: *const css.Style) Error![2]u32 {
+        const list = (given orelse return .{ 0, 0 })[0..count];
+        for (list) |f| if (f.kind == .url) return .{ 0, 0 };
+        const start: u32 = @intCast(store.filters.len);
+        for (list) |f| {
+            try store.filters.append(p.memory, .{
+                .kind = f.kind,
+                .amount = f.amount,
+                .dx = f.x,
+                .dy = f.y,
+                // A shadow's blur is its deviation, as `blur()`'s is.
+                .deviation = if (f.kind == .drop_shadow) f.blur else f.amount,
+                .colour = colourOf(st, f.colour),
+            });
+        }
+        return .{ start, @intCast(list.len) };
+    }
+
+    /// A line laid down as one, less opaque, where its style says so:
+    /// `::first-line`'s `opacity`. Whether it is.
+    fn openFaded(p: *Painter, block: *const Box, st: *const css.Style, x: i32, y: i32) Error!bool {
+        const store = p.fx orelse return false;
+        const opacity = std.math.clamp(st.box.opacity, 0, 1);
+        if (opacity >= 1) return false;
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity } });
+        try p.add(.{ .kind = .group, .box = block, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .effect = index });
+        return true;
+    }
+
+    /// A box's transform (CSS Transforms 1 and 2), in pixels from its
+    /// border box's corner: `translate`, `rotate` and `scale`, its offset
+    /// transform (`motion`), then `transform`'s functions, about its
+    /// `transform-origin`, in the box
+    /// its `transform-box` names - for an HTML box its content box for
+    /// `content-box` and `fill-box`, else its border box -, whose size
+    /// its percentages are of. Null for none, or one that leaves it
+    /// where it is. Only what is flat is taken: a rotation about another
+    /// axis than z is none.
+    fn transformOf(p: *Painter, box: *const Box) ?vector.Matrix {
+        const b = box.style.box;
+        const e = box.style.effects;
+        if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and e.offset_path.kind == .none) return null;
+        var w = box.width;
+        var h = box.height;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
+            bx = box.border[left] + box.padding[left];
+            by = box.border[top] + box.padding[top];
+            w = @max(0, w - bx - box.border[right] - box.padding[right]);
+            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
+        }
+        const ox = toPx(bx + p.layout.length(b.transform_origin.x, w));
+        const oy = toPx(by + p.layout.length(b.transform_origin.y, h));
+        var m = vector.Matrix.translate(ox, oy);
+        if (!e.translate.none) m = m.then(vector.Matrix.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h))));
+        if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0 and e.rotate.axis[2] != 0) {
+            m = m.then(vector.Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
+        }
+        if (!e.scale.none) m = m.then(vector.Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
+        if (motion.offsetOf(p.layout, p.paths, box, .{ ox, oy }, .{ p.viewport_width, p.viewport_height })) |offset| {
+            m = m.then(vector.Matrix.translate(-ox, -oy)).then(offset).then(vector.Matrix.translate(ox, oy));
+        }
+        if (b.transforms) |list| {
+            for (list[0..b.transform_count]) |t| {
+                const v = t.values;
+                const f: vector.Matrix = switch (t.kind) {
+                    .matrix => .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] },
+                    .translate => vector.Matrix.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h))),
+                    .scale => vector.Matrix.scale(v[0], v[1]),
+                    .rotate => vector.Matrix.rotate(v[0]),
+                    .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
+                };
+                m = m.then(f);
+            }
+        }
+        m = m.then(vector.Matrix.translate(-ox, -oy));
+        if (m.isIdentity()) return null;
+        return m;
     }
 
     /// The page: the canvas `width` by `height` - `ground` under the
@@ -423,15 +1441,37 @@ pub const Painter = struct {
         // no picture (CSS Backgrounds 3 §2.11.2), as if it were the
         // root's.
         var from = root;
-        if (!hasBackground(root.style)) {
-            if (bodyOf(root)) |body| from = body;
+        if (!hasBackground(root.style) and box_mod.containmentOf(root.style) == 0) {
+            if (bodyOf(root)) |body| {
+                // Not from a body contained (CSS Contain 2's 3).
+                if (box_mod.containmentOf(body.style) == 0) from = body;
+            }
         }
         p.canvas_from = from;
         try p.rect(root, 0, 0, width, height, ground);
+        // The root element group (Compositing 1's §3.3) starts here: the
+        // root's background in it, the canvas's own ground not.
+        const mark = p.list.len;
+        const unbounded = p.blending();
+        // The root's opacity over its background and its content as one,
+        // as Blink paints the root element group.
+        const opacity = std.math.clamp(root.style.box.opacity, 0, 1);
+        p.root_faded = opacity < 1 and p.fx != null;
+        defer p.root_faded = false;
+        if (p.root_faded) {
+            const index = try p.fx.?.add(p.memory, .{ .group = .{ .opacity = opacity } });
+            try p.add(.{ .kind = .group, .box = root, .x = 0, .y = 0, .width = width, .height = height, .effect = index });
+        }
         const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
         try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
         try p.unit(root, root.x, root.y, null, &.{});
+        // Its transform and filter over what is on the canvas, not the
+        // canvas's background.
+        const grouped = try p.openGroup(root, root.x, root.y, false);
         try p.context(root, root.x, root.y, null);
+        if (grouped) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
+        if (p.root_faded) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
+        try p.isolate(root, root.x, root.y, mark, unbounded, unbounded);
     }
 
     /// A background: its colour within the box its bottom layer's
@@ -441,43 +1481,269 @@ pub const Painter = struct {
     /// it took - covers all of `canvas`.
     fn background(p: *Painter, box: *const Box, style: *const css.Style, own: Area, sides: [4]bool, whole: Area, canvas: ?Area) Error!void {
         const bg = style.background;
+        const e = style.effects;
         const layers = @max(1, bg.image_count);
         const colour = colourOf(style, bg.color);
-        const under = canvas orelse own.inner(box, sides, itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box));
-        try p.rect(box, under.x, under.y, under.width, under.height, colour);
-        if (bg.image_count == 0) return;
-        const pictures = p.pictures orelse return;
-        var at = layers;
+        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box);
+        const rounded = if (canvas == null) p.roundOf(box, style, own, sides, false) else null;
+        // Layers that blend (`background-blend-mode`) blend with those
+        // under them and the colour, within a group of their own, not
+        // with what is under the box (Compositing 1's §6).
+        const store = p.fx;
+        var blends = false;
+        if (store != null and bg.image_count > 0) {
+            for (0..layers) |i| {
+                if (blendOf(itemOf(css.BlendMode, e.background_blend_modes, e.background_blend_mode_count, @intCast(i), .normal)) != vector.BLEND_NORMAL) blends = true;
+            }
+        }
+        if (blends) try p.openPlainGroup(box, own, vector.BLEND_NORMAL);
+        // The layers clipped to the text (`background-clip: text`), each
+        // run of them one after another in one group laid over the
+        // text's glyphs: the colour with them where the bottom layer is.
+        var clipped = false;
+        if (p.textClipped(style, canvas, layers - 1)) {
+            try p.openTextClip(box, own);
+            clipped = true;
+        }
+        // A scroll container's layers `local` to its content (CSS
+        // Backgrounds 3's 3.5) are drawn as what it holds is: within its
+        // scrollport and its rounded clip, moved as it is scrolled, placed
+        // in and clipped to what its content takes (`scrolledArea`) - the
+        // colour too where the bottom layer is, which fills its padding
+        // box as it is but for the content box.
+        const scroller = canvas == null and box.flags.clips and box.flags.scrolls and box.scroll != null;
+        const scrolled: ?Area = if (scroller) scrolledArea(box, whole.x, whole.y) else null;
+        const local_colour = scroller and attachmentOf(bg, layers - 1) == .local;
+        if (local_colour and clip_box != .content_box) {
+            if (rounded) |r| {
+                try p.roundFill(box, r, r.of(.padding_box), null, .{ colour, colour, colour, colour });
+            } else {
+                const under = own.inner(box, sides, .padding_box);
+                try p.rect(box, under.x, under.y, under.width, under.height, colour);
+            }
+        } else if (local_colour) {
+            const opened = try p.openLinksOf(box, whole.x, whole.y);
+            const under = scrolled.?.scrolledInner(box, clip_box);
+            try p.rect(box, under.x, under.y, under.width, under.height, colour);
+            try p.closeLinks(opened);
+        } else if (rounded) |r| {
+            try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour });
+        } else {
+            const under = canvas orelse own.inner(box, sides, clip_box);
+            try p.rect(box, under.x, under.y, under.width, under.height, colour);
+        }
+        var at: u32 = if (bg.image_count == 0) 0 else layers;
         while (at > 0) {
             at -= 1;
-            try p.picture(box, style, pictures, at, own, sides, whole, canvas);
+            const text = p.textClipped(style, canvas, at);
+            if (text != clipped) {
+                if (clipped) try p.closeTextClip(box) else try p.openTextClip(box, own);
+                clipped = text;
+            }
+            const mode = if (blends) blendOf(itemOf(css.BlendMode, e.background_blend_modes, e.background_blend_mode_count, at, .normal)) else vector.BLEND_NORMAL;
+            if (mode != vector.BLEND_NORMAL) try p.openPlainGroup(box, own, mode);
+            // The layer's picture: `image-set()`'s choice; the address
+            // alone where the effects have none for it.
+            var image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
+            if (image.kind == .none and bg.images != null) image = .{ .kind = .url, .url = bg.images.?[at].url, .base = bg.images.?[at].base };
+            if (sources.ofImageSet(image)) |chosen| {
+                const local = scroller and attachmentOf(bg, at) == .local;
+                const opened = if (local) try p.openLinksOf(box, whole.x, whole.y) else 0;
+                const in: ?Area = if (local) scrolled else null;
+                if (chosen.image.kind == .gradient) {
+                    if (chosen.image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, if (local) null else rounded, in);
+                } else if (chosen.image.kind == .url) {
+                    if (p.pictures) |pictures| try p.picture(box, style, pictures, at, chosen, own, sides, whole, canvas, if (local) null else rounded, in);
+                }
+                try p.closeLinks(opened);
+            }
+            if (mode != vector.BLEND_NORMAL) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         }
+        if (clipped) try p.closeTextClip(box);
+        if (blends) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
     }
 
-    /// The picture of a background's layer `i`, where it is had.
-    fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: *pictures_mod.Pictures, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area) Error!void {
+    /// A group of nothing but how it is laid on what is under it
+    /// (`blend`, one of vector's `BLEND_*`), its corner at a box's.
+    fn openPlainGroup(p: *Painter, box: *const Box, own: Area, blend: u32) Error!void {
+        const store = p.fx orelse return;
+        const index = try store.add(p.memory, .{ .group = .{ .blend = blend } });
+        try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(own.x) * seam.unit, .y = fx_mod.pixels(own.y) * seam.unit, .width = own.width, .height = own.height, .effect = index });
+    }
+
+    /// Whether a background's layer `i` is clipped to the text: where
+    /// there are groups to do it with, not for the canvas's.
+    fn textClipped(p: *const Painter, style: *const css.Style, canvas: ?Area, i: u32) bool {
+        if (p.fx == null or canvas != null) return false;
+        const e = style.effects;
+        return itemOf(css.BackgroundClip, e.background_clips, e.background_clip_count, i, .border_box) == .text;
+    }
+
+    /// What follows, to `closeTextClip`, shows only through the glyphs
+    /// of a box's text: a group with the text in it, opaque, and over it
+    /// a group laid on only where that is (`BLEND_SOURCE_IN`).
+    fn openTextClip(p: *Painter, box: *const Box, own: Area) Error!void {
+        try p.openPlainGroup(box, own, vector.BLEND_NORMAL);
+        try p.textCoverage(box, own.x, own.y);
+        try p.openPlainGroup(box, own, vector.BLEND_SOURCE_IN);
+    }
+
+    fn closeTextClip(p: *Painter, box: *const Box) Error!void {
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+    }
+
+    /// The text of `box` - its border box's corner at (`x`, `y`) - and of
+    /// what flows in it: its lines, its floats', its blocks' and inline
+    /// blocks', not those positioned (CSS Backgrounds 4's
+    /// `background-clip: text`). Its content painted with nothing kept
+    /// but that text, opaque, and the clips round it (`coverage`); an
+    /// inline box's found in the lines of the block it is in.
+    fn textCoverage(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        const was = p.coverage;
+        p.coverage = box;
+        defer p.coverage = was;
+        // What it opens is not this stacking context's to blend with.
+        const before = p.blending();
+        defer if (p.fx) |store| {
+            store.blending = before;
+        };
+        if (box.kind == .@"inline") {
+            const lb = p.line_block orelse return;
+            return p.lines(lb.box, lb.x, lb.y, null);
+        }
+        try p.floatsOf(box, x, y);
+        try p.inlines(box, x, y);
+    }
+
+    /// A background layer's gradient, `i`: as its picture would be, the
+    /// size of the room it is placed in where its size is `auto`, within
+    /// the box its clip names - rounded where the box is (`rounded`) -,
+    /// or in a scroll container's content (`scrolled`) for `local`.
+    fn gradient(p: *Painter, box: *const Box, style: *const css.Style, g: *const css.Gradient, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area) Error!void {
+        const store = p.fx orelse return;
         const bg = style.background;
-        const image = bg.images.?[i];
-        const address = mem.span(image.url orelse return);
-        if (address.len == 0) return;
-        const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
-        const had = try pictures.find(address, sheet) orelse return;
-        // Drawn within its clip; placed in its origin's box, or in the
-        // viewport where it is fixed to it.
-        const clip = canvas orelse own.inner(box, sides, itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box));
+        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+        var clip = canvas orelse if (scrolled) |a| a.scrolledInner(box, clip_box) else own.inner(box, sides, clip_box);
         if (clip.width <= 0 or clip.height <= 0) return;
-        const room = if (itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed)
-            Area{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height }
-        else
-            whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
+        const fixed = p.isFixed(box, bg, i);
+        const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
+        const room = if (fixed)
+            p.viewportArea()
+        else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
-        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had, room, repeat);
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{}, room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
         const initial = css.LengthPercentage{ .kind = .percentage };
         const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
         const y = p.layout.length(itemOf(css.LengthPercentage, bg.positions_y, bg.position_y_count, i, initial), room.height - size[1]);
         const across = along(repeat.x, room.x, room.width, size[0], x);
         const down = along(repeat.y, room.y, room.height, size[1], y);
+        if (fx_mod.pixels(clip.x + clip.width) <= fx_mod.pixels(clip.x) or fx_mod.pixels(clip.y + clip.height) <= fx_mod.pixels(clip.y)) return;
+        const resolved = try fx_mod.resolveGradient(p.memory, store, g, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+        // Fixed: drawn in the viewport, within its clip.
+        if (fixed) {
+            try p.openFixed(box, clip, own, rounded, clip_box);
+            clip = p.viewportArea();
+        }
+        const l = fx_mod.pixels(clip.x);
+        const t = fx_mod.pixels(clip.y);
+        const r = fx_mod.pixels(clip.x + clip.width);
+        const b = fx_mod.pixels(clip.y + clip.height);
+        var tiles = fx_mod.Tiles{
+            .gradient = resolved,
+            .x = toPx(across[0]) - @as(f32, @floatFromInt(l)),
+            .y = toPx(down[0]) - @as(f32, @floatFromInt(t)),
+            .step_x = toPx(across[1]),
+            .step_y = toPx(down[1]),
+        };
+        if (!fixed) {
+            if (rounded) |rd| tiles.clip = rd.of(clip_box).moved(@floatFromInt(rd.left - l), @floatFromInt(rd.top - t));
+        }
+        const index = try store.add(p.memory, .{ .tiles = tiles });
+        try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
+        if (fixed) try p.closeFixed(box, rounded != null);
+    }
+
+    /// Whether a background's layer `i` is `fixed` to the viewport: as
+    /// `scroll` under a transform (CSS Transforms 1's 6).
+    fn isFixed(p: *const Painter, box: *const Box, bg: *const css.Background, i: u32) bool {
+        _ = p;
+        return attachmentOf(bg, i) == .fixed and !underTransform(box);
+    }
+
+    /// The viewport, as the page is at its top: where what is fixed to it
+    /// is drawn, the viewport's shift (`fixed`) moving it as the page is
+    /// scrolled.
+    fn viewportArea(p: *const Painter) Area {
+        return .{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height };
+    }
+
+    /// What follows, to `closeFixed`, is drawn in the viewport as it is
+    /// scrolled, within `clip` and the rounded edge of the box `clip_box`
+    /// names (`rounded`), which stay with the box: a background's layer
+    /// `fixed` to the viewport.
+    fn openFixed(p: *Painter, box: *const Box, clip: Area, own: Area, rounded: ?Rounded, clip_box: css.VisualBox) Error!void {
+        try p.pushClip(box, clip);
+        if (rounded) |rd| try p.openRounded(box, rd, own, clip_box);
+        try p.add(.{ .kind = .fixed, .box = box, .x = 0, .y = 0 });
+    }
+
+    /// What follows, to an `ungroup`, is drawn within the rounded edge of
+    /// the box `clip_box` names: a group that clips it. Only where there
+    /// are effects.
+    fn openRounded(p: *Painter, box: *const Box, rd: Rounded, own: Area, clip_box: css.VisualBox) Error!void {
+        const store = p.fx.?;
+        const index = try store.add(p.memory, .{ .group = .{ .clip = rd.of(clip_box) } });
+        try p.add(.{ .kind = .group, .box = box, .x = rd.left * seam.unit, .y = rd.top * seam.unit, .width = own.width, .height = own.height, .effect = index });
+    }
+
+    fn closeFixed(p: *Painter, box: *const Box, rounded: bool) Error!void {
+        try p.add(.{ .kind = .unshift, .box = box, .x = 0, .y = 0 });
+        if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        try p.popClip(box);
+    }
+
+    /// The picture of a background's layer `i`, where it is had: within
+    /// the box its clip names, rounded where the box is (`rounded`); in a
+    /// scroll container's content (`scrolled`) for `local`.
+    fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: *pictures_mod.Pictures, i: u32, chosen: sources.Chosen, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded, scrolled: ?Area) Error!void {
+        const bg = style.background;
+        const image = chosen.image;
+        const address = mem.span(image.url orelse return);
+        if (address.len == 0) return;
+        const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
+        const had = try pictures.find(address, sheet) orelse return;
+        // Drawn within its clip; placed in its origin's box, or in the
+        // viewport where it is fixed to it.
+        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+        var clip = canvas orelse if (scrolled) |a| a.scrolledInner(box, clip_box) else own.inner(box, sides, clip_box);
+        if (clip.width <= 0 or clip.height <= 0) return;
+        const fixed = p.isFixed(box, bg, i);
+        const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
+        const room = if (fixed)
+            p.viewportArea()
+        else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
+        const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
+        const as_file = style.effects.image_orientation_none;
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.naturalAt(as_file, chosen.density), room, repeat);
+        if (size[0] <= 0 or size[1] <= 0) return;
+        const initial = css.LengthPercentage{ .kind = .percentage };
+        const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
+        const y = p.layout.length(itemOf(css.LengthPercentage, bg.positions_y, bg.position_y_count, i, initial), room.height - size[1]);
+        var across = along(repeat.x, room.x, room.width, size[0], x);
+        var down = along(repeat.y, room.y, room.height, size[1], y);
+        // A picture drawn once along a side at a whole pixel, as Blink
+        // snaps its rectangle - as it snaps an `<img>`'s.
+        if (across[1] == 0) across[0] = snapped(across[0]);
+        if (down[1] == 0) down[0] = snapped(down[0]);
+        // Fixed: drawn in the viewport, within its clip. Rounded: in a
+        // group that clips it, where there are groups.
+        const shape: ?Rounded = if (p.fx != null) rounded else null;
+        if (fixed) {
+            try p.openFixed(box, clip, own, shape, clip_box);
+            clip = p.viewportArea();
+        } else if (shape) |rd| try p.openRounded(box, rd, own, clip_box);
         try p.add(.{
             .kind = .tiles,
             .box = box,
@@ -485,17 +1751,24 @@ pub const Painter = struct {
             .y = clip.y,
             .width = clip.width,
             .height = clip.height,
-            .picture = had.handle,
+            .picture = pictures.in(had, size[0], size[1]),
             .smooth = smoothOf(style),
+            .turn = had.turnAs(as_file),
             .tile = .{ .x = across[0], .y = down[0], .width = size[0], .height = size[1], .step_x = across[1], .step_y = down[1] },
         });
+        if (fixed) {
+            try p.closeFixed(box, shape != null);
+        } else if (shape != null) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
     }
 
     /// A picture's size, in 64ths, as `background-size` gives it in
-    /// `room`, and as `round` then makes a whole number of it fit.
-    fn tileSize(p: *Painter, size: css.BackgroundSize, had: *const pictures_mod.Picture, room: Area, repeat: css.BackgroundRepeat) [2]i32 {
-        const nw = had.width;
-        const nh = had.height;
+    /// `room`, and as `round` then makes a whole number of it fit; its
+    /// natural size and ratio `natural`, 0 for a side it has none of - a
+    /// gradient's two, and no ratio -, the room its default size (CSS
+    /// Images 4's 5.3).
+    fn tileSize(p: *Painter, size: css.BackgroundSize, natural: pictures_mod.Natural, room: Area, repeat: css.BackgroundRepeat) [2]i32 {
+        const nw = natural.width;
+        const nh = natural.height;
         var w: i32 = room.width;
         var h: i32 = room.height;
         // A side given a length, the other `auto`: its share by the
@@ -512,21 +1785,32 @@ pub const Painter = struct {
                 } else {
                     w = scaled(nw, sy);
                 }
+            } else if (natural.ratio) |r| {
+                // A ratio alone: fitted to it; with none, the room.
+                const f = pictures_mod.fitted(r, .{ room.width, room.height }, size.kind == .cover);
+                w = f[0];
+                h = f[1];
             },
             .size => {
                 width_auto = size.width.kind == .auto;
                 height_auto = size.height.kind == .auto;
                 if (!width_auto) w = @max(0, p.layout.length(size.width.value, room.width));
                 if (!height_auto) h = @max(0, p.layout.length(size.height.value, room.height));
-                if (width_auto and height_auto) {
-                    if (nw > 0 and nh > 0) {
+                if (nw > 0 and nh > 0) {
+                    if (width_auto and height_auto) {
                         w = nw;
                         h = nh;
+                    } else if (width_auto) {
+                        w = byRatio(nw, h, nh);
+                    } else if (height_auto) {
+                        h = byRatio(nh, w, nw);
                     }
-                } else if (width_auto) {
-                    if (nh > 0) w = byRatio(nw, h, nh);
-                } else if (height_auto) {
-                    if (nw > 0) h = byRatio(nh, w, nw);
+                } else {
+                    // A side or the ratio missing: CSS Images 4's default
+                    // sizing, the room the default size.
+                    const c = pictures_mod.concrete(natural, if (width_auto) null else w, if (height_auto) null else h, .{ room.width, room.height });
+                    w = c[0];
+                    h = c[1];
                 }
             },
         }
@@ -560,6 +1844,7 @@ pub const Painter = struct {
     /// inline box's is its part of its block's lines.
     fn context(p: *Painter, box: *const Box, x: i32, y: i32, lines_of: ?*const Box) Error!void {
         const mark = p.links.len;
+        const outlined = p.outlines.len;
         var layers: List(Layer) = .{};
         defer layers.deinit(p.memory);
         // What is in it, its own clip over it where it has one.
@@ -585,6 +1870,7 @@ pub const Painter = struct {
             for (all) |l| if (l.z < 0) try p.paintLayer(l);
             if (box.part != .table) try p.content(box, x, y);
         }
+        try p.drawOutlines(outlined);
         for (all) |l| if (l.z == 0) try p.paintLayer(l);
         for (all) |l| if (l.z > 0) try p.paintLayer(l);
         if (lines_of == null) try p.bars(box, x, y);
@@ -598,20 +1884,149 @@ pub const Painter = struct {
     /// a box positioned that makes no stacking context.
     fn atomically(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.part == .table) return p.table(box, x, y);
+        const outlined = p.outlines.len;
         try p.decorate(box, box.style, x, y, box.width, box.height, all_sides, null);
         try p.content(box, x, y);
+        try p.drawOutlines(outlined);
         try p.bars(box, x, y);
     }
 
     /// What a box holds, within its clip and scrolled where it is cut
     /// off: the backgrounds and borders of its blocks in the flow, its
-    /// floats, then its lines - or its picture.
+    /// floats, then its lines - or its picture -, and where it cuts them
+    /// off, their outlines.
     fn content(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        // Its contents skipped (`content-visibility`): none drawn.
+        if (box.flags.skipped) return;
         const opened = try p.openLinksOf(box, x, y);
-        try p.blocks(box, x, y);
-        try p.floatsOf(box, x, y);
-        try p.inlines(box, x, y);
+        const outlined = p.outlines.len;
+        if (box.multicol) |m| {
+            try p.columns(box, m, x, y);
+        } else {
+            try p.blocks(box, x, y);
+            try p.floatsOf(box, x, y);
+            try p.inlines(box, x, y);
+        }
+        // Those of what it holds within its clip.
+        if (opened != 0) try p.drawOutlines(outlined);
         try p.closeLinks(opened);
+    }
+
+    /// A multi-column container's content (`columns.zig`): its rules,
+    /// over its background and borders, then each piece of its flow - a
+    /// column, a spanner - moved to where it is shown and within its
+    /// band there: the first piece's reaching up and the last's down
+    /// without end, what overflows them shown. A float is found within
+    /// its piece's band.
+    fn columns(p: *Painter, box: *const Box, m: *const box_mod.Multicol, x: i32, y: i32) Error!void {
+        if (!box.flags.hidden) {
+            const c = box.style.columns;
+            const colour = colourOf(box.style, c.rule_color);
+            for (m.rules) |r| {
+                if (c.rule_style == .double and r.width >= 3 * seam.unit) {
+                    const third = @divTrunc(r.width, 3);
+                    try p.rect(box, x + r.x, y + r.y, third, r.height, colour);
+                    try p.rect(box, x + r.x + r.width - third, y + r.y, third, r.height, colour);
+                } else try p.rect(box, x + r.x, y + r.y, r.width, r.height, colour);
+            }
+        }
+        for (m.pieces, 0..) |piece, i| {
+            const band = bandOf(box, m, i, y) orelse continue;
+            const from = band.area.y;
+            const to = band.area.y +| band.area.height;
+            const px = x +| piece.dx;
+            const py = y +| piece.dy;
+            const outlined = p.outlines.len;
+            try p.openLink(band);
+            try p.blocks(box, px, py);
+            try p.closeLink(band);
+            const base = p.walk.len;
+            try p.walk.append(p.memory, band);
+            try p.floatsOf(box, px, py);
+            p.walk.len = base;
+            const was = p.slice;
+            p.slice = .{ from, to };
+            try p.inlines(box, px, py);
+            p.slice = was;
+            // The outlines of what is shown in the piece, round what of
+            // it is: a box broken has one round each of its parts.
+            var kept = outlined;
+            for (p.outlines.items()[outlined..]) |o| {
+                const t = @max(o.area.y, from);
+                const b = @min(o.area.y +| o.area.height, to);
+                if (b <= t) continue;
+                var part = o;
+                part.area.y = t;
+                part.area.height = b - t;
+                p.outlines.items()[kept] = part;
+                kept += 1;
+            }
+            p.outlines.len = kept;
+        }
+    }
+
+    /// Whether what begins `y` down the page is outside the piece of a
+    /// multi-column container's flow painted (`slice`).
+    fn outsideSlice(p: *const Painter, y: i32) bool {
+        const sl = p.slice orelse return false;
+        return y < sl[0] or y >= sl[1];
+    }
+
+    /// Where a box whose border box is at (`x`, `y`) in the flow of the
+    /// multi-column containers the walk is in is shown: moved by the
+    /// piece it is in of each, the innermost first.
+    fn shownAt(p: *const Painter, x: i32, y: i32) [2]i32 {
+        return p.shownThrough(x, y, p.multicol_depth);
+    }
+
+    /// Where a box at (`x`, `y`) in the flow of the outermost `depth` of
+    /// the multi-column containers the walk is in is shown.
+    fn shownThrough(p: *const Painter, x: i32, y: i32, depth: usize) [2]i32 {
+        var at = [2]i32{ x, y };
+        var i = depth;
+        while (i > 0) {
+            i -= 1;
+            const f = p.multicols[i];
+            const d = box_mod.shiftOf(f.box.multicol.?, at[1] - f.y);
+            at[0] +|= d[0];
+            at[1] +|= d[1];
+        }
+        return at;
+    }
+
+    /// The pieces of the innermost multi-column container the walk is in
+    /// that a layer reaches into, its border box (`x`, `y`) in the flow
+    /// and `height` high: from which to which, where more than one.
+    fn piecesOver(p: *const Painter, y: i32, height: i32) ?[2]usize {
+        if (p.multicol_depth == 0 or height <= 0) return null;
+        const f = p.multicols[p.multicol_depth - 1];
+        const m = f.box.multicol.?;
+        const top_ = y - f.y;
+        const end = top_ +| height;
+        var first: ?usize = null;
+        var last: usize = 0;
+        for (m.pieces, 0..) |piece, i| {
+            const after_top = i + 1 == m.pieces.len or top_ < piece.bottom;
+            const before_end = i == 0 or end > piece.top;
+            if (!after_top or !before_end or piece.bottom <= piece.top) continue;
+            if (first == null) first = i;
+            last = i;
+        }
+        const a = first orelse return null;
+        return if (last > a) .{ a, last + 1 } else null;
+    }
+
+    /// How many of the multi-column containers the walk is in, from the
+    /// outermost, hold `cb` in their flow: a box positioned absolutely in
+    /// it is shown through their pieces, not those of the others.
+    fn multicolsAround(p: *const Painter, cb: ?*const Box) usize {
+        const b = cb orelse return 0;
+        var n: usize = 0;
+        while (n < p.multicol_depth) : (n += 1) {
+            const m = p.multicols[n].box;
+            if (m == b or !isAncestorOrSelf(m, b)) break;
+        }
+        return n;
     }
 
     /// The backgrounds and borders of the blocks in the flow inside
@@ -621,7 +2036,7 @@ pub const Painter = struct {
         if (box.flags.lines) return;
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind != .block or isLayer(c) or c.out.floats() or c.flags.flow_root or c.flags.clamped) continue;
+            if (c.kind != .block or isLayer(c) or c.out.floats() or (c.flags.flow_root and !spanned(c)) or c.flags.clamped) continue;
             const cx = x + c.x;
             const cy = y + c.y;
             try p.decorate(c, c.style, cx, cy, c.width, c.height, all_sides, null);
@@ -639,10 +2054,22 @@ pub const Painter = struct {
         defer floats.deinit(p.memory);
         const mark = p.links.len;
         const base = p.walk.len;
+        try p.clampLink(box, y);
         try p.collectFloats(&floats, box, x, y);
         p.walk.len = base;
         for (floats.items()) |l| try p.paintLayer(l);
         p.links.len = mark;
+    }
+
+    /// A line-clamp container cuts the floats in it off at its
+    /// content's block-end edge, where its lines are clamped, and
+    /// nowhere else (CSS Overflow 4's `line-clamp`): onto the walk, for
+    /// one whose lines are clamped, its border box's top at `y`.
+    fn clampLink(p: *Painter, box: *const Box, y: i32) Error!void {
+        if (!box.flags.clamps) return;
+        const far = std.math.maxInt(i32) / 4;
+        const end = y + box.border[top] + box.padding[top] + box.contentHeight();
+        try p.walk.append(p.memory, .{ .box = box, .kind = .clip, .area = .{ .x = -far, .y = -far, .width = 2 * far, .height = end + far } });
     }
 
     fn collectFloats(p: *Painter, out: *List(Layer), box: *const Box, ox: i32, oy: i32) Error!void {
@@ -658,9 +2085,10 @@ pub const Painter = struct {
                 try out.append(p.memory, .{ .box = c, .x = cx, .y = cy, .chain = .{ start, p.links.len - start } });
                 continue;
             }
-            if (c.kind == .inline_block or (c.kind == .block and c.flags.flow_root)) continue;
+            if (c.kind == .inline_block or (c.kind == .block and c.flags.flow_root and !spanned(c))) continue;
             const base = p.walk.len;
             if (!inline_) try p.pushLinksOf(c, cx, cy);
+            try p.clampLink(c, cy);
             try p.collectFloats(out, c, cx, cy);
             p.walk.len = base;
         }
@@ -670,23 +2098,47 @@ pub const Painter = struct {
     /// formatting contexts of their own painted whole, where they stand.
     fn inlines(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.marker) |marker| {
-            if (box.flags.marker_outside) try p.markerOf(box, marker, x, y);
+            const shown = !p.outsideSlice(y + marker.y);
+            if (box.flags.marker_outside and shown) try p.markerOf(box, marker, x, y);
         }
         if (box.flags.replaced) return p.replacedContent(box, x, y);
         if (box.flags.lines) return p.lines(box, x, y, null);
+        if (box_mod.holdsItems(box) and ordered(box)) return p.itemsInOrder(box, x, y);
         var child = box.first;
-        while (child) |c| : (child = c.next) {
-            if (c.kind != .block or isLayer(c) or c.out.floats() or c.flags.clamped) continue;
-            const cx = x + c.x;
-            const cy = y + c.y;
-            if (c.flags.flow_root) {
-                try p.atomically(c, cx, cy);
-            } else {
-                const opened = try p.openLinksOf(c, cx, cy);
-                try p.inlines(c, cx, cy);
-                try p.closeLinks(opened);
-            }
+        while (child) |c| : (child = c.next) try p.inlineChild(c, x, y);
+    }
+
+    fn inlineChild(p: *Painter, c: *const Box, x: i32, y: i32) Error!void {
+        if (c.kind != .block or c.out.floats() or c.flags.clamped) return;
+        // As coverage, a layer in the flow too - one positioned
+        // relatively, one a stacking context -, not one taken out
+        // of it.
+        if (isLayer(c) and (p.coverage == null or c.out.absolutely())) return;
+        const cx = x + c.x;
+        const cy = y + c.y;
+        if ((c.flags.flow_root and !spanned(c)) or c.flags.replaced) {
+            // In the piece of the columns it begins in, all of it.
+            if (p.outsideSlice(cy)) return;
+            const was = p.slice;
+            p.slice = null;
+            defer p.slice = was;
+            if (c.flags.flow_root and !spanned(c)) try p.atomically(c, cx, cy) else try p.inlines(c, cx, cy);
+        } else {
+            const opened = try p.openLinksOf(c, cx, cy);
+            try p.inlines(c, cx, cy);
+            try p.closeLinks(opened);
         }
+    }
+
+    /// A flex or grid container's items in the order `order` gives them,
+    /// the tree's where it gives the same (CSS Display 3's 3.1).
+    fn itemsInOrder(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        var list = List(*const Box){};
+        defer list.deinit(p.memory);
+        var child = box.first;
+        while (child) |c| : (child = c.next) try list.append(p.memory, c);
+        std.sort.insertion(*const Box, list.items(), {}, orderedBefore);
+        for (list.items()) |c| try p.inlineChild(c, x, y);
     }
 
     /// The layers of a stacking context: the boxes inside `box` that
@@ -696,12 +2148,29 @@ pub const Painter = struct {
     /// those not around its containing block. `container` is the block
     /// whose border box `box`'s children are placed in, at (`ox`, `oy`).
     fn collect(p: *Painter, out: *List(Layer), box: *const Box, container: *const Box, ox: i32, oy: i32) Error!void {
+        if (box.flags.skipped) return;
+        // In a multi-column container's flow: shown where its pieces are.
+        const entered = box.multicol != null and p.multicol_depth < most_multicols;
+        if (entered) {
+            p.multicols[p.multicol_depth] = .{ .box = box, .x = ox, .y = oy };
+            p.multicol_depth += 1;
+        }
+        defer if (entered) {
+            p.multicol_depth -= 1;
+        };
         var child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or c.flags.clamped) continue;
             const inline_ = c.kind == .@"inline";
             const cx = if (inline_) ox else ox + c.x;
             const cy = if (inline_) oy else oy + c.y;
+            // Where it is shown, and its layers and clips: through the
+            // pieces of the multi-column containers it is in - those its
+            // containing block is in, for a box positioned absolutely.
+            const depth = p.multicol_depth;
+            defer p.multicol_depth = depth;
+            if (depth > 0 and c.out.absolutely()) p.multicol_depth = p.multicolsAround(position.containingBlockOf(c));
+            const at = if (p.multicol_depth > 0) p.shownAt(cx, cy) else [2]i32{ cx, cy };
             const base = p.walk.len;
             defer p.walk.len = base;
             if (isLayer(c)) {
@@ -722,13 +2191,40 @@ pub const Painter = struct {
                 }
                 if (c.style.layout.position == .sticky and c.sticky != null) try p.links.append(p.memory, .{ .box = c, .kind = .sticky });
                 const chain = [2]usize{ start, p.links.len - start };
-                try out.append(p.memory, .{
+                const z = if (c.flags.top_layer) std.math.maxInt(i32) else if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0;
+                // Broken across the pieces of the multi-column container
+                // it is in: one in each, within its band there.
+                const reach: [2]i32 = if (inline_) .{ oy, container.height } else .{ cy, c.height };
+                if (p.piecesOver(reach[0], reach[1])) |range| {
+                    const f = p.multicols[p.multicol_depth - 1];
+                    const m = f.box.multicol.?;
+                    const shown_m = p.shownThrough(f.x, f.y, p.multicol_depth - 1);
+                    for (range[0]..range[1]) |k| {
+                        const band = bandOf(f.box, m, k, shown_m[1]) orelse continue;
+                        const piece = m.pieces[k];
+                        const s0 = p.links.len;
+                        try p.links.reserve(p.memory, chain[1] + 1);
+                        for (0..chain[1]) |i| try p.links.append(p.memory, p.links.items()[chain[0] + i]);
+                        try p.links.append(p.memory, band);
+                        const at_k = p.shownThrough(cx +| piece.dx, cy +| piece.dy, p.multicol_depth - 1);
+                        const lines_at = p.shownThrough(ox +| piece.dx, oy +| piece.dy, p.multicol_depth - 1);
+                        try out.append(p.memory, .{
+                            .box = c,
+                            .x = if (inline_) lines_at[0] else at_k[0],
+                            .y = if (inline_) lines_at[1] else at_k[1],
+                            .lines_of = if (inline_) container else null,
+                            .chain = .{ s0, chain[1] + 1 },
+                            .z = z,
+                            .order = out.len,
+                        });
+                    }
+                } else try out.append(p.memory, .{
                     .box = c,
-                    .x = cx,
-                    .y = cy,
+                    .x = at[0],
+                    .y = at[1],
                     .lines_of = if (inline_) container else null,
                     .chain = chain,
-                    .z = if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isFlexItem(c))) c.style.layout.z_index else 0,
+                    .z = z,
                     .order = out.len,
                 });
                 if (c.flags.stacking) continue;
@@ -736,11 +2232,11 @@ pub const Painter = struct {
                 // context: within its chain, and its clip.
                 p.walk.len = 0;
                 try p.walk.appendSlice(p.memory, p.links.items()[chain[0]..][0..chain[1]]);
-                if (!inline_) try p.pushLinksOf(c, cx, cy);
+                if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
                 try p.collect(out, c, if (inline_) container else c, cx, cy);
                 continue;
             }
-            if (!inline_) try p.pushLinksOf(c, cx, cy);
+            if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
             try p.collect(out, c, if (inline_) container else c, cx, cy);
         }
     }
@@ -756,7 +2252,17 @@ pub const Painter = struct {
         for (kept[0..n]) |link| try p.openLink(link);
         try p.unit(l.box, l.x, l.y, l.lines_of, kept[0..n]);
         if (l.box.flags.stacking) {
+            const wrapped = try p.openSplitGroups(l.box, l.x, l.y);
+            const mark = p.list.len;
+            const before = p.blending();
+            const grouped = try p.openGroup(l.box, l.x, l.y, l.lines_of != null);
+            const own = p.blending();
             try p.context(l.box, l.x, l.y, l.lines_of);
+            if (grouped) try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
+            // Its own group bounds what blends within it, or those of
+            // the inline boxes it is in.
+            if (grouped or wrapped > 0) p.fx.?.blending = own else try p.isolate(l.box, l.x, l.y, mark, before, before);
+            for (0..wrapped) |_| try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
         } else if (l.lines_of) |block| {
             try p.inlineLayer(block, l.box, l.x, l.y);
         } else {
@@ -793,24 +2299,80 @@ pub const Painter = struct {
     fn pushLinksOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (!box.flags.clips) return;
         try p.walk.append(p.memory, .{ .box = box, .kind = .clip, .area = clipArea(box, x, y) });
+        if (try p.roundClip(box, x, y)) |link| try p.walk.append(p.memory, link);
         if (box.flags.scrolls and box.scroll != null) try p.walk.append(p.memory, .{ .box = box, .kind = .scroll });
     }
 
-    /// The links a box puts on what is inside it, opened in the list;
-    /// how many.
+    /// The links a box puts on what is inside it, opened in the list:
+    /// which, `opened_*`.
     fn openLinksOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!u8 {
         if (!box.flags.clips) return 0;
+        var opened: u8 = opened_clip;
         try p.openLink(.{ .box = box, .kind = .clip, .area = clipArea(box, x, y) });
+        if (try p.roundClip(box, x, y)) |link| {
+            try p.openLink(link);
+            opened |= opened_round;
+        }
         if (box.flags.scrolls and box.scroll != null) {
             try p.openLink(.{ .box = box, .kind = .scroll });
-            return 2;
+            opened |= opened_scroll;
         }
-        return 1;
+        return opened;
     }
 
+    const opened_clip: u8 = 1;
+    const opened_round: u8 = 2;
+    const opened_scroll: u8 = 4;
+
     fn closeLinks(p: *Painter, opened: u8) Error!void {
-        if (opened >= 2) try p.add(.{ .kind = .unshift, .box = undefined, .x = 0, .y = 0 });
-        if (opened >= 1) try p.add(.{ .kind = .unclip, .box = undefined, .x = 0, .y = 0 });
+        if (opened & opened_scroll != 0) try p.add(.{ .kind = .unshift, .box = undefined, .x = 0, .y = 0 });
+        if (opened & opened_round != 0) try p.add(.{ .kind = .ungroup, .box = undefined, .x = 0, .y = 0 });
+        if (opened & opened_clip != 0) try p.add(.{ .kind = .unclip, .box = undefined, .x = 0, .y = 0 });
+    }
+
+    /// The rounded edge a box with rounded corners cuts what it holds off
+    /// at, where it cuts it off both ways (CSS Backgrounds 3 §5.3): its
+    /// padding box's, or for `overflow: clip` that grown by its
+    /// `overflow-clip-margin` (CSS Overflow 3's 3.2, shaped as a shadow's
+    /// spread is), as a link; null for none, or no effects.
+    fn roundClip(p: *Painter, box: *const Box, x: i32, y: i32) Error!?Link {
+        if (box.flags.replaced) return null;
+        return p.roundedClip(box, x, y, .padding_box);
+    }
+
+    /// A box's rounded clip, from `base` where `overflow-clip-margin`
+    /// does not say: none where an axis is `visible`.
+    fn roundedClip(p: *Painter, box: *const Box, x: i32, y: i32, base: css.VisualBox) Error!?Link {
+        const store = p.fx orelse return null;
+        const st = box.style;
+        const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+        if (o[0] == .visible or o[1] == .visible) return null;
+        const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+        const r = p.roundOf(box, st, own, all_sides, false) orelse return null;
+        var shape = r.of(base);
+        if (o[0] == .clip and o[1] == .clip) {
+            const lay = st.layout;
+            const which: css.VisualBox = switch (lay.overflow_clip_margin_box) {
+                .border_box => .border_box,
+                .content_box => .content_box,
+                else => .padding_box,
+            };
+            shape = r.of(which);
+            const grow = lay.overflow_clip_margin;
+            if (grow > 0) {
+                // Its corners: within the border edge, those of the
+                // border box less how far in its edge is; past it, those
+                // of the box it is from, spread as a shadow's are - as
+                // the browsers have them.
+                var inward: f32 = 0;
+                if (which != .border_box) inward += r.border[top];
+                if (which == .content_box) inward += r.padding[top];
+                const spread = shape.spread(grow);
+                shape = if (grow < inward) (fx_mod.Round{ .x = spread.x, .y = spread.y, .width = spread.width, .height = spread.height, .radii = r.outer.spread(grow - inward).radii }).fitted() else spread.fitted();
+            }
+        }
+        const index = try store.add(p.memory, .{ .group = .{ .clip = shape } });
+        return .{ .box = box, .kind = .round, .area = .{ .x = r.left * seam.unit, .y = r.top * seam.unit, .width = box.width, .height = box.height }, .effect = index };
     }
 
     fn openLink(p: *Painter, link: Link) Error!void {
@@ -819,6 +2381,7 @@ pub const Painter = struct {
             .scroll => try p.add(.{ .kind = .scroll, .box = link.box, .x = 0, .y = 0 }),
             .fixed => try p.add(.{ .kind = .fixed, .box = link.box, .x = 0, .y = 0 }),
             .sticky => try p.add(.{ .kind = .sticky, .box = link.box, .x = 0, .y = 0 }),
+            .round => try p.add(.{ .kind = .group, .box = link.box, .x = link.area.x, .y = link.area.y, .width = link.area.width, .height = link.area.height, .effect = link.effect }),
         }
     }
 
@@ -826,6 +2389,7 @@ pub const Painter = struct {
         switch (link.kind) {
             .clip => try p.popClip(link.box),
             .scroll, .fixed, .sticky => try p.add(.{ .kind = .unshift, .box = link.box, .x = 0, .y = 0 }),
+            .round => try p.add(.{ .kind = .ungroup, .box = link.box, .x = 0, .y = 0 }),
         }
     }
 
@@ -977,14 +2541,178 @@ pub const Painter = struct {
     /// A box's background and its borders, as `decorate` draws them, for
     /// the parts of a table it passes over.
     fn borders(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: Area) Error!void {
+        if (p.coverage != null) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole, null);
+        if (try p.borderImage(box, st, own, sides, whole)) return;
         const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
         if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
         if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
+    }
+
+    /// A box's `border-image` (CSS Backgrounds 3 §6), drawn in place of
+    /// its borders: its picture or gradient cut in nine by
+    /// `border-image-slice`, the corners and sides laid in the widths
+    /// `border-image-width` gives round its border box grown by
+    /// `border-image-outset`, the sides - and the middle, for `fill` -
+    /// stretched, repeated, rounded or spaced as `border-image-repeat`
+    /// says. A part of an inline box draws its share of the whole's
+    /// (`whole`, `box-decoration-break: slice`). False where it has
+    /// none, or its picture cannot be had: its borders are drawn then.
+    fn borderImage(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, whole: Area) Error!bool {
+        const bi = &st.effects.border_image;
+        // `image-set()`'s choice, at its density.
+        const chosen = sources.ofImageSet(bi.source) orelse return false;
+        const image = chosen.image;
+        var had: ?*const pictures_mod.Picture = null;
+        var g: ?*const css.Gradient = null;
+        switch (image.kind) {
+            .url => {
+                const pictures = p.pictures orelse return false;
+                const address = mem.span(image.url orelse return false);
+                if (address.len == 0) return false;
+                const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
+                had = try pictures.find(address, sheet) orelse return false;
+            },
+            .gradient => {
+                if (p.fx == null) return false;
+                g = image.gradient orelse return false;
+            },
+            else => return false,
+        }
+        // The area: the border box, all of it for a part of an inline
+        // box, grown by the outsets - numbers of the border's widths, or
+        // lengths.
+        const b = box.border;
+        var grow: [4]i32 = undefined;
+        for (0..4) |i| {
+            const o = bi.outset[i];
+            grow[i] = if (o.length) seam.fromPx(o.value) else scaled(b[i], o.value);
+        }
+        const area = Area{
+            .x = whole.x - grow[left],
+            .y = whole.y - grow[top],
+            .width = whole.width + grow[left] + grow[right],
+            .height = whole.height + grow[top] + grow[bottom],
+        };
+        if (area.width <= 0 or area.height <= 0) return true;
+        // What is drawn of it: the part's own box, grown at the sides it
+        // has.
+        const shown = Area{
+            .x = if (sides[left]) own.x - grow[left] else own.x,
+            .y = if (sides[top]) own.y - grow[top] else own.y,
+            .width = own.width + (if (sides[left]) grow[left] else 0) + (if (sides[right]) grow[right] else 0),
+            .height = own.height + (if (sides[top]) grow[top] else 0) + (if (sides[bottom]) grow[bottom] else 0),
+        };
+        // The picture's size, its natural one; a gradient's the area's.
+        const as_file = st.effects.image_orientation_none;
+        var size = [2]i32{ area.width, area.height };
+        if (had) |h| size = pictures_mod.concrete(h.naturalAt(as_file, chosen.density), null, null, size);
+        // The slices, in the picture's pixels (64ths), none past its side.
+        var slice: [4]i32 = undefined;
+        for (0..4) |i| {
+            const side = if (i == top or i == bottom) size[1] else size[0];
+            const s = bi.slice[i];
+            const v = if (s.percent) scaled(side, s.value / 100) else seam.fromPx(s.value);
+            slice[i] = std.math.clamp(v, 0, side);
+        }
+        // The widths: numbers of the border's, lengths, shares of the
+        // area, or the slice's own size (`auto`; a gradient's too, cut
+        // from it at the area's size, as the browsers cut it).
+        var width: [4]i32 = undefined;
+        for (0..4) |i| {
+            const wi = bi.width[i];
+            const side = if (i == top or i == bottom) area.height else area.width;
+            width[i] = @max(0, switch (wi.kind) {
+                .number => scaled(b[i], wi.number),
+                .length_percentage => p.layout.length(wi.value, side),
+                .auto => slice[i],
+            });
+        }
+        // All scaled down alike where two opposite ones would overlap.
+        const across_sum = width[left] + width[right];
+        const down_sum = width[top] + width[bottom];
+        var f: f64 = 1;
+        if (across_sum > area.width) f = @min(f, @as(f64, @floatFromInt(area.width)) / @as(f64, @floatFromInt(across_sum)));
+        if (down_sum > area.height) f = @min(f, @as(f64, @floatFromInt(area.height)) / @as(f64, @floatFromInt(down_sum)));
+        if (f < 1) {
+            for (&width) |*w| w.* = scaled(w.*, f);
+        }
+        // The nine parts' edges, in the area and in the picture.
+        const xs = [4]i32{ area.x, area.x + width[left], area.x + area.width - width[right], area.x + area.width };
+        const ys = [4]i32{ area.y, area.y + width[top], area.y + area.height - width[bottom], area.y + area.height };
+        const sx = [4]i32{ 0, slice[left], size[0] - slice[right], size[0] };
+        const sy = [4]i32{ 0, slice[top], size[1] - slice[bottom], size[1] };
+        // How the sides' copies are scaled across them: the middle by
+        // the top's and the left's, or the bottom's and the right's where
+        // those have none, or not at all.
+        const middle_x = factorOf(width[top], slice[top]) orelse factorOf(width[bottom], slice[bottom]) orelse 1;
+        const middle_y = factorOf(width[left], slice[left]) orelse factorOf(width[right], slice[right]) orelse 1;
+        var resolved: ?fx_mod.Gradient = null;
+        if (g) |source| resolved = try fx_mod.resolveGradient(p.memory, p.fx.?, source, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+        for (0..3) |row| {
+            for (0..3) |column| {
+                if (row == 1 and column == 1 and !bi.fill) continue;
+                const into = Area{ .x = xs[column], .y = ys[row], .width = xs[column + 1] - xs[column], .height = ys[row + 1] - ys[row] };
+                const from = [4]i32{ sx[column], sy[row], sx[column + 1], sy[row + 1] };
+                if (into.width <= 0 or into.height <= 0 or from[2] <= from[0] or from[3] <= from[1]) continue;
+                const from_w: f64 = @floatFromInt(from[2] - from[0]);
+                const from_h: f64 = @floatFromInt(from[3] - from[1]);
+                // A copy's size before it is repeated: a corner fills its
+                // part; a side keeps the slice's shape at the side's
+                // width; the middle is scaled as the sides are.
+                var copy_w = into.width;
+                var copy_h = into.height;
+                if (column == 1 and row != 1) copy_w = scaled(from[2] - from[0], @as(f64, @floatFromInt(into.height)) / from_h);
+                if (row == 1 and column != 1) copy_h = scaled(from[3] - from[1], @as(f64, @floatFromInt(into.width)) / from_w);
+                if (row == 1 and column == 1) {
+                    copy_w = scaled(from[2] - from[0], middle_x);
+                    copy_h = scaled(from[3] - from[1], middle_y);
+                }
+                const across = if (column == 1) laidAlong(bi.repeat[0], into.x, into.width, copy_w) else Laid{ .start = into.x, .size = into.width };
+                const down = if (row == 1) laidAlong(bi.repeat[1], into.y, into.height, copy_h) else Laid{ .start = into.y, .size = into.height };
+                if (across.size <= 0 or down.size <= 0) continue;
+                const clip = into.meet(shown) orelse continue;
+                if (had) |h| {
+                    const w: f32 = @floatFromInt(size[0]);
+                    const ht: f32 = @floatFromInt(size[1]);
+                    try p.add(.{
+                        .kind = .tiles,
+                        .box = box,
+                        .x = clip.x,
+                        .y = clip.y,
+                        .width = clip.width,
+                        .height = clip.height,
+                        .picture = if (p.pictures) |pictures| pictures.in(h, size[0], size[1]) else h.handle,
+                        .smooth = smoothOf(st),
+                        .turn = h.turnAs(as_file),
+                        .tile = .{ .x = across.start, .y = down.start, .width = across.size, .height = down.size, .step_x = across.step, .step_y = down.step },
+                        .source = .{ @as(f32, @floatFromInt(from[0])) / w, @as(f32, @floatFromInt(from[1])) / ht, @as(f32, @floatFromInt(from[2])) / w, @as(f32, @floatFromInt(from[3])) / ht },
+                    });
+                } else if (resolved) |made| {
+                    const l = fx_mod.pixels(clip.x);
+                    const t = fx_mod.pixels(clip.y);
+                    const r = fx_mod.pixels(clip.x + clip.width);
+                    const bt = fx_mod.pixels(clip.y + clip.height);
+                    if (r <= l or bt <= t) continue;
+                    const index = try p.fx.?.add(p.memory, .{ .tiles = .{
+                        .gradient = made,
+                        .x = toPx(across.start) - @as(f32, @floatFromInt(l)),
+                        .y = toPx(down.start) - @as(f32, @floatFromInt(t)),
+                        .width = toPx(across.size),
+                        .height = toPx(down.size),
+                        .step_x = toPx(across.step),
+                        .step_y = toPx(down.step),
+                        .source = .{ toPx(from[0]), toPx(from[1]), toPx(from[2]), toPx(from[3]) },
+                    } });
+                    try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (bt - t) * seam.unit, .effect = index });
+                }
+            }
+        }
+        return true;
     }
 
     /// A table's collapsed borders, each on its line of the grid, the
@@ -1021,37 +2749,174 @@ pub const Painter = struct {
         }
     }
 
-    /// A replaced box's content: its picture, in its content box.
+    /// A replaced box's content: its picture, in its content box -
+    /// sized and placed there by `object-fit` and `object-position`
+    /// (CSS Images 3 §5.5, §5.6), and cut off where `overflow` says,
+    /// at the content box as the system's sheet has it; within the
+    /// content box's rounded corners where it has them (CSS Backgrounds
+    /// 3 §5.3).
     fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.field != .none) return p.fieldWidget(box, x, y);
         if (box.flags.hidden) return;
         const shown = box.picture orelse return;
         const w = box.contentWidth();
         const h = box.contentHeight();
         if (w <= 0 or h <= 0) return;
+        const cx = x + box.border[left] + box.padding[left];
+        const cy = y + box.border[top] + box.padding[top];
+        const st = box.style;
+        const e = st.effects;
+        var size = [2]i32{ w, h };
+        const as_file = e.image_orientation_none;
+        const n = shown.naturalAt(as_file, box.density);
+        const nw = n.width;
+        const nh = n.height;
+        if (nw > 0 and nh > 0) {
+            const natural = [2]i32{ nw, nh };
+            const sx = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(nw));
+            const sy = @as(f64, @floatFromInt(h)) / @as(f64, @floatFromInt(nh));
+            const contain = [2]i32{ scaled(nw, @min(sx, sy)), scaled(nh, @min(sx, sy)) };
+            const cover = [2]i32{ scaled(nw, @max(sx, sy)), scaled(nh, @max(sx, sy)) };
+            size = switch (e.object_fit) {
+                .fill => size,
+                .contain => contain,
+                .cover => cover,
+                .none => natural,
+                // The smaller of `none` and the other.
+                .scale_down => if (nw <= contain[0]) natural else contain,
+                .cover_scale_down => if (nw <= cover[0]) natural else cover,
+            };
+        } else {
+            // A side or the ratio missing (a drawn picture's): CSS Images
+            // 4's default sizing, the content box the default size.
+            const room = [2]i32{ w, h };
+            const contain = if (n.ratio) |r| pictures_mod.fitted(r, room, false) else room;
+            const cover = if (n.ratio) |r| pictures_mod.fitted(r, room, true) else room;
+            const natural = pictures_mod.concrete(n, null, null, room);
+            size = switch (e.object_fit) {
+                .fill => size,
+                .contain => contain,
+                .cover => cover,
+                .none => natural,
+                .scale_down => if (natural[0] <= contain[0]) natural else contain,
+                .cover_scale_down => if (natural[0] <= cover[0]) natural else cover,
+            };
+        }
+        const px = cx + p.layout.length(e.object_position.x, w - size[0]);
+        const py = cy + p.layout.length(e.object_position.y, h - size[1]);
+        const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+        const beyond = px < cx or py < cy or px + size[0] > cx + w or py + size[1] > cy + h;
+        // Cut off where it reaches past what `overflow` lets it.
+        var clipped = false;
+        if (beyond and (o[0] != .visible or o[1] != .visible)) {
+            var from = Area{ .x = cx, .y = cy, .width = w, .height = h };
+            if (o[0] == .clip and o[1] == .clip) {
+                const lay = st.layout;
+                const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+                from = own.inner(box, all_sides, lay.overflow_clip_margin_box);
+                const grow = seam.fromPx(lay.overflow_clip_margin);
+                from = .{ .x = from.x - grow, .y = from.y - grow, .width = from.width + 2 * grow, .height = from.height + 2 * grow };
+            }
+            // `hidden`, `scroll` and `auto` cut it off at its content box
+            // as well, with no bars.
+            const far = std.math.maxInt(i32) / 4;
+            if (o[0] == .visible) {
+                from.x = -far;
+                from.width = 2 * far;
+            }
+            if (o[1] == .visible) {
+                from.y = -far;
+                from.height = 2 * far;
+            }
+            try p.pushClip(box, from);
+            clipped = true;
+        }
+        // Within its rounded corners, where it is cut off at all.
+        var rounded = false;
+        if (try p.roundedClip(box, x, y, .content_box)) |link| {
+            try p.openLink(link);
+            rounded = true;
+        }
         try p.add(.{
             .kind = .picture,
             .box = box,
-            .x = x + box.border[left] + box.padding[left],
-            .y = y + box.border[top] + box.padding[top],
-            .width = w,
-            .height = h,
-            .picture = shown.handle,
-            .smooth = smoothOf(box.style),
+            .x = px,
+            .y = py,
+            .width = size[0],
+            .height = size[1],
+            .picture = if (p.pictures) |pictures| pictures.in(shown, size[0], size[1]) else shown.handle,
+            .smooth = smoothOf(st),
+            .turn = shown.turnAs(as_file),
         });
+        if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        if (clipped) try p.popClip(box);
+    }
+
+    /// What is marked in a text field's run (`after` false: under its
+    /// text), or its caret (`after`): a line a pixel wide in
+    /// `caret-color`, its text's colour for `auto`.
+    fn fieldMarks(p: *Painter, b: *const Box, ls: *const box_mod.Lines, f: box_mod.Fragment, text: Item, c: Caret, after: bool) Error!void {
+        const it = &ls.items[f.item];
+        const font = text.font orelse return;
+        // The run's place in what the field shows: from where to where.
+        var from: ?u32 = null;
+        var to: u32 = 0;
+        var w = line.Walk.of(ls.anchors, it);
+        while (w.next()) |step| {
+            if (step.end <= step.start or step.start < f.start) continue;
+            if (step.end > f.end) break;
+            if (from == null) from = @intCast(step.from);
+            to = @intCast(step.to);
+        }
+        const low = from orelse return;
+        const placeholder = b.pseudo == .placeholder;
+        // How far into the run a place of what the field shows is.
+        const reach = struct {
+            fn of(pp: *Painter, lss: *const box_mod.Lines, ff: box_mod.Fragment, item: *const box_mod.Item, t: Item, fnt: *anyopaque, at: u32) i32 {
+                var walk = line.Walk.of(lss.anchors, item);
+                var pos: u32 = ff.start;
+                while (walk.next()) |step| {
+                    if (step.end <= step.start or step.start < ff.start) continue;
+                    if (step.end > ff.end) break;
+                    if (step.from >= at) break;
+                    pos = step.end;
+                }
+                const width = if (pos > ff.start) pp.layout.fonts.widthRead(fnt, lss.text[ff.start..pos], t.spacing, t.rtl) else 0;
+                return if (t.rtl) t.width - width else width;
+            }
+        }.of;
+        if (!after) {
+            if (placeholder or c.at == c.anchor) return;
+            const a = @max(@min(c.at, c.anchor), low);
+            const z = @min(@max(c.at, c.anchor), to);
+            if (z <= a) return;
+            const x0 = reach(p, ls, f, it, text, font, a);
+            const x1 = reach(p, ls, f, it, text, font, z);
+            try p.add(.{ .kind = .rect, .box = b, .x = text.x + @min(x0, x1), .y = text.y, .width = @max(seam.unit, @as(i32, @intCast(@abs(x1 - x0)))), .height = text.height, .colour = c.highlight });
+            return;
+        }
+        const at: u32 = if (placeholder) low else c.at;
+        if (at < low or at > to) return;
+        const st = b.style;
+        const colour = if (st.ui.caret_color_auto) textColourOf(st) else colourOf(st, st.ui.caret_color);
+        const x = text.x + (if (placeholder) (if (text.rtl) text.width else 0) else reach(p, ls, f, it, text, font, at));
+        try p.add(.{ .kind = .rect, .box = b, .x = @min(x, text.x + text.width) - (if (text.rtl) seam.unit else 0), .y = text.y, .width = seam.unit, .height = text.height, .colour = colour });
     }
 
     fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i32) Error!void {
         if (item.flags.hidden) return;
         const run = marker.first orelse return;
+        // `list-style-image`'s picture.
+        if (run.picture != null) return p.replacedContent(run, x + marker.x + run.x, y + marker.y + run.y);
         const f = try p.layout.face(marker.style.font);
-        try p.add(.{
+        try p.addText(marker.style, .{
             .kind = .text,
             .box = marker,
             .x = x + marker.x,
             .y = y + marker.y,
             .width = marker.width,
             .height = marker.height,
-            .colour = colourOf(marker.style, marker.style.text.color),
+            .colour = textColourOf(marker.style),
             .font = f.font,
             .text = run.text,
             .baseline = y + marker.y + (marker.first_baseline orelse 0),
@@ -1066,6 +2931,9 @@ pub const Painter = struct {
         const ls = block.lines orelse return;
         const cx = x + block.border[left] + block.padding[left];
         const cy = y + block.border[top] + block.padding[top];
+        const was_block = p.line_block;
+        p.line_block = .{ .box = block, .x = x, .y = y };
+        defer p.line_block = was_block;
         const owners = try ownersOf(p.memory, ls);
         defer if (owners) |o| p.memory.free(u32, o);
         if (only == null) {
@@ -1081,6 +2949,8 @@ pub const Painter = struct {
         const overflow_mark = textOverflowOf(block);
         for (ls.lines[0..shown], 0..) |ln, line_index| {
             const ly = cy + ln.top;
+            // In the piece of the columns it begins in.
+            if (p.outsideSlice(ly)) continue;
             const frags = ls.fragments[ln.first..][0..ln.count];
             var cut: ?Cut = null;
             // The mark in the line's style: `::first-line`'s on the first.
@@ -1090,9 +2960,14 @@ pub const Painter = struct {
             } else if (overflow_mark) |mark| {
                 cut = try p.cutLine(block, line_style, ls, frags, mark, true, ln.rtl);
             }
+            // `::first-line`'s opacity: the line laid down as one.
+            const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
+                try p.openFaded(block, block.line.?, cx, ly);
             for (frags, ln.first..) |f, index| {
                 const own = if (owners) |o| o[f.item] else no_owner;
-                if (own != want) continue;
+                // As coverage, what is in an inline box painted as a
+                // layer of its own too: its glyphs are the block's.
+                if (own != want and p.coverage == null) continue;
                 const item = ls.items[f.item];
                 const b = item.box;
                 // What the ellipsis takes the place of is not shown: on
@@ -1127,17 +3002,16 @@ pub const Painter = struct {
                 }
                 switch (f.kind) {
                     .box => try p.decorate(b, fragmentStyle(b, f), cx + fx, ly + f.y, width, f.height, .{ true, f.right_edge and fx + width == f.x + f.width, true, f.left_edge and fx == f.x }, wholeOf(ls, index, cx + f.x, ly + f.y)),
-                    .atomic => if (!isLayer(b)) try p.atomically(b, x + b.x, y + b.y),
+                    .atomic => if (!isLayer(b) or p.coverage != null) try p.atomically(b, x + b.x, y + b.y),
                     .out => {},
                     .text => {
                         const st = item.style;
                         if (b.flags.hidden or textHidden(st)) continue;
                         const face = item.face.?;
-                        const colour = colourOf(st, st.text.color);
+                        const colour = textColourOf(st);
                         var spacing = spacingOf(p.layout, st);
                         spacing.word += f.word_spacing;
-                        // A tab is room, with the text's lines across it.
-                        if (!f.tab) try p.add(.{
+                        const text = Item{
                             .kind = .text,
                             .box = b,
                             .x = cx + fx,
@@ -1152,11 +3026,36 @@ pub const Painter = struct {
                             .lines = ls,
                             .fragment = @intCast(index),
                             .rtl = f.rtl(),
-                        });
+                        };
+                        // A summary's marker: its triangle drawn, as Blink
+                        // draws it, the font's character or none.
+                        var drawn = text;
+                        if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
+                            if (disclosureOf(text.text)) |open| {
+                                const advance = p.layout.fonts.width(face.font, text.text[0..3], .{});
+                                const side = @divTrunc(face.metrics.ascent * 9, 20);
+                                const gx = if (f.rtl()) cx + fx + width - advance + @divTrunc(advance - side, 2) else cx + fx + @divTrunc(advance - side, 2);
+                                const gy = ly + f.y - @divTrunc(face.metrics.ascent * 37, 100) - @divTrunc(side, 2);
+                                try p.addWidget(b, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = colour, .checked = open, .rtl = text.text[1] == 0x97 });
+                                drawn.text = text.text[3..];
+                                if (!f.rtl()) drawn.x += advance;
+                                drawn.width -= advance;
+                            }
+                        }
+                        // As coverage the glyphs and their lines, no shadow.
+                        if (p.coverage == null) try p.textShadows(b, st, drawn, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
+                        const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
+                        if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
+                        // A tab is room, with the text's lines across it.
+                        if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
+                        if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
+                        p.coverage_lines = p.coverage != null;
+                        defer p.coverage_lines = false;
                         try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
                     },
                 }
             }
+            if (faded) try p.add(.{ .kind = .ungroup, .box = block, .x = 0, .y = 0 });
             if (want != no_owner) continue;
             if (cut) |c| {
                 // In the block's font and colour, on the line's baseline.
@@ -1256,7 +3155,7 @@ pub const Painter = struct {
             .y = baseline - c.face.metrics.ascent,
             .width = c.width,
             .height = c.face.metrics.ascent + c.face.metrics.descent,
-            .colour = colourOf(st, st.text.color),
+            .colour = textColourOf(st),
             .font = c.face.font,
             .text = c.text,
             .baseline = baseline,
@@ -1269,7 +3168,7 @@ pub const Painter = struct {
         for (c.text) |byte| bidi = bidi or byte >= 0xD6;
         if (!bidi or c.text.len == 0) {
             one.rtl = false;
-            return p.add(one);
+            return p.addText(st, one);
         }
         const levels = p.memory.alloc(u8, c.text.len) orelse return error.OutOfMemory;
         defer p.memory.free(u8, levels);
@@ -1312,7 +3211,7 @@ pub const Painter = struct {
             one.text = c.text[r.start..r.end];
             one.rtl = r.level & 1 != 0;
             one.width = fonts.widthRead(c.face.font, one.text, spacing, one.rtl);
-            try p.add(one);
+            try p.addText(st, one);
             at += one.width;
         }
     }
@@ -1505,6 +3404,11 @@ fn textOverflowOf(block: *const Box) ?[]const u8 {
     const inside = owner.style.box.display.inside;
     if (inside != .flow and inside != .flow_root) return null;
     if (!owner.flags.clips) return null;
+    // A field focused as the page opens (`autofocus`) shows its text
+    // unmarked, as one being typed in.
+    if (owner.field != .none) {
+        if (owner.node) |n| if (tree.attribute(n, "autofocus") != null) return null;
+    }
     const o = box_mod.usedOverflow(owner.style.box.overflow_x, owner.style.box.overflow_y);
     if (o[0] == .visible) return null;
     const lay = owner.style.layout;
@@ -1558,11 +3462,13 @@ fn fragmentStyle(b: *const Box, f: box_mod.Fragment) *const css.Style {
 
 /// The border box an inline box's parts make put end to end, the part
 /// `index` of a block's fragments at (`x`, `y`): what its background's
-/// pictures are placed in. Null for a box with no picture.
+/// pictures are placed in, and its border-image cut from. Null for a
+/// box with neither.
 fn wholeOf(ls: *const box_mod.Lines, index: usize, x: i32, y: i32) ?Area {
     const f = ls.fragments[index];
     const b = ls.items[f.item].box;
-    if (fragmentStyle(b, f).background.image_count == 0) return null;
+    const st = fragmentStyle(b, f);
+    if (st.background.image_count == 0 and st.effects.border_image.source.kind == .none) return null;
     var before: i32 = 0;
     var length: i32 = 0;
     for (ls.fragments, 0..) |g, at| {
@@ -1604,9 +3510,15 @@ fn itemOf(comptime T: type, list: ?[*]const T, count: u32, i: u32, initial: T) T
 fn hasBackground(style: *const css.Style) bool {
     const bg = style.background;
     if (colourOf(style, bg.color) >> 24 != 0) return true;
-    const images = bg.images orelse return false;
-    for (images[0..bg.image_count]) |image| {
-        if (image.url != null) return true;
+    if (bg.images) |images| {
+        for (images[0..bg.image_count]) |image| {
+            if (image.url != null) return true;
+        }
+    }
+    const e = style.effects;
+    const images = e.background_images orelse return false;
+    for (images[0..e.background_image_count]) |image| {
+        if (image.kind == .gradient or image.kind == .image_set) return true;
     }
     return false;
 }
@@ -1634,10 +3546,79 @@ fn byRatio(side: i32, to: i32, from: i32) i32 {
     return if (side >= seam.unit and v < seam.unit) seam.unit else v;
 }
 
+/// vector's `BLEND_*` for a CSS blend mode; `plus-darker`, which it has
+/// none of, as normal.
+fn blendOf(mode: css.BlendMode) u32 {
+    return switch (mode) {
+        .plus_darker => vector.BLEND_NORMAL,
+        .plus_lighter => vector.BLEND_PLUS_LIGHTER,
+        else => |m| @intFromEnum(m),
+    };
+}
+
+/// How much a slice `slice` long is scaled to be `width` long; null
+/// where it is no scale (either is 0).
+fn factorOf(width: i32, slice: i32) ?f64 {
+    if (width <= 0 or slice <= 0) return null;
+    return @as(f64, @floatFromInt(width)) / @as(f64, @floatFromInt(slice));
+}
+
+/// A border-image's copies along one side: the first's place, their
+/// size and the step from one to the next (0: that one alone).
+const Laid = struct { start: i32, size: i32, step: i32 = 0 };
+
+/// The copies of a border-image's side, `copy` long, along its part
+/// from `start` `length` long, as `border-image-repeat` lays them:
+/// stretched to fill it; repeated from its middle; scaled to a whole
+/// number of them; or as many as fit whole, the room left shared out
+/// between and round them - none where not one fits.
+fn laidAlong(repeat: css.BorderImageRepeat, start: i32, length: i32, copy: i32) Laid {
+    if (copy <= 0) return .{ .start = start, .size = 0 };
+    switch (repeat) {
+        .stretch => return .{ .start = start, .size = length },
+        .repeat => return .{ .start = start + @divTrunc(length - copy, 2), .size = copy, .step = copy },
+        .round => {
+            const n: i32 = @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(length)) / @as(f64, @floatFromInt(copy)))));
+            const size = @divTrunc(length, n);
+            return .{ .start = start, .size = size, .step = size };
+        },
+        .space => {
+            const n = @divTrunc(length, copy);
+            if (n == 0) return .{ .start = start, .size = 0 };
+            const gap = @divTrunc(length - n * copy, n + 1);
+            return .{ .start = start + gap, .size = copy, .step = copy + gap };
+        },
+    }
+}
+
 /// Where the copies of a background's picture go along one side, the
 /// room from `start` `length` long and the picture `tile` long: the
 /// place of one and the step to the next, 0 where there is no other.
 /// `offset` is where `background-position` puts it in the room.
+/// Whether a transform is given a box or a box it is in - one that
+/// changes nothing too, and one `will-change` names, as Blink has it.
+fn underTransform(box: *const Box) bool {
+    var at: ?*const Box = box;
+    while (at) |b| : (at = b.parent) {
+        const e = b.style.effects;
+        if (b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or e.offset_path.kind != .none) return true;
+        if (b.style.layout.will_change.names) |names| {
+            var words = mem.tokenizeAny(u8, mem.span(names), " ,\t\n");
+            while (words.next()) |word| {
+                for ([_][]const u8{ "transform", "translate", "rotate", "scale" }) |name| {
+                    if (std.ascii.eqlIgnoreCase(word, name)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// `v`, in 64ths, at the nearest whole pixel, the half up.
+fn snapped(v: i32) i32 {
+    return @divFloor(v + seam.unit / 2, seam.unit) * seam.unit;
+}
+
 fn along(repeat: css.Repeat, start: i32, length: i32, tile: i32, offset: i32) [2]i32 {
     switch (repeat) {
         .repeat, .round => return .{ start + offset, tile },
@@ -1662,9 +3643,115 @@ pub fn spacingOf(l: *flow.Layout, style: *const css.Style) seam.Spacing {
     };
 }
 
+/// What a text's glyphs are filled with: `-webkit-text-fill-color`,
+/// its `color` unless it names another (CSS Text 4's compatibility
+/// properties); its decorations keep `color`.
+/// A run of text's outline as `-webkit-text-stroke` asks for it: its
+/// `text` item as a `stroke` of the width and colour; null for none.
+fn strokeOf(style: *const css.Style, text: Item) ?Item {
+    const width = style.effects.text_stroke_width;
+    if (!(width > 0)) return null;
+    var stroke = text;
+    stroke.kind = .stroke;
+    stroke.colour = colourOf(style, style.effects.text_stroke_color);
+    stroke.stroke = seam.fromPx(width);
+    if (stroke.colour >> 24 == 0 or stroke.stroke <= 0) return null;
+    return stroke;
+}
+
+/// Whether `paint-order` puts the stroke under the fill.
+fn strokeFirst(style: *const css.Style) bool {
+    for (style.painting.paint_order) |part| {
+        switch (part) {
+            .fill => return false,
+            .stroke => return true,
+            .markers => {},
+        }
+    }
+    return false;
+}
+
+fn textColourOf(style: *const css.Style) u32 {
+    return colourOf(style, style.effects.text_fill_color);
+}
+
 /// A colour as drawn: `currentcolor` the element's own.
+/// A marker's text that begins with a disclosure triangle (`disclosure-
+/// open` U+25BE, `disclosure-closed` U+25B8 or, from right to left,
+/// U+25C2): whether it is the open one.
+fn disclosureOf(text: []const u8) ?bool {
+    if (text.len < 3 or text[0] != 0xE2) return null;
+    if (text[1] == 0x96 and text[2] == 0xBE) return true;
+    if (text[1] == 0x96 and text[2] == 0xB8) return false;
+    if (text[1] == 0x97 and text[2] == 0x82) return false;
+    return null;
+}
+
+/// What is drawn on a field's accent: white, or black on a light one.
+fn onAccent(accent: u32) u32 {
+    const r: f32 = @floatFromInt((accent >> 16) & 0xFF);
+    const g: f32 = @floatFromInt((accent >> 8) & 0xFF);
+    const b: f32 = @floatFromInt(accent & 0xFF);
+    const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6;
+    return if (light) 0xFF000000 else 0xFFFFFFFF;
+}
+
+/// Whether a field is drawn as the system draws it: its `appearance`
+/// not `none`, its border and its ground the system sheet's
+/// (`look.zig`), in the light scheme's colours or the dark's, and no
+/// pictures - a page that sets either draws it in CSS's look, as Blink
+/// does (`HasAuthorBorder`, `HasAuthorBackground`).
+fn nativeLook(box: *const Box, st: *const css.Style) bool {
+    if (st.ui.appearance == .none) return false;
+    const Want = struct { style: css.BorderStyle, width: i32, ground: [2]u32, frame: [2]u32 };
+    const field_frame = [2]u32{ 0xFF767676, 0xFF858585 };
+    const want: Want = switch (box.field) {
+        .text => .{ .style = .inset, .width = 2, .ground = .{ 0xFFFFFFFF, 0xFF3B3B3B }, .frame = field_frame },
+        .button => .{ .style = .outset, .width = 2, .ground = .{ 0xFFEFEFEF, 0xFF6B6B6B }, .frame = .{ 0xFF767676, 0xFF6B6B6B } },
+        .menu, .list, .textarea => .{ .style = .solid, .width = 1, .ground = .{ 0xFFFFFFFF, 0xFF3B3B3B }, .frame = field_frame },
+        .color => .{ .style = .solid, .width = 1, .ground = .{ 0xFFEFEFEF, 0xFF6B6B6B }, .frame = field_frame },
+        else => return false,
+    };
+    const e = st.edges;
+    for (0..4) |side| {
+        if (e.border_style[side] != want.style) return false;
+        if (box.border[side] != want.width * seam.unit) return false;
+        const c = colourOf(st, e.border_color[side]);
+        if (c != want.frame[0] and c != want.frame[1]) return false;
+        const r = e.radius[side];
+        if (r.horizontal.px != 0 or r.horizontal.percent != 0 or r.horizontal.kind == .expression) return false;
+    }
+    const ground = colourOf(st, st.background.color);
+    if (ground != want.ground[0] and ground != want.ground[1]) return false;
+    if (st.background.images) |images| {
+        for (images[0..st.background.image_count]) |image| {
+            if (image.url != null) return false;
+        }
+    }
+    if (st.effects.background_images) |images| {
+        for (images[0..st.effects.background_image_count]) |image| {
+            if (image.kind != .none) return false;
+        }
+    }
+    return true;
+}
+
 pub fn colourOf(style: *const css.Style, c: css.Colour) u32 {
     return if (c.current) style.text.color.argb else c.argb;
+}
+
+/// Whether `will-change` names a property that makes a box a backdrop
+/// root (Filter Effects 2's §3.4) - what a backdrop filter in it reads
+/// stops there, as at a group.
+fn backdropRoot(st: *const css.Style) bool {
+    const names = std.mem.span(st.layout.will_change.names orelse return false);
+    var words = std.mem.tokenizeAny(u8, names, ", ");
+    while (words.next()) |word| {
+        for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border" }) |name| {
+            if (std.ascii.eqlIgnoreCase(word, name)) return true;
+        }
+    }
+    return false;
 }
 
 /// The root's `body` box, if it is the HTML one.

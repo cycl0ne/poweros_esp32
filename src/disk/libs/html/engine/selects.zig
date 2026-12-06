@@ -323,7 +323,8 @@ pub fn selectedness(option: *const Node) bool {
         if (first_enabled == null and !isDisabledOption(o)) first_enabled = o;
     }
     if (last_selected) |l| return l == option;
-    return displaySize(select) == 1 and first_enabled == option;
+    // A display size of 0 shows one line too, as the browsers have it.
+    return displaySize(select) <= 1 and first_enabled == option;
 }
 
 fn nearestAncestorSelect(option: *const Node) ?*Node {

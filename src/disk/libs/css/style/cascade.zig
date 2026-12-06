@@ -36,6 +36,7 @@ const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
 const properties = @import("properties.zig");
 const computed = @import("computed.zig");
+const fontrules = @import("fontrules.zig");
 const custom = @import("custom.zig");
 const intern = @import("intern.zig");
 const element = @import("element.zig");
@@ -45,6 +46,9 @@ const Origin = sheet_module.Origin;
 const selectors = @import("selectors.zig");
 const media = @import("media.zig");
 const values_module = @import("values.zig");
+const animations = @import("animations.zig");
+const interpolate = @import("interpolate.zig");
+const transitions = @import("transitions.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -68,8 +72,9 @@ pub const Settings = struct {
     quirks: bool = false,
     /// The document's language where its root names none.
     language: []const u8 = "",
-    /// `prefers-reduced-motion: reduce` until row 15 runs animations.
-    reduced_motion: bool = true,
+    /// The user prefers less motion: `prefers-reduced-motion: reduce`
+    /// (1.17, `CSSA_ReducedMotion`).
+    reduced_motion: bool = false,
     more_contrast: bool = false,
     print: bool = false,
     /// This walk only works out the look-ahead marks (`:has()` ...): no
@@ -119,6 +124,12 @@ const Entry = struct {
     /// 0 for the element itself, else the pseudo-element's `Pseudo` plus
     /// one; `unstyled` for one `StylePseudo` is never asked for.
     pseudo: u8,
+    /// The rule is under an `@container` condition, asked of each
+    /// element it matches (row 13).
+    container: bool = false,
+    /// The rule is under `@starting-style`: it holds for an element
+    /// styled for its starting style alone (1.17).
+    starting: bool = false,
 };
 
 const unstyled: u8 = 0xFF;
@@ -209,8 +220,13 @@ const Index = struct {
     registry: selectors.Registry = .{},
     /// The element names rules are filed under, in lower case.
     tag_keys: List([]u8) = .{},
+    /// What `stateEffects` reads (1.14), made the first time it is
+    /// asked: the compounds that test a state.
+    state_sites: List(StateSite) = .{},
+    states_built: bool = false,
 
     fn deinit(index: *Index, m: Memory) void {
+        index.state_sites.deinit(m);
         for (index.tag_keys.items()) |key| m.free(u8, key);
         index.tag_keys.deinit(m);
         index.occurrences.deinit(m);
@@ -227,6 +243,111 @@ const Index = struct {
         index.* = .{};
     }
 };
+
+/// What a state reaches where any element may be styled by it.
+const any_reach = css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS;
+
+/// A compound of a rule's selector that tests a state given an element
+/// (`stateEffects`), and what an element it may match reaches when
+/// such a state of it changes: `css.CSSSE_*`.
+const StateSite = struct {
+    list: *const selectors.SelectorList,
+    /// Its index among the list's compounds.
+    compound: u32,
+    /// The `css.ElementState` bits it tests, in it or in a list it holds.
+    states: u64,
+    reach: u32,
+    /// For the subject of a selector in a list a compound holds that is
+    /// of the same element - `:is()`, `:not()`, `:where()`, the rule `&`
+    /// names -: that compound, which the element must match too.
+    also: ?Also = null,
+};
+
+/// A compound by its list and its index among the list's compounds.
+const Also = struct {
+    list: *const selectors.SelectorList,
+    compound: u32,
+};
+
+/// The bit of `css.ElementState` a pseudo-class tests; null for one that
+/// tests none (`stateEffects`).
+fn stateBit(class: selectors.PseudoClass) ?u6 {
+    const name: []const u8 = switch (class) {
+        .any_link => "link",
+        .read_only => "read_write",
+        .webkit_autofill => "autofill",
+        .host, .visited => return null,
+        inline else => |c| @tagName(c),
+    };
+    inline for (@typeInfo(css.ElementState).@"struct".fields, 0..) |field, bit| {
+        if (std.mem.eql(u8, field.name, name)) return @intCast(bit);
+    }
+    return null;
+}
+
+/// Whether an element may be matched by a compound, its pseudo-classes
+/// aside: its name, id, classes and attributes' names, in any case, and
+/// those of a subject of `:is()` and `:where()` and of the rule `&`
+/// names - so that it may answer yes where the compound would not match,
+/// never no where it would.
+fn mayMatchCompound(list: *const selectors.SelectorList, compound: *const selectors.Compound, e: *const css.Element) bool {
+    return mayMatchDepth(list, compound, e, 0);
+}
+
+fn mayMatchDepth(list: *const selectors.SelectorList, compound: *const selectors.Compound, e: *const css.Element, depth: u32) bool {
+    for (list.simplesOf(compound)) |simple| switch (simple) {
+        .pseudo_class => |pc| switch (pc.class) {
+            .is, .where => if (depth < 8 and !mayMatchAny(list, list.listOf(pc.list), e, depth + 1)) return false,
+            else => {},
+        },
+        .nesting => if (list.parent) |parent| {
+            if (depth < 8 and !mayMatchAny(parent, parent.items(), e, depth + 1)) return false;
+        },
+        .type => |t| if (!std.ascii.eqlIgnoreCase(list.string(t.name), std.mem.span(e.name))) return false,
+        .id => |piece| {
+            const id = e.id orelse return false;
+            if (!std.ascii.eqlIgnoreCase(list.string(piece), std.mem.span(id))) return false;
+        },
+        .class => |piece| {
+            const want = list.string(piece);
+            const classes = if (e.classes) |c| c[0..e.class_count] else &.{};
+            for (classes) |class| {
+                if (std.ascii.eqlIgnoreCase(want, std.mem.span(class))) break;
+            } else return false;
+        },
+        .attribute => |a| {
+            const want = list.string(a.name);
+            const attributes = if (e.attributes) |at| at[0..e.attribute_count] else &.{};
+            for (attributes) |attribute| {
+                if (std.ascii.eqlIgnoreCase(want, std.mem.span(attribute.name))) break;
+            } else return false;
+        },
+        else => {},
+    };
+    return true;
+}
+
+/// Whether a compound names anything an element may be told by
+/// (`mayMatchCompound`): a name, an id, a class, an attribute, a list of
+/// `:is()` or `:where()`, the rule `&` names.
+fn constrains(list: *const selectors.SelectorList, compound: *const selectors.Compound) bool {
+    for (list.simplesOf(compound)) |simple| switch (simple) {
+        .type, .id, .class, .attribute, .nesting => return true,
+        .pseudo_class => |pc| if (pc.class == .is or pc.class == .where) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Whether an element may be the subject of one of `complexes`.
+fn mayMatchAny(list: *const selectors.SelectorList, complexes: []const selectors.Complex, e: *const css.Element, depth: u32) bool {
+    for (complexes) |*complex| {
+        if (complex.invalid) continue;
+        const compounds = list.compoundsOf(complex);
+        if (compounds.len > 0 and mayMatchDepth(list, &compounds[compounds.len - 1], e, depth)) return true;
+    }
+    return false;
+}
 
 // --- the walk -------------------------------------------------------------------------
 
@@ -310,6 +431,73 @@ const CustomMap = struct {
 
 const empty_customs = CustomMap{};
 
+/// Whether a container has the name `name` among its `container-name`s.
+fn containerNamed(box: *const css.Containment, name: []const u8) bool {
+    const names = box.container_names orelse return false;
+    for (names[0..box.container_name_count]) |n| {
+        if (std.mem.eql(u8, std.mem.span(n), name)) return true;
+    }
+    return false;
+}
+
+/// Whether a container of a type answers a query that asks the sizes
+/// `asks`: a size container every axis, an inline-size one its inline
+/// axis alone.
+fn eligibleContainer(kind: css.ContainerType, vertical: bool, asks: media.Asks) bool {
+    return switch (kind) {
+        .normal => false,
+        .size => true,
+        .inline_size => !asks.block_axis and !(if (vertical) asks.width else asks.height),
+    };
+}
+
+/// `style()`'s features asked of a container (row 13): its custom
+/// properties' values; a property of CSS's own is not asked, as in
+/// Blink.
+const StyleProbe = struct {
+    cascade: *Cascade,
+    level: *const Level,
+
+    fn hook(p: *StyleProbe) media.StyleHook {
+        return .{ .context = p, .ask = ask };
+    }
+
+    fn ask(context: *anyopaque, name: []const u8, value: ?[]const u8) media.Error!media.Truth {
+        const p: *StyleProbe = @ptrCast(@alignCast(context));
+        if (!std.mem.startsWith(u8, name, "--")) return .unknown;
+        const c = p.cascade;
+        const number = c.names.find(name);
+        const has: ?[]const u8 = if (number) |n| (if (p.level.customs.find(n)) |v| v.text else null) else null;
+        // A registered property's initial value, where it has one.
+        const initial: ?[]const u8 = if (number) |n| (if (c.registeredOf(n)) |r| (if (r.initial) |v| v.text else null) else null) else null;
+        const current = has orelse initial;
+        const wanted = value orelse return media.Truth.of(current != null and !sameTokens(current.?, initial orelse ""));
+        return media.Truth.of(sameTokens(current orelse "", wanted));
+    }
+};
+
+/// Two values alike but for the white space about and between their
+/// tokens, which is one space wherever there is any.
+fn sameTokens(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    const x = std.mem.trim(u8, a, " \t\n\r\x0C");
+    const y = std.mem.trim(u8, b, " \t\n\r\x0C");
+    while (i < x.len and j < y.len) {
+        const space_x = std.ascii.isWhitespace(x[i]);
+        const space_y = std.ascii.isWhitespace(y[j]);
+        if (space_x and space_y) {
+            while (i < x.len and std.ascii.isWhitespace(x[i])) i += 1;
+            while (j < y.len and std.ascii.isWhitespace(y[j])) j += 1;
+            continue;
+        }
+        if (space_x or space_y or x[i] != y[j]) return false;
+        i += 1;
+        j += 1;
+    }
+    return i == x.len and j == y.len;
+}
+
 const Level = struct {
     element: *element.Element,
     style: ?*const css.Style = null,
@@ -324,6 +512,10 @@ const Level = struct {
     /// The rules its `::first-line` and `::first-letter` match: what
     /// `styleOver` styles them by from an element inside it.
     firsts: List(Matched) = .{},
+    /// Its content box as a size container, where it was laid out
+    /// (`css.Element.container_width`, `ElementFlags.container_laid`).
+    container_size: [2]f64 = .{ 0, 0 },
+    container_laid: bool = false,
 };
 
 /// A shadow tree the walk is in (`enterShadow`): the elements entered
@@ -361,6 +553,12 @@ const Groups = struct {
     shape: intern.Set(css.Shape) = .{},
     generated: intern.Set(css.Generated) = .{},
     layout: intern.Set(css.Layout) = .{},
+    effects: intern.Set(css.Effects) = .{},
+    grid: intern.Set(css.Grid) = .{},
+    ui: intern.Set(css.UI) = .{},
+    containment: intern.Set(css.Containment) = .{},
+    columns: intern.Set(css.Columns) = .{},
+    animations: intern.Set(css.Animations) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -382,6 +580,10 @@ const Matched = struct {
     /// scope.
     proximity: u32 = std.math.maxInt(u32),
     pseudo: u8,
+    /// Its rule is under an `@container` condition (`Entry.container`).
+    container: bool = false,
+    /// Its rule is under `@starting-style` (`Entry.starting`).
+    starting: bool = false,
 };
 
 const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
@@ -631,6 +833,10 @@ pub const Cascade = struct {
     /// What styles are kept in until the cascade is reset.
     arena: intern.Arena,
     kept: computed.Kept,
+    /// The sheets' `@font-face`, `@font-feature-values` and
+    /// `@font-palette-values` that hold, read when the sheets are put in
+    /// order (1.12).
+    font_rules: fontrules.FontRules,
     groups: Groups = .{},
     sheets: List(*Sheet) = .{},
     /// Selector lists on their own whose look-ahead questions the walk
@@ -669,6 +875,9 @@ pub const Cascade = struct {
     /// The element entered last as it was given, for `styleOver` to read
     /// its `style` and hints again; null once an element is left.
     last_given: ?*const css.Element = null,
+    /// The style being made asked a size container's size by a rule's
+    /// `@container` condition (row 13).
+    asked_container: bool = false,
     /// The longhands a pseudo-element being styled takes, where it takes
     /// only some (`allowedOf`).
     allowed: ?*const Allowed = null,
@@ -696,6 +905,7 @@ pub const Cascade = struct {
             .settings = settings,
             .arena = .{ .backing = m },
             .kept = .{ .table = m },
+            .font_rules = fontrules.FontRules.init(m),
             .names = .{ .memory = m },
             .stack = .{ .backing = m },
         };
@@ -711,6 +921,7 @@ pub const Cascade = struct {
         const m = c.memory;
         c.resetWalk();
         c.index.deinit(m);
+        c.font_rules.clear();
         c.groups.deinit(m);
         c.kept.deinit();
         c.arena.reset();
@@ -759,15 +970,7 @@ pub const Cascade = struct {
 
     /// The styles given back and the walk begun again with new settings.
     pub fn reset(c: *Cascade, settings: Settings) void {
-        while (c.depth > 0) c.leave();
-        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
-            // The walk that marked is over: the roots' level is closed,
-            // for `:nth-last-child(... of S)` among them.
-            const roots = [_][]const *const element.Element{c.roots.items()};
-            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
-            c.index.registry.close(&t);
-        }
-        c.resetWalk();
+        c.endWalk();
         c.groups.clear();
         c.kept.clear();
         c.arena.reset();
@@ -778,6 +981,27 @@ pub const Cascade = struct {
         // are worked out again when they changed.
         if (!sameMedia(c.settings, settings) or settings.quirks != c.settings.quirks) c.index.built = false;
         c.settings = settings;
+    }
+
+    /// The walk begun again, the styles answered kept (1.14's
+    /// `RestartCascade`): the next element entered begins a tree.
+    pub fn restart(c: *Cascade) void {
+        c.endWalk();
+        c.settings.mark_walk = false;
+    }
+
+    /// Any walk still open closed; one that marked, its roots' level
+    /// closed too.
+    fn endWalk(c: *Cascade) void {
+        while (c.depth > 0) c.leave();
+        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
+            // The walk that marked is over: the roots' level is closed,
+            // for `:nth-last-child(... of S)` among them.
+            const roots = [_][]const *const element.Element{c.roots.items()};
+            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
+            c.index.registry.close(&t);
+        }
+        c.resetWalk();
     }
 
     fn sameMedia(a: Settings, b: Settings) bool {
@@ -836,7 +1060,126 @@ pub const Cascade = struct {
         // The selector lists added on their own, after the sheets'.
         for (c.added.items()) |standalone| try c.ask(&standalone.list);
         try c.register();
+        try c.readFontRules();
         c.index.built = true;
+    }
+
+    /// The sheets' rules of fonts that hold read, in the order of the
+    /// sheets (1.12).
+    fn readFontRules(c: *Cascade) Error!void {
+        c.font_rules.clear();
+        for (c.index.occurrences.items()) |*occurrence| {
+            if (!occurrence.active) continue;
+            for (occurrence.sheet.kept.items()) |*rule| {
+                switch (rule.kind) {
+                    .font_face, .font_feature_values, .font_palette_values => {},
+                    else => continue,
+                }
+                if (!c.conditionsHold(occurrence, rule.condition)) continue;
+                try c.font_rules.add(occurrence.sheet, rule, c.memory);
+            }
+        }
+    }
+
+    /// What a change of the states `states` of the element `given`
+    /// describes - its name, id, classes and attributes; its own states
+    /// are not read - reaches of the rules that hold: `css.CSSSE_*`
+    /// (1.14's `StateEffects`). The states that change are those `states`
+    /// has otherwise than `css.ElementState`'s defaults: `defined` by
+    /// false.
+    pub fn stateEffects(c: *Cascade, given: *const css.Element, states: css.ElementState) Error!u32 {
+        try c.buildStates();
+        const bits = @as(u64, @bitCast(states)) ^ @as(u64, @bitCast(css.ElementState{}));
+        var reach: u32 = 0;
+        for (c.index.state_sites.items()) |site| {
+            if (site.states & bits == 0 or reach & site.reach == site.reach) continue;
+            if (!mayMatchCompound(site.list, &site.list.compounds[site.compound], given)) continue;
+            if (site.also) |a| {
+                if (!mayMatchCompound(a.list, &a.list.compounds[a.compound], given)) continue;
+            }
+            reach |= site.reach;
+        }
+        return reach;
+    }
+
+    /// The compounds of the rules that hold which test a state, found
+    /// once for the rules as they are filed.
+    fn buildStates(c: *Cascade) Error!void {
+        try c.build();
+        if (c.index.states_built) return;
+        c.index.state_sites.clear();
+        for (c.index.entries.items()) |entry| {
+            const occurrence = &c.index.occurrences.items()[entry.occurrence];
+            const list = occurrence.sheet.rules.items()[entry.rule].selectors;
+            try c.statesOf(list, &list.items()[entry.complex], null, false, null);
+        }
+        for (c.index.occurrences.items()) |occurrence| {
+            if (!occurrence.active) continue;
+            for (occurrence.sheet.scopes.items()) |scope| {
+                for ([2]?*const selectors.SelectorList{ scope.start, scope.end }) |limit| {
+                    const list = limit orelse continue;
+                    for (list.items()) |*complex| try c.statesOf(list, complex, null, true, null);
+                }
+            }
+        }
+        c.index.states_built = true;
+    }
+
+    /// A complex selector's compounds that test a state filed, with what
+    /// an element each matches reaches: itself where the compound is the
+    /// subject - or, for a selector in a list a compound holds (`outer`),
+    /// what that compound reaches -, what it holds where a descendant or
+    /// child combinator follows, its later siblings where a sibling one
+    /// does. Where elements above or before it may be styled by it
+    /// (`anywhere`) - in `:has()`, `:nth-last-child(... of S)`, `@scope`'s
+    /// roots and limits, `::slotted()` and `::cue()` -, anything. The
+    /// subject, where the list is of the element of a compound that holds
+    /// it, must match that compound too (`also`).
+    fn statesOf(c: *Cascade, list: *const selectors.SelectorList, complex: *const selectors.Complex, outer: ?u32, anywhere: bool, also: ?Also) Error!void {
+        if (complex.invalid) return;
+        const compounds = list.compoundsOf(complex);
+        for (compounds, 0..) |*compound, i| {
+            const at = complex.compounds.first + @as(u32, @intCast(i));
+            // A subject that names nothing itself passes on what holds it.
+            const same: ?Also = if (i + 1 == compounds.len and also != null and !constrains(list, compound)) also else .{ .list = list, .compound = at };
+            const reach: u32 = if (anywhere) any_reach else if (i + 1 == compounds.len) outer orelse css.CSSSE_SELF else switch (compounds[i + 1].combinator) {
+                .descendant, .child => css.CSSSE_DESCENDANTS,
+                else => css.CSSSE_SIBLINGS,
+            };
+            var states: u64 = 0;
+            for (list.simplesOf(compound)) |simple| switch (simple) {
+                .pseudo_class => |pc| {
+                    if (stateBit(pc.class)) |bit| states |= @as(u64, 1) << bit;
+                    if (pc.list.count == 0) continue;
+                    // `:nth-child(An+B of S)` counts the earlier
+                    // siblings that match S: their states reach the later
+                    // ones; `:nth-last-child()` the later: the earlier.
+                    for (list.listOf(pc.list)) |*inner| switch (pc.class) {
+                        .has, .nth_last_child => try c.statesOf(list, inner, null, true, null),
+                        .nth_child => try c.statesOf(list, inner, reach | css.CSSSE_SIBLINGS, anywhere, null),
+                        else => try c.statesOf(list, inner, reach, anywhere, same),
+                    };
+                },
+                .pseudo_element => |pe| for (list.listOf(pe.list)) |*inner| {
+                    try c.statesOf(list, inner, null, true, null);
+                },
+                .nesting => if (list.parent) |parent| {
+                    for (parent.items()) |*inner| try c.statesOf(parent, inner, reach, anywhere, same);
+                },
+                else => {},
+            };
+            if (states == 0) continue;
+            const site = StateSite{ .list = list, .compound = at, .states = states, .reach = reach, .also = if (i + 1 == compounds.len) also else null };
+            if (!c.index.state_sites.append(c.memory, site)) return error.OutOfMemory;
+        }
+    }
+
+    /// The `index`th face of the sheets' `@font-face` rules that hold,
+    /// in their order; null past the last (1.12).
+    pub fn fontFace(c: *Cascade, index: u32) Error!?*const css.FontFace {
+        try c.build();
+        if (index >= c.font_rules.faces.len) return null;
+        return &c.font_rules.faces.items()[index];
     }
 
     /// A sheet placed: its imports first, then its own rules.
@@ -863,9 +1206,11 @@ pub const Cascade = struct {
         for (sheet.conditions.items()) |condition| {
             const answer = switch (condition.kind) {
                 .media => try c.mediaHolds(condition.queries.?),
-                // A container is not laid out before row 13; a
-                // transition's start is not styled before row 15.
-                .container, .starting_style => false,
+                // Asked of each element a rule under it matches.
+                .container => true,
+                // Asked of each element a rule under it matches: those
+                // styled for their starting style (1.17).
+                .starting_style => true,
             };
             if (!c.index.condition_answers.append(m, answer)) return error.OutOfMemory;
         }
@@ -940,12 +1285,132 @@ pub const Cascade = struct {
     }
 
     fn ruleActive(c: *const Cascade, occurrence: *const Occurrence, rule: *const sheet_module.Rule) bool {
-        var at = rule.condition;
+        return c.conditionsHold(occurrence, rule.condition);
+    }
+
+    /// Whether the condition `first` of an occurrence's sheet holds, and
+    /// every one it is in.
+    fn conditionsHold(c: *const Cascade, occurrence: *const Occurrence, first: u32) bool {
+        var at = first;
         const conditions = occurrence.sheet.conditions.items();
         while (at != none) : (at = conditions[at].parent) {
             if (!c.index.condition_answers.items()[occurrence.conditions + at]) return false;
         }
         return true;
+    }
+
+    /// Whether the condition `first` of an occurrence's sheet is, or is
+    /// in, an `@container` rule.
+    fn underContainer(c: *const Cascade, occurrence: *const Occurrence, first: u32) bool {
+        return c.under(occurrence, first, .container);
+    }
+
+    /// Whether the condition `first` of an occurrence's sheet is, or is
+    /// in, a condition of that kind.
+    fn under(c: *const Cascade, occurrence: *const Occurrence, first: u32, kind: @FieldType(sheet_module.Condition, "kind")) bool {
+        _ = c;
+        var at = first;
+        const conditions = occurrence.sheet.conditions.items();
+        while (at != none) : (at = conditions[at].parent) {
+            if (conditions[at].kind == kind) return true;
+        }
+        return false;
+    }
+
+    /// Whether the `@container` conditions a matched rule is under hold
+    /// for the element styled, or for its pseudo-element where `pseudo`
+    /// is not 0 (row 13): each condition one of whose list holds.
+    fn containersHold(c: *Cascade, found: Matched, pseudo: u8) Error!bool {
+        const occurrence = &c.index.occurrences.items()[found.occurrence];
+        const rule = &occurrence.sheet.rules.items()[found.rule];
+        const conditions = occurrence.sheet.conditions.items();
+        var at = rule.condition;
+        while (at != none) : (at = conditions[at].parent) {
+            const condition = conditions[at];
+            if (condition.kind != .container) continue;
+            const list = condition.queries orelse return false;
+            var holds = false;
+            for (0..list.queries.len) |i| {
+                if (try c.containerHolds(list, i, pseudo) == .yes) {
+                    holds = true;
+                    break;
+                }
+            }
+            if (!holds) return false;
+        }
+        return true;
+    }
+
+    /// Condition `index` of an `@container` list against its container
+    /// (CSS Conditional 5): the nearest element above the element - from
+    /// the element itself on for a pseudo-element - with the name the
+    /// condition gives, and a size container on each axis its query asks
+    /// the size of. Unknown without one, and while that one is not laid
+    /// out; a style asks it then, and is to be styled again
+    /// (`css.Containment.queried`).
+    fn containerHolds(c: *Cascade, list: *const media.MediaList, index: usize, pseudo: u8) Error!media.Truth {
+        const name = media.containerName(list, index);
+        const asks = media.containerAsks(list, index);
+        var at: usize = c.depth - @as(usize, if (pseudo == 0) 1 else 0);
+        while (at > 0) {
+            at -= 1;
+            const level = &c.levels.items()[at];
+            const style = level.style orelse continue;
+            const box = style.containment;
+            if (name.len > 0 and !containerNamed(box, name)) continue;
+            const vertical = style.text.writing_mode != .horizontal_tb;
+            if (asks.any()) {
+                if (!eligibleContainer(box.container_type, vertical, asks)) continue;
+                c.asked_container = true;
+                if (!level.container_laid) return .unknown;
+            }
+            const env = media.Environment{
+                .width = level.container_size[0],
+                .height = level.container_size[1],
+                .vertical = vertical,
+                .font_size = style.font.size,
+            };
+            var probe = StyleProbe{ .cascade = c, .level = level };
+            return media.evaluateContainer(list, index, &env, probe.hook(), c.memory);
+        }
+        return .unknown;
+    }
+
+    /// The `cq` units' containers of the element styled, or of its
+    /// pseudo-element where `pseudo` is not 0: the nearest size container
+    /// above it on each axis (CSS Containment 3).
+    fn queryContainers(c: *const Cascade, pseudo: u8, context: *computed.Context) void {
+        var at: usize = c.depth - @as(usize, if (pseudo == 0) 1 else 0);
+        while (at > 0 and !(context.query_found[0] and context.query_found[1])) {
+            at -= 1;
+            const level = &c.levels.items()[at];
+            const style = level.style orelse continue;
+            const kind = style.containment.container_type;
+            if (kind == .normal) continue;
+            const vertical = style.text.writing_mode != .horizontal_tb;
+            for (0..2) |axis| {
+                if (context.query_found[axis]) continue;
+                // An inline-size container's inline axis alone.
+                if (kind == .inline_size and (axis == 0) == vertical) continue;
+                context.query_found[axis] = true;
+                if (level.container_laid) context.query[axis] = level.container_size[axis];
+            }
+        }
+    }
+
+    /// Whether a media query list, as `<source media>` or `matchMedia()`
+    /// writes one, holds for the cascade's screen; an empty one does.
+    pub fn matchMedia(c: *const Cascade, text: []const u8) Error!bool {
+        var list = try media.parseText(c.memory, text);
+        defer list.deinit(c.memory);
+        return c.mediaHolds(&list);
+    }
+
+    /// The width a `sizes` attribute gives a picture on the cascade's
+    /// screen, in CSS pixels (`media.sourceSize`); null for none.
+    pub fn sourceSize(c: *const Cascade, text: []const u8) Error!?f64 {
+        const env = c.mediaEnvironment();
+        return media.sourceSize(c.memory, text, &env);
     }
 
     fn mediaHolds(c: *const Cascade, queries: *const media.MediaList) Error!bool {
@@ -977,6 +1442,8 @@ pub const Cascade = struct {
         const m = c.memory;
         const list = rule.selectors;
         try c.ask(list);
+        const under_container = c.underContainer(&c.index.occurrences.items()[occurrence], rule.condition);
+        const under_starting = c.under(&c.index.occurrences.items()[occurrence], rule.condition, .starting_style);
         for (list.items(), 0..) |*complex, i| {
             if (complex.invalid) continue;
             const entry = Entry{
@@ -985,6 +1452,8 @@ pub const Cascade = struct {
                 .complex = @intCast(i),
                 .specificity = complex.specificity,
                 .pseudo = pseudoCode(selectors.subjectPseudo(list, complex)),
+                .container = under_container,
+                .starting = under_starting,
             };
             if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
             const number: u32 = @intCast(c.index.entries.len - 1);
@@ -1124,6 +1593,8 @@ pub const Cascade = struct {
         level.firsts.clear();
         level.in_bloom = false;
         level.mark = c.stack.mark();
+        level.container_size = .{ given.container_width, given.container_height };
+        level.container_laid = given.flags.container_laid;
         _ = c.open.append(m, &nobody);
         c.depth += 1;
 
@@ -1404,7 +1875,7 @@ pub const Cascade = struct {
             if (rule.scope != none) {
                 proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place) orelse continue;
             } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, c.matchContext(null, entry.pseudo))) continue;
-            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo };
+            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting };
             if (entry.pseudo == 0) {
                 const global = occurrence.first_rule + entry.rule;
                 if (c.stamps.items()[global] == c.stamp) {
@@ -1555,6 +2026,8 @@ pub const Cascade = struct {
         c.parts.clear();
         for (matched) |found| {
             if (found.pseudo != pseudo) continue;
+            if (found.container and !try c.containersHold(found, pseudo)) continue;
+            if (found.starting and !(if (given) |g| g.flags.starting_style else false)) continue;
             const occurrence = &c.index.occurrences.items()[found.occurrence];
             const rule = &occurrence.sheet.rules.items()[found.rule];
             const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
@@ -1773,6 +2246,7 @@ pub const Cascade = struct {
 
     fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
         _ = kept;
+        c.asked_container = false;
         try c.gatherParts(given, matched, pseudo);
         // A pseudo-element that takes only some properties.
         c.allowed = allowedOf(pseudo);
@@ -1794,18 +2268,23 @@ pub const Cascade = struct {
             .dark = c.settings.dark,
             .palette = c.settings.palette,
             .kept = &c.kept,
+            .fonts = &c.font_rules,
         };
         if (pseudo == 0) {
             const e = c.open.items()[c.depth - 1];
             context.sibling_index = @floatFromInt(e.index);
             context.sibling_count = @floatFromInt(e.count);
         }
+        if (c.depth > 0) c.queryContainers(pseudo, &context);
         var b = computed.Builder.init(&context);
         // Custom properties first: every other value may name them.
         try c.decide(.horizontal_tb, .ltr, null);
         const parent_customs: *const CustomMap = if (parent) |p| p.customs else &empty_customs;
         var customs = try c.customProperties(parent_customs, null);
-        if (pseudo == 0) c.levels.items()[c.depth - 1].customs = customs;
+        // Styled again for its starting style (1.17, `StyleOver`): what
+        // its children take stays its own style's.
+        const own_level = pseudo == 0 and !(if (given) |g| g.flags.starting_style and c.levels.items()[c.depth - 1].style != null else false);
+        if (own_level) c.levels.items()[c.depth - 1].customs = customs;
         // The writing mode and direction, which the logical properties
         // are mapped by.
         try c.decide(.horizontal_tb, .ltr, &flow);
@@ -1823,7 +2302,7 @@ pub const Cascade = struct {
         // values and its children take.
         if (customs != parent_customs and c.index.registered.len > 0) {
             customs = try c.customProperties(parent_customs, &b);
-            if (pseudo == 0) c.levels.items()[c.depth - 1].customs = customs;
+            if (own_level) c.levels.items()[c.depth - 1].customs = customs;
         }
         for (0..properties.table.len) |i| {
             const property: properties.Id = @intCast(i);
@@ -1831,7 +2310,11 @@ pub const Cascade = struct {
             if (computed.slotOf(property) == null) continue;
             try c.computeOne(&b, property, customs);
         }
-        b.finish();
+        // Its animations and transitions at its time (1.17).
+        if (pseudo == 0) if (given) |g| try c.animate(&b, g, customs);
+        try b.finish();
+        // A size container's size asked by a rule's condition.
+        if (c.asked_container) b.containment.queried = true;
         if (pseudo == @intFromEnum(css.Pseudo.before) + 1 or pseudo == @intFromEnum(css.Pseudo.after) + 1) {
             // ::before and ::after make a box only with content.
             if (b.generated.content != .list) return null;
@@ -1843,14 +2326,18 @@ pub const Cascade = struct {
     /// none, its default is already there (inherited or initial).
     fn computeOne(c: *Cascade, b: *computed.Builder, property: properties.Id, customs: *const CustomMap) Error!void {
         const declaration = c.decisionOf(property) orelse return;
-        const part = c.partOf(property);
+        try c.applySpecified(b, property, c.partOf(property).declared, declaration.value, customs);
+    }
+
+    /// A declared value applied to the builder.
+    fn applySpecified(c: *Cascade, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, value: properties.Specified, customs: *const CustomMap) Error!void {
         const inherited = properties.get(property).inherited;
-        switch (declaration.value) {
+        switch (value) {
             .matches => |run| try b.apply(property, .{
-                .values = &part.declared.values,
-                .store = &part.declared.store,
-                .matches = part.declared.store.matches.items()[run.start..][0..run.count],
-                .address = addressOf(part.declared),
+                .values = &declared.values,
+                .store = &declared.store,
+                .matches = declared.store.matches.items()[run.start..][0..run.count],
+                .address = addressOf(declared),
             }),
             .initial => b.reset(property),
             .wide => |w| switch (w) {
@@ -1859,7 +2346,7 @@ pub const Cascade = struct {
                 // unset, and a revert that found nothing below it.
                 else => if (inherited) b.inherit(property) else b.reset(property),
             },
-            .pending => |pending| try c.computePending(b, property, part, pending, customs),
+            .pending => |pending| try c.computePending(b, property, declared, pending, customs),
         }
     }
 
@@ -1872,10 +2359,10 @@ pub const Cascade = struct {
     /// A value with var() in it: the custom properties put in, read as
     /// the property it was written for, and applied; invalid at
     /// computed-value time when it is no value, and then unset.
-    fn computePending(c: *Cascade, b: *computed.Builder, property: properties.Id, part: *const Part, pending: anytype, customs: *const CustomMap) Error!void {
+    fn computePending(c: *Cascade, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, pending: anytype, customs: *const CustomMap) Error!void {
         const m = c.memory;
         const inherited = properties.get(property).inherited;
-        const text = part.declared.textOf(.{ .start = pending.start, .end = pending.end });
+        const text = declared.textOf(.{ .start = pending.start, .end = pending.end });
         c.text.clear();
         var resolver = MapResolver{ .cascade = c, .map = customs };
         const ok = try custom.substitute(m, text, resolver.resolver(), &c.text, 0);
@@ -1890,7 +2377,7 @@ pub const Cascade = struct {
                 for (out.items()) |d| {
                     if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
                     switch (d.value) {
-                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count], .address = addressOf(part.declared) }),
+                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count], .address = addressOf(declared) }),
                         .initial => return b.reset(property),
                         .wide => |w| return switch (w) {
                             .inherit => b.inherit(property),
@@ -1903,6 +2390,217 @@ pub const Cascade = struct {
             }
         }
         if (inherited) b.inherit(property) else b.reset(property);
+    }
+
+    // --- animations and transitions (1.17) -----------------------------------------------
+
+    /// A `@keyframes` rule found: the sheet it is in, and itself.
+    const Keyframes = struct { sheet: *const Sheet, rule: *const sheet_module.KeyframesRule };
+
+    /// The `@keyframes` rule of a name (CSS Animations 1 §3): of those
+    /// whose conditions hold, the one in the strongest layer, the last of
+    /// them (CSS Cascade 5 §6.4.3); names are compared as written.
+    fn keyframesOf(c: *const Cascade, name: []const u8) ?Keyframes {
+        var best: ?Keyframes = null;
+        var best_rank: u32 = 0;
+        for (c.index.occurrences.items()) |*occurrence| {
+            if (!occurrence.active) continue;
+            for (occurrence.sheet.keyframes.items()) |*rule| {
+                if (!std.mem.eql(u8, rule.name, name)) continue;
+                if (!c.conditionsHold(occurrence, rule.condition)) continue;
+                const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
+                const rank = (@as(u32, @intFromEnum(occurrence.origin)) << 16) | c.index.layers.items()[layer_node].rank;
+                if (best == null or rank >= best_rank) {
+                    best = .{ .sheet = occurrence.sheet, .rule = rule };
+                    best_rank = rank;
+                }
+            }
+        }
+        return best;
+    }
+
+    /// The element's animations at the times `css.Element` gives, and its
+    /// transitions at its time, put over its values (CSS Animations 1 §4,
+    /// CSS Transitions 1 §3): each animation over those before it, the
+    /// transitions over them all (CSS Cascade 5 §6.1's origins).
+    fn animate(c: *Cascade, b: *computed.Builder, given: *const css.Element, customs: *const CustomMap) Error!void {
+        const a = &b.animations;
+        var named = false;
+        for (0..a.name_count) |k| {
+            if (a.names.?[k] != null) named = true;
+        }
+        const set = transitions.setOf(given.transitions);
+        const transitioning = if (set) |s| s.list.len > 0 else false;
+        if (!transitioning and !named) return;
+        const m = c.memory;
+        // The values worked out, `currentcolor` as well, are what is mixed.
+        const work = m.create(computed.Builder) orelse return error.OutOfMemory;
+        defer m.destroy(computed.Builder, work);
+        work.* = b.*;
+        try work.finish();
+        var animated = Allowed.initEmpty();
+        // The transitions whose end is still the value.
+        if (set) |s| for (s.list.items()) |t| {
+            t.applied = if (interpolate.valueOf(work, t.property)) |v| interpolate.same(t.property, v, t.to.value()) else false;
+        };
+        if (named) for (0..a.name_count) |k| {
+            const name = a.names.?[k] orelse continue;
+            // One without a time has just begun.
+            const time = if (k < given.animation_time_count) given.animation_times.?[k] else 0;
+            if (std.math.isNan(time)) continue;
+            const found = c.keyframesOf(std.mem.span(name)) orelse continue;
+            const timing = animations.timingOf(a, k);
+            const progress = animations.progressOf(timing, time) orelse continue;
+            try c.runKeyframes(b, work, found, timing, progress, customs, &animated);
+        };
+        if (set) |s| for (s.list.items()) |t| {
+            if (!t.applied) continue;
+            const p = transitions.progressOf(t, given.time) orelse continue;
+            _ = try interpolate.mix(work, t.property, t.from.value(), t.to.value(), p, true);
+            animated.set(t.property);
+        };
+        var it = animated.iterator(.{});
+        while (it.next()) |i| interpolate.copySlot(b, work, @intCast(i));
+    }
+
+    /// One animation's keyframes at `progress`, mixed into `work` for
+    /// each property they give (CSS Animations 1 §3): between the two
+    /// keyframes on either side that give it, a keyframe at 0% and at
+    /// 100% that does not taken as the value beneath.
+    fn runKeyframes(c: *Cascade, b: *const computed.Builder, work: *computed.Builder, found: Keyframes, timing: animations.Timing, progress: f64, customs: *const CustomMap, animated: *Allowed) Error!void {
+        const m = c.memory;
+        const declared = &found.sheet.declared;
+        const all = found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count];
+        // A view timeline's named ranges are not placed yet: those
+        // keyframes are left out.
+        var frames: List(sheet_module.Keyframe) = .{};
+        defer frames.deinit(m);
+        for (all) |f| if (f.range == .normal) {
+            if (!frames.append(m, f)) return error.OutOfMemory;
+        };
+        const list = frames.items();
+        if (list.len == 0) return;
+        // In order of their offsets, those of one offset as written.
+        std.sort.insertion(sheet_module.Keyframe, list, {}, struct {
+            fn less(_: void, x: sheet_module.Keyframe, y: sheet_module.Keyframe) bool {
+                return x.offset < y.offset;
+            }
+        }.less);
+        // What each gives, and its values once worked out, made when
+        // first needed.
+        const gives = m.alloc(Allowed, list.len) orelse return error.OutOfMemory;
+        defer m.free(Allowed, gives);
+        const built = m.alloc(?*computed.Builder, list.len) orelse return error.OutOfMemory;
+        @memset(built, null);
+        defer {
+            for (built) |kb| if (kb) |x| m.destroy(computed.Builder, x);
+            m.free(?*computed.Builder, built);
+        }
+        var any = Allowed.initEmpty();
+        for (list, gives) |f, *g| {
+            g.* = Allowed.initEmpty();
+            for (declared.declarationsOf(f.block)) |d| {
+                const property = physicalOf(d.property, b.text.writing_mode, b.text.direction);
+                if (interpolate.animatable(property)) g.set(property);
+            }
+            any.setUnion(g.*);
+        }
+        const timing_function = properties.id("animation-timing-function");
+        var it = any.iterator(.{});
+        while (it.next()) |i| {
+            const property: properties.Id = @intCast(i);
+            // The keyframes on either side, -1 for the value beneath.
+            var before: isize = -1;
+            var before_offset: f64 = 0;
+            var after: isize = -1;
+            var after_offset: f64 = 1;
+            for (list, gives, 0..) |f, g, n| {
+                if (!g.isSet(property)) continue;
+                const offset: f64 = f.offset;
+                if (offset <= progress) {
+                    before = @intCast(n);
+                    before_offset = offset;
+                } else {
+                    after = @intCast(n);
+                    after_offset = offset;
+                    break;
+                }
+            }
+            // At a keyframe of 100%, its value.
+            if (after < 0 and before >= 0 and before_offset >= 1) {
+                after = before;
+                after_offset = before_offset;
+            }
+            const span = after_offset - before_offset;
+            const local = if (span <= 0) 1 else (progress - before_offset) / span;
+            // The keyframe's own easing, else the animation's.
+            var easing = timing.easing;
+            if (before >= 0) {
+                const kb = try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs);
+                if (keyframeGives(declared, list[@intCast(before)], timing_function) and kb.animations.easing_count > 0) easing = kb.animations.easings.?[0];
+            }
+            // `animation-composition`: each keyframe's value put over the
+            // value beneath (CSS Animations 2 §3.8, Web Animations 1
+            // §5.4.4); a keyframe missing is the value beneath itself.
+            if (timing.composition != .replace) {
+                const beneath = interpolate.valueOf(work, property) orelse continue;
+                if (before >= 0) try interpolate.compose(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property, beneath, timing.composition == .accumulate);
+                if (after >= 0 and after != before) try interpolate.compose(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property, beneath, timing.composition == .accumulate);
+            }
+            const x = if (before >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property) else interpolate.valueOf(work, property);
+            const y = if (after >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property) else interpolate.valueOf(work, property);
+            _ = try interpolate.mix(work, property, x orelse continue, y orelse continue, animations.ease(easing, local), false);
+            animated.set(property);
+        }
+    }
+
+    fn keyframeGives(declared: *const sheet_module.Declared, f: sheet_module.Keyframe, property: properties.Id) bool {
+        for (declared.declarationsOf(f.block)) |d| if (d.property == property) return true;
+        return false;
+    }
+
+    /// A keyframe's values: the element's, its declarations put over them
+    /// - those of the font first, which the others' units take -, and
+    /// worked out.
+    fn keyframeBuilder(c: *Cascade, b: *const computed.Builder, declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, built: []?*computed.Builder, n: usize, customs: *const CustomMap) Error!*computed.Builder {
+        if (built[n]) |kb| return kb;
+        const kb = c.memory.create(computed.Builder) orelse return error.OutOfMemory;
+        kb.* = b.*;
+        built[n] = kb;
+        const declarations = declared.declarationsOf(list[n].block);
+        for ([_]bool{ true, false }) |first| {
+            for (declarations) |d| {
+                const property = physicalOf(d.property, kb.text.writing_mode, kb.text.direction);
+                const is_early = std.mem.indexOfScalar(properties.Id, &early, property) != null;
+                if (is_early != first) continue;
+                if (!interpolate.animatable(property) and property != properties.id("animation-timing-function")) continue;
+                try c.applySpecified(kb, property, declared, d.value, customs);
+                if (property == properties.id("font-size")) kb.settleFontSize();
+            }
+        }
+        try kb.finish();
+        return kb;
+    }
+
+    /// The element's transitions kept up as its style changes from
+    /// `before` to `after` (`StartTransitions`): the properties `after`'s
+    /// animations give start none.
+    pub fn startTransitions(c: *Cascade, given: *css.Element, before: *const css.Style, after: *const css.Style) Error!bool {
+        try c.build();
+        var animated = Allowed.initEmpty();
+        const a = after.animations;
+        for (0..a.name_count) |k| {
+            const name = a.names.?[k] orelse continue;
+            const found = c.keyframesOf(std.mem.span(name)) orelse continue;
+            for (found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count]) |f| {
+                for (found.sheet.declared.declarationsOf(f.block)) |d| animated.set(physicalOf(d.property, after.text.writing_mode, after.text.direction));
+            }
+        }
+        return transitions.start(c.memory, given, before, after, &animated, &physicalOf);
+    }
+
+    pub fn freeTransitions(c: *Cascade, given: ?*css.Transitions) void {
+        transitions.free(c.memory, given);
     }
 
     /// The element's custom properties: its parent's, with those it
@@ -1999,6 +2697,12 @@ pub const Cascade = struct {
             .generated = try c.groups.generated.intern(table, values, &b.generated),
             .custom = custom_group,
             .layout = try c.groups.layout.intern(table, values, &b.layout),
+            .effects = try c.groups.effects.intern(table, values, &b.effects),
+            .grid = try c.groups.grid.intern(table, values, &b.grid),
+            .ui = try c.groups.ui.intern(table, values, &b.ui),
+            .containment = try c.groups.containment.intern(table, values, &b.containment),
+            .columns = try c.groups.columns.intern(table, values, &b.columns),
+            .animations = try c.groups.animations.intern(table, values, &b.animations),
         };
         return c.groups.style.intern(table, values, &style);
     }
@@ -2135,6 +2839,15 @@ pub const Cascade = struct {
         const which = pseudo orelse {
             if (up != 0) return null;
             const given = c.last_given orelse return null;
+            // Its starting style (1.17): none where no rule under
+            // `@starting-style` holds for it - its style would be the
+            // one it has.
+            if (given.flags.starting_style) {
+                const any = for (c.matched.items()) |found| {
+                    if (found.starting) break true;
+                } else false;
+                if (!any) return null;
+            }
             // Its custom properties are still its parent's: no property
             // of the first line is one.
             const shadow = c.shadowAt(c.depth - 1);
@@ -2152,7 +2865,9 @@ pub const Cascade = struct {
             const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
             return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
         }
-        if (which == .selection) {
+        // The highlights: what is marked, and a fragment's text found
+        // (`::target-text`, since 1.11).
+        if (which == .selection or which == .target_text) {
             if (up != 0) return null;
             const code: u8 = @intCast(@intFromEnum(which) + 1);
             var named = false;

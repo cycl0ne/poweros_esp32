@@ -159,6 +159,24 @@ fn imageAt(bytes: []const u8, at: usize, end: usize) Error!?Image {
     return null;
 }
 
+/// The camera's Exif block, a TIFF structure: the `EXIF` chunk of an
+/// extended file, which comes after the picture. Some writers put JPEG's
+/// `Exif` and two zeroes in front of it, which are passed over. Null for
+/// a file without one.
+pub fn exifOf(file: []const u8) ?[]const u8 {
+    const end = chunksEnd(file) catch return null;
+    var at: usize = 12;
+    while (chunkAt(file, at, end) catch return null) |chunk| {
+        if (named(chunk, "EXIF")) {
+            const data = chunk.data;
+            if (data.len > 6 and std.mem.eql(u8, data[0..6], "Exif\x00\x00")) return data[6..];
+            return data;
+        }
+        at = chunk.next;
+    }
+    return null;
+}
+
 /// What the file is: its size, and its picture or where its frames are.
 pub fn readInfo(file: []const u8) Error!Info {
     const end = try chunksEnd(file);
@@ -406,4 +424,15 @@ test "a pixel laid over another" {
     const mixed = blend(0x80FF0000, 0xFF0000FF);
     try testing.expectEqual(@as(u32, 0xFF), mixed >> 24);
     try testing.expect((mixed >> 16) & 0xFF > 0x70 and (mixed >> 16) & 0xFF < 0x90);
+}
+
+test "the EXIF chunk found past the picture, with JPEG's prefix or without" {
+    const tiff = "MM\x00\x2A\x00\x00\x00\x08";
+    const file = "RIFF\x2A\x00\x00\x00WEBP" ++ "VP8X\x0A\x00\x00\x00" ++ "\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
+        "EXIF\x08\x00\x00\x00" ++ tiff;
+    try std.testing.expectEqualStrings(tiff, exifOf(file).?);
+    const prefixed = "RIFF\x30\x00\x00\x00WEBP" ++ "VP8X\x0A\x00\x00\x00" ++ "\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
+        "EXIF\x0E\x00\x00\x00Exif\x00\x00" ++ tiff;
+    try std.testing.expectEqualStrings(tiff, exifOf(prefixed).?);
+    try std.testing.expect(exifOf("RIFF\x04\x00\x00\x00WEBP") == null);
 }

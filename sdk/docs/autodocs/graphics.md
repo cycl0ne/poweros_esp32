@@ -88,6 +88,7 @@ Generated from the source by `./zig build autodoc`.
 - [TextExtent](#textextent) - How much room some text would take.
 - [TextFit](#textfit) - How much of a text fits in the room given.
 - [TextFitted](#textfitted) - Draws as much of a string as fits in a width, and dots where it had to stop.
+- [TextGlyphs](#textglyphs) - The glyphs `Text` would draw a text with, each with its font and its place.
 - [TextLength](#textlength) - How wide some text would be, without drawing it.
 - [TextOffsetToX](#textoffsettox) - Where in a drawn text the place before one of its bytes is.
 - [TextXToOffset](#textxtooffset) - Which byte of a drawn text the place nearest a column is before.
@@ -197,7 +198,7 @@ fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
 
 **SINCE**
 
-0.5. LVO -40.
+0.5, `BMTAG_Alpha` since 0.63. LVO -40.
 
 **INPUTS**
 
@@ -210,6 +211,10 @@ fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
     is.
   - `BMTAG_Clear` (bool) - zero it. Otherwise its contents are whatever
     the memory held.
+  - `BMTAG_Alpha` (bool, since 0.63) - a layer that keeps its alpha
+    (`PIXMAPF_ALPHA`), cleared to nothing: `bgra32`, or `rgba32` where
+    `BMTAG_Format` asks for it. A Friend's format does not count for
+    it.
 
   With neither Format nor Friend it is rgb565.
 
@@ -218,7 +223,8 @@ fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
 A `Surface` to make a RastPort on with `RPTAG_Surface`, or null: no
 memory, a zero width or height, or a format no pen can be packed for -
 which is refused here rather than handed back to fail at the first
-drawing call.
+drawing call. `BMTAG_Alpha` with a format other than `bgra32` or
+`rgba32` is refused too (`GERR_BAD_FORMAT`).
 
 **BEHAVIOR**
 
@@ -231,6 +237,12 @@ and what an RtgBitMap adds is a board.
 The header and the pixels are one allocation, the pixels on a cache-line
 boundary behind the header - so there is no second pointer and no flag
 saying who owns what.
+
+A bitmap made with `BMTAG_Alpha` starts with every pixel 0: nothing
+there. What is drawn on it lands as one layer over another (see
+`PIXMAPF_ALPHA`), so where nothing was drawn it stays clear, and
+`BlendPixelArray` lays it over a window afterwards as it is - the
+layer a page draws a group with opacity or a shadow into.
 
 **CONTEXT**
 
@@ -5637,6 +5649,99 @@ None known.
 // A file's name in a column 120 pixels wide.
 gb.Move(rp, cell.min_x, baseline);
 _ = gb.TextFitted(rp, name, len, 120);
+```
+
+## TextGlyphs
+
+The glyphs `Text` would draw a text with, each with its font and its place.
+
+**SYNOPSIS**
+
+```zig
+fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
+    count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) u32
+```
+
+**SINCE**
+
+0.64. LVO -376.
+
+**INPUTS**
+
+- `rp` - the RastPort. Its font, text style, letter and word spacing
+  and text direction decide the answer, as they decide what `Text`
+  draws.
+- `string` - the text as `Text` is given it, UTF-8.
+- `count` - its length in bytes.
+- `glyphs` - where they go, in the order `Text` draws them, from
+  left to right. Null with `room` 0 to ask how many there are.
+- `room` - how many `glyphs` holds.
+
+**RESULT**
+
+How many glyphs the text is drawn with; of them, the first `room` are
+in `glyphs`. More than `room` says how much to ask with again. 0 for
+a text of no bytes, and with no font set, when the error is
+`GERR_NO_FONT`.
+
+**BEHAVIOR**
+
+The text is laid out as `Text` lays it out - shaped by its font's
+hook, a character the font has no glyph for taken from the first of
+its fallbacks that has one, the spacing put after each cluster - and
+each glyph is told as `TextGlyph`: the font of the chain it is of,
+the character it is that font's glyph of (a letter with marks the
+font lacks is its base letter, a character no font of the chain has
+the font's default) or, with `GLYPHREQ_NUMBER`, its number in the
+font, the byte its cluster starts at, and where its origin is: the
+pixels right of the point and the rows above the line's baseline.
+What a shaped text moves the point by without a glyph
+(`GLYPHREQ_SPACE`) is not one.
+
+A text read from right to left (`RPTAG_TextDirection`) is drawn
+leftwards from the point: its glyphs are told from its left end, at
+the point less its width, so the first one's `x` is less than 0.
+
+**CONTEXT**
+
+- Waits: only for a font that makes glyphs or shapes its text: while
+  another task makes a glyph of the same font, and for a moment while
+  one takes a laid-out text from the font or keeps one with it.
+- Interrupts: no. It may allocate.
+- Locks: none needed; no spinlock may be held with a font that makes
+  glyphs or shapes its text.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The fonts named in `glyphs` are the RastPort's font and its
+fallbacks: the caller's for as long as it has that font open. The
+laid-out glyphs are allocated and freed within the call; a font on
+the list keeps a copy of them for the next call with the same text.
+
+**NOTES**
+
+- For a program that draws a text's glyphs itself on the places
+  `Text` puts them - their outlines from the fonts' outlines
+  (diskfont.library's `OpenOutlineFontTagList` with a font's name
+  and `tags`, truetype.library's `GlyphSegments`), stroked, filled
+  in a gradient - over or under what `Text` draws.
+- What a style draws - bold drawn again a pixel to the right, italic
+  leaned - is not in a glyph's place: only the advance bold adds.
+- Without the memory to lay a text out, its glyphs are told as `Text`
+  then draws them: a glyph for each character, without the spacing.
+
+**SEE ALSO**
+
+`Text`, `TextOffsetToX`, `TextLength`, `RPTAG_LetterSpacing`,
+`RPTAG_TextDirection`
+
+**EXAMPLES**
+
+```zig
+var room: [64]graphics.TextGlyph = undefined;
+const n = @min(gb.TextGlyphs(rp, text.ptr, text.len, &room, room.len), room.len);
+for (room[0..n]) |g| outline(g.font, g.which, g.flags, x + g.x, baseline - g.y);
 ```
 
 ## TextLength

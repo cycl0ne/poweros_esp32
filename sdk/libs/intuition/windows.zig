@@ -402,10 +402,85 @@ pub const WA_HideGadget = WA_Dummy + 0x114;
 /// the bar as it was. `OpenWindow` and `GetWindowAttrs`; since intuition
 /// 0.106.
 pub const WA_MenuBar = WA_Dummy + 0x115;
+/// One of the system's pointers (`POINTERTYPE_*`) while the window is
+/// active, by name, in place of `WA_Pointer`'s: the text pointer over
+/// what is typed into, the hand over a link, the arrows that size
+/// something. `WA_HidePointer` and `WA_BusyPointer` are taken before
+/// it; `POINTERTYPE_NORMAL`, the default, is the window's `WA_Pointer`
+/// or the arrow. `OpenWindowTagList` and `SetWindowPointerA`; since
+/// intuition 1.124.
+pub const WA_PointerType = WA_Dummy + 0x116;
 
 /// `WA_Position`'s values.
 pub const WPOS_CENTERSCREEN: u32 = 1;
 pub const WPOS_CENTERMOUSE: u32 = 2;
+
+/// The system's pointers by name (`WA_PointerType`, and a gadget's
+/// answer to `GM_HOVER`): those a desktop has, which CSS's `cursor`
+/// names. Since intuition 1.124. The arrow, or for `GM_HOVER` the
+/// window's own pointer.
+pub const POINTERTYPE_NORMAL: u32 = 0;
+/// The busy pointer (`WA_BusyPointer`): wait.
+pub const POINTERTYPE_BUSY: u32 = 1;
+/// Over text that is typed into or may be marked: an I-beam.
+pub const POINTERTYPE_TEXT: u32 = 2;
+/// Over text written top to bottom: the I-beam lying down.
+pub const POINTERTYPE_VERTICALTEXT: u32 = 3;
+/// Over a link: a hand that points.
+pub const POINTERTYPE_LINK: u32 = 4;
+/// Help is to be had: the arrow with a question mark.
+pub const POINTERTYPE_HELP: u32 = 5;
+/// Busy, but what is under it may still be used: the arrow with a ring.
+pub const POINTERTYPE_PROGRESS: u32 = 6;
+/// A point picked exactly: a thin cross.
+pub const POINTERTYPE_CROSSHAIR: u32 = 7;
+/// A cell or a set of them picked: a thick cross.
+pub const POINTERTYPE_CELL: u32 = 8;
+/// Something moved: arrows four ways.
+pub const POINTERTYPE_MOVE: u32 = 9;
+/// Scrolled any way: arrows four ways too.
+pub const POINTERTYPE_ALLSCROLL: u32 = 10;
+/// Nothing to be done here: a ring with a bar across.
+pub const POINTERTYPE_NOTALLOWED: u32 = 11;
+/// What is dragged cannot be dropped here: the ring with a bar too.
+pub const POINTERTYPE_NODROP: u32 = 12;
+/// Something to be taken hold of: an open hand.
+pub const POINTERTYPE_GRAB: u32 = 13;
+/// Something held: a closed hand.
+pub const POINTERTYPE_GRABBING: u32 = 14;
+/// What is dragged is copied where it is dropped: the arrow with a plus.
+pub const POINTERTYPE_COPY: u32 = 15;
+/// A link or a shortcut is made where it is dropped: the arrow with a
+/// bent arrow.
+pub const POINTERTYPE_ALIAS: u32 = 16;
+/// A menu is to be had: the arrow with a menu.
+pub const POINTERTYPE_CONTEXTMENU: u32 = 17;
+/// Made larger, smaller: a lens with a plus, a minus.
+pub const POINTERTYPE_ZOOMIN: u32 = 18;
+pub const POINTERTYPE_ZOOMOUT: u32 = 19;
+/// An edge or a corner moved: arrows both ways along a line - across,
+/// up and down, and the two slants.
+pub const POINTERTYPE_EWRESIZE: u32 = 20;
+pub const POINTERTYPE_NSRESIZE: u32 = 21;
+pub const POINTERTYPE_NESWRESIZE: u32 = 22;
+pub const POINTERTYPE_NWSERESIZE: u32 = 23;
+/// A column, a row sized: arrows both ways from a pair of bars.
+pub const POINTERTYPE_COLRESIZE: u32 = 24;
+pub const POINTERTYPE_ROWRESIZE: u32 = 25;
+/// One edge or corner moved, towards a side: shown as the arrows both
+/// ways along it.
+pub const POINTERTYPE_NRESIZE: u32 = 26;
+pub const POINTERTYPE_SRESIZE: u32 = 27;
+pub const POINTERTYPE_ERESIZE: u32 = 28;
+pub const POINTERTYPE_WRESIZE: u32 = 29;
+pub const POINTERTYPE_NERESIZE: u32 = 30;
+pub const POINTERTYPE_NWRESIZE: u32 = 31;
+pub const POINTERTYPE_SERESIZE: u32 = 32;
+pub const POINTERTYPE_SWRESIZE: u32 = 33;
+/// No pointer seen, as `WA_HidePointer`.
+pub const POINTERTYPE_NONE: u32 = 34;
+/// How many there are; a number past them is `POINTERTYPE_NORMAL`.
+pub const POINTERTYPE_COUNT: u32 = 35;
 
 // --- IDCMP ------------------------------------------------------------------------
 //

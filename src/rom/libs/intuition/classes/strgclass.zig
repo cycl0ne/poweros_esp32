@@ -966,6 +966,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const p = own(cl, obj);
             p.* = .{};
             _ = takeTags(ib, p, set.attr_list, true);
+            // The text pointer over it, unless it is made without
+            // (`GA_HoverMoves` false).
+            if (ib.utility_base.GetTagData(gc.GA_HoverMoves, 1, set.attr_list) != 0) {
+                gadgetclass.gadgetOf(ib, obj).flags |= gc.GFLG_HOVERMOVES;
+            }
 
             // Given up on through the superclass, not through this object's
             // own class: its instance data is half set up, and its own
@@ -1056,6 +1061,8 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             ask.domain = domain(ib, cl, o.?, ask.gadget_info, ask.which);
             return 1;
         },
+        // The pointer over it is the text pointer: it is typed into.
+        gc.GM_HOVER => return intuition.windows.POINTERTYPE_TEXT,
         gc.GM_HITTEST => {
             const ht: *gc.GpHitTest = @ptrCast(@alignCast(msg));
             const b = boxOf(ib, o.?, ht.gadget_info);

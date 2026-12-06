@@ -206,6 +206,12 @@ pub const GA_ClipRect = GA_Dummy + 0x33;
 /// release - canvas.gadget; one that waits for the select button's would
 /// hold the input until then. Since intuition 0.104.
 pub const GA_MenuButton = GA_Dummy + 0x34;
+/// (BOOL) Tell it of the pointer's moves over it while nothing is held
+/// (`GM_HOVER`), and show the pointer it answers while the pointer is
+/// over it: a page that lights what is under the pointer and shows the
+/// hand over a link. strgclass's gadgets are made with it. `OM_NEW`,
+/// `OM_SET`, `OM_GET`; since intuition 1.124.
+pub const GA_HoverMoves = GA_Dummy + 0x35;
 
 // --- the gadget -------------------------------------------------------------
 
@@ -312,6 +318,9 @@ pub const GFLG_TYPING: u32 = 1 << 15;
 /// one drawn as `imageclass.PART_TOOL`, flat until pointed at - as it
 /// makes the gadget.
 pub const GFLG_HOVERLOOK: u32 = 1 << 16;
+/// It is told of the pointer's moves over it while nothing is held
+/// (`GA_HoverMoves`, `GM_HOVER`). Since intuition 1.124.
+pub const GFLG_HOVERMOVES: u32 = 1 << 17;
 
 /// Whether a class should move a gadget rather than change it at once:
 /// neither the gadget (`GA_Animate`) nor its screen (`SA_Animate`) said
@@ -419,6 +428,30 @@ pub const GM_WHEEL: MethodID = 9;
 /// window closing. Its gadgets are the gadget's to take back. The answer
 /// is not read.
 pub const GM_POPDOWN: MethodID = 10;
+/// `GpHover`: the pointer moved over you with nothing held, or left you
+/// (`GMHF_LEAVE`). Sent only to a gadget made with `GA_HoverMoves`, the
+/// innermost under the pointer - a member of a group itself -, in the
+/// window under the pointer, active or not. Answer the pointer intuition
+/// shows while the pointer is over you, a `windows.POINTERTYPE_*`: 0 for
+/// the window's own. The answer to a leave is not read. Since intuition
+/// 1.124.
+pub const GM_HOVER: MethodID = 11;
+
+/// GM_HOVER.
+pub const GpHover = extern struct {
+    method_id: MethodID = GM_HOVER,
+    gadget_info: ?*GadgetInfo,
+    /// Where the pointer is, relative to the gadget's box; where it was
+    /// last over it, for a leave.
+    mouse: graphics.Point,
+    /// `GMHF_*`.
+    flags: u32 = 0,
+};
+
+/// GM_HOVER's `flags`: the pointer left you - for another gadget, a
+/// window's edge, another window -, or you were taken out of the
+/// window.
+pub const GMHF_LEAVE: u32 = 1 << 0;
 
 /// GM_DOMAIN's `which`: the smallest a gadget can be and still work, the
 /// size it looks right at, and the largest it is any use at.

@@ -328,7 +328,14 @@ const Filter = struct {
                 defer filter.done(in2);
                 displace(out, in.image.pixels, in2.image.pixels, area, box, &primitive.as.displacement);
             },
-            vector.FILTER_TURBULENCE => turbulence(out, area, box, &primitive.as.turbulence),
+            vector.FILTER_TURBULENCE => {
+                // The noise's lattice, 35 KB, in memory of its own: on
+                // the stack every step would carry it (a program's is
+                // 32 KB).
+                const lattice = filter.memory.create(Lattice) orelse return error.NoMemory;
+                defer filter.memory.destroy(Lattice, lattice);
+                turbulence(out, area, box, &primitive.as.turbulence, lattice);
+            },
             vector.FILTER_DIFFUSE_LIGHTING, vector.FILTER_SPECULAR_LIGHTING => {
                 const in = try filter.input(primitive.in, linear);
                 defer filter.done(in);
@@ -933,8 +940,8 @@ const Lattice = struct {
     selector: [b_size + b_size + 2]i32,
     gradient: [4][b_size + b_size + 2][2]f64,
 
-    fn init(seed_in: f64) Lattice {
-        var lattice: Lattice = undefined;
+    /// Made in place, `lattice`, from `seed_in`.
+    fn init(lattice: *Lattice, seed_in: f64) void {
         var seed = setupSeed(seed_in);
         for (0..4) |channel| {
             var cell: usize = 0;
@@ -965,7 +972,6 @@ const Lattice = struct {
             lattice.selector[b_size + cell] = lattice.selector[cell];
             for (0..4) |channel| lattice.gradient[channel][b_size + cell] = lattice.gradient[channel][cell];
         }
-        return lattice;
     }
 };
 
@@ -1088,10 +1094,10 @@ fn turbulenceAt(lattice: *const Lattice, channel: usize, px: f64, py: f64, setti
     return sum;
 }
 
-fn turbulence(out: []Pen, area: Area, box: Box, settings: *const vector.FilterTurbulence) void {
+fn turbulence(out: []Pen, area: Area, box: Box, settings: *const vector.FilterTurbulence, lattice: *Lattice) void {
     if (settings.base_x < 0 or settings.base_y < 0) return;
     const inverse = settings.matrix.invert() orelse return;
-    const lattice = Lattice.init(settings.seed);
+    lattice.init(settings.seed);
     var y = box.top;
     while (y < box.bottom) : (y += 1) {
         var x = box.left;
@@ -1099,7 +1105,7 @@ fn turbulence(out: []Pen, area: Area, box: Box, settings: *const vector.FilterTu
             const point = inverse.apply(.{ .x = @floatFromInt(x + area.x), .y = @floatFromInt(y + area.y) });
             var colour: [4]f32 = undefined;
             for (0..4) |channel| {
-                var value = turbulenceAt(&lattice, channel, point.x, point.y, settings);
+                var value = turbulenceAt(lattice, channel, point.x, point.y, settings);
                 if (settings.fractal != 0) value = (value + 1) / 2;
                 colour[channel] = @floatCast(@min(@max(value, 0), 1));
             }

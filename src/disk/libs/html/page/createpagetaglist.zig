@@ -35,6 +35,8 @@ const Held = _page.Held;
 ///     between the system's and the page's (none).
 ///   - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
 ///     of a page that brings none of its own (`SYSTEM`).
+///   - `HPA_ReducedMotion` - `bool`: the user wants less motion, and
+///     `prefers-reduced-motion: reduce` holds (false). Since 1.12.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -74,6 +76,11 @@ const Held = _page.Held;
 /// scheme, the palette's dark `Canvas` on one that allows a dark scheme
 /// (`color-scheme: light dark`) for a user who prefers it.
 ///
+/// The page has a time, from timer.device's E-clock, in seconds since
+/// it was made: its CSS animations begin as their elements are first
+/// styled, its transitions as a style changes, and `AnimatePage` shows
+/// them as the time goes on. Without timer.device it stands still at 0.
+///
 /// CONTEXT:
 /// - Waits: yes: a style sheet is fetched through the hook, the
 ///   libraries are opened, and `ENV:Sys/font.prefs` is read for the
@@ -84,8 +91,8 @@ const Held = _page.Held;
 ///
 /// OWNERSHIP:
 /// The page is the caller's until `DisposePage`, and keeps css.library,
-/// diskfont.library, graphics.library and utility.library open until
-/// then, and datatypes.library from its first picture. It reads the
+/// diskfont.library, graphics.library, utility.library and timer.device
+/// open until then, and datatypes.library from its first picture. It reads the
 /// document as it is laid out: the document must last as long as the
 /// page, and must not be changed while a page call runs. The screen,
 /// the hook and the user's sheet are copied or held as the call gives
@@ -121,7 +128,7 @@ const Held = _page.Held;
 pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page {
     const memory = _base.memoryOf(hb);
     const h = memory.create(Held) orelse return null;
-    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined };
+    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined, .heap = .{ .sys = hb.sys_base } };
     var user: ?[*:0]const u8 = null;
     var walk = _base.Tags{ .at = tags };
     while (walk.next()) |t| switch (t.tag) {
@@ -131,6 +138,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_Fetch => h.fetch = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_UserSheet => user = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_Look => h.look = @truncate(t.data),
+        html.HPA_ReducedMotion => h.reduced_motion = t.data != 0,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -157,7 +165,8 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
     const b = ground & 0xFF;
     // How bright, as the eye has it: green counts most, blue least.
     const dark = r * 299 + g * 587 + b * 114 < 128 * 1000;
-    h.page = engine.page.Page.create(memory, document, .{
+    _page.openClock(h);
+    h.page = engine.page.Page.create(_page.pageMemoryOf(h), document, .{
         .styler = _page.styler(h),
         .fonts = _page.fonts(h),
         .settings = .{
@@ -165,11 +174,15 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
             .dpi = @floatFromInt(@max(1, h.screen.dpi)),
             .palette = h.screen.palette,
             .font_hook = &h.font_hook,
+            .reduced_motion = h.reduced_motion,
         },
         .user_sheet = h.user_sheet,
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,
         .fetch = _page.fetcher(h),
         .pictures = _page.pictures(h),
+        .files = _page.files(h),
+        .paths = _page.paths(h),
+        .seconds = _page.seconds(h),
     }) catch {
         undo(h);
         return null;
@@ -182,7 +195,10 @@ fn undo(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
     if (h.user_sheet) |copy| memory.free(u8, copy);
     _page.closeFaces(h);
+    _page.freeWebFonts(h);
+    h.heap.deinit();
     h.gb.FreeRastPort(h.rp);
+    _page.closeClock(h);
     _page.closeLibraries(h);
     memory.destroy(Held, h);
 }

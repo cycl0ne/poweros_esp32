@@ -9,13 +9,17 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [ActivateNode](#activatenode) - A press - a click, a tap - on a page: what a browser does by default with no script.
+- [AnimatePage](#animatepage) - A frame of the page's CSS animations and transitions at the time now: what they move styled again, and drawn again.
 - [CreateHTMLElement](#createhtmlelement) - A new element of HTML's in a document, placed nowhere yet, as `createElement()` makes one.
 - [CreateHTMLText](#createhtmltext) - New text in a document, placed nowhere yet, as `createTextNode()` makes it.
 - [CreatePageTagList](#createpagetaglist) - A document made a page, to be laid out, drawn and asked what is where.
 - [DisposeHTMLDocument](#disposehtmldocument) - A document and every node in it given back.
 - [DisposePage](#disposepage) - A page given back, its document left as it is.
 - [DrawPage](#drawpage) - The part `area` of a page drawn into a RastPort.
+- [FieldValue](#fieldvalue) - A field's value as the user left it.
 - [FindHTMLElement](#findhtmlelement) - The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
+- [FormSubmission](#formsubmission) - What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
 - [FormatHTML](#formathtml) - A node written out as the HTML standard serialises it, as `outerHTML`, or with `HTMLFF_CHILDREN` `innerHTML`, has it.
 - [GetHTMLAttribute](#gethtmlattribute) - The value of an element's attribute, as `getAttribute()` reads it.
 - [HTMLText](#htmltext) - A node's text as a reader of the page sees it, a block a line, as `innerText` reads it.
@@ -25,16 +29,233 @@ Generated from the source by `./zig build autodoc`.
 - [MarkPage](#markpage) - The text from one place to another marked, or nothing marked.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
+- [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
+- [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out.
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
 - [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
 - [QueryHTML](#queryhtml) - The first element at or under `from` that a CSS selector names, as `querySelector()` finds it.
 - [QueryHTMLAll](#queryhtmlall) - The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
 - [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
 - [RemoveHTMLNode](#removehtmlnode) - A node taken out of its parent, with all it holds, as `remove()` takes it.
+- [RevealNode](#revealnode) - Where to scroll to show an element: the boxes inside the viewport that scroll it scrolled there now, and the viewport's place given back for the program to scroll it to.
 - [ScrollNode](#scrollnode) - A box that scrolls what it holds, or the viewport, scrolled.
+- [ScrollTarget](#scrolltarget) - What a wheel or a key scrolling by (`dx`, `dy`) at (`x`, `y`) scrolls, and where to: the place the program then scrolls it to.
+- [SetFieldValue](#setfieldvalue) - A field's value set by the program: the files a file field holds, a value the program kept from before.
 - [SetHTMLAttribute](#sethtmlattribute) - An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
 - [SetNodeState](#setnodestate) - States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
+- [TargetText](#targettext) - The text a URL's text directives name (`#:~:text=`) found on the page and marked `::target-text`.
+
+## ActivateNode
+
+A press - a click, a tap - on a page: what a browser does by default with no script.
+
+**SYNOPSIS**
+
+```zig
+fn ActivateNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.6. LVO -124.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: what was pressed - `HitPage`'s `node`, the innermost
+  element at the point, or a text in it -; null for none.
+- `x`, `y`: where, in pixels on the page, as `HitPage` takes them.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+- `HTMLACT_NONE`: nothing happened.
+- `HTMLACT_CHANGED`: the page changed; `damage` says where.
+- `HTMLACT_SUBMIT`: a form is to be sent - `FormSubmission` says
+  where and what.
+- `HTMLACT_FILE`: a file field wants files: the program asks the
+  user for them and gives their names to `SetFieldValue`.
+- `HTMLACT_LINK`: a link is followed - `FormSubmission`'s `address`.
+
+**BEHAVIOR**
+
+The focus goes to what was pressed where that takes it - a link, a
+field, a button, a details' summary, an element with a `tabindex` -,
+else to the nearest element it is in that takes it, else nowhere;
+`:focus` matches it from now on. Then, by what was pressed:
+- a checkbox is ticked or unticked, a radio button chosen and the
+  others of its group no more; a range set to the point;
+- a text field gets the caret at the character nearest the point,
+  drawn in its `caret-color`;
+- a `<label>` does what a press on its field does, and gives it the
+  focus;
+- a `<details>`' summary opens it or closes it;
+- an option of a list is chosen - one more of a list of several;
+- a select of one line opens its list, under it in the top layer,
+  `:open` matching the select; a press on an option there chooses
+  it and closes the list, a press elsewhere closes it too;
+- a submit button sends its form: its fields are checked first, as
+  their `required`, `pattern`, `min`, `max`, `step`, `minlength` and
+  types ask, unless the form says `novalidate` or the button
+  `formnovalidate`; with one not valid nothing is sent, the focus
+  goes to the first of them and all the form's fields are shown as
+  `:user-invalid` or `:user-valid`. A form with `method=dialog`
+  closes the dialog it is in instead;
+- a reset button gives its form's fields their first values back;
+- a button with `commandfor` does its `command` to the element it
+  names - `show-modal`, `close` or `request-close` to a `<dialog>`,
+  `toggle-popover`, `show-popover` or `hide-popover` to a popover -,
+  one with `popovertarget` its `popovertargetaction`;
+- a link is followed.
+
+A modal dialog and a popover showing are in the page's top layer:
+laid out against the viewport and drawn above all the page, in the
+order shown, each over its `::backdrop`; `:modal` and
+`:popover-open` match them. A modal dialog gets the focus as shown -
+what in it says `autofocus`, else the first that takes it - and
+gives it back as it closes; the page under it is inert: a press
+there does nothing, Tab keeps to it. A press outside the `auto`
+popovers hides them - but the one it is in, or whose button it is
+on, and those that one was shown from -, and closes a modal dialog
+that says `closedby=any`; showing an `auto` popover hides the others
+but those it is in.
+
+Where the page changed it is styled and laid out again, and `damage`
+is the whole page.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+What `FormSubmission` gives stays the page's until the next
+`ActivateNode` or `PageKey`.
+
+**NOTES**
+
+A file field's `multiple` and `accept` say how many files, and of
+what kind, the program asks for (`GetHTMLAttribute`). Without the
+memory to lay the page out again, it has nothing to draw until the
+next `LayoutPage`, and the answer is `HTMLACT_CHANGED`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`PageKey`, `FormSubmission`, `FieldValue`, `SetFieldValue`,
+`HitPage`, `SetNodeState`
+
+**EXAMPLES**
+
+```zig
+var hit: html.Hit = .{};
+_ = hb.HitPage(page, px, py, &hit);
+var damage: graphics.Rect = .{};
+switch (hb.ActivateNode(page, hit.node, px, py, &damage)) {
+    html.HTMLACT_CHANGED => redraw(damage),
+    html.HTMLACT_SUBMIT, html.HTMLACT_LINK => {
+        var s: html.Submission = .{};
+        if (hb.FormSubmission(page, &s)) go(s.address, s.body, s.body_length);
+    },
+    else => {},
+}
+```
+
+## AnimatePage
+
+A frame of the page's CSS animations and transitions at the time now: what they move styled again, and drawn again.
+
+**SYNOPSIS**
+
+```zig
+fn AnimatePage(hb: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.12. LVO -160.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+How long until the next frame is due, in microseconds: a sixtieth of
+a second while an animation or a transition runs - one waiting for
+its delay too -; 0 where none does, and for a page not laid out.
+
+**BEHAVIOR**
+
+The page's time is timer.device's E-clock, in seconds since the page
+was made (`CreatePageTagList`). An element's animations begin as it
+is first styled with their names in `animation-name` - a name it
+keeps as its style changes goes on where it was -, and stand still
+while `animation-play-state` pauses them; its transitions start as a
+state given it (`SetNodeState`, `ActivateNode`, `PageKey`) changes
+its style, and, as the page is laid out the first time, from its
+starting style (`@starting-style`). css.library 1.17 interpolates the
+values; an older one runs none.
+
+Each call styles again the elements whose animations or transitions
+ran at the last frame, at the time now, as a state given each would:
+where only what is drawn changed - a colour, an opacity, a transform
+-, their boxes are painted again, and the damage is the page; where a
+size or a place changed, the page is laid out again at the size it
+has, and the program reads `PageSize` again. A transition a state
+started is shown at once, from where it starts, by the call that
+gave the state.
+
+A program shows the page's motion by calling it on a timer - after
+`LayoutPage`, and after each call that gave a state, while the last
+answer was not 0 -, and drawing the damage (`DrawPage`). The page
+keeps the styles of the frames it painted again until it is styled
+whole: every 600 frames it is laid out again, which gives them back.
+
+`prefers-reduced-motion: reduce` holds where the page was made with
+`HPA_ReducedMotion`: the page's own rules choose what moves less.
+
+**CONTEXT**
+
+- Waits: yes, where the page is laid out again: a picture or a font
+  the page names may be fetched.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+Animations on a scroll or view timeline (`animation-timeline:
+scroll()`, `view()`) are not run: they stand at their start.
+
+**BUGS**
+
+The damage is the whole page, even where one box moved.
+
+**SEE ALSO**
+
+`LayoutPage`, `DrawPage`, `SetNodeState`, `PageSize`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+const next = hb.AnimatePage(page, &damage);
+if (damage.max_x > damage.min_x) redraw(damage);
+if (next != 0) wakeIn(next);
+```
 
 ## CreateHTMLElement
 
@@ -183,6 +404,8 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
     between the system's and the page's (none).
   - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
     of a page that brings none of its own (`SYSTEM`).
+  - `HPA_ReducedMotion` - `bool`: the user wants less motion, and
+    `prefers-reduced-motion: reduce` holds (false). Since 1.12.
 
 **RESULT**
 
@@ -224,6 +447,11 @@ root's scheme, as a browser draws it: white on a page that names no
 scheme, the palette's dark `Canvas` on one that allows a dark scheme
 (`color-scheme: light dark`) for a user who prefers it.
 
+The page has a time, from timer.device's E-clock, in seconds since
+it was made: its CSS animations begin as their elements are first
+styled, its transitions as a style changes, and `AnimatePage` shows
+them as the time goes on. Without timer.device it stands still at 0.
+
 **CONTEXT**
 
 - Waits: yes: a style sheet is fetched through the hook, the
@@ -236,8 +464,8 @@ scheme, the palette's dark `Canvas` on one that allows a dark scheme
 **OWNERSHIP**
 
 The page is the caller's until `DisposePage`, and keeps css.library,
-diskfont.library, graphics.library and utility.library open until
-then, and datatypes.library from its first picture. It reads the
+diskfont.library, graphics.library, utility.library and timer.device
+open until then, and datatypes.library from its first picture. It reads the
 document as it is laid out: the document must last as long as the
 page, and must not be changed while a page call runs. The screen,
 the hook and the user's sheet are copied or held as the call gives
@@ -429,18 +657,70 @@ boxes, the text, its decorations, the pictures -, a list's markers
 beside them. A picture is scaled to fill its box inside its border
 and padding, mixed over what is drawn beneath it where it is not
 opaque; smooth, unless the page asks for its pixels kept whole
-(`image-rendering: pixelated` or `crisp-edges`). A background's
+(`image-rendering: pixelated` or `crisp-edges`); stood up as its
+Exif says the camera was held, as datatypes.library stands it up,
+or as the file has it under `image-orientation: none` - a copy
+turned back, made the first time it is drawn so; a background's and
+a mask's pictures too (since 1.4). A background's
 pictures are drawn as its colour is, under the borders: each copy
 of one scaled to the size `background-size` gives it, as often as
 `background-repeat` says, within the box `background-clip` names -
 all of a layer's copies in one call of graphics' `TilePixelArray`,
 so a picture of a few pixels across a window costs no more than its
-pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+pixels. A `border-image` is drawn in place of the borders, its
+picture cut in nine and each part's copies laid in one such call of
+its slice (since 1.4; a gradient's on a layer, as the effects are).
+A background clipped to the text (`background-clip: text`) shows
+through the glyphs and decoration lines of the box's text alone,
+and layers that blend (`background-blend-mode`) blend with those
+under them within the box's background, both on layers too.
+The pictures are those the page chooses (since 1.4): of an
+`<img>`'s `srcset` and the `<source>`s of its `<picture>`, and of an
+`image-set()`, the one for a screen of a dot a pixel, shown its
+file's size over its density; an `<object>`'s, an `<embed>`'s, a
+`<video>`'s poster, `content`'s and `list-style-image`'s too, and an
+SVG file drawn by svg.datatype.
+A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 is laid over what is drawn beneath it. Text marked with `MarkPage`
 (since 1.2) is drawn in its marked colours over its marked ground.
 Since 1.3 a run of text that reads from right to left is drawn so,
 through graphics' `RPTAG_TextDirection`: from its right end, its
 mirrored characters as their mirror images.
+Since 1.4 a box's corners are rounded (`border-radius`), its
+background and borders with them and what it cuts off cut off
+round; a background's gradients are drawn - linear, radial and
+conic, repeating, their colours mixed in the space they name -, a
+box's shadows outside it and inset (`box-shadow`), and a stacking
+context less opaque (`opacity`, `::first-letter`'s and
+`::first-line`'s too) or moved, turned, scaled and skewed
+(`transform`, `translate`, `rotate`, `scale`) is drawn as one: on a
+layer of its own, as much of it as can show, then laid down. A
+picture is sized and placed in its box by `object-fit` and
+`object-position`, cut off at its content box as `overflow` says.
+A box's outline is drawn round it after its content (`outline`,
+`outline-offset`, round where its corners are), a text's shadows
+under it (`text-shadow`, blurred where they say). A stacking context
+is drawn as one, too, where it is filtered (`filter`: `blur()`,
+`drop-shadow()` and the colour functions), filters what is under it
+within itself (`backdrop-filter`), blends with what is under it
+(`mix-blend-mode` - a stacking context in which a box blends is
+drawn on its own, as `isolation: isolate` does) or is cut to a shape
+or a mask (`clip-path`'s basic shapes and boxes, `mask-*` of
+gradients and pictures); a block within an inline box is drawn
+through the inline box's opacity, filter and blend. What a box blends
+with or filters under it is read from the page's own pixels: such a
+page is drawn on a layer of the window's size first.
+These are drawn by vector.library on layers of graphics.library
+0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
+with `BlendPixelArray`; a page without them draws as before, and
+without the two libraries at those revisions they are not drawn - a
+group as if it were none. A text stroked (`-webkit-text-stroke`,
+over its fill or under it as `paint-order` says, its shadow too) is
+its glyphs' outlines on the places `Text` puts the glyphs
+(graphics.library 0.64's `TextGlyphs`), each font's outline opened
+by diskfont.library for the call and its glyphs' segments read by
+truetype.library, stroked by vector.library; a font of bitmaps, or
+graphics before 0.64, draws the text without its stroke.
 Since 1.2 the page's boxes are floated, positioned and stacked as
 CSS has them; a box that cuts off what it holds (`overflow`) draws
 it within itself, one that scrolls where it is scrolled to
@@ -459,15 +739,18 @@ text is drawn by graphics in the fonts it was measured in.
 **CONTEXT**
 
 - Waits: no, but drawing text loads the glyphs it has not drawn
-  before. The pictures were fetched and made as the page was laid
-  out.
+  before, and the first page drawn with an effect opens
+  vector.library. The pictures were fetched and made as the page was
+  laid out.
 - Interrupts: no.
 - Locks: none taken; the caller keeps other tasks off the page.
 - Process: a Task will do.
 
 **OWNERSHIP**
 
-None; the RastPort is the caller's.
+None; the RastPort is the caller's. An effect's layers, and the
+outlines a stroked text is drawn from, are taken for the call and
+given back before it returns.
 
 **NOTES**
 
@@ -482,7 +765,9 @@ None known.
 
 `LayoutPage`, `PageSize`, graphics.library/`Text`,
 graphics.library/`ScalePixelArray`,
-graphics.library/`TilePixelArray`, graphics.library/`RectFill`
+graphics.library/`TilePixelArray`, graphics.library/`RectFill`,
+graphics.library/`BlendPixelArray`, graphics.library/`TextGlyphs`,
+vector.library/`FillPath`, vector.library/`StrokePath`
 
 **EXAMPLES**
 
@@ -490,6 +775,75 @@ graphics.library/`TilePixelArray`, graphics.library/`RectFill`
 // The window's inner box, the page scrolled down by `top`.
 const area = graphics.Rect{ .min_x = 0, .min_y = top, .max_x = inner_width, .max_y = top + inner_height };
 hb.DrawPage(page, rp, left_edge, top_edge - top, &area);
+```
+
+## FieldValue
+
+A field's value as the user left it.
+
+**SYNOPSIS**
+
+```zig
+fn FieldValue(hb: *HTMLBase, page: *html.Page, node: *const html.Node, buffer: ?[*]u8, size: usize) usize
+```
+
+**SINCE**
+
+1.6. LVO -136.
+
+**INPUTS**
+
+- `page`: the page.
+- `node`: an `<input>`, a `<textarea>` or a `<select>` of the page's
+  document.
+- `buffer`: where it goes, cut to `size` with a NUL - not in the
+  middle of a character -; null to ask its length.
+- `size`: how large `buffer` is.
+
+**RESULT**
+
+The length of the whole value, without its NUL; 0 for an empty one
+and for an element that is no field.
+
+**BEHAVIOR**
+
+A text's value as it is typed, sanitised as its type says - a
+number field's text that is no number is no value -; a
+`<textarea>`'s with its line ends LF; a checkbox's or a radio
+button's `value` (`on` without one) where it is checked, nothing
+where it is not; a select's chosen options' values, a line each; a
+file field's names as `SetFieldValue` gave them, a line each. Before
+the user changed it, a field's value is the page's.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SetFieldValue`, `FormSubmission`
+
+**EXAMPLES**
+
+```zig
+const field = hb.FindHTMLElement(document, "search") orelse return;
+var words: [256]u8 = undefined;
+_ = hb.FieldValue(page, field, &words, words.len);
 ```
 
 ## FindHTMLElement
@@ -548,6 +902,84 @@ None known.
 
 ```zig
 const menu = hb.FindHTMLElement(document, "menu") orelse return;
+```
+
+## FormSubmission
+
+What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
+
+**SYNOPSIS**
+
+```zig
+fn FormSubmission(hb: *HTMLBase, page: *html.Page, submission: *html.Submission) bool
+```
+
+**SINCE**
+
+1.6. LVO -132.
+
+**INPUTS**
+
+- `page`: the page.
+- `submission`: where it goes.
+
+**RESULT**
+
+True with `submission` filled in; false where the last press or key
+asked nothing - `submission` then `HTMLACT_NONE`.
+
+**BEHAVIOR**
+
+A form sent (HTML's §4.10.21) has as its entries each of its fields
+that has a name and is not disabled, in the order of the page: a
+text's value, a checkbox's or a radio button's where it is checked,
+a select's chosen options, a file field's files, the button that
+sent it - an image button's point as `name.x` and `name.y` -, a
+field's `dirname` with its text's direction. Its method is the
+button's `formmethod`, else the form's `method`: a GET puts the
+entries in its address's query, `application/x-www-form-urlencoded`;
+a POST has them as its body, as its `formenctype` or `enctype` says:
+`application/x-www-form-urlencoded`, `multipart/form-data` - each
+file's bytes read through dos.library -, or `text/plain`, always in
+UTF-8. Its address is the button's `formaction`, else the form's
+`action`, else the page's own, read against the page's address and
+its `<base>` - as a link's `href` is - where the page has
+`HPA_Fetch`, as it is written where it has not.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Its strings and body are the page's until the next `ActivateNode`
+or `PageKey`.
+
+**NOTES**
+
+A form's `target` and a link's are the program's to read
+(`GetHTMLAttribute` on `node`); so are a file field's `multiple` and
+`accept`. Where a file named in a file field cannot be read, it is
+sent empty.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ActivateNode`, `PageKey`, `SetFieldValue`
+
+**EXAMPLES**
+
+```zig
+var s: html.Submission = .{};
+if (hb.FormSubmission(page, &s) and s.action == html.HTMLACT_SUBMIT) {
+    post(s.method, s.address.?, s.content_type, s.body, s.body_length);
+}
 ```
 
 ## FormatHTML
@@ -983,6 +1415,90 @@ and the mark of `text-overflow` or `block-ellipsis` at their sides,
 by its paragraph's direction - each paragraph's own by its first
 letter of a direction under `unicode-bidi: plaintext`.
 
+Since 1.5 a grid is laid out as CSS Grid 2 lays it out: its explicit
+grid the tracks, line names and areas `grid-template` gives -
+`repeat()` with `auto-fill` and `auto-fit` filled to its room -; its
+items placed by their lines, names and areas, the others in turn as
+`grid-auto-flow` says, sparse or dense, in the tracks `grid-auto-rows`
+and `grid-auto-columns` add; its tracks sized by what their items ask
+and their shares (`fr`), the room left put between them by
+`justify-content` and `align-content`; each item in its area as
+`justify-self` and `align-self` say - stretched, at a side, centred or
+on its row's baseline. A box positioned absolutely in a grid is held
+in the area its lines make. A grid's and a flex box's items are
+painted in their `order`. A grid item whose columns or rows are
+`subgrid` takes the tracks it spans for its own there: its lines named
+as its list and the grid's name them, its items sized with the grid's
+- its margin, border and padding at its edges and half the difference
+of its gaps and the grid's within -, their baselines shared with the
+grid's items in its rows.
+
+Since 1.6 a form's fields are laid out and drawn as the browsers'
+are: a line of text, a text field of lines, a select, a file field
+and an `<input>`'s button each a block of its value - or of its
+`::placeholder`, its `::file-selector-button` -, as wide as its
+`size`, `cols` or widest option and as high as its `rows` or its
+list's `size` say, its text in the middle of its height; a `<button>`
+and a list of options show their children. A checkbox, a radio
+button, a range, a colour, `<meter>` and `<progress>` are drawn by the
+library in their state, in the page's `accent-color`, each as large
+as the browsers make it unless the page gives it a size;
+`appearance: none` leaves a field to the page's style alone, and a
+field the page gives a border or background of its own is drawn as
+the page says. `field-sizing: content` makes a field as large as what
+it holds. A `<details>` shows its `<summary>` and, open, its
+`::details-content`, the summary's marker a triangle turned as the
+details are.
+
+Since 1.10 a box is contained as CSS Contain 2 says (`contain`, and
+what `container-type` - size containment and style, a formatting
+context of its own - and `content-visibility` add): its layout - a
+formatting context, a stacking context and the containing block of
+what is positioned in it of its own, no baseline to be aligned by,
+what it holds no one's to scroll to -; its painting - that and what
+it holds cut off at its overflow clip edge -; its size - as large as
+`contain-intrinsic-size` says, else as if it held nothing, a grid's
+tracks sized without its items -; its style - the counters and quotes
+in it its own. Neither the root nor the body contained gives its
+background or its overflow to the viewport. `content-visibility:
+hidden` lays out, draws and finds nothing of what a box holds. Where
+the page has size containers (CSS Conditional 5's container
+queries), it is styled again with their content boxes as they were
+laid out - for `@container` and the `cq` units of what they hold -
+and laid out again, until they stay, four times at most: the sizes
+kept with the page for the next layout. A scroll bar a container has
+for what it holds does not count against its size; one it always
+has does. `content-visibility: auto` skips what a box holds while it
+is far from the view - it is as large as `contain-intrinsic-size`
+says -, and lays it out once it is within half the viewport's height
+and width of the view, or holds the focus or the target, from then
+on; the page is laid out again until none more comes near. Where it
+was laid out at the same size and only parts came near since
+(`PageStale`), it is laid out again as it was styled, and the view
+kept on what it shows where parts above it grew.
+
+Since 1.11 a block with `column-count` or `column-width` lays its
+content out in columns (CSS Multi-column Layout 1): as many and as
+wide as its width, the count and the width and `column-gap` make
+them, its content one flow as wide as a column, broken between its
+blocks and lines - not in a box that is monolithic, as `break-before`,
+`break-after`, `break-inside`, `orphans` and `widows` force or avoid -
+and anywhere in a block's room below what it holds or in a float that
+holds nothing. The columns are balanced, as Blink balances them,
+where its height is not given; filled one after another where it is,
+or where `max-height` holds it and `column-fill` is `auto`, more
+columns past its end where the flow does not fit. `column-span: all`
+lays a block in the flow - in blocks that begin no formatting context
+too - across all the columns, parting them into sets, each balanced
+alone; a fieldset's legend stays above its columns, a button's
+content has them. `column-rule` is drawn between the columns that
+hold something, the last set's to the content box's end where the
+height is given; a line, or a box painted whole, is drawn in the
+column it begins in, all of it, and what is positioned in the flow
+is broken across the columns as the flow is. What is at a point and
+where a node is are found through the columns; a column that holds a
+multi-column container breaks it not.
+
 An `<img>` is as large as its picture, a side the page gives the
 other by the picture's ratio, held in by `min-width` and `max-width`
 as CSS 2 holds a replaced element, on the baseline where it is
@@ -1260,6 +1776,96 @@ if (hb.NodeScroll(page, hit.scroller, &s) and s.most_y > 0) {
 }
 ```
 
+## PageKey
+
+A key given to the element of a page with the focus: what a browser does by default with no script.
+
+**SYNOPSIS**
+
+```zig
+fn PageKey(hb: *HTMLBase, page: *html.Page, key: u32, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.6. LVO -128.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `key`: a character typed, as its code point, or one of
+  `HTMLKEY_*`; `HTMLKEYF_SHIFT`, `_CONTROL` and `_ALT` or'd in for
+  the qualifiers held.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+`HTMLACT_*`, as `ActivateNode` answers: `HTMLACT_NONE` for a key the
+page did nothing with - which the program may use itself, to scroll
+or to go back.
+
+**BEHAVIOR**
+
+- Tab moves the focus along the page's order, Shift-Tab back: the
+  elements with a `tabindex` above 0 by it first, then the others
+  that take the focus as the page has them; none with a `tabindex`
+  below 0, none disabled, none not shown. A text field Tab comes to
+  has all its text marked.
+- In a text field: a character typed goes in at the caret, in place
+  of what is marked, as many as `maxlength` leaves room for, none
+  where it is `readonly` or disabled; Backspace and Delete take one
+  out, or what is marked; Left, Right, Home and End move the caret -
+  Up and Down too in a `<textarea>` -, marking with Shift;
+  Control-A marks all of it. Enter goes in a `<textarea>`, and in a
+  line of text sends its form: as its first submit button would,
+  or, with none, where the form has no other line of text.
+- On a button, a checkbox, a radio button, a details' summary:
+  Space does what a press does, Enter too but on a checkbox.
+- On a link, Enter follows it.
+- The arrows go round a radio button's group, choosing as they go,
+  step a range, and choose a select's next option or the one before;
+  Space or Alt and an arrow opens a select's list, Space or Enter
+  closes it.
+- Escape closes a select's list open, else hides the `auto` popover
+  shown last, or closes the modal dialog shown last, unless it says
+  `closedby=none`; a `manual` popover stays.
+
+Where the page changed it is styled and laid out again, and `damage`
+is the whole page.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+As for `ActivateNode`.
+
+**NOTES**
+
+A program gives the page the keys a window gets while the page has
+a focus, and keeps those it answers `HTMLACT_NONE` for - Escape with
+nothing to close among them.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ActivateNode`, `FormSubmission`, `FieldValue`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+const what = hb.PageKey(page, html.HTMLKEY_TAB | html.HTMLKEYF_SHIFT, &damage);
+if (what == html.HTMLACT_CHANGED) redraw(damage);
+```
+
 ## PageSize
 
 How large the page laid out is, in pixels.
@@ -1319,6 +1925,82 @@ None known.
 var width: u32 = 0;
 var height: u32 = 0;
 hb.PageSize(page, &width, &height);
+```
+
+## PageStale
+
+Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out.
+
+**SYNOPSIS**
+
+```zig
+fn PageStale(hb: *HTMLBase, page: *const html.Page) bool
+```
+
+**SINCE**
+
+1.10. LVO -156.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+
+**RESULT**
+
+True where `ScrollNode` moved the viewport, or a box that scrolls,
+so that a part skipped came near the view; false where none did,
+and for a page not laid out.
+
+**BEHAVIOR**
+
+A box with `content-visibility: auto` far from the view is laid out
+as its `contain-intrinsic-size` makes it, and what it holds is
+neither laid out, nor drawn, nor found (CSS Contain 2's 4.1). Within
+half the viewport's height and width of the view - and of the
+scrollport of a box that scrolls it -, or holding the element with
+the focus or the target, it is near, and `LayoutPage` lays out what
+it holds; from then on for the page's life. `ScrollNode` lays out
+nothing: it finds where a part skipped comes near, and the page is
+stale. `LayoutPage` at the size the page has lays it out then
+without styling the page again, and keeps the view on what it shows
+where parts above it grew: the program reads `PageSize` and where
+the viewport is (`NodeScroll` for no node) again after it.
+
+A program that lays the page out on a process of its own, and moves
+the view on a task that may not, asks after a scroll, and has the
+page laid out where it is stale - a part shows as large as its
+`contain-intrinsic-size` until then, as in a browser.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+A part once near stays laid out while the page lives; a browser
+skips it again once it is far.
+
+**SEE ALSO**
+
+`ScrollNode`, `LayoutPage`, `PageSize`, `NodeScroll`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+_ = hb.ScrollNode(page, null, 0, top, &damage);
+if (hb.PageStale(page)) _ = hb.LayoutPage(page, width, height);
 ```
 
 ## PageText
@@ -1741,6 +2423,79 @@ A `select` does not choose again when an option goes.
 while (hb.QueryHTML(document.node, "script")) |script| hb.RemoveHTMLNode(script);
 ```
 
+## RevealNode
+
+Where to scroll to show an element: the boxes inside the viewport that scroll it scrolled there now, and the viewport's place given back for the program to scroll it to.
+
+**SYNOPSIS**
+
+```zig
+fn RevealNode(hb: *HTMLBase, page: *html.Page, node: *const html.Node, to: *html.ScrollTo) bool
+```
+
+**SINCE**
+
+1.6. LVO -152.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: an element of the page's document: a fragment's target,
+  the element the focus went to.
+- `to`: where to scroll the viewport goes, a null `node`; and in its
+  `damage` where the boxes scrolled changed what is drawn.
+
+**RESULT**
+
+True with `to` set; false where the element makes no box.
+
+**BEHAVIOR**
+
+Each box that scrolls the element, from the innermost out, is
+scrolled to show it: its border box with its `scroll-margin`, at the
+start of the box's scrollport less its `scroll-padding` - at its end
+or its middle where its `scroll-snap-align` says `end` or `center`
+-, sideways only as far as shows it, as far as the box may be
+scrolled, then snapped as its `scroll-snap-type` says. The viewport
+is not scrolled: its place is in `to`, `HTMLSCROLLF_SMOOTH` where
+the root's `scroll-behavior` is `smooth`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+A box that scrolls inside the viewport is scrolled at once, smooth
+or not.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScrollTarget`, `ScrollNode`, `NodeBox`
+
+**EXAMPLES**
+
+```zig
+// page.html#notes: the element of that id shown.
+var to: html.ScrollTo = .{};
+if (hb.RevealNode(page, notes, &to)) {
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, to.x, to.y, &damage);
+    redrawAll();
+}
+```
+
 ## ScrollNode
 
 A box that scrolls what it holds, or the viewport, scrolled.
@@ -1787,6 +2542,11 @@ Its `damage` is the whole viewport where it is now. A page laid out
 again keeps the viewport where it was, held to the page as large as
 it is then.
 
+Since 1.10 it lays nothing out: where the viewport or a box moved so
+that a part with `content-visibility: auto` whose contents are
+skipped comes near the view, the page is stale (`PageStale`), and
+`LayoutPage` at the size it has lays that part out.
+
 **CONTEXT**
 
 - Waits: no.
@@ -1824,6 +2584,159 @@ var s: html.Scroll = .{};
 if (hb.HitPage(page, px, py, &hit) and hb.NodeScroll(page, hit.scroller, &s)) {
     var damage: graphics.Rect = .{};
     if (hb.ScrollNode(page, hit.scroller, s.x, s.y + 48, &damage)) redraw(damage);
+}
+```
+
+## ScrollTarget
+
+What a wheel or a key scrolling by (`dx`, `dy`) at (`x`, `y`) scrolls, and where to: the place the program then scrolls it to.
+
+**SYNOPSIS**
+
+```zig
+fn ScrollTarget(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, dx: i32, dy: i32, to: *html.ScrollTo) bool
+```
+
+**SINCE**
+
+1.6. LVO -148.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `x`, `y`: the point, in pixels on the page, as `HitPage` takes it.
+- `dx`, `dy`: how far the user scrolls, in pixels: right and down
+  more than 0, left and up less.
+- `to`: the box to scroll and where to goes.
+
+**RESULT**
+
+True with `to` set; false where nothing at the point may be
+scrolled that way.
+
+**BEHAVIOR**
+
+The innermost box that scrolls at the point - `HitPage`'s
+`scroller` -, or the viewport. One the user may not scroll along an
+axis (`overflow: hidden`), or that is at its end, lets the scroll go
+on to the box that scrolls it in turn, up to the viewport, unless
+its `overscroll-behavior` there is `contain` or `none`. Where the
+box goes is snapped as its `scroll-snap-type` says (CSS Scroll Snap
+1): to the place one of its snap areas' `scroll-snap-align` makes it
+nearest where it would go, past where it is that way - at once where
+it is `mandatory`, within a third of the scrollport by `proximity`
+-, a snap area that says `scroll-snap-stop: always` not passed; with
+its `scroll-padding` and the areas' `scroll-margin`.
+`HTMLSCROLLF_SMOOTH` where its `scroll-behavior` is `smooth`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+It scrolls nothing: the program does, by `ScrollNode`, at once or a
+little at a time for `HTMLSCROLLF_SMOOTH`. `overscroll-behavior`'s
+bounce at the end is the program's; a snap's block axis is taken as
+the vertical one.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScrollNode`, `RevealNode`, `HitPage`
+
+**EXAMPLES**
+
+```zig
+// The wheel turned down three lines at the pointer.
+var to: html.ScrollTo = .{};
+if (hb.ScrollTarget(page, px, py, 0, 48, &to)) {
+    var damage: graphics.Rect = .{};
+    if (hb.ScrollNode(page, to.node, to.x, to.y, &damage)) redraw(damage);
+}
+```
+
+## SetFieldValue
+
+A field's value set by the program: the files a file field holds, a value the program kept from before.
+
+**SYNOPSIS**
+
+```zig
+fn SetFieldValue(hb: *HTMLBase, page: *html.Page, node: *const html.Node, value: [*:0]const u8, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.6. LVO -140.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: an `<input>`, a `<textarea>` or a `<select>` of the page's
+  document.
+- `value`: its value, UTF-8.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True with `damage` the whole page; false for an element that is no
+field.
+
+**BEHAVIOR**
+
+A text's value is sanitised as its type says - its line ends taken
+out of a line of text, a number that is no number none, a colour
+made `#rrggbb` -; a checkbox or a radio button is checked by its own
+value (`on` without one) and unchecked by any other, a radio button
+checked unchecking its group; a select's options are chosen by their
+values, a line each, the first of them only for a select of one; a
+file field holds the files named, a line each, as the program found
+them for `HTMLACT_FILE` - `FormSubmission` reads them through
+dos.library. The field is not the user's for `:user-valid` and
+`:user-invalid`. The page is styled and laid out again.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+The page copies `value`.
+
+**NOTES**
+
+A reset button gives a field its first value back, whatever was set.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FieldValue`, `ActivateNode`
+
+**EXAMPLES**
+
+```zig
+// HTMLACT_FILE: the user picked a file.
+var s: html.Submission = .{};
+if (hb.FormSubmission(page, &s) and s.action == html.HTMLACT_FILE) {
+    var damage: graphics.Rect = .{};
+    if (hb.SetFieldValue(page, s.node.?, "Work:notes.txt", &damage)) redraw(damage);
 }
 ```
 
@@ -1920,10 +2833,11 @@ fn SetNodeState(hb: *HTMLBase, page: *html.Page, node: *const html.Node, which: 
 
 **RESULT**
 
-True where anything changed, with `damage` set; false where nothing
-did, for a node that is not an element of the page's document, and
-without the memory - the page then has nothing to draw until it is
-laid out again.
+True where anything changed, with `damage` set - empty where no style
+changed with it, and nothing is drawn otherwise; false where nothing
+did, for a node that is not an element of the page's document. Without
+the memory true, the whole page damaged, and the page has nothing to
+draw until it is laid out again.
 
 **BEHAVIOR**
 
@@ -1931,10 +2845,17 @@ Each state is held by one element at a time: given to `node`, it is
 taken from the element that had it. What holds one passes a part of
 it to the elements it is in - `:hover` and `:active` are theirs too,
 and `:focus-within` and `:target-within` -, as a browser has them.
-Where anything changed, the page is styled and laid out again for
-the viewport `LayoutPage` last laid it out for, and `damage` is the
-whole page; before the first `LayoutPage` the states are kept for
-it.
+Where anything changed, what it reaches by the page's style sheets is
+styled again (css.library 1.14's `StateEffects`): the elements whose
+states changed, what they hold, the siblings after them, as the rules
+that test the states say. Where only what is drawn changed - colours,
+backgrounds, borders' colours and corners, shadows, outlines,
+decorations, a transform or a filter for another, the caret, the
+pointer -, the page is painted again, not laid out; else - a box's
+size, a pseudo-element that comes or goes, a state in `:has()` - it
+is styled and laid out again whole for the viewport `LayoutPage` last
+laid it out for. `damage` is then the whole page. Before the first
+`LayoutPage` the states are kept for it.
 
 **CONTEXT**
 
@@ -1952,8 +2873,9 @@ page goes: it must stay in the document that long.
 
 `HTMLSTATE_TARGET` is what a reader sets as it goes to a place on a
 page - html.datatype's `DTM_GOTO` -, so a page draws its target as
-its style sheet says. Until a later revision restyles only the
-elements a state changes, the whole page is laid out again.
+its style sheet says. Since 1.9 a state styles again only what it
+reaches, and lays out nothing where only what is drawn changes: a
+reader may give `:hover` to every element the pointer is over.
 
 **BUGS**
 
@@ -1969,4 +2891,94 @@ None known.
 const target = hb.FindHTMLElement(document, "notes") orelse return;
 var damage: graphics.Rect = .{};
 if (hb.SetNodeState(page, target, html.HTMLSTATE_TARGET, html.HTMLSTATE_TARGET, &damage)) redraw(damage);
+```
+
+## TargetText
+
+The text a URL's text directives name (`#:~:text=`) found on the page and marked `::target-text`.
+
+**SYNOPSIS**
+
+```zig
+fn TargetText(hb: *HTMLBase, page: *html.Page, directives: ?[*:0]const u8, box: *graphics.Rect, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.6. LVO -144.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `directives`: the URL's fragment directive, UTF-8 - what follows
+  `:~:` in its fragment; the fragment whole will do -, or null to
+  mark nothing.
+- `box`: where the first text found is drawn goes, in pixels: what
+  the program scrolls to.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+How many of the directives' texts were found: 0 for none, with
+`box` empty; `damage` where what was marked and what is are drawn,
+empty where neither is anything.
+
+**BEHAVIOR**
+
+As URL Fragment Text Directives reads them, the `text=` directives
+joined by `&` - others passed by -, each
+`text=[prefix-,]start[,end][,-suffix]` with its parts
+percent-encoded; each finds the first text on the page that fits:
+- The page's text as it is shown is searched: its white space
+  collapsed - a no-break space white space too -, generated content
+  and what is not drawn left out. A
+  block, an inline block, a float or a box positioned out of the
+  flow is a text of its own, which a start or an end does not run
+  across; the range from a start to its end may.
+- A part found begins and ends where a word does; ASCII's capitals
+  and small letters are not told apart.
+- A prefix is followed by the start, the suffix follows the range,
+  with nothing but white space between, across blocks as well.
+
+The text found is drawn in the `::target-text` colours of the
+element it is in - the system's `Mark` and `MarkText` where no rule
+names it -, under what `MarkPage` marks. It is kept as the page is
+laid out again, until `TargetText` is called once more.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The page keeps the places found, not `directives`.
+
+**NOTES**
+
+A browser scrolls the first text found to the middle of the
+viewport; the program does it with `box` and `ScrollNode`. Words
+are told apart at what is no letter or digit of ASCII: a script
+without spaces between its words is matched wherever its text is.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MarkPage`, `ScrollNode`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+// https://example.org/page#:~:text=an%20example
+var box: graphics.Rect = .{};
+var damage: graphics.Rect = .{};
+if (hb.TargetText(page, "text=an%20example", &box, &damage) > 0) {
+    var damage2: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, box.min_y - view_height / 2, &damage2);
+}
 ```

@@ -25,6 +25,14 @@ const tree = @import("../tree.zig");
 
 const Node = tree.Node;
 
+/// The rules for an `<svg>`'s elements in every page, from SVG 2's sheet
+/// (its appendix): each but an `<svg>` turned about its own 0 0, and an
+/// `<svg>` in another's too.
+pub const svg =
+    \\@namespace "http://www.w3.org/2000/svg";
+    \\*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }
+;
+
 /// The rules for every page.
 pub const standard =
     \\@namespace "http://www.w3.org/1999/xhtml";
@@ -76,6 +84,7 @@ pub const standard =
     \\  max-width: calc(100% - 6px - 2em);
     \\  max-height: calc(100% - 6px - 2em);
     \\}
+    \\::backdrop { display: block; position: fixed; inset: 0; }
     \\dialog::backdrop { background: rgba(0,0,0,0.1); }
     \\[popover]:not(:popover-open):not(dialog[open]) { display: none; }
     \\dialog:popover-open { display: block; }
@@ -236,6 +245,124 @@ pub const standard =
     \\}
     \\textarea { white-space: pre-wrap; }
     \\
+    \\/* The fields' look, which the standard leaves to the browser: Blink's
+    \\   (its html.css), the small control font 13.333px. */
+    \\input {
+    \\  padding-block: 1px;
+    \\  padding-inline: 2px;
+    \\  border: 2px inset light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+    \\  background-color: Field;
+    \\  color: FieldText;
+    \\  font: 13.333333px sans-serif;
+    \\  cursor: text;
+    \\}
+    \\textarea {
+    \\  display: inline-block;
+    \\  font: 13.333333px monospace;
+    \\  border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+    \\  background-color: Field;
+    \\  color: FieldText;
+    \\  padding: 2px;
+    \\  overflow: auto;
+    \\  overflow-wrap: break-word;
+    \\  resize: auto;
+    \\  cursor: text;
+    \\}
+    \\input:is([type=button i], [type=submit i], [type=reset i]), button,
+    \\input[type=file i]::file-selector-button {
+    \\  padding-block: 1px;
+    \\  padding-inline: 6px;
+    \\  border: 2px outset ButtonBorder;
+    \\  background-color: ButtonFace;
+    \\  color: ButtonText;
+    \\  font: 13.333333px sans-serif;
+    \\  cursor: default;
+    \\  box-sizing: border-box;
+    \\}
+    \\input[type=file i]::file-selector-button {
+    \\  display: inline-block;
+    \\  margin-inline-end: 4px;
+    \\  text-align: center;
+    \\}
+    \\input[type=file i] {
+    \\  border: initial;
+    \\  padding: initial;
+    \\  background-color: transparent;
+    \\  color: inherit;
+    \\  cursor: default;
+    \\  text-overflow: ellipsis;
+    \\}
+    \\input[type=image i] {
+    \\  border: initial;
+    \\  padding: initial;
+    \\  background-color: initial;
+    \\  cursor: pointer;
+    \\}
+    \\input:is([type=checkbox i], [type=radio i], [type=range i]) {
+    \\  padding: initial;
+    \\  border: initial;
+    \\  background-color: initial;
+    \\  cursor: default;
+    \\}
+    \\input[type=checkbox i] { margin: 3px 3px 3px 4px; }
+    \\input[type=radio i] { margin: 3px 3px 0 5px; }
+    \\input[type=range i] { margin: 2px; color: light-dark(#909090, #999999); }
+    \\input[type=color i] {
+    \\  inline-size: 50px;
+    \\  block-size: 27px;
+    \\  border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+    \\  padding: 1px 2px;
+    \\  background-color: ButtonFace;
+    \\  cursor: default;
+    \\}
+    \\input::placeholder, textarea::placeholder {
+    \\  color: light-dark(#757575, #a9a9a9);
+    \\}
+    \\select {
+    \\  display: inline-block;
+    \\  border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+    \\  border-radius: 0;
+    \\  background-color: Field;
+    \\  color: FieldText;
+    \\  font: 13.333333px sans-serif;
+    \\  white-space: pre;
+    \\  cursor: default;
+    \\}
+    \\select[multiple], select[size]:not([size="0"], [size="1"]) {
+    \\  overflow-x: hidden;
+    \\  overflow-y: auto;
+    \\  vertical-align: text-bottom;
+    \\  white-space: nowrap;
+    \\  user-select: none;
+    \\}
+    \\optgroup { display: block; font-weight: bolder; }
+    \\option {
+    \\  display: block;
+    \\  font-weight: normal;
+    \\  padding-block: 0 1px;
+    \\  padding-inline: 2px;
+    \\  white-space: nowrap;
+    \\  min-block-size: 1.2em;
+    \\}
+    \\optgroup option::before { content: "\a0\a0\a0\a0"; }
+    \\select:open option:disabled { color: GrayText; }
+    \\select:open option:checked {
+    \\  background-color: SelectedItem;
+    \\  color: SelectedItemText;
+    \\}
+    \\select:is([multiple], [size]) option:checked {
+    \\  background-color: light-dark(#cecece, #545454);
+    \\  color: light-dark(#000, #fff);
+    \\}
+    \\meter, progress {
+    \\  box-sizing: border-box;
+    \\  display: inline-block;
+    \\  height: 1em;
+    \\  vertical-align: -0.2em;
+    \\}
+    \\meter { width: 5em; }
+    \\progress { width: 10em; }
+    \\
     \\/* 15.3.11 The hr element */
     \\hr {
     \\  color: gray;
@@ -260,6 +387,9 @@ pub const standard =
     \\/* 15.4 Replaced elements */
     \\iframe { border: 2px inset; }
     \\video { object-fit: contain; }
+    \\/* A picture cut off at its content box, as the browsers have it
+    \\   (CSS Overflow 3: overflow applies to replaced elements). */
+    \\img, video, canvas, embed, object { overflow: clip; overflow-clip-margin: content-box; }
     \\
     \\/* 15.5.4 The details and summary elements */
     \\details, summary { display: block; }
@@ -271,6 +401,13 @@ pub const standard =
     \\details[open] > summary:first-of-type {
     \\  list-style-type: disclosure-open;
     \\}
+    \\/* What it holds but its summary: hidden (content-visibility) where it
+    \\   is not open - the layout's, as nothing reads content-visibility. */
+    \\details::details-content {
+    \\  display: block;
+    \\  content-visibility: hidden;
+    \\}
+    \\details[open]::details-content { content-visibility: visible; }
     \\
     \\/* 15.5.12 The marquee element */
     \\marquee {
@@ -428,7 +565,11 @@ const system_spaces =
     \\blockquote > :first-child { margin-top: 0; }
     \\blockquote > :last-child { margin-bottom: 0; }
     \\ul, ol { padding-left: 2rem; }
+    \\li:has(> input[type=checkbox]:first-child) { list-style-type: none; }
+    \\li > input[type=checkbox]:first-child { margin: 0 .2em .25em -1.4em; vertical-align: middle; }
     \\:is(ul, ol) :is(ul, ol) { margin-top: 0; margin-bottom: 0; }
+    \\:is(ul, ol) ol { list-style-type: lower-roman; }
+    \\:is(ul, ol) :is(ul, ol) ol { list-style-type: lower-alpha; }
     \\li + li { margin-top: .25rem; }
     \\dl { padding: 0; }
     \\dt { margin-top: 1rem; font-style: italic; font-weight: 600; }

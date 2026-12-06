@@ -164,6 +164,7 @@ pub fn scaleInto(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pitch: u
         }
         const to_format = r.surface.format;
         const to_bytes = _blit.pixelBytes(r.surface);
+        const keep = drawing.keepsAlpha(r.surface);
         var y: i32 = r.rect.min_y;
         while (y < r.rect.max_y) : (y += 1) {
             // Where this row of the destination sits in the picture. The
@@ -185,7 +186,7 @@ pub fn scaleInto(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pitch: u
                         _blit.sampleOver(pixels, pitch, from, src_area, _blit.spanOf(x, dest_area.min_x, dest_w, src_area.min_x, src_w), down)
                     else
                         _blit.sampleBetween(pixels, pitch, from, src_area, _blit.sourceOf(x, dest_area.min_x, dest_w, src_area.min_x, src_w), fy);
-                    _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen);
+                    _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen, keep);
                 }
                 drawing.grow(bound, y, any);
                 continue;
@@ -193,7 +194,7 @@ pub fn scaleInto(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pitch: u
             while (x < r.rect.max_x) : (x += 1) {
                 const sx = src_area.min_x + @as(i32, @intCast(@divTrunc(@as(i64, x - dest_area.min_x) * src_w, dest_w)));
                 const pen = rastport.unpackPen(from, drawing.getPixel(row + @as(usize, @intCast(sx)) * src_bytes, src_bytes));
-                _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen);
+                _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen, keep);
             }
             drawing.grow(bound, y, any);
         }

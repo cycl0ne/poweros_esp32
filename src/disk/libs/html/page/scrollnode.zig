@@ -47,6 +47,11 @@ const _page = @import("_page.zig");
 /// again keeps the viewport where it was, held to the page as large as
 /// it is then.
 ///
+/// Since 1.10 it lays nothing out: where the viewport or a box moved so
+/// that a part with `content-visibility: auto` whose contents are
+/// skipped comes near the view, the page is stale (`PageStale`), and
+/// `LayoutPage` at the size it has lays that part out.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.

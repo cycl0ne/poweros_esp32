@@ -49,6 +49,23 @@
 //! a `use` draws styled as its shadow tree. Without css.library at
 //! revision 2 no picture is made.
 //!
+//! **As a page's picture** (since 1.10): a page sizes an SVG picture as
+//! CSS Images 4 does, by its natural size and ratio, which the file need
+//! not give (`PDTA_NaturalWidth`, `-Height`, `-Ratio`, read only), and
+//! draws it again at the size it shows it (`PDTA_ViewportWidth`,
+//! `-Height` at `OM_NEW`: the box its viewport, the root's `width` and
+//! `height` given way, `draw.intrinsicIn`); one made as a page's picture
+//! (`PDTA_AsImage`) reads no file, only `data:` addresses. The root's
+//! `background-color` covers all of the picture, and a `viewBox` of no
+//! width or no height draws nothing.
+//!
+//! **Transforms as CSS has them** (since 1.11): an element's `transform`
+//! comes after its `translate`, `rotate` and `scale`, about its
+//! `transform-origin` - the attribute a presentation attribute, an
+//! element's own 0 0 by default as SVG 2's sheet has it - in the box its
+//! `transform-box` names: the viewport's, or what it draws, with its
+//! stroke or without (css.library 1.9's `css.Effects`).
+//!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
 //! says it holds - one that holds more is not an SVG file.
@@ -107,8 +124,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 9,
-    .date = "01.12.2026",
+    .revision = 11,
+    .date = "04.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
     .Instance = Data,
@@ -144,28 +161,68 @@ const diskfont_revision = 16;
 /// `systemLanguage` is held to.
 const locale_revision = 7;
 /// css.library's presentational hints, shadow trees, `transform` and
-/// SVG 1.1's values (1.2: E22 to E25).
-const css_revision = 2;
+/// SVG 1.1's values (1.2: E22 to E25); `translate`, `rotate`, `scale`
+/// and `transform-box` (1.9's `css.Effects`).
+const css_revision = 9;
 
 /// How much of a file recognise reads to find its first element.
 const recognise_most = 16 << 10;
 /// The most coverage a canvas keeps, vector.library's band.
 const band_bytes = 512 << 10;
 
-/// svg.datatype's part of an object: nothing. The picture is the
-/// superclass's the moment it has been drawn.
+/// svg.datatype's part of an object: what CSS sizes the picture by
+/// (since 1.10; `PDTA_NaturalWidth`, `-Height`, `-Ratio`), in pixels as
+/// 16.16 fixed point, 0 for none. The picture is the superclass's the
+/// moment it has been drawn.
 pub const Data = extern struct {
-    unused: u32 = 0,
+    natural_width: u32 = 0,
+    natural_height: u32 = 0,
+    natural_ratio: u32 = 0,
 };
 
+fn dataOf(cl: *Class, o: *Object) *Data {
+    return intuition.instData(Data, cl, o);
+}
+
+/// A size or a ratio as 16.16 fixed point, at least its least step -
+/// a `viewBox` a pixel wide and 2147483647 high has a ratio -; 0 for
+/// none.
+fn fixed(v: ?f32) u32 {
+    const given: f64 = v orelse return 0;
+    if (!(given > 0)) return 0;
+    return @max(1, @as(u32, @intFromFloat(@min(given * 65536, std.math.maxInt(u32)))));
+}
+
 /// The size a program wants the picture at, from `OM_NEW`'s tags; 0
-/// for a side not given. And whether the screen it is for has a dark
-/// ground, which `prefers-color-scheme` asks (since 1.9).
+/// for a side not given. Whether the screen it is for has a dark
+/// ground, which `prefers-color-scheme` asks (since 1.9). The box it is
+/// drawn into, in pixels as 16.16 fixed point, 0 for a side not given,
+/// and whether it is made as a page's picture, reading only `data:`
+/// addresses (since 1.10).
 const Wanted = struct {
     width: u32 = 0,
     height: u32 = 0,
     dark: bool = false,
+    viewport_width: u32 = 0,
+    viewport_height: u32 = 0,
+    as_image: bool = false,
 };
+
+/// The box the picture is drawn into, in pixels, where the program gives
+/// one (16.16 fixed point): a side not given from the other by the
+/// picture's natural ratio, else by the shape of its own size.
+fn viewportOf(doc: *const document.Document, wanted: Wanted) ?[2]f32 {
+    if (wanted.viewport_width == 0 and wanted.viewport_height == 0) return null;
+    const most: f32 = draw.max_side;
+    var w: f32 = @min(@as(f32, @floatFromInt(wanted.viewport_width)) / 65536, most);
+    var h: f32 = @min(@as(f32, @floatFromInt(wanted.viewport_height)) / 65536, most);
+    if (w == 0 or h == 0) {
+        const own = draw.intrinsic(doc);
+        const ratio = draw.natural(doc).ratio orelse own.width / own.height;
+        if (w == 0) w = @min(h * ratio, most) else h = @min(w / ratio, most);
+    }
+    return .{ w, h };
+}
 
 /// Whether a screen's ground is dark: its `BACKGROUNDPEN`'s brightness,
 /// red, green and blue weighed as the eye weighs them, below half - as
@@ -232,8 +289,11 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     defer sys.FreeVec(block_memory);
     const block: [*]align(8) u8 = @ptrCast(@alignCast(block_memory));
     const doc = document.build(bytes, counts, block[0..doc_bytes], .{ .context = base.utility_base, .sortFn = sortArray });
-    const intrinsic = draw.intrinsic(&doc);
-    const full = draw.wantedSize(intrinsic, wanted.width, wanted.height);
+    const n = draw.natural(&doc);
+    dataOf(cl, o).* = .{ .natural_width = fixed(n.width), .natural_height = fixed(n.height), .natural_ratio = fixed(n.ratio) };
+    const box = viewportOf(&doc, wanted);
+    const intrinsic = if (box) |b| draw.intrinsicIn(&doc, b[0], b[1]) else draw.intrinsic(&doc);
+    const full = if (box != null) draw.fullSize(intrinsic) else draw.wantedSize(intrinsic, wanted.width, wanted.height);
 
     // Drawn the size it is, or smaller where there is no room for its
     // pens twice - the canvas's and the superclass's - and a band.
@@ -269,10 +329,11 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const work: *draw.Work = @ptrCast(@alignCast(work_memory));
     var sources = Sources.open(base, dl, directory);
     defer sources.close();
+    sources.as_image = wanted.as_image;
     // Its media queries see the size it is drawn at, before any shrink
     // for memory.
     const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark };
-    draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
+    if (!intrinsic.empty) draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
 
     const header = pic.BitMapHeader{
         .width = @intCast(width),
@@ -321,6 +382,9 @@ const Sources = struct {
     dt: ?*DataTypesBase = null,
     lb: ?*LocaleBase = null,
     loc: ?*locale.Locale = null,
+    /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
+    /// alone.
+    as_image: bool = false,
 
     fn open(base: *Base, dl: *DosBase, directory: ?*dos.FileLock) Sources {
         const sys = base.sys_base;
@@ -466,6 +530,7 @@ const Sources = struct {
             };
             return .{ .memory = memory, .bytes = bytes };
         }
+        if (s.as_image) return null;
         const place = address.placeOf(href) orelse return null;
         var path_room: [512]u8 = undefined;
         const path = address.dosPath(place, &path_room) orelse return null;
@@ -647,6 +712,9 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 .width = @truncate(ub.GetTagData(pic.PDTA_WantedWidth, 0, new.attr_list)),
                 .height = @truncate(ub.GetTagData(pic.PDTA_WantedHeight, 0, new.attr_list)),
                 .dark = darkGround(ib, screen),
+                .viewport_width = @truncate(ub.GetTagData(pic.PDTA_ViewportWidth, 0, new.attr_list)),
+                .viewport_height = @truncate(ub.GetTagData(pic.PDTA_ViewportHeight, 0, new.attr_list)),
+                .as_image = ub.GetTagData(pic.PDTA_AsImage, 0, new.attr_list) != 0,
             };
             const made = ib.SendSuperMessage(cl, o, msg);
             if (made == 0) return 0;
@@ -678,6 +746,17 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 return 0;
             }
             return made;
+        },
+        classusr.OM_GET => {
+            const get: *classusr.OpGet = @ptrCast(@alignCast(msg));
+            const d = dataOf(cl, o.?);
+            get.storage.* = switch (get.attr_id) {
+                pic.PDTA_NaturalWidth => d.natural_width,
+                pic.PDTA_NaturalHeight => d.natural_height,
+                pic.PDTA_NaturalRatio => d.natural_ratio,
+                else => return ib.SendSuperMessage(cl, o, msg),
+            };
+            return 1;
         },
         else => return ib.SendSuperMessage(cl, o, msg),
     }

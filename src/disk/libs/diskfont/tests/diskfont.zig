@@ -18,6 +18,7 @@ const diskfont_init = @import("../diskfont_init.zig");
 const _base = @import("../diskfont_base.zig");
 const _outline = @import("../outline/_outline.zig");
 const _font = @import("../font/_font.zig");
+const _data = @import("../data/_data.zig");
 
 const testing = std.testing;
 const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
@@ -2004,4 +2005,327 @@ test "revision 10: a size made from an outline with layout tables shapes its tex
     gb.CloseFont(plain);
     // The expunge at the end closes both libraries, whose RemLibrary
     // above then completes; the leak check says whether all of it went.
+}
+
+test "revision 19: a face shaped with its features and in its language, its outline opened in its palette; found again by them as they are, its fallbacks shaped the same" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 19);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const made = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(made));
+    defer _ = rig.sysLib().RemLibrary(shaping_lib);
+    const dfb = rig.dfb;
+    const gb = rig.graphicsLib();
+    const TagItem = sdk.utility.TagItem;
+    const Feature = sdk.truetypeshaping.Feature;
+    const kern = sdk.truetypeshaping.featureTag("kern");
+
+    // The family of revision 17: an em of 800 units, 'A' before 'B' 50
+    // closer; at an em of 10.5 pixels 'AB' is 15 kerned and 16 not. ex.font
+    // to fall back to.
+    const tt = @import("../../truetype/tests/truetype.zig");
+    var out: tt.Out = .{};
+    tt.buildFaceAt(&out, 0, 'A');
+    try setUnitsPerEm(out.bytes[0..out.len], 800);
+    const dir = rig.dosLib().CreateDir("FONTS:em") orelse return error.NoDir;
+    rig.dosLib().UnLock(dir);
+    try rig.write("FONTS:em/regular.ttf", out.bytes[0..out.len]);
+    try writeContents(&rig, "em.font", "Em Sans", &.{
+        fontfile.outlineEntry("em/regular.ttf", graphics.FS_NORMAL, .{}, 0, 400, 1000),
+    });
+    try rig.writeFallbackFamilies();
+    try writeOutlineFamilyAt(&rig, "ex", 0, 'X');
+    try rig.writePrefs("DEFAULT=em.font/14 FALLBACK=ex.font\n");
+
+    const at_em = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{} };
+    const kerned = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &at_em }) orelse return error.NoFont;
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, kerned, "AB"));
+
+    // Kerning switched off - asked twice, the later counting -, and an
+    // entry of tag 0 passed over.
+    var off = [_]Feature{ .{ .tag = kern, .value = 1 }, .{ .tag = 0 }, .{ .tag = kern, .value = 0 } };
+    const unkerned_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{ .tag = diskfont.DFA_Features, .data = @intFromPtr(&off) },
+        .{ .tag = diskfont.DFA_FeatureCount, .data = off.len },
+        .{},
+    };
+    const unkerned = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &unkerned_tags }) orelse return error.NoFont;
+    try testing.expect(unkerned != kerned);
+    try testing.expectEqual(@as(i32, 16), try lengthIn(&rig, unkerned, "AB"));
+    // It keeps its own: the caller's list may go.
+    off = @splat(.{ .tag = 0 });
+    try testing.expectEqual(@as(i32, 16), try lengthIn(&rig, unkerned, "AB"));
+    const kept: [*]const Feature = @ptrFromInt(tagOf(unkerned, diskfont.DFA_Features) orelse return error.NoFeatures);
+    try testing.expectEqual(@as(?usize, 1), tagOf(unkerned, diskfont.DFA_FeatureCount));
+    try testing.expectEqual(Feature{ .tag = kern, .value = 0 }, kept[0]);
+    try testing.expectEqual(@as(u32, 0), kept[1].tag);
+    // Its fallback is shaped the same, at its size.
+    const ex = unkerned.fallback orelse return error.NoFallback;
+    try testing.expectEqualStrings("ex.font", nameOf(ex));
+    try testing.expectEqual(@as(?usize, 1), tagOf(ex, diskfont.DFA_FeatureCount));
+    try testing.expect(ex != kerned.fallback.?);
+
+    // The same features from another list: the same face; another value:
+    // another, kerned.
+    const again_list = [_]Feature{.{ .tag = kern, .value = 0 }};
+    const again_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{ .tag = diskfont.DFA_Features, .data = @intFromPtr(&again_list) },
+        .{ .tag = diskfont.DFA_FeatureCount, .data = again_list.len },
+        .{},
+    };
+    const again = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &again_tags }) orelse return error.NoFont;
+    try testing.expectEqual(unkerned, again);
+    const on_list = [_]Feature{.{ .tag = kern, .value = 1 }};
+    const on_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{ .tag = diskfont.DFA_Features, .data = @intFromPtr(&on_list) },
+        .{ .tag = diskfont.DFA_FeatureCount, .data = on_list.len },
+        .{},
+    };
+    const on = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &on_tags }) orelse return error.NoFont;
+    try testing.expect(on != unkerned and on != kerned);
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, on, "AB"));
+
+    // A language: a face of its own, described by the text as asked;
+    // another code of the same four letters is the same face.
+    const turkish_tags = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{ .tag = diskfont.DFA_Language, .data = @intFromPtr("tr") }, .{} };
+    const turkish = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &turkish_tags }) orelse return error.NoFont;
+    try testing.expect(turkish != kerned);
+    const text: [*:0]const u8 = @ptrFromInt(tagOf(turkish, diskfont.DFA_Language) orelse return error.NoLanguage);
+    try testing.expectEqualStrings("tr", std.mem.span(text));
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, turkish, "AB"));
+    const in_turkey_tags = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{ .tag = diskfont.DFA_Language, .data = @intFromPtr("TR-tr") }, .{} };
+    const in_turkey = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &in_turkey_tags }) orelse return error.NoFont;
+    try testing.expectEqual(turkish, in_turkey);
+
+    // A palette: an outline of its own of the one file, found again by
+    // equal colours from another list; the size made of it described by
+    // it.
+    const plain = dfb.OpenOutlineFontTagList("em.font", null) orelse return error.NoOutline;
+    const outlines = outlinesLoaded(&rig);
+    const swapped = [_]sdk.truetype.PaletteColour{.{ .index = 0, .rgba = 0xFF0000FF }};
+    const dark_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Palette, .data = sdk.truetype.PALETTE_DARK },
+        .{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(&swapped) },
+        .{ .tag = diskfont.DFA_PaletteColourCount, .data = swapped.len },
+        .{},
+    };
+    const dark = dfb.OpenOutlineFontTagList("em.font", &dark_tags) orelse return error.NoOutline;
+    try testing.expect(dark != plain);
+    try testing.expectEqual(outlines + 1, outlinesLoaded(&rig));
+    const dark_record: *_outline.OutlineRecord = @fieldParentPtr("font", dark);
+    const plain_record: *_outline.OutlineRecord = @fieldParentPtr("font", plain);
+    try testing.expectEqual(plain_record.file, dark_record.file);
+    const same = [_]sdk.truetype.PaletteColour{.{ .index = 0, .rgba = 0xFF0000FF }};
+    const same_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Palette, .data = sdk.truetype.PALETTE_DARK },
+        .{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(&same) },
+        .{ .tag = diskfont.DFA_PaletteColourCount, .data = same.len },
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{},
+    };
+    try testing.expectEqual(dark, dfb.OpenOutlineFontTagList("em.font", &same_tags) orelse return error.NoOutline);
+    const painted = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &same_tags }) orelse return error.NoFont;
+    try testing.expect(painted != kerned);
+    try testing.expectEqual(@as(?usize, sdk.truetype.PALETTE_DARK), tagOf(painted, diskfont.DFA_Palette));
+    try testing.expectEqual(@as(?usize, 1), tagOf(painted, diskfont.DFA_PaletteColourCount));
+    try testing.expectEqual(@as(?usize, null), tagOf(kerned, diskfont.DFA_Palette));
+    // Its fallback is in its own palette.
+    try testing.expectEqual(@as(?usize, null), tagOf(painted.fallback.?, diskfont.DFA_Palette));
+    // Opened twice here, and held by the size made of it.
+    dfb.CloseOutlineFont(dark);
+    dfb.CloseOutlineFont(dark);
+    try testing.expectEqual(@as(u32, 1), dark_record.holders);
+    dfb.CloseOutlineFont(plain);
+
+    for ([_]*graphics.TextFont{ kerned, unkerned, again, on, turkish, in_turkey, painted }) |one| gb.CloseFont(one);
+    // The expunge at the end closes both libraries; the leak check says
+    // whether the colours and the features went with their records.
+}
+
+/// A font file's tables `names` alike in two outlines, byte for byte.
+fn sameTables(tb: *sdk.interface.truetype.TrueTypeBase, a: *sdk.truetype.Outline, b: *sdk.truetype.Outline, names: []const *const [4]u8) !void {
+    for (names) |name| {
+        var a_length: u32 = 0;
+        var b_length: u32 = 0;
+        const a_bytes = tb.FontTable(a, sdk.truetype.tableTag(name), &a_length) orelse return error.NoTable;
+        const b_bytes = tb.FontTable(b, sdk.truetype.tableTag(name), &b_length) orelse return error.NoTable;
+        testing.expectEqualSlices(u8, a_bytes[0..a_length], b_bytes[0..b_length]) catch |err| {
+            std.debug.print("table {s} differs\n", .{name});
+            return err;
+        };
+    }
+}
+
+/// Every glyph of two outlines alike: the same measures, the same
+/// segments through the same points.
+fn sameGlyphs(tb: *sdk.interface.truetype.TrueTypeBase, a: *sdk.truetype.Outline, b: *sdk.truetype.Outline, count: u32) !void {
+    for (0..count) |glyph| {
+        var a_metrics: sdk.truetype.GlyphMetrics = .{};
+        var b_metrics: sdk.truetype.GlyphMetrics = .{};
+        try testing.expect(tb.GlyphMetrics(a, @intCast(glyph), &a_metrics));
+        try testing.expect(tb.GlyphMetrics(b, @intCast(glyph), &b_metrics));
+        try testing.expectEqual(a_metrics, b_metrics);
+        var verbs: [2][64]u8 = undefined;
+        var points: [2][128]sdk.vector.Point = undefined;
+        var a_segments = sdk.truetype.Segments{ .verbs = &verbs[0], .points = &points[0], .verb_room = 64, .point_room = 128 };
+        var b_segments = sdk.truetype.Segments{ .verbs = &verbs[1], .points = &points[1], .verb_room = 64, .point_room = 128 };
+        try testing.expectEqual(tb.GlyphSegments(a, @intCast(glyph), &a_segments), tb.GlyphSegments(b, @intCast(glyph), &b_segments));
+        try testing.expectEqualSlices(u8, verbs[0][0..a_segments.verb_count], verbs[1][0..b_segments.verb_count]);
+        try testing.expectEqualSlices(sdk.vector.Point, points[0][0..a_segments.point_count], points[1][0..b_segments.point_count]);
+    }
+}
+
+/// How many fonts added from memory the library holds, removed or not.
+fn datasHeld(rig: *Rig) usize {
+    const real: *_base.DiskfontBase = @ptrCast(@alignCast(rig.dfb));
+    var n: usize = 0;
+    var at = real.datas.first();
+    while (at) |node| : (at = node.next()) n += 1;
+    return n;
+}
+
+test "revision 19: fonts added from memory - TrueType, a collection, WOFF and WOFF2 (glyphs' places in words and in longwords) - unpacked to the font they were made of, opened by DFA_FontData, freed with the last of them once removed" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 19);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const compression_init = @import("../../compression/compression_init.zig");
+    const packer = kexec.InitResident(kexec.SysBase, &compression_init.compression_library_tag, null) orelse return error.NoCompression;
+    const compression_lib: *exec.Library = @ptrCast(@alignCast(packer));
+    defer _ = rig.sysLib().RemLibrary(compression_lib);
+    const dfb = rig.dfb;
+    const gb = rig.graphicsLib();
+    const TagItem = sdk.utility.TagItem;
+    const tb: *sdk.interface.truetype.TrueTypeBase = @ptrCast(rig.sysLib().OpenLibrary(sdk.truetype.TRUETYPENAME, 1) orelse return error.NoTrueType);
+    defer rig.sysLib().CloseLibrary(tb.lib());
+    try rig.writeFallbackFamilies();
+
+    // The font as it was made (scripts/woff-fixtures.py): seven glyphs,
+    // two of them made of others, steps of every size, instructions, one
+    // whose contours overlap, hmtx ending in side bearings alone.
+    const ttf = @embedFile("data/face.ttf");
+    const original = tb.OpenOutline(ttf, ttf.len, null) orelse return error.NotRead;
+    defer tb.CloseOutline(original);
+    const kept = [_]*const [4]u8{ "cmap", "hhea", "hmtx", "maxp", "name", "OS/2", "post" };
+
+    // As it is, as WOFF, and as WOFF2 with its glyphs and widths
+    // transformed and with nothing transformed: the same font.
+    var handles: [4]*diskfont.FontData = undefined;
+    for (&handles, [_][]const u8{ ttf, @embedFile("data/face.woff"), @embedFile("data/face.woff2"), @embedFile("data/face-plain.woff2") }) |*handle, file| {
+        handle.* = dfb.AddFontData(file.ptr, @intCast(file.len), null) orelse return error.NotAdded;
+        const record: *_data.FontDataRecord = @ptrCast(@alignCast(handle.*));
+        const outline = tb.OpenOutline(record.bytes, record.size, null) orelse return error.NotRead;
+        defer tb.CloseOutline(outline);
+        try sameTables(tb, original, outline, &kept);
+        try sameGlyphs(tb, original, outline, 7);
+        // 'E' says its contours overlap: its first flag, behind its box,
+        // the end of its contour and no instructions.
+        var length: u32 = 0;
+        const glyf = tb.FontTable(outline, sdk.truetype.tableTag("glyf"), &length) orelse return error.NoTable;
+        var loca_length: u32 = 0;
+        const loca = tb.FontTable(outline, sdk.truetype.tableTag("loca"), &loca_length) orelse return error.NoTable;
+        const at = @as(u32, std.mem.readInt(u16, loca[12..14], .big)) * 2;
+        try testing.expect(glyf[at + 14] & 0x40 != 0);
+    }
+    try testing.expectEqual(@as(usize, 4), datasHeld(&rig));
+
+    // With its glyphs' places in longwords, as a large font has them -
+    // head, which says so, after glyf in the directory: the same font.
+    {
+        const long_woff2 = @embedFile("data/face-long.woff2");
+        const long = dfb.AddFontData(long_woff2, long_woff2.len, null) orelse return error.NotAdded;
+        defer dfb.RemFontData(long);
+        const record: *_data.FontDataRecord = @ptrCast(@alignCast(long));
+        const outline = tb.OpenOutline(record.bytes, record.size, null) orelse return error.NotRead;
+        defer tb.CloseOutline(outline);
+        try sameTables(tb, original, outline, &kept);
+        try sameGlyphs(tb, original, outline, 7);
+        var length: u32 = 0;
+        const head = tb.FontTable(outline, sdk.truetype.tableTag("head"), &length) orelse return error.NoTable;
+        try testing.expectEqual(@as(u16, 1), std.mem.readInt(u16, head[50..52], .big));
+    }
+
+    // A collection of two, as it is and as WOFF2: both fonts there.
+    const ttc = @embedFile("data/pair.ttc");
+    const pair = dfb.AddFontData(@embedFile("data/pair.woff2"), @embedFile("data/pair.woff2").len, null) orelse return error.NotAdded;
+    const pair_record: *_data.FontDataRecord = @ptrCast(@alignCast(pair));
+    const pair_bytes = pair_record.bytes[0..pair_record.size];
+    try testing.expectEqual(@as(u32, 2), sdk.truetype.fontCount(pair_bytes));
+    for (0..2) |index| {
+        const at = [_]TagItem{ .{ .tag = sdk.truetype.TTA_FontIndex, .data = index }, .{} };
+        const made = tb.OpenOutline(ttc, ttc.len, &at) orelse return error.NotRead;
+        defer tb.CloseOutline(made);
+        const unpacked = tb.OpenOutline(pair_bytes.ptr, @intCast(pair_bytes.len), &at) orelse return error.NotRead;
+        defer tb.CloseOutline(unpacked);
+        try sameTables(tb, made, unpacked, &kept);
+        try sameGlyphs(tb, made, unpacked, 7);
+    }
+    dfb.RemFontData(pair);
+    try testing.expectEqual(@as(usize, 4), datasHeld(&rig));
+
+    // What is no font, or no whole one, is refused.
+    const woff2 = @embedFile("data/face.woff2");
+    try testing.expect(dfb.AddFontData("not a font at all", 17, null) == null);
+    try testing.expect(dfb.AddFontData(woff2, woff2.len / 2, null) == null);
+    var broken = woff2.*;
+    broken[12] = 0;
+    broken[13] = 0;
+    try testing.expect(dfb.AddFontData(&broken, broken.len, null) == null);
+    const woff = @embedFile("data/face.woff");
+    try testing.expect(dfb.AddFontData(woff, 60, null) == null);
+    try testing.expectEqual(@as(usize, 4), datasHeld(&rig));
+
+    // Opened by DFA_FontData in place of a family: a face of the name
+    // asked, described by the font, its text as wide as the font's.
+    const unpacked_font = handles[2];
+    const tags = [_]TagItem{ .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(unpacked_font) }, .{ .tag = diskfont.DFA_Em, .data = 20 * 64 }, .{} };
+    const page = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 20, .tags = &tags }) orelse return error.NoFont;
+    try testing.expectEqualStrings("Page Sans", nameOf(page));
+    try testing.expectEqual(@as(?usize, @intFromPtr(unpacked_font)), tagOf(page, diskfont.DFA_FontData));
+    // 'B' 1500 units and 'E' 900 at an em of 20 pixels.
+    try testing.expectEqual(@as(i32, 30 + 18), try lengthIn(&rig, page, "BE"));
+    try testing.expectEqual(page, dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 20, .tags = &tags }) orelse return error.NoFont);
+    gb.CloseFont(page);
+    // The same name of another font is another face, as wide.
+    const other_tags = [_]TagItem{ .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(handles[0]) }, .{ .tag = diskfont.DFA_Em, .data = 20 * 64 }, .{} };
+    const other = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 20, .tags = &other_tags }) orelse return error.NoFont;
+    try testing.expect(other != page);
+    try testing.expectEqual(try lengthIn(&rig, other, "ABCDE"), try lengthIn(&rig, page, "ABCDE"));
+    gb.CloseFont(other);
+    const outline_tags = [_]TagItem{ .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(unpacked_font) }, .{} };
+    const outline = dfb.OpenOutlineFontTagList("Page Sans", &outline_tags) orelse return error.NoOutline;
+    try testing.expectEqual(@as(?*_data.FontDataRecord, @ptrCast(@alignCast(unpacked_font))), _outline.dataOf(outline));
+
+    // Removed while its outline and its size are held: named no more,
+    // kept until they go.
+    const outlines = outlinesLoaded(&rig);
+    dfb.RemFontData(unpacked_font);
+    try testing.expectEqual(@as(usize, 4), datasHeld(&rig));
+    try testing.expect(dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 20, .tags = &tags }) == null);
+    try testing.expect(dfb.OpenOutlineFontTagList("Page Sans", &outline_tags) == null);
+    try testing.expectEqual(outlines, outlinesLoaded(&rig));
+    try testing.expectEqual(@as(u32, 1), page.open_count);
+    gb.CloseFont(page);
+    dfb.CloseOutlineFont(outline);
+    // Nobody holds them now: the next removal frees them and the font.
+    dfb.RemFontData(handles[0]);
+    try testing.expectEqual(@as(usize, 2), datasHeld(&rig));
+    try testing.expect(outlinesLoaded(&rig) < outlines);
+    dfb.RemFontData(unpacked_font);
+    dfb.RemFontData(null);
+    // The rest go with the library: its expunge at the end frees them,
+    // and the leak check says whether all of it went.
 }

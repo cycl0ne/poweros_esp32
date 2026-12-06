@@ -84,6 +84,8 @@ const Smooth = struct {
     /// The picture's red and blue lie the other way round from the
     /// surface's.
     swap: bool,
+    /// The surface keeps its alpha (`drawing.keepsAlpha`, since 0.63).
+    keep: bool,
 
     pub fn band(job: *const Smooth, lo: u32, hi: u32) void {
         switch (job.columns) {
@@ -170,7 +172,7 @@ const Smooth = struct {
         if (alpha == 0xFF) {
             pixel.* = pen;
         } else if (alpha != 0) {
-            pixel.* = drawing.Mix.of(pen).over(pixel.*);
+            pixel.* = drawing.Mix.on(pen, job.keep).over(pixel.*);
         }
     }
 };
@@ -260,6 +262,7 @@ pub fn smooth(gb: *GraphicsBase, piece: drawing.Piece, pixels: [*]const u8, pitc
         .columns = columns,
         .land = land,
         .swap = format != surface.format,
+        .keep = drawing.keepsAlpha(surface),
     };
     // Made smaller, the work is the picture's pixels, not the piece's.
     const drawn = _blit.pixelsOf(on) * 4;

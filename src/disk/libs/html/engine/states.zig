@@ -134,7 +134,7 @@ fn required(node: *const Node, state: *css.ElementState, applies: bool) void {
 
 /// An input's type: its keyword in lower case, `text` for none and for
 /// one the standard does not name.
-fn inputType(node: *const Node) []const u8 {
+pub fn inputType(node: *const Node) []const u8 {
     const value = tree.attributeValue(node, "type") orelse return "text";
     for (input_types) |t| {
         if (std.ascii.eqlIgnoreCase(value, t)) return t;

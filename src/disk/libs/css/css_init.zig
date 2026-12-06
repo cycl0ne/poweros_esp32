@@ -48,8 +48,93 @@ pub const LIBRARY_VERSION = 1;
 /// (`css.Layout.align_content_overflow`, E36), and the display an
 /// element had before it was made a block (`css.Layout.display_before`,
 /// E37).
-pub const LIBRARY_REVISION = 8;
-const BUILD_DATE = "03.12.2026";
+/// 9: `css.Effects`, a group of its own at the end of `css.Style`, with
+/// the properties of pictures and paint (E38): gradients, `image-set()`,
+/// `light-dark()` and `image()` of a colour as pictures (`css.Image`) -
+/// of backgrounds, masks, `border-image`, `list-style-image`, `content`
+/// and `shape-outside` -, `background-blend-mode` and `background-clip:
+/// text`, `box-shadow` and `text-shadow`, the outline, `border-image`,
+/// `object-fit` and `-position`, `image-orientation`,
+/// `backdrop-filter`, `clip-path`'s shapes and boxes, the mask
+/// properties and their shorthand, `translate`, `rotate`, `scale`,
+/// `transform-box`, the motion path's `offset-*`, and
+/// `-webkit-text-stroke` and `-fill-color`. A `?` part of a grammar,
+/// and a `&&` group's parts that may be empty, are matched each way
+/// they can be: 1.8 took a `?` part's first match, so that
+/// `radial-gradient(10px 10px, ...)` or `box-shadow: 4px 4px green`
+/// did not read. MatchMediaA and SourceSizeA, a media query list and a
+/// `sizes` attribute answered for a cascade's screen, for a picture's
+/// sources (E41).
+/// 10: `css.Grid`, a group of its own at the end of `css.Style`, with the
+/// properties of grids (E44): `grid-template-columns` and `-rows` - the
+/// tracks with their lines' names, `repeat()` with a count, `auto-fill`
+/// or `auto-fit`, `minmax()`, `fit-content()`, `fr`, and `subgrid` with
+/// its names -, `grid-template-areas`, `grid-auto-columns`, `-rows` and
+/// `-flow`, the item's `grid-row-start` and its kin, and the shorthands
+/// `grid`, `grid-template`, `grid-area`, `grid-row` and `grid-column`;
+/// `grid-gap`, `grid-row-gap` and `grid-column-gap` as the gaps' names.
+/// A grammar writes a block in square brackets as `'[' ... ']'`.
+/// 11: `css.UI`, a group of its own at the end of `css.Style` (E45),
+/// with what fields, the pointer and scrolling read: `appearance`
+/// (`-webkit-appearance`), `accent-color`, `caret-color` with its second
+/// colour, `caret-shape`, `caret-animation` and the `caret` shorthand,
+/// `field-sizing`, `user-select` (`-webkit-user-select`),
+/// `interactivity`, `resize`, `cursor` with its pictures and their hot
+/// spots, `touch-action`, `scroll-behavior`, `overscroll-behavior` and
+/// its longhands, `scroll-snap-type`, `-align` and `-stop`,
+/// `overflow-anchor`, `scroll-padding` and `scroll-margin` with their
+/// logical longhands and shorthands. `StyleOver` styles `::target-text`
+/// as it does `::selection`.
+/// 12: a page's own fonts (E48): `FontFace` answers the faces of the
+/// sheets' `@font-face` rules that hold (`css.FontFace`), each source of
+/// `src` the library does not answer for left out; `css.Font` gains its
+/// features - `font-feature-settings` and the alternates
+/// `font-variant-alternates` names through `@font-feature-values` -,
+/// `font-language-override` and `font-palette`, a `@font-palette-values`
+/// it names read. `@supports font-format()` answers for WOFF and WOFF2,
+/// `font-tech()` for palettes.
+/// 13: a cascade's memory and each sheet's a heap of their own
+/// (libs/heap), given back with them: the html and css plan's row 12.
+/// 14: what a change of an element's states reaches (E50):
+/// `StateEffects` answers whose styles may change - the element, those
+/// inside it, its later siblings, any - from the compounds of the rules
+/// that test the states, found once for the rules as they are filed;
+/// `RestartCascade` begins a walk again with the styles kept, so that an
+/// element styled as before is answered the same style - a calculation
+/// kept once for it, as strings and lists are.
+/// 15: containment and containers (E49): `css.Containment`, a group of
+/// its own at the end of `css.Style` - `contain`, `content-visibility`,
+/// `contain-intrinsic-width` and `-height` with their logical longhands
+/// and `contain-intrinsic-size`, `container-type`, `container-name` and
+/// `container`, and `queried` -; `@container` answered for each element
+/// against the containers above it - their sizes, names and `style()`
+/// with custom properties -, and the `cq` units of their sizes, given by
+/// `css.Element.container_width` and `-height` where
+/// `ElementFlags.container_laid` says so.
+/// 16: columns and breaks (E51): `css.Columns`, a group of its own at
+/// the end of `css.Style` - `column-count`, `column-width` and
+/// `columns`, `column-rule-width`, `-style`, `-color` and `column-rule`,
+/// `column-span`, `column-fill`, `break-before`, `break-after` and
+/// `break-inside` with CSS 2's `page-break-*`, `widows`, `orphans` and
+/// `box-decoration-break`, and the `-webkit-` names of the columns'.
+/// 17: animations and transitions (E52): `css.Animations`, a group of
+/// its own at the end of `css.Style` - `animation-*` and `animation`,
+/// `transition-*` and `transition`, `animation-timeline`,
+/// `animation-range` and the scroll and view timelines with
+/// `timeline-scope`, every easing function of CSS Easing 2, and their
+/// `-webkit-` names -, and `CSSA_ReducedMotion`, the user's
+/// `prefers-reduced-motion` (no preference at first). The cascade runs
+/// them: `@keyframes` rules are read, and an element's animations are
+/// shown at the times `css.Element.animation_times` gives - each
+/// property between the keyframes on either side, eased, every value
+/// interpolated as CSS Values 4 says, each animation over those
+/// before it as `animation-composition` says -, its transitions at
+/// `css.Element.time`; `StartTransitions` starts and ends them as an
+/// element's style changes, `FreeTransitions` gives them back, and
+/// `css.ElementFlags.starting_style` styles an element for its
+/// `@starting-style`.
+pub const LIBRARY_REVISION = 17;
+const BUILD_DATE = "06.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

@@ -137,7 +137,7 @@ Generated from the source by `./zig build autodoc`.
 - [SetScreenPens](#setscreenpens) - A screen's pens, or the system's, replaced - and every screen it reaches painted again in them.
 - [SetStyle](#setstyle) - A screen's style, or the system's, replaced - and every window it reaches drawn again in it.
 - [SetSystemFonts](#setsystemfonts) - The fonts screens, windows and consoles use from now on.
-- [SetWindowPointerA](#setwindowpointera) - Gives a window its own mouse pointer, the busy pointer, the default, or none at all.
+- [SetWindowPointerA](#setwindowpointera) - Gives a window its own mouse pointer, one of the system's by name, the busy pointer, the default, or none at all.
 - [SetWindowTitles](#setwindowtitles) - Changes a window's title and the screen title it shows while active.
 - [ShowTitle](#showtitle) - Puts a screen's title bar in front of its backdrop windows, or behind them.
 - [ShowWindow](#showwindow) - Brings a window put away back on to its screen.
@@ -5964,8 +5964,8 @@ fn OpenWindowTagList(ib: *IntuitionBase,
   other windows. Its menus:
   `WA_Checkmark`, `WA_AmigaKey`, `WA_MenuHelp`, `WA_NewLookMenus`, and
   `WA_MenuBar` for its titles kept in the screen's bar (since 0.106). Its
-  pointer: `WA_Pointer`, `WA_BusyPointer`, `WA_HidePointer`,
-  `WA_PointerDelay`, as
+  pointer: `WA_Pointer`, `WA_PointerType` (since 1.124),
+  `WA_BusyPointer`, `WA_HidePointer`, `WA_PointerDelay`, as
   `SetWindowPointerA` takes them. Painted by its backfill alone, with no
   buffer, on a composed screen: `WA_NoBuffer`. In front of every
   ordinary window, as a dock is: `WA_StayInFront` (since 0.57). May be
@@ -8362,7 +8362,7 @@ if (font) |f| gb.CloseFont(f);
 
 ## SetWindowPointerA
 
-Gives a window its own mouse pointer, the busy pointer, the default, or none at all.
+Gives a window its own mouse pointer, one of the system's by name, the busy pointer, the default, or none at all.
 
 **SYNOPSIS**
 
@@ -8380,8 +8380,11 @@ fn SetWindowPointerA(ib: *IntuitionBase, window: *Window, tags: ?[*]const TagIte
 - `tags` - any of:
   - `WA_Pointer` - a `pointerclass` object, or null (the default) for
     the default pointer.
+  - `WA_PointerType` - one of the system's pointers by name
+    (`POINTERTYPE_*`) in place of `WA_Pointer`'s: the text pointer, the
+    hand, the arrows that size (since 1.124).
   - `WA_BusyPointer` - true for the standard busy pointer in place of
-    `WA_Pointer`'s.
+    either.
   - `WA_HidePointer` - true for no pointer at all, in place of either.
   - `WA_PointerDelay` - true to make the change three tenths of a
     second from now, unless another comes first.
@@ -8399,7 +8402,12 @@ the window is the active one - at once if it is now. With
 another call before then replaces it, so a program that puts up the
 busy pointer with a delay and takes it down again as soon as a short
 piece of work is done never shows it. `OpenWindowTagList` takes the
-same three tags.
+same tags.
+
+A gadget made with `GA_HoverMoves` puts the pointer it answers
+`GM_HOVER` in place of the window's while the pointer is over it -
+the text pointer over a string gadget -, unless the window's is busy
+or hidden.
 
 A hidden pointer is hidden only from sight: the mouse still moves it,
 and the window still hears its moves and buttons - which is what a

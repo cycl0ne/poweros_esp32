@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const utf8 = @import("sdk").utility.utf8;
 
 /// The layout's unit: 64ths of a pixel, as browsers count.
@@ -146,8 +147,14 @@ pub const Pictures = struct {
     vtable: *const VTable,
 
     /// A picture's natural size, in 64ths of a pixel: 0 for a side it
-    /// has none of.
-    pub const Size = struct { width: i32 = 0, height: i32 = 0 };
+    /// has none of; its natural ratio, its width over its height as
+    /// 16.16 fixed point - 0 for its width over its height where it has
+    /// both, for none where it has not (`PDTA_NaturalRatio`); and how its
+    /// pixels were turned from the file's to stand up as its Exif says
+    /// (`PDTA_Orientation`, 1 to 8): 1 as the file has them. `drawn` for
+    /// a picture drawn from a description - an SVG file's -, which
+    /// `openIn` makes again at each size it is shown at.
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false };
 
     pub const VTable = struct {
         /// The picture at `address` - read against the page's own
@@ -156,8 +163,80 @@ pub const Pictures = struct {
         /// `size`; null where it cannot be had.
         open: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, size: *Size) ?*anyopaque,
         close: *const fn (context: *anyopaque, picture: *anyopaque) void,
+        /// A drawn picture `open` made, made again: drawn into a box
+        /// `width` by `height`, in 64ths of a pixel (`PDTA_ViewportWidth`,
+        /// `-Height`), to be shown at that size; closed with `close`.
+        /// Null where it cannot be: the picture `open` made is shown,
+        /// scaled.
+        openIn: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque = null,
     };
 };
+
+/// The paths boxes are moved along (CSS Motion 1's `offset-path`),
+/// measured by the host: by vector.library's `PathLength` and
+/// `PathPointAt` (`measureWith`).
+pub const Paths = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// A place along a path, in pixels; the way the path goes there, in
+    /// degrees clockwise from across; and how long it is.
+    pub const Place = struct { x: f32 = 0, y: f32 = 0, angle: f32 = 0, length: f32 = 0 };
+
+    pub const VTable = struct {
+        /// The path SVG's path data `data` draws, in pixels: how long it
+        /// is, and where `distance` along it comes to - a share of its
+        /// length where `share` -, going round again on a `closed` one,
+        /// held to its ends on another; its start, going across, where
+        /// it has no length. Null where it draws nothing.
+        measure: *const fn (context: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?Place,
+    };
+
+    pub fn measure(p: Paths, data: []const u8, distance: f32, share: bool, closed: bool) ?Place {
+        return p.vtable.measure(p.context, data, distance, share, closed);
+    }
+};
+
+/// `Paths.measure` with vector.library's calls on `vb` - its base, or
+/// what has its calls by their names (vectordirect) -: what a host
+/// answers with.
+pub fn measureWith(vb: anytype, data: []const u8, distance: f32, share: bool, closed: bool) ?Paths.Place {
+    const path = vb.CreatePath() orelse return null;
+    defer vb.DisposePath(path);
+    _ = vb.AddPathData(path, data.ptr, @intCast(data.len));
+    var first: [1]vector.Vertex = undefined;
+    if (vb.PathVertices(path, &first, 1) == 0) return null;
+    const length = vb.PathLength(path, null);
+    var along = if (share) distance * length else distance;
+    if (!std.math.isFinite(along)) along = 0;
+    if (closed and length > 0) {
+        along = @mod(along, length);
+    } else along = std.math.clamp(along, 0, length);
+    var point: vector.Point = undefined;
+    var angle: f32 = 0;
+    if (length > 0 and vb.PathPointAt(path, null, along, &point, &angle)) return .{ .x = point.x, .y = point.y, .angle = angle, .length = length };
+    return .{ .x = first[0].point.x, .y = first[0].point.y, .length = length };
+}
+
+/// Where in a picture `width` by `height` the pixel at (`x`, `y`) of it
+/// turned by Exif's `orientation` comes from, as picture.datatype turns
+/// one to stand up: 2 mirrored across, 3 turned half round, 4 mirrored
+/// down, 5 mirrored along its diagonal, 6 turned a quarter clockwise, 7
+/// along the other diagonal, 8 a quarter the other way - from 5 on
+/// `height` wide and `width` tall. What a host turns a picture's pixels
+/// by for `Item.turn`.
+pub fn turnedFrom(orientation: u8, width: u32, height: u32, x: u32, y: u32) [2]u32 {
+    return switch (orientation) {
+        2 => .{ width - 1 - x, y },
+        3 => .{ width - 1 - x, height - 1 - y },
+        4 => .{ x, height - 1 - y },
+        5 => .{ y, x },
+        6 => .{ y, height - 1 - x },
+        7 => .{ width - 1 - y, height - 1 - x },
+        8 => .{ width - 1 - y, x },
+        else => .{ x, y },
+    };
+}
 
 /// What a cascade is made with: the viewport in CSS pixels, the screen.
 pub const Settings = struct {
@@ -171,6 +250,16 @@ pub const Settings = struct {
     quirks: bool = false,
     palette: ?*const css.Palette = null,
     font_hook: ?*const css.FontHook = null,
+    /// The user wants less motion (`prefers-reduced-motion: reduce`,
+    /// css.library 1.17's `CSSA_ReducedMotion`).
+    reduced_motion: bool = false,
+};
+
+/// What tells a page's time, in seconds, for its animations and
+/// transitions (`Options.seconds`).
+pub const Seconds = struct {
+    context: ?*anyopaque = null,
+    now: *const fn (context: ?*anyopaque) f64,
 };
 
 /// The styling seam: css.library's calls by what they do.
@@ -214,6 +303,27 @@ pub const Styler = struct {
         /// A system colour as the element styled `element` has it, in
         /// its colour scheme, 0xAARRGGBB.
         systemColour: *const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32,
+        /// Whether a media query list holds for the cascade's screen
+        /// (css.library 1.9's `MatchMediaA`): a `<source media>`; null
+        /// where the styler cannot tell, and the source is passed over.
+        matchMedia: ?*const fn (context: *anyopaque, cascade: *css.Cascade, query: []const u8) ?bool = null,
+        /// The width a `sizes` attribute gives a picture, in CSS pixels
+        /// (`SourceSizeA`); null where no entry does, or the styler
+        /// cannot tell: the viewport's width then.
+        sourceSize: ?*const fn (context: *anyopaque, cascade: *css.Cascade, sizes: []const u8) ?f32 = null,
+        /// What a change of the states `states` of `element` reaches
+        /// (css.library 1.14's `StateEffects`): `css.CSSSE_*` or'd. With
+        /// `restart`, the walk begun again with the styles kept
+        /// (`RestartCascade`), a state given an element styles again only
+        /// what it reaches; without them, the whole page.
+        stateEffects: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 = null,
+        restart: ?*const fn (context: *anyopaque, cascade: *css.Cascade) void = null,
+        /// An element's transitions kept up as its style goes from
+        /// `before` to `after` at `element.time` (css.library 1.17's
+        /// `StartTransitions`): whether one runs; `element.transitions`
+        /// what the cascade left it. Without them, nothing transitions.
+        startTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool = null,
+        freeTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, transitions: *css.Transitions) void = null,
     };
 };
 

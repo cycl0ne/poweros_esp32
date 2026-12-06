@@ -518,3 +518,206 @@ test "refused: no room, FORMAT_AUTO or a level past 9 to pack with" {
     try testing.expectEqual(compression.COMPRESSERR_STREAM, cb.Deflate(&stream, compression.FLUSH_NONE));
     try rig.deinit();
 }
+
+// --- Brotli (since 1.2) -------------------------------------------------------------
+
+const brotli_tables = @import("../brotli/_tables.zig");
+
+/// The inputs the Brotli streams in tests/brotli were made of, made as
+/// the generator made them (Python's `%d` and `%s`).
+const brotli_words = [_][]const u8{
+    "time", "down", "life", "left", "back", "code", "data", "show", "only", "site",
+    "city", "open", "just", "like", "free", "work", "text", "year", "over", "body",
+    "love", "form", "book", "play", "live", "line", "help", "home", "side", "more",
+    "word", "long", "them", "view", "find", "page", "days", "full", "head", "term",
+    "each", "area", "from", "true", "mark", "able", "upon", "high", "date", "land",
+    "news", "even", "next", "case", "both", "post", "used", "made", "hand", "here",
+    "what", "name", "Link", "blog",
+};
+const brotli_utf8 = [_][]const u8{ "Grüße", "Straße", "Fuß", "Mädchen", "Übung", "Öl", "привет", "мир", "дом", "日本語", "文字", "Ελλάδα", "café", "naïve", "Zürich", "Köln" };
+const brotli_sentence = "The quick brown fox jumps over the lazy dog, and then it was time to go back home for the night. Here is what they made of the long days in the city: more work, less play.\n";
+
+fn brotliLines(list: *std.ArrayList(u8), n: usize) !void {
+    for (0..n) |i| {
+        const w = brotli_words;
+        try list.print(testing.allocator, "{d} {s} {s} the {s}.\n", .{ i, w[(i * i + 3 * i) % 64], w[(7 * i + 1) % 64], w[(i * 13) % 64] });
+    }
+}
+
+fn brotliUtf8(list: *std.ArrayList(u8), n: usize) !void {
+    for (0..n) |i| {
+        const w = brotli_utf8;
+        try list.print(testing.allocator, "{s}, {s} und {s}; {d}\n", .{ w[i % 16], w[(i * 5 + 2) % 16], w[(i * 11 + 7) % 16], i * 3 });
+    }
+}
+
+fn brotliNoise(list: *std.ArrayList(u8), n: usize) !void {
+    var x: u64 = 0x2545F4914F6CDD1D;
+    for (0..n) |_| {
+        x = x *% 6364136223846793005 +% 1442695040888963407;
+        try list.append(testing.allocator, @intCast(x >> 56));
+    }
+}
+
+const BrotliCase = struct { file: []const u8, packed_bytes: []const u8, kind: enum { lines, utf8, noise, sentence, empty }, count: usize, in_step: usize, out_step: usize };
+const brotli_cases = [_]BrotliCase{
+    .{ .file = "lines-q11-w22.br", .packed_bytes = @embedFile("brotli/lines-q11-w22.br"), .kind = .lines, .count = 6000, .in_step = 97, .out_step = 4093 },
+    .{ .file = "lines-q5-w16.br", .packed_bytes = @embedFile("brotli/lines-q5-w16.br"), .kind = .lines, .count = 6000, .in_step = 251, .out_step = 1 << 20 },
+    .{ .file = "lines-q1-w10.br", .packed_bytes = @embedFile("brotli/lines-q1-w10.br"), .kind = .lines, .count = 3000, .in_step = 4096, .out_step = 7 },
+    .{ .file = "utf8-q11.br", .packed_bytes = @embedFile("brotli/utf8-q11.br"), .kind = .utf8, .count = 3000, .in_step = 13, .out_step = 1000 },
+    .{ .file = "noise-q9.br", .packed_bytes = @embedFile("brotli/noise-q9.br"), .kind = .noise, .count = 20000, .in_step = 1000, .out_step = 333 },
+    .{ .file = "sentence-q11.br", .packed_bytes = @embedFile("brotli/sentence-q11.br"), .kind = .sentence, .count = 0, .in_step = 1, .out_step = 1 },
+    .{ .file = "empty.br", .packed_bytes = @embedFile("brotli/empty.br"), .kind = .empty, .count = 0, .in_step = 1, .out_step = 1 },
+};
+
+test "Brotli: the RFC's tables and dictionary, by the CRC-32s it gives" {
+    const crc = std.hash.Crc32.hash;
+    try testing.expectEqual(@as(u32, 0x8e91efb7), crc(&brotli_tables.lut0));
+    try testing.expectEqual(@as(u32, 0xd01a32f4), crc(&brotli_tables.lut1));
+    try testing.expectEqual(@as(u32, 0x0dd7a0d6), crc(&brotli_tables.lut2));
+    if (!brotli_tables.has_dictionary) return;
+    try testing.expectEqual(@as(usize, 122784), brotli_tables.dictionary.len);
+    try testing.expectEqual(@as(u32, 0x5136cb04), crc(brotli_tables.dictionary));
+    // The transforms as Appendix B writes them out: prefix, 0, the
+    // transform's number, suffix, 0.
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(testing.allocator);
+    for (brotli_tables.transforms) |t| {
+        try bytes.appendSlice(testing.allocator, t.prefix);
+        try bytes.append(testing.allocator, 0);
+        try bytes.append(testing.allocator, switch (t.kind) {
+            .identity => 0,
+            .upper_first => 1,
+            .upper_all => 2,
+            .omit_first => |k| 2 + k,
+            .omit_last => |k| 11 + k,
+        });
+        try bytes.appendSlice(testing.allocator, t.suffix);
+        try bytes.append(testing.allocator, 0);
+    }
+    try testing.expectEqual(@as(usize, 648), bytes.items.len);
+    try testing.expectEqual(@as(u32, 0x3d965f81), crc(bytes.items));
+}
+
+test "Brotli: the host's streams unpacked whole and in pieces - windows of 10 to 22 bits, the dictionary, UTF-8 contexts, stored blocks" {
+    if (!brotli_tables.has_dictionary) return;
+    var rig = try Rig.init();
+    const cb = rig.cb;
+    for (brotli_cases) |case| {
+        var expected: std.ArrayList(u8) = .empty;
+        defer expected.deinit(testing.allocator);
+        switch (case.kind) {
+            .lines => try brotliLines(&expected, case.count),
+            .utf8 => try brotliUtf8(&expected, case.count),
+            .noise => try brotliNoise(&expected, case.count),
+            .sentence => try expected.appendSlice(testing.allocator, brotli_sentence),
+            .empty => {},
+        }
+        const out = try testing.allocator.alloc(u8, expected.items.len + 64);
+        defer testing.allocator.free(out);
+        const whole = uncompress(cb, compression.FORMAT_BROTLI, case.packed_bytes, out) catch |e| {
+            std.debug.print("{s}: refused whole\n", .{case.file});
+            return e;
+        };
+        try testing.expectEqualSlices(u8, expected.items, whole);
+        @memset(out, 0);
+        const pieces = inflatePieces(cb, compression.FORMAT_BROTLI, case.packed_bytes, out, case.in_step, case.out_step) catch |e| {
+            std.debug.print("{s}: refused in pieces\n", .{case.file});
+            return e;
+        };
+        try testing.expectEqualSlices(u8, expected.items, pieces);
+    }
+    try rig.deinit();
+}
+
+/// Bits written as Brotli reads them: the first the lowest of a byte.
+const BitWriter = struct {
+    bytes: [64]u8 = @splat(0),
+    at: usize = 0,
+
+    fn put(w: *BitWriter, value: u32, count: u5) void {
+        for (0..count) |i| {
+            if ((value >> @intCast(i)) & 1 != 0) w.bytes[w.at / 8] |= @as(u8, 1) << @intCast(w.at % 8);
+            w.at += 1;
+        }
+    }
+
+    fn toByte(w: *BitWriter) void {
+        w.at = (w.at + 7) / 8 * 8;
+    }
+
+    fn raw(w: *BitWriter, text: []const u8) void {
+        @memcpy(w.bytes[w.at / 8 ..][0..text.len], text);
+        w.at += text.len * 8;
+    }
+
+    fn written(w: *const BitWriter) []const u8 {
+        return w.bytes[0 .. (w.at + 7) / 8];
+    }
+};
+
+test "Brotli: metadata passed over, a stored meta-block, and what follows the end left" {
+    if (!brotli_tables.has_dictionary) return;
+    var rig = try Rig.init();
+    const cb = rig.cb;
+    var w = BitWriter{};
+    w.put(0, 1); // WBITS 16
+    w.put(0, 1); // not the last
+    w.put(3, 2); // metadata
+    w.put(0, 1); // reserved
+    w.put(1, 2); // one byte of length
+    w.put(2, 8); // three bytes
+    w.toByte();
+    w.raw("abc");
+    w.put(0, 1); // not the last
+    w.put(0, 2); // four nibbles
+    w.put(4, 16); // five bytes
+    w.put(1, 1); // stored
+    w.toByte();
+    w.raw("hello");
+    w.put(1, 1); // the last
+    w.put(1, 1); // and empty
+    w.toByte();
+    const length = w.written().len;
+    w.raw("after");
+    const stream_bytes = w.written();
+    var out: [64]u8 = undefined;
+    var stream: compression.Stream = .{ .next_in = stream_bytes.ptr, .avail_in = @intCast(stream_bytes.len), .next_out = &out, .avail_out = out.len };
+    try testing.expectEqual(compression.COMPRESS_OK, cb.Uncompress(&stream, compression.FORMAT_BROTLI));
+    try testing.expectEqualStrings("hello", out[0..@intCast(stream.total_out)]);
+    try testing.expectEqual(@as(u64, length), stream.total_in);
+    try testing.expectEqualStrings("after", stream.next_in.?[0..stream.avail_in]);
+    // Fed a byte at a time, the end is found as well.
+    try testing.expectEqualStrings("hello", try inflatePieces(cb, compression.FORMAT_BROTLI, stream_bytes[0..length], &out, 1, 1));
+    try rig.deinit();
+}
+
+test "Brotli: refused - cut short, a large window, no room, a bad padding, packing" {
+    if (!brotli_tables.has_dictionary) return;
+    var rig = try Rig.init();
+    const cb = rig.cb;
+    const packed_bytes = brotli_cases[0].packed_bytes;
+    const out = try testing.allocator.alloc(u8, 200_000);
+    defer testing.allocator.free(out);
+    var cut: compression.Stream = .{ .next_in = packed_bytes.ptr, .avail_in = @intCast(packed_bytes.len - 10), .next_out = out.ptr, .avail_out = @intCast(out.len) };
+    try testing.expectEqual(compression.COMPRESSERR_TRUNCATED, cb.Uncompress(&cut, compression.FORMAT_BROTLI));
+    // The large window of Brotli's extension is not RFC 7932's.
+    const large = [_]u8{ 0x11, 0x00 };
+    var wide: compression.Stream = .{ .next_in = &large, .avail_in = large.len, .next_out = out.ptr, .avail_out = @intCast(out.len) };
+    try testing.expectEqual(compression.COMPRESSERR_DATA, cb.Uncompress(&wide, compression.FORMAT_BROTLI));
+    var small: compression.Stream = .{ .next_in = packed_bytes.ptr, .avail_in = @intCast(packed_bytes.len), .next_out = out.ptr, .avail_out = 100 };
+    try testing.expectEqual(compression.COMPRESSERR_BUFFER, cb.Uncompress(&small, compression.FORMAT_BROTLI));
+    // An empty last meta-block whose padding is not 0.
+    const padded = [_]u8{ 0b0000_0110, 0x80 }; // WBITS 16, last, empty, then a set bit
+    var pad: compression.Stream = .{ .next_in = &padded, .avail_in = 1, .next_out = out.ptr, .avail_out = @intCast(out.len) };
+    try testing.expectEqual(compression.COMPRESS_OK, cb.Uncompress(&pad, compression.FORMAT_BROTLI));
+    const bad_pad = [_]u8{0b1000_0110};
+    pad = .{ .next_in = &bad_pad, .avail_in = 1, .next_out = out.ptr, .avail_out = @intCast(out.len) };
+    try testing.expectEqual(compression.COMPRESSERR_DATA, cb.Uncompress(&pad, compression.FORMAT_BROTLI));
+    // Brotli is unpacked only.
+    var stream: compression.Stream = .{};
+    try testing.expectEqual(compression.COMPRESSERR_STREAM, cb.InitDeflate(&stream, compression.FORMAT_BROTLI, 6));
+    var packing: compression.Stream = .{ .next_in = brotli_sentence, .avail_in = brotli_sentence.len, .next_out = out.ptr, .avail_out = @intCast(out.len) };
+    try testing.expectEqual(compression.COMPRESSERR_STREAM, cb.Compress(&packing, compression.FORMAT_BROTLI, 6));
+    try rig.deinit();
+}

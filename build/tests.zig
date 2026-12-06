@@ -19,6 +19,7 @@ const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
 const cssTestsDir = build_fetched.cssTestsDir;
 const html5libTestsDir = build_fetched.html5libTestsDir;
+const commonmarkDir = build_fetched.commonmarkDir;
 const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
 const Image = build_kernel.Image;
@@ -117,6 +118,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // run.
     test_options.addOption([]const u8, "html5lib_dir", html5libTestsDir(b) orelse "");
     test_options.addOption([]const u8, "xmlts_dir", xmltsDir(b) orelse "");
+    // And CommonMark's and GitHub's examples of Markdown; empty when
+    // scripts/fetch-commonmark.sh has not run.
+    test_options.addOption([]const u8, "commonmark_dir", commonmarkDir(b) orelse "");
     // The kernel C:test/Gpu runs, as the build makes it, for the tests of
     // the code objects amdgpu.resource loads.
     const gpu_test_code = b.createModule(.{
@@ -189,6 +193,12 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     html_mod.addImport("css", css_mod);
     disk_test_mod.addImport("html", html_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);
+    // The heap an html.library page and a css.library cascade hold their
+    // memory in.
+    const heap_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/heap/heap.zig"), .target = b.graph.host });
+    heap_mod.addImport("sdk", sdk);
+    disk_test_mod.addImport("heap", heap_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = heap_mod })).step);
     // The V3D's control list packets and QPU instructions, on their own: the
     // rest of the driver is only of use on the board.
     const v3d_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/facet/driver/v3d/v3d.zig"), .target = b.graph.host });
