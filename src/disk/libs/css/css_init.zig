@@ -102,7 +102,16 @@ pub const LIBRARY_VERSION = 1;
 /// `RestartCascade` begins a walk again with the styles kept, so that an
 /// element styled as before is answered the same style - a calculation
 /// kept once for it, as strings and lists are.
-pub const LIBRARY_REVISION = 14;
+/// 15: containment and containers (E49): `css.Containment`, a group of
+/// its own at the end of `css.Style` - `contain`, `content-visibility`,
+/// `contain-intrinsic-width` and `-height` with their logical longhands
+/// and `contain-intrinsic-size`, `container-type`, `container-name` and
+/// `container`, and `queried` -; `@container` answered for each element
+/// against the containers above it - their sizes, names and `style()`
+/// with custom properties -, and the `cq` units of their sizes, given by
+/// `css.Element.container_width` and `-height` where
+/// `ElementFlags.container_laid` says so.
+pub const LIBRARY_REVISION = 15;
 const BUILD_DATE = "06.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

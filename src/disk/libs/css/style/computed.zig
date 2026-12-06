@@ -31,6 +31,7 @@ const effects = @import("effects.zig");
 const fontrules = @import("fontrules.zig");
 const grid = @import("grid.zig");
 const ui = @import("ui.zig");
+const containment = @import("containment.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -90,6 +91,11 @@ pub const Context = struct {
     /// The element's place among its siblings (`sibling-index()`).
     sibling_index: f64 = 1,
     sibling_count: f64 = 1,
+    /// The `cq` units' containers, width and height (1.15): whether the
+    /// element has a size container above it on the axis, and its
+    /// content box once laid out (`calc.Environment`'s).
+    query_found: [2]bool = .{ false, false },
+    query: [2]?f64 = .{ null, null },
     /// Where strings and lists are kept once; without it each is a copy
     /// of its own.
     kept: ?*Kept = null,
@@ -205,6 +211,7 @@ pub const Builder = struct {
     effects: css.Effects,
     grid: css.Grid,
     ui: css.UI,
+    containment: css.Containment,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -227,6 +234,7 @@ pub const Builder = struct {
             .effects = initial.effects,
             .grid = initial.grid,
             .ui = initial.ui,
+            .containment = initial.containment,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
@@ -430,6 +438,9 @@ pub const Builder = struct {
             .vertical = b.text.writing_mode != .horizontal_tb,
             .sibling_index = b.context.sibling_index,
             .sibling_count = b.context.sibling_count,
+            .container_found = b.context.query_found,
+            .container = b.context.query,
+            .queried = &b.containment.queried,
         };
     }
 
@@ -493,7 +504,7 @@ pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment };
 
 pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -895,6 +906,13 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "scroll-margin-right", side(.ui, "scroll_margin", 1, ui.marginInto(1)) },
     .{ "scroll-margin-bottom", side(.ui, "scroll_margin", 2, ui.marginInto(2)) },
     .{ "scroll-margin-left", side(.ui, "scroll_margin", 3, ui.marginInto(3)) },
+    // The containment group (1.15).
+    .{ "contain", field(.containment, "contain", containment.contain) },
+    .{ "content-visibility", keywordInto(.containment, "content_visibility") },
+    .{ "contain-intrinsic-width", field(.containment, "intrinsic_width", containment.intrinsicInto(0)) },
+    .{ "contain-intrinsic-height", field(.containment, "intrinsic_height", containment.intrinsicInto(1)) },
+    .{ "container-type", keywordInto(.containment, "container_type") },
+    .{ "container-name", fields(.containment, "container_name_count", "container_names", containment.containerName) },
 };
 
 /// A field of a struct in the effects group (`border_image.slice`).
@@ -983,6 +1001,7 @@ pub const initial = struct {
     pub const effects = css.Effects{};
     pub const grid = css.Grid{};
     pub const ui = css.UI{};
+    pub const containment = css.Containment{};
 };
 
 // --- reading a value ----------------------------------------------------------------
@@ -4086,4 +4105,33 @@ test "monospace alone: 13 pixels where the size is the browser's, kept where the
     try testing.expectEqual(@as(f32, 40), (try sizeIn(&twenty, null, "xx-large")).font.size);
     const eight = Context{ .memory = memory, .medium = 8 };
     try testing.expectEqual(@as(f32, 6), (try sizeIn(&eight, null, "xx-small")).font.size);
+}
+
+test "containment computed (1.15): contain, content-visibility, contain-intrinsic-size, containers" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const context = Context{ .memory = arena.memory() };
+    var b = Builder.init(&context);
+    try applyText(&b, "contain", "strict");
+    try testing.expectEqual(css.CSSCN_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT, b.containment.contain);
+    try applyText(&b, "contain", "content");
+    try testing.expectEqual(css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT, b.containment.contain);
+    try applyText(&b, "contain", "paint inline-size");
+    try testing.expectEqual(css.CSSCN_INLINE_SIZE | css.CSSCN_PAINT, b.containment.contain);
+    try applyText(&b, "contain", "none");
+    try testing.expectEqual(@as(u32, 0), b.containment.contain);
+    try applyText(&b, "content-visibility", "auto");
+    try testing.expectEqual(css.ContentVisibility.auto, b.containment.content_visibility);
+    try applyText(&b, "contain-intrinsic-size", "auto 10px none");
+    try testing.expectEqual(css.IntrinsicSize{ .auto = true, .none = false, .length = 10 }, b.containment.intrinsic_width);
+    try testing.expectEqual(css.IntrinsicSize{ .auto = false, .none = true, .length = 0 }, b.containment.intrinsic_height);
+    try applyText(&b, "contain-intrinsic-size", "2em");
+    try testing.expectEqual(css.IntrinsicSize{ .none = false, .length = 32 }, b.containment.intrinsic_height);
+    try applyText(&b, "container", "card side / inline-size");
+    try testing.expectEqual(css.ContainerType.inline_size, b.containment.container_type);
+    try testing.expectEqual(@as(u32, 2), b.containment.container_name_count);
+    try testing.expectEqualStrings("side", std.mem.span(b.containment.container_names.?[1]));
+    try applyText(&b, "container", "none");
+    try testing.expectEqual(css.ContainerType.normal, b.containment.container_type);
+    try testing.expectEqual(@as(u32, 0), b.containment.container_name_count);
 }

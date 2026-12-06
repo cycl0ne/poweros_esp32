@@ -29,6 +29,8 @@ const Node = struct {
     hints: ?[]const u8 = null,
     state: css.ElementState = .{},
     rtl: bool = false,
+    /// Its content box as a size container, once laid out.
+    container: ?[2]f32 = null,
     /// What the test calls it, to find its style by.
     label: []const u8 = "",
     children: []const Node = &.{},
@@ -142,8 +144,12 @@ const Page = struct {
                 .count = @intCast(nodes.len),
                 .type_index = type_index,
                 .type_count = type_count,
-                .flags = .{ .root = root, .empty = node.children.len == 0, .rtl = node.rtl },
+                .flags = .{ .root = root, .empty = node.children.len == 0, .rtl = node.rtl, .container_laid = node.container != null },
             };
+            if (node.container) |size| {
+                e.container_width = size[0];
+                e.container_height = size[1];
+            }
             if (page.words > 0) e.marks = page.marks[page.count * page.words ..].ptr;
             page.count += 1;
             if (node.style) |text| {
@@ -1147,4 +1153,61 @@ test "a font's features (1.12): font-feature-settings, the alternates through @f
     try testing.expectEqual(css.FontPaletteKind.custom, span.palette.kind);
     try testing.expectEqualStrings("--none", std.mem.span(span.palette.name.?));
     try testing.expectEqual(@as(u32, 0), span.palette.family_count);
+}
+
+test "container queries (1.15): sizes and names, style(), the cq units, and what asked them" {
+    const sheets = [_]Sheet{.{ .text =
+        \\.c { container: card / inline-size; --theme: dark }
+        \\.s { container-type: size }
+        \\@container card (width > 300px) { .t { color: red } .t::before { color: blue } }
+        \\@container (height > 100px) { .h { color: blue } }
+        \\@container style(--theme: dark) { .y { color: green } }
+        \\@container nope (width > 0px), #bad { .n { color: red } }
+        \\@container nope (width > 0px) { .n { color: red } }
+        \\@container (min-inline-size: 500px) or card (orientation: portrait) { .o { color: red } }
+        \\.t::before { content: "x" }
+        \\.u { width: 50cqw; height: 10cqh }
+    }};
+    const leaves = [_]Node{
+        .{ .classes = &.{"t"}, .label = "t" },
+        .{ .classes = &.{"h"}, .label = "h" },
+        .{ .classes = &.{"y"}, .label = "y" },
+        .{ .classes = &.{"n"}, .label = "n" },
+        .{ .classes = &.{"o"}, .label = "o" },
+        .{ .classes = &.{"u"}, .label = "u" },
+    };
+    // Laid out: the size container 600 by 200, the inline-size one 400
+    // wide.
+    const laid = [_]Node{.{ .classes = &.{"s"}, .label = "s", .container = .{ 600, 200 }, .children = &.{.{ .classes = &.{"c"}, .label = "c", .container = .{ 400, 50 }, .children = &leaves }} }};
+    var page = try onePage(&sheets, laid[0]);
+    defer page.deinit();
+    try expectColour(&page, "t", red);
+    try testing.expectEqual(blue, page.of("t").before.?.text.color.argb);
+    // `height` asks past the inline-size container.
+    try expectColour(&page, "h", blue);
+    try expectColour(&page, "y", green);
+    try expectColour(&page, "n", black);
+    // Neither the inline size of 500 nor a portrait card.
+    try expectColour(&page, "o", black);
+    try testing.expectEqual(@as(f32, 200), page.style("u").box.width.value.px);
+    try testing.expectEqual(@as(f32, 20), page.style("u").box.height.value.px);
+    try testing.expect(page.style("t").containment.queried);
+    try testing.expect(page.style("h").containment.queried);
+    try testing.expect(page.style("u").containment.queried);
+    try testing.expect(!page.style("y").containment.queried);
+    try testing.expect(!page.style("n").containment.queried);
+    try testing.expectEqual(css.ContainerType.inline_size, page.style("c").containment.container_type);
+    try testing.expectEqualStrings("card", std.mem.span(page.style("c").containment.container_names.?[0]));
+
+    // Not yet laid out: what asks a size is unknown, a cq unit the small
+    // viewport's, and each says it asked.
+    const unlaid = [_]Node{.{ .classes = &.{"s"}, .label = "s", .children = &.{.{ .classes = &.{"c"}, .label = "c", .children = &leaves }} }};
+    var first = try onePage(&sheets, unlaid[0]);
+    defer first.deinit();
+    try expectColour(&first, "t", black);
+    try expectColour(&first, "h", black);
+    try expectColour(&first, "y", green);
+    try testing.expect(first.style("t").containment.queried);
+    try testing.expect(first.style("u").containment.queried);
+    try testing.expectEqual(@as(f32, @floatCast(first.cascade.settings.width / 2)), first.style("u").box.width.value.px);
 }

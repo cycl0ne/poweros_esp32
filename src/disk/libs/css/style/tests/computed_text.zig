@@ -1625,6 +1625,59 @@ fn outlineColor(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+// --- the containment group (1.15) --------------------------------------------------------
+
+/// `contain`: `strict` and `content` for their kinds, the rest in the
+/// grammar's order.
+fn containText(out: *Writer, style: *const css.Style) Error!Written {
+    const bits = style.containment.contain;
+    const strict = css.CSSCN_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT;
+    const content_bits = css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT;
+    if (bits == 0) {
+        try out.writeAll("none");
+    } else if (bits == strict) {
+        try out.writeAll("strict");
+    } else if (bits == content_bits) {
+        try out.writeAll("content");
+    } else {
+        const words = [_]struct { u32, []const u8 }{
+            .{ css.CSSCN_SIZE, "size" },   .{ css.CSSCN_INLINE_SIZE, "inline-size" }, .{ css.CSSCN_LAYOUT, "layout" },
+            .{ css.CSSCN_STYLE, "style" }, .{ css.CSSCN_PAINT, "paint" },
+        };
+        var first = true;
+        for (words) |w| if (bits & w[0] != 0) {
+            if (!first) try out.writeByte(' ');
+            try out.writeAll(w[1]);
+            first = false;
+        };
+    }
+    return .written;
+}
+
+fn intrinsicOf(comptime index: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const size = if (index == 0) style.containment.intrinsic_width else style.containment.intrinsic_height;
+            if (size.auto) try out.writeAll("auto ");
+            if (size.none) try out.writeAll("none") else try px(out, size.length);
+            return .written;
+        }
+    }.f;
+}
+
+fn containerNameText(out: *Writer, style: *const css.Style) Error!Written {
+    const c = style.containment;
+    const names = c.container_names orelse {
+        try out.writeAll("none");
+        return .written;
+    };
+    for (names[0..c.container_name_count], 0..) |name, i| {
+        if (i > 0) try out.writeByte(' ');
+        try serialize.identifier(out, std.mem.span(name));
+    }
+    return .written;
+}
+
 // --- the UI group (1.11) ---------------------------------------------------------------
 
 fn accentColor(out: *Writer, style: *const css.Style) Error!Written {
@@ -2215,6 +2268,12 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "scroll-margin-right", scrollMarginOf(1) },
     .{ "scroll-margin-bottom", scrollMarginOf(2) },
     .{ "scroll-margin-left", scrollMarginOf(3) },
+    .{ "contain", &containText },
+    .{ "content-visibility", keywordOf("containment", "content_visibility") },
+    .{ "contain-intrinsic-width", intrinsicOf(0) },
+    .{ "contain-intrinsic-height", intrinsicOf(1) },
+    .{ "container-type", keywordOf("containment", "container_type") },
+    .{ "container-name", &containerNameText },
     .{ "-webkit-box-orient", &boxOrient },
     .{ "text-overflow", &textOverflow },
     .{ "max-lines", &maxLines },

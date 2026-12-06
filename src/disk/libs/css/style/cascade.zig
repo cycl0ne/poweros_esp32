@@ -120,6 +120,9 @@ const Entry = struct {
     /// 0 for the element itself, else the pseudo-element's `Pseudo` plus
     /// one; `unstyled` for one `StylePseudo` is never asked for.
     pseudo: u8,
+    /// The rule is under an `@container` condition, asked of each
+    /// element it matches (row 13).
+    container: bool = false,
 };
 
 const unstyled: u8 = 0xFF;
@@ -421,6 +424,73 @@ const CustomMap = struct {
 
 const empty_customs = CustomMap{};
 
+/// Whether a container has the name `name` among its `container-name`s.
+fn containerNamed(box: *const css.Containment, name: []const u8) bool {
+    const names = box.container_names orelse return false;
+    for (names[0..box.container_name_count]) |n| {
+        if (std.mem.eql(u8, std.mem.span(n), name)) return true;
+    }
+    return false;
+}
+
+/// Whether a container of a type answers a query that asks the sizes
+/// `asks`: a size container every axis, an inline-size one its inline
+/// axis alone.
+fn eligibleContainer(kind: css.ContainerType, vertical: bool, asks: media.Asks) bool {
+    return switch (kind) {
+        .normal => false,
+        .size => true,
+        .inline_size => !asks.block_axis and !(if (vertical) asks.width else asks.height),
+    };
+}
+
+/// `style()`'s features asked of a container (row 13): its custom
+/// properties' values; a property of CSS's own is not asked, as in
+/// Blink.
+const StyleProbe = struct {
+    cascade: *Cascade,
+    level: *const Level,
+
+    fn hook(p: *StyleProbe) media.StyleHook {
+        return .{ .context = p, .ask = ask };
+    }
+
+    fn ask(context: *anyopaque, name: []const u8, value: ?[]const u8) media.Error!media.Truth {
+        const p: *StyleProbe = @ptrCast(@alignCast(context));
+        if (!std.mem.startsWith(u8, name, "--")) return .unknown;
+        const c = p.cascade;
+        const number = c.names.find(name);
+        const has: ?[]const u8 = if (number) |n| (if (p.level.customs.find(n)) |v| v.text else null) else null;
+        // A registered property's initial value, where it has one.
+        const initial: ?[]const u8 = if (number) |n| (if (c.registeredOf(n)) |r| (if (r.initial) |v| v.text else null) else null) else null;
+        const current = has orelse initial;
+        const wanted = value orelse return media.Truth.of(current != null and !sameTokens(current.?, initial orelse ""));
+        return media.Truth.of(sameTokens(current orelse "", wanted));
+    }
+};
+
+/// Two values alike but for the white space about and between their
+/// tokens, which is one space wherever there is any.
+fn sameTokens(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    const x = std.mem.trim(u8, a, " \t\n\r\x0C");
+    const y = std.mem.trim(u8, b, " \t\n\r\x0C");
+    while (i < x.len and j < y.len) {
+        const space_x = std.ascii.isWhitespace(x[i]);
+        const space_y = std.ascii.isWhitespace(y[j]);
+        if (space_x and space_y) {
+            while (i < x.len and std.ascii.isWhitespace(x[i])) i += 1;
+            while (j < y.len and std.ascii.isWhitespace(y[j])) j += 1;
+            continue;
+        }
+        if (space_x or space_y or x[i] != y[j]) return false;
+        i += 1;
+        j += 1;
+    }
+    return i == x.len and j == y.len;
+}
+
 const Level = struct {
     element: *element.Element,
     style: ?*const css.Style = null,
@@ -435,6 +505,10 @@ const Level = struct {
     /// The rules its `::first-line` and `::first-letter` match: what
     /// `styleOver` styles them by from an element inside it.
     firsts: List(Matched) = .{},
+    /// Its content box as a size container, where it was laid out
+    /// (`css.Element.container_width`, `ElementFlags.container_laid`).
+    container_size: [2]f64 = .{ 0, 0 },
+    container_laid: bool = false,
 };
 
 /// A shadow tree the walk is in (`enterShadow`): the elements entered
@@ -475,6 +549,7 @@ const Groups = struct {
     effects: intern.Set(css.Effects) = .{},
     grid: intern.Set(css.Grid) = .{},
     ui: intern.Set(css.UI) = .{},
+    containment: intern.Set(css.Containment) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -496,6 +571,8 @@ const Matched = struct {
     /// scope.
     proximity: u32 = std.math.maxInt(u32),
     pseudo: u8,
+    /// Its rule is under an `@container` condition (`Entry.container`).
+    container: bool = false,
 };
 
 const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
@@ -787,6 +864,9 @@ pub const Cascade = struct {
     /// The element entered last as it was given, for `styleOver` to read
     /// its `style` and hints again; null once an element is left.
     last_given: ?*const css.Element = null,
+    /// The style being made asked a size container's size by a rule's
+    /// `@container` condition (row 13).
+    asked_container: bool = false,
     /// The longhands a pseudo-element being styled takes, where it takes
     /// only some (`allowedOf`).
     allowed: ?*const Allowed = null,
@@ -1115,9 +1195,10 @@ pub const Cascade = struct {
         for (sheet.conditions.items()) |condition| {
             const answer = switch (condition.kind) {
                 .media => try c.mediaHolds(condition.queries.?),
-                // A container is not laid out before row 13; a
-                // transition's start is not styled before row 15.
-                .container, .starting_style => false,
+                // Asked of each element a rule under it matches.
+                .container => true,
+                // A transition's start is not styled before row 15.
+                .starting_style => false,
             };
             if (!c.index.condition_answers.append(m, answer)) return error.OutOfMemory;
         }
@@ -1206,6 +1287,99 @@ pub const Cascade = struct {
         return true;
     }
 
+    /// Whether the condition `first` of an occurrence's sheet is, or is
+    /// in, an `@container` rule.
+    fn underContainer(c: *const Cascade, occurrence: *const Occurrence, first: u32) bool {
+        _ = c;
+        var at = first;
+        const conditions = occurrence.sheet.conditions.items();
+        while (at != none) : (at = conditions[at].parent) {
+            if (conditions[at].kind == .container) return true;
+        }
+        return false;
+    }
+
+    /// Whether the `@container` conditions a matched rule is under hold
+    /// for the element styled, or for its pseudo-element where `pseudo`
+    /// is not 0 (row 13): each condition one of whose list holds.
+    fn containersHold(c: *Cascade, found: Matched, pseudo: u8) Error!bool {
+        const occurrence = &c.index.occurrences.items()[found.occurrence];
+        const rule = &occurrence.sheet.rules.items()[found.rule];
+        const conditions = occurrence.sheet.conditions.items();
+        var at = rule.condition;
+        while (at != none) : (at = conditions[at].parent) {
+            const condition = conditions[at];
+            if (condition.kind != .container) continue;
+            const list = condition.queries orelse return false;
+            var holds = false;
+            for (0..list.queries.len) |i| {
+                if (try c.containerHolds(list, i, pseudo) == .yes) {
+                    holds = true;
+                    break;
+                }
+            }
+            if (!holds) return false;
+        }
+        return true;
+    }
+
+    /// Condition `index` of an `@container` list against its container
+    /// (CSS Conditional 5): the nearest element above the element - from
+    /// the element itself on for a pseudo-element - with the name the
+    /// condition gives, and a size container on each axis its query asks
+    /// the size of. Unknown without one, and while that one is not laid
+    /// out; a style asks it then, and is to be styled again
+    /// (`css.Containment.queried`).
+    fn containerHolds(c: *Cascade, list: *const media.MediaList, index: usize, pseudo: u8) Error!media.Truth {
+        const name = media.containerName(list, index);
+        const asks = media.containerAsks(list, index);
+        var at: usize = c.depth - @as(usize, if (pseudo == 0) 1 else 0);
+        while (at > 0) {
+            at -= 1;
+            const level = &c.levels.items()[at];
+            const style = level.style orelse continue;
+            const box = style.containment;
+            if (name.len > 0 and !containerNamed(box, name)) continue;
+            const vertical = style.text.writing_mode != .horizontal_tb;
+            if (asks.any()) {
+                if (!eligibleContainer(box.container_type, vertical, asks)) continue;
+                c.asked_container = true;
+                if (!level.container_laid) return .unknown;
+            }
+            const env = media.Environment{
+                .width = level.container_size[0],
+                .height = level.container_size[1],
+                .vertical = vertical,
+                .font_size = style.font.size,
+            };
+            var probe = StyleProbe{ .cascade = c, .level = level };
+            return media.evaluateContainer(list, index, &env, probe.hook(), c.memory);
+        }
+        return .unknown;
+    }
+
+    /// The `cq` units' containers of the element styled, or of its
+    /// pseudo-element where `pseudo` is not 0: the nearest size container
+    /// above it on each axis (CSS Containment 3).
+    fn queryContainers(c: *const Cascade, pseudo: u8, context: *computed.Context) void {
+        var at: usize = c.depth - @as(usize, if (pseudo == 0) 1 else 0);
+        while (at > 0 and !(context.query_found[0] and context.query_found[1])) {
+            at -= 1;
+            const level = &c.levels.items()[at];
+            const style = level.style orelse continue;
+            const kind = style.containment.container_type;
+            if (kind == .normal) continue;
+            const vertical = style.text.writing_mode != .horizontal_tb;
+            for (0..2) |axis| {
+                if (context.query_found[axis]) continue;
+                // An inline-size container's inline axis alone.
+                if (kind == .inline_size and (axis == 0) == vertical) continue;
+                context.query_found[axis] = true;
+                if (level.container_laid) context.query[axis] = level.container_size[axis];
+            }
+        }
+    }
+
     /// Whether a media query list, as `<source media>` or `matchMedia()`
     /// writes one, holds for the cascade's screen; an empty one does.
     pub fn matchMedia(c: *const Cascade, text: []const u8) Error!bool {
@@ -1250,6 +1424,7 @@ pub const Cascade = struct {
         const m = c.memory;
         const list = rule.selectors;
         try c.ask(list);
+        const under_container = c.underContainer(&c.index.occurrences.items()[occurrence], rule.condition);
         for (list.items(), 0..) |*complex, i| {
             if (complex.invalid) continue;
             const entry = Entry{
@@ -1258,6 +1433,7 @@ pub const Cascade = struct {
                 .complex = @intCast(i),
                 .specificity = complex.specificity,
                 .pseudo = pseudoCode(selectors.subjectPseudo(list, complex)),
+                .container = under_container,
             };
             if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
             const number: u32 = @intCast(c.index.entries.len - 1);
@@ -1397,6 +1573,8 @@ pub const Cascade = struct {
         level.firsts.clear();
         level.in_bloom = false;
         level.mark = c.stack.mark();
+        level.container_size = .{ given.container_width, given.container_height };
+        level.container_laid = given.flags.container_laid;
         _ = c.open.append(m, &nobody);
         c.depth += 1;
 
@@ -1677,7 +1855,7 @@ pub const Cascade = struct {
             if (rule.scope != none) {
                 proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place) orelse continue;
             } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, c.matchContext(null, entry.pseudo))) continue;
-            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo };
+            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container };
             if (entry.pseudo == 0) {
                 const global = occurrence.first_rule + entry.rule;
                 if (c.stamps.items()[global] == c.stamp) {
@@ -1828,6 +2006,7 @@ pub const Cascade = struct {
         c.parts.clear();
         for (matched) |found| {
             if (found.pseudo != pseudo) continue;
+            if (found.container and !try c.containersHold(found, pseudo)) continue;
             const occurrence = &c.index.occurrences.items()[found.occurrence];
             const rule = &occurrence.sheet.rules.items()[found.rule];
             const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
@@ -2046,6 +2225,7 @@ pub const Cascade = struct {
 
     fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
         _ = kept;
+        c.asked_container = false;
         try c.gatherParts(given, matched, pseudo);
         // A pseudo-element that takes only some properties.
         c.allowed = allowedOf(pseudo);
@@ -2074,6 +2254,7 @@ pub const Cascade = struct {
             context.sibling_index = @floatFromInt(e.index);
             context.sibling_count = @floatFromInt(e.count);
         }
+        if (c.depth > 0) c.queryContainers(pseudo, &context);
         var b = computed.Builder.init(&context);
         // Custom properties first: every other value may name them.
         try c.decide(.horizontal_tb, .ltr, null);
@@ -2106,6 +2287,8 @@ pub const Cascade = struct {
             try c.computeOne(&b, property, customs);
         }
         try b.finish();
+        // A size container's size asked by a rule's condition.
+        if (c.asked_container) b.containment.queried = true;
         if (pseudo == @intFromEnum(css.Pseudo.before) + 1 or pseudo == @intFromEnum(css.Pseudo.after) + 1) {
             // ::before and ::after make a box only with content.
             if (b.generated.content != .list) return null;
@@ -2276,6 +2459,7 @@ pub const Cascade = struct {
             .effects = try c.groups.effects.intern(table, values, &b.effects),
             .grid = try c.groups.grid.intern(table, values, &b.grid),
             .ui = try c.groups.ui.intern(table, values, &b.ui),
+            .containment = try c.groups.containment.intern(table, values, &b.containment),
         };
         return c.groups.style.intern(table, values, &style);
     }

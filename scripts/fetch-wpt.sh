@@ -33,7 +33,9 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # parsing tests and reftests. Row 10, state, forms and scrolling: the
 # parsing tests and reftests of snapping, overscroll and anchoring,
 # CSSOM View's, and HTML's semantics and rendering - its fields,
-# `<details>`, dialogs and popovers.
+# `<details>`, dialogs and popovers. Row 13, containment and containers:
+# css-contain's parsing tests and reftests (css-conditional's container
+# queries and css-sizing's contain-intrinsic-size are fetched already).
 paths="
 /LICENSE.md
 /css/support/
@@ -116,6 +118,7 @@ paths="
 /css/cssom-view/parsing/
 /html/semantics/
 /html/rendering/
+/css/css-contain/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

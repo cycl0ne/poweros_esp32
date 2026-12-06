@@ -39,9 +39,19 @@
 //! picture-in-picture`, and the tentative `display-state`, `resizable`
 //! and `navigation-controls`. `-webkit-transform-3d` comes with 3D
 //! transforms (the plan's row 16).
+//!
+//! **`@container`'s conditions** (CSS Conditional 5, row 13) are read
+//! by the same parser (`parseContainer`): each condition of the list a
+//! container's name, a query, or both; the query's features a
+//! container's `width`, `height`, `inline-size`, `block-size`,
+//! `aspect-ratio` and `orientation`, and `style()` with custom
+//! properties. Every other feature is unknown, as `scroll-state()` is.
+//! The cascade finds each condition's container and matches the query
+//! against it (`evaluateContainer`).
 
 const std = @import("std");
 const memory_module = @import("memory.zig");
+const grammar = @import("grammar.zig");
 const Memory = memory_module.Memory;
 const List = memory_module.List;
 const input = @import("input.zig");
@@ -130,8 +140,11 @@ pub const Environment = struct {
     forced_colors: ForcedColors = .none,
     display_mode: DisplayMode = .browser,
     /// The initial font's size in CSS pixels: what `em` and `rem` are in
-    /// a query.
+    /// a query; in a container's query, the container's font's.
     font_size: f64 = 16,
+    /// A container's lines run down the page: its `inline-size` is its
+    /// height (row 13).
+    vertical: bool = false,
     /// The initial font's metrics in CSS pixels, where the caller knows
     /// them: an x's height (`ex`), a capital's (`cap`), the advance of a
     /// `0` (`ch`) and of `水` (`ic`), and a line's height (`lh`). Null
@@ -225,6 +238,12 @@ const NodeKind = enum(u8) {
     nested,
     /// `( feature )`: the feature `first`.
     feature,
+    /// `style( query )` of a container's query: the node `first`.
+    style,
+    /// A style feature: `name: value` - the name `span` in the list's
+    /// text, the value `count` bytes from `first` -, or `name` alone
+    /// where `count` is `no_value`.
+    declaration,
     /// `<general-enclosed>` and whatever else is not known: `span` in
     /// the list's text, as written.
     unknown,
@@ -236,6 +255,9 @@ const Node = struct {
     count: u32 = 0,
     span: Span = .{},
 };
+
+/// A style feature's `count` for a name alone.
+const no_value = std.math.maxInt(u32);
 
 const Prefix = enum(u8) { none, min, max };
 const Form = enum(u8) { boolean, plain, range };
@@ -302,6 +324,9 @@ const Name = enum(u8) {
     prefers_contrast,
     forced_colors,
     display_mode,
+    /// A container's alone (row 13).
+    inline_size,
+    block_size,
 };
 
 /// What a feature's values are. All but `keyword` and `mq_boolean` are
@@ -389,6 +414,17 @@ fn info(name: Name) Info {
         .prefers_contrast => .{ .text = "prefers-contrast", .type = .keyword, .keywords = &.{ .no_preference, .more, .less, .custom } },
         .forced_colors => .{ .text = "forced-colors", .type = .keyword, .keywords = &.{ .none, .active } },
         .display_mode => .{ .text = "display-mode", .type = .keyword, .keywords = &.{ .fullscreen, .standalone, .minimal_ui, .browser } },
+        .inline_size => .{ .text = "inline-size", .type = .length },
+        .block_size => .{ .text = "block-size", .type = .length },
+    };
+}
+
+/// Whether a feature is one of a container's: the media features a
+/// container answers, and those it alone has.
+fn ofContainer(name: Name) bool {
+    return switch (name) {
+        .width, .height, .inline_size, .block_size, .aspect_ratio, .orientation => true,
+        else => false,
     };
 }
 
@@ -422,7 +458,15 @@ fn eql(a: []const u8, b: []const u8) bool {
 /// A feature by the name a query gives it, in any case: with `min-` or
 /// `max-` before it, or for `-webkit-device-pixel-ratio` after
 /// `-webkit-`. Null for a name not known.
-fn featureOf(text: []const u8) ?struct { name: Name, prefix: Prefix } {
+fn featureOf(text: []const u8, container: bool) ?Found {
+    const found = anyFeatureOf(text) orelse return null;
+    if (container) return if (ofContainer(found.name)) found else null;
+    return if (found.name == .inline_size or found.name == .block_size) null else found;
+}
+
+const Found = struct { name: Name, prefix: Prefix };
+
+fn anyFeatureOf(text: []const u8) ?Found {
     for (std.enums.values(Name)) |name| {
         if (eql(text, info(name).text)) return .{ .name = name, .prefix = .none };
     }
@@ -458,6 +502,29 @@ pub fn parse(memory: Memory, values: *const syntax.Values, range: Range) Error!M
     while (true) {
         if (at >= range.end or values.items()[at].kind == .comma) {
             try p.addQuery(.{ .start = start, .end = @min(at, range.end) });
+            if (at >= range.end) break;
+            start = at + 1;
+        }
+        at = values.items()[at].end;
+    }
+    return list;
+}
+
+/// Reads `@container`'s prelude (CSS Conditional 5): conditions between
+/// commas, each a container's name (`Query.name`), a query, or both.
+/// Null where one of them is neither: the rule is not read.
+pub fn parseContainer(memory: Memory, values: *const syntax.Values, range: Range) Error!?MediaList {
+    var list = MediaList{};
+    errdefer list.deinit(memory);
+    var p = Parser{ .memory = memory, .values = values, .list = &list, .container = true };
+    var start = range.start;
+    var at = range.start;
+    while (true) {
+        if (at >= range.end or values.items()[at].kind == .comma) {
+            if (!try p.addContainer(.{ .start = start, .end = @min(at, range.end) })) {
+                list.deinit(memory);
+                return null;
+            }
             if (at >= range.end) break;
             start = at + 1;
         }
@@ -544,6 +611,10 @@ const Parser = struct {
     values: *const syntax.Values,
     list: *MediaList,
     depth: u32 = 0,
+    /// `@container`'s conditions: a container's features, and `style()`.
+    container: bool = false,
+    /// Inside `style()`: features in parentheses are style features.
+    in_style: bool = false,
 
     /// Where the list's rows stood, to go back to after a reading that
     /// failed.
@@ -689,14 +760,87 @@ const Parser = struct {
                     const saved = p.mark();
                     if (try p.readCondition(inner, true)) |child| return try p.addNode(.{ .kind = .nested, .first = child });
                     p.reset(saved);
-                    if (try p.readFeature(inner)) |f| return f;
+                    if (p.in_style) {
+                        if (try p.readStyleFeature(inner)) |f| return f;
+                    } else if (try p.readFeature(inner)) |f| return f;
                     p.reset(saved);
                 }
                 return p.addUnknown(index);
             },
-            .function => return p.addUnknown(index),
+            .function => {
+                if (p.container and !p.in_style and p.depth < max_depth and eql(p.word(index), "style")) {
+                    p.depth += 1;
+                    defer p.depth -= 1;
+                    p.in_style = true;
+                    defer p.in_style = false;
+                    const inner = syntax.inside(p.values, index);
+                    const saved = p.mark();
+                    const query = try p.readCondition(inner, true) orelse blk: {
+                        p.reset(saved);
+                        break :blk try p.readStyleFeature(inner);
+                    };
+                    if (query) |q| return try p.addNode(.{ .kind = .style, .first = q });
+                    p.reset(saved);
+                }
+                return p.addUnknown(index);
+            },
             else => return null,
         }
+    }
+
+    /// A style feature of `style()`, inside its parentheses: `name:
+    /// value`, the value as written without the white space about it,
+    /// or a name alone.
+    fn readStyleFeature(p: *Parser, range: Range) Error!?u32 {
+        var c = Cursor.of(p.values, range);
+        c.skipWhitespace();
+        if (c.kind() != .ident) return null;
+        const name = p.word(c.at);
+        c.skip();
+        c.skipWhitespace();
+        const name_span = try p.keepText(name);
+        if (c.done()) return try p.addNode(.{ .kind = .declaration, .span = name_span, .count = no_value });
+        if (c.kind() != .colon) return null;
+        c.skip();
+        c.skipWhitespace();
+        const items = p.values.items();
+        var from: ?u32 = null;
+        var to: u32 = 0;
+        while (!c.done()) : (c.skip()) {
+            const v = items[c.at];
+            if (v.kind == .whitespace) continue;
+            if (from == null) from = v.from;
+            to = v.to;
+        }
+        const value = if (from) |f| p.values.text[f..to] else "";
+        const value_span = try p.keepText(value);
+        return try p.addNode(.{ .kind = .declaration, .span = name_span, .first = value_span.start, .count = value_span.len });
+    }
+
+    /// Text kept in the list's, as written.
+    fn keepText(p: *Parser, text: []const u8) Error!Span {
+        const start: u32 = @intCast(p.list.text.len);
+        if (!p.list.text.appendSlice(p.memory, text)) return error.OutOfMemory;
+        return .{ .start = start, .len = @intCast(text.len) };
+    }
+
+    /// A condition of `@container`'s list: a container's name, a query,
+    /// or both. False for anything else.
+    fn addContainer(p: *Parser, range: Range) Error!bool {
+        var c = Cursor.of(p.values, range);
+        c.skipWhitespace();
+        if (c.done()) return false;
+        var q = Query{ .valid = true };
+        if (c.kind() == .ident and !p.isWord(&c, "not")) {
+            const name = p.word(c.at);
+            if (!grammar.isCustomIdent(name, &.{ "none", "and", "not", "or" })) return false;
+            q.name = try p.keepText(name);
+            c.skip();
+            c.skipWhitespace();
+        }
+        if (!c.done()) q.condition = try p.readCondition(c.rest(), true) orelse return false;
+        if (!p.list.queries.append(p.memory, q)) return error.OutOfMemory;
+        return true;
     }
 
     fn addNode(p: *Parser, n: Node) Error!u32 {
@@ -764,11 +908,11 @@ const Parser = struct {
         var f: Feature = undefined;
         if (items.len == 1) {
             if (p.kindAt(items[0]) != .ident) return null;
-            const found = featureOf(p.word(items[0])) orelse return null;
+            const found = featureOf(p.word(items[0]), p.container) orelse return null;
             if (found.prefix != .none) return null;
             f = .{ .name = found.name, .form = .boolean };
         } else if (p.kindAt(items[0]) == .ident and p.kindAt(items[1]) == .colon) {
-            const found = featureOf(p.word(items[0])) orelse return null;
+            const found = featureOf(p.word(items[0]), p.container) orelse return null;
             if (found.prefix != .none and !isRange(found.name)) return null;
             const v = try p.readValue(found.name, items[2..]) orelse return null;
             f = .{ .name = found.name, .prefix = found.prefix, .form = .plain, .after = v };
@@ -799,7 +943,7 @@ const Parser = struct {
     /// The range feature a part of the range syntax names, alone.
     fn rangeName(p: *const Parser, part: []const u32) ?Name {
         if (part.len != 1 or p.kindAt(part[0]) != .ident) return null;
-        const found = featureOf(p.word(part[0])) orelse return null;
+        const found = featureOf(p.word(part[0]), p.container) orelse return null;
         if (found.prefix != .none or !isRange(found.name)) return null;
         return found.name;
     }
@@ -965,6 +1109,20 @@ fn writeNode(out: *Writer, list: *const MediaList, index: u32) WriteError!void {
         },
         .feature => try writeFeature(out, list, list.features.items()[n.first]),
         .unknown => try out.writeAll(list.string(n.span)),
+        .style => {
+            try out.writeAll("style(");
+            try writeNode(out, list, n.first);
+            try out.writeByte(')');
+        },
+        .declaration => {
+            try out.writeByte('(');
+            try out.writeAll(list.string(n.span));
+            if (n.count != no_value) {
+                try out.writeAll(": ");
+                try out.writeAll(list.text.items()[n.first..][0..n.count]);
+            }
+            try out.writeByte(')');
+        },
     }
 }
 
@@ -1032,6 +1190,74 @@ pub fn evaluate(list: *const MediaList, env: *const Environment, memory: Memory)
     return false;
 }
 
+// --- containers (row 13) ----------------------------------------------------------
+
+/// What `style()` asks of a container: whether its value of the
+/// property `name` is `value` - as written in the query -, or for
+/// `value` null whether it has one other than its initial value.
+pub const StyleHook = struct {
+    context: *anyopaque,
+    ask: *const fn (context: *anyopaque, name: []const u8, value: ?[]const u8) Error!Truth,
+};
+
+/// The axes a condition of `@container` asks the size of: a container
+/// must be a size container on each (CSS Conditional 5's eligible query
+/// container).
+pub const Asks = struct {
+    width: bool = false,
+    height: bool = false,
+    inline_axis: bool = false,
+    block_axis: bool = false,
+
+    pub fn any(a: Asks) bool {
+        return a.width or a.height or a.inline_axis or a.block_axis;
+    }
+};
+
+/// The container's name a condition of a container list names; empty
+/// for none.
+pub fn containerName(list: *const MediaList, index: usize) []const u8 {
+    return list.string(list.queries.items()[index].name);
+}
+
+/// The axes condition `index` of a container list asks the size of.
+pub fn containerAsks(list: *const MediaList, index: usize) Asks {
+    var asks = Asks{};
+    if (list.queries.items()[index].condition) |root| asksOf(list, root, &asks, 0);
+    return asks;
+}
+
+fn asksOf(list: *const MediaList, index: u32, asks: *Asks, depth: u32) void {
+    if (depth > max_depth) return;
+    const n = list.nodes.items()[index];
+    switch (n.kind) {
+        .conjunction, .disjunction => for (list.kids.items()[n.first..][0..n.count]) |kid| asksOf(list, kid, asks, depth + 1),
+        .negation, .nested => asksOf(list, n.first, asks, depth + 1),
+        .feature => switch (list.features.items()[n.first].name) {
+            .width => asks.width = true,
+            .height => asks.height = true,
+            .inline_size => asks.inline_axis = true,
+            .block_size => asks.block_axis = true,
+            else => {
+                asks.width = true;
+                asks.height = true;
+            },
+        },
+        .unknown, .style, .declaration => {},
+    }
+}
+
+/// Matches condition `index` of a container list against the container
+/// chosen for it: its content box in `env` (`width`, `height`,
+/// `vertical`, its font for the units), `style()` asked of `style`.
+/// A condition of a name alone holds.
+pub fn evaluateContainer(list: *const MediaList, index: usize, env: *const Environment, style: ?StyleHook, memory: Memory) Error!Truth {
+    const q = list.queries.items()[index];
+    const root = q.condition orelse return .yes;
+    const m = Matcher{ .list = list, .env = env, .memory = memory, .units = unitsOf(env), .style = style };
+    return m.node(root);
+}
+
 /// What the units relative to the font and the viewport are in a query.
 fn unitsOf(env: *const Environment) calc.Environment {
     const em = env.font_size;
@@ -1061,12 +1287,12 @@ fn unitsOf(env: *const Environment) calc.Environment {
 }
 
 /// Media Queries 4's three values.
-const Truth = enum(u8) {
+pub const Truth = enum(u8) {
     no,
     yes,
     unknown,
 
-    fn of(b: bool) Truth {
+    pub fn of(b: bool) Truth {
         return if (b) .yes else .no;
     }
 
@@ -1096,6 +1322,8 @@ const Matcher = struct {
     env: *const Environment,
     memory: Memory,
     units: calc.Environment,
+    /// What `style()` asks of a container.
+    style: ?StyleHook = null,
 
     fn query(m: *const Matcher, q: Query) Error!Truth {
         if (!q.valid) return .no;
@@ -1125,6 +1353,12 @@ const Matcher = struct {
             .nested => return m.node(n.first),
             .feature => return m.feature(m.list.features.items()[n.first]),
             .unknown => return .unknown,
+            .style => return m.node(n.first),
+            .declaration => {
+                const hook = m.style orelse return .unknown;
+                const value: ?[]const u8 = if (n.count == no_value) null else m.list.text.items()[n.first..][0..n.count];
+                return hook.ask(hook.context, m.list.string(n.span), value);
+            },
         }
     }
 
@@ -1150,7 +1384,7 @@ const Matcher = struct {
     fn boolean(m: *const Matcher, name: Name) bool {
         const env = m.env;
         return switch (name) {
-            .width, .height, .device_width, .device_height, .resolution, .webkit_device_pixel_ratio, .color, .color_index, .monochrome, .grid => m.actual(name) != 0,
+            .width, .height, .inline_size, .block_size, .device_width, .device_height, .resolution, .webkit_device_pixel_ratio, .color, .color_index, .monochrome, .grid => m.actual(name) != 0,
             .aspect_ratio, .device_aspect_ratio, .orientation, .dynamic_range, .prefers_color_scheme, .display_mode => true,
             .scan => env.scan != null,
             .hover => env.hover != .none,
@@ -1174,6 +1408,8 @@ const Matcher = struct {
         return switch (name) {
             .width => env.width,
             .height => env.height,
+            .inline_size => if (env.vertical) env.height else env.width,
+            .block_size => if (env.vertical) env.width else env.height,
             .device_width => env.device_width,
             .device_height => env.device_height,
             .resolution, .webkit_device_pixel_ratio => env.resolution,

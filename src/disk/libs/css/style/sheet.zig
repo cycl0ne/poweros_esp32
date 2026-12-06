@@ -157,13 +157,15 @@ pub const Layer = struct {
 
 /// A condition rules are under: `@media`, `@container`, or
 /// `@starting-style`, which holds only for a transition's start (row
-/// 15). The condition it is in is under its parent.
+/// 15). The condition it is in is under its parent. `@container`'s
+/// holds for some elements: the cascade asks it of each (row 13).
 pub const Condition = struct {
     parent: u32 = none,
     kind: enum(u8) { media, container, starting_style },
-    /// `@media`'s queries.
+    /// `@media`'s queries; `@container`'s conditions
+    /// (`media.parseContainer`).
     queries: ?*media.MediaList = null,
-    /// `@container`'s prelude, kept for row 13.
+    /// `@container`'s prelude, as written.
     prelude: syntax.Range = .{},
 };
 
@@ -659,8 +661,11 @@ const Reader = struct {
             },
             .container => {
                 _ = block orelse return null;
+                // A prelude that does not parse: the rule is not read.
+                var list = try media.parseContainer(r.memory(), r.values(), item.prelude) orelse return null;
+                const queries = try r.keepMedia(&list);
                 var inner = context;
-                inner.condition = try r.addCondition(.{ .parent = context.condition, .kind = .container, .prelude = item.prelude });
+                inner.condition = try r.addCondition(.{ .parent = context.condition, .kind = .container, .queries = queries, .prelude = item.prelude });
                 return inner;
             },
             .starting_style => {

@@ -246,7 +246,9 @@ pub const Element = extern struct {
     /// `CascadeMarkWords` of them, zeroed before it and kept for the
     /// second; null when the sheets ask nothing ahead.
     marks: ?[*]u32 = null,
-    /// A size container's size, once laid out (row 13); zero before.
+    /// A size container's content box, in CSS pixels, once laid out:
+    /// what `@container` and the `cq` units of the elements inside it
+    /// ask, where `flags.container_laid` says so (1.15).
     container_width: f32 = 0,
     container_height: f32 = 0,
 };
@@ -261,7 +263,11 @@ pub const ElementFlags = packed struct(u32) {
     empty: bool = false,
     /// Right to left (`:dir(rtl)`), as HTML works its directionality out.
     rtl: bool = false,
-    _: u28 = 0,
+    /// `container_width` and `container_height` hold: the element, a
+    /// size container, is laid out, and they are its content box's size,
+    /// 0 too. Without it a query of its size is unknown. Since 1.15.
+    container_laid: bool = false,
+    _: u27 = 0,
 };
 
 /// The pseudo-elements `StylePseudo` styles: CSSPE_BEFORE and the rest
@@ -1958,6 +1964,61 @@ pub const UI = extern struct {
     scroll_margin: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
+// --- containment and containers (1.15) -----------------------------------------------
+
+/// `contain`'s values, or'd (CSS Containment 2): `strict` is size,
+/// layout, style and paint, `content` layout, style and paint; 0 is
+/// `none`. Since 1.15.
+pub const CSSCN_SIZE: u32 = 1 << 0;
+pub const CSSCN_INLINE_SIZE: u32 = 1 << 1;
+pub const CSSCN_LAYOUT: u32 = 1 << 2;
+pub const CSSCN_STYLE: u32 = 1 << 3;
+pub const CSSCN_PAINT: u32 = 1 << 4;
+
+/// `content-visibility`. Since 1.15.
+pub const ContentVisibility = enum(u8) { visible, auto, hidden };
+
+/// `container-type`: a size container takes size containment, an
+/// inline-size one inline-size containment, both layout and style
+/// containment as well. Since 1.15.
+pub const ContainerType = enum(u8) { normal, size, inline_size };
+
+/// `contain-intrinsic-width` and `-height`: the size a box with size
+/// containment is laid out as having inside it. Since 1.15.
+pub const IntrinsicSize = extern struct {
+    /// `auto`: the size it was last laid out with, where it was laid
+    /// out; `none` or `length` until it is.
+    auto: bool = false,
+    /// `none`: no size of its own, as if it were empty; else `length`,
+    /// in CSS pixels.
+    none: bool = true,
+    length: f32 = 0,
+};
+
+/// What contains an element's layout and painting, and what makes it a
+/// container that `@container` and the `cq` units ask (CSS Containment 2
+/// and 3): row 13's properties, none of them inherited. Since 1.15
+/// (E49).
+pub const Containment = extern struct {
+    /// `contain`'s `CSSCN_*`, as given: `container-type` and
+    /// `content-visibility` add theirs where the layout reads them.
+    contain: u32 = 0,
+    content_visibility: ContentVisibility = .visible,
+    container_type: ContainerType = .normal,
+    /// `contain-intrinsic-width` and `-height`; the logical longhands
+    /// and `contain-intrinsic-size` set them.
+    intrinsic_width: IntrinsicSize = .{},
+    intrinsic_height: IntrinsicSize = .{},
+    /// `container-name`: its names as written, none for `none`.
+    container_name_count: u32 = 0,
+    container_names: ?[*]const [*:0]const u8 = null,
+    /// The style asked a size container's size - an `@container`
+    /// rule's size query, a `cq` unit -: the element is to be styled
+    /// again once the container is laid out
+    /// (`ElementFlags.container_laid`), and whenever its size changes.
+    queried: bool = false,
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -1983,6 +2044,8 @@ pub const Style = extern struct {
     grid: *const Grid = &no_grid,
     /// Since 1.11.
     ui: *const UI = &no_ui,
+    /// Since 1.15.
+    containment: *const Containment = &no_containment,
 };
 
 /// The effects group's initial values: what a style a program makes of
@@ -1995,6 +2058,10 @@ pub const no_grid = Grid{};
 
 /// The UI group's initial values, as `no_effects` is the effects group's.
 pub const no_ui = UI{};
+
+/// The containment group's initial values, as `no_effects` is the
+/// effects group's.
+pub const no_containment = Containment{};
 
 // --- a page's own fonts (1.12) ----------------------------------------------------------
 

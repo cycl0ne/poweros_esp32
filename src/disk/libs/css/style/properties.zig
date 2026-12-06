@@ -131,6 +131,7 @@ const mask_longhands: []const []const u8 = &.{
 const scroll_paddings = sideNames("scroll-padding-", "");
 const scroll_margins = sideNames("scroll-margin-", "");
 const overscrolls: []const []const u8 = &.{ "overscroll-behavior-x", "overscroll-behavior-y" };
+const intrinsic_sizes: []const []const u8 = &.{ "contain-intrinsic-width", "contain-intrinsic-height" };
 const grid_template_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas" };
 const grid_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow" };
 const background_longhands: []const []const u8 = &.{
@@ -478,6 +479,13 @@ pub const table = [_]Property{
     long("scroll-margin-right", false, "0", "<length>"),
     long("scroll-margin-bottom", false, "0", "<length>"),
     long("scroll-margin-left", false, "0", "<length>"),
+    // Containment and containers (CSS Containment 2 and 3): row 13 (E49).
+    long("contain", false, "none", "none | strict | content | [ [ size | inline-size ] || layout || style || paint ]"),
+    long("content-visibility", false, "visible", "visible | auto | hidden"),
+    long("contain-intrinsic-width", false, "none", "auto? [ none | <length [0,∞]> ]"),
+    long("contain-intrinsic-height", false, "none", "auto? [ none | <length [0,∞]> ]"),
+    long("container-type", false, "normal", "normal | size | inline-size"),
+    long("container-name", false, "none", "none | <custom-ident !none !and !not !or>+"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -524,6 +532,8 @@ pub const table = [_]Property{
     logicalSides("scroll-margin-", "", "scroll-margin-top", scroll_margins)[3],
     logicalOf("overscroll-behavior-inline", "overscroll-behavior-x", overscrolls, .inline_axis),
     logicalOf("overscroll-behavior-block", "overscroll-behavior-x", overscrolls, .block_axis),
+    logicalOf("contain-intrinsic-inline-size", "contain-intrinsic-width", intrinsic_sizes, .inline_axis),
+    logicalOf("contain-intrinsic-block-size", "contain-intrinsic-width", intrinsic_sizes, .block_axis),
 
     // Shorthands.
     short("margin", "<'margin-top'>{1,4}", margins, .sides),
@@ -553,6 +563,8 @@ pub const table = [_]Property{
     short("scroll-margin-block", "<'scroll-margin-top'>{1,2}", &.{ "scroll-margin-block-start", "scroll-margin-block-end" }, .pair),
     short("scroll-margin-inline", "<'scroll-margin-top'>{1,2}", &.{ "scroll-margin-inline-start", "scroll-margin-inline-end" }, .pair),
     short("caret", "<'caret-color'> || <'caret-animation'> || <'caret-shape'>", &.{ "caret-color", "caret-animation", "caret-shape" }, .parts),
+    short("contain-intrinsic-size", "<'contain-intrinsic-width'>{1,2}", intrinsic_sizes, .pair),
+    short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
     short("flex-flow", "<'flex-direction'> || <'flex-wrap'>", &.{ "flex-direction", "flex-wrap" }, .parts),
     short("flex", "none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]", &.{ "flex-grow", "flex-shrink", "flex-basis" }, .special),
     short("gap", "<'row-gap'> <'column-gap'>?", &.{ "row-gap", "column-gap" }, .pair),

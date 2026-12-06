@@ -23,8 +23,10 @@ const CSSBase = _base.CSSBase;
 ///   namespace, id, classes and attributes; its `style` attribute and its
 ///   presentational hints, each a `css.Declarations`; its state (hover,
 ///   focus, checked ...); its place among its siblings and among those of
-///   its name, and how many there are; its language; and the marks of the
-///   walk that looked ahead.
+///   its name, and how many there are; its language; the marks of the
+///   walk that looked ahead; and, for a size container laid out, its
+///   content box (`container_width`, `container_height` and
+///   `flags.container_laid`, 1.15).
 ///
 /// RESULT:
 /// The element's computed style; null when there was not the memory for
@@ -48,6 +50,18 @@ const CSSBase = _base.CSSBase;
 /// them all, sorted by name. The values are computed against the
 /// parent's style, inherited where nothing is declared and the property
 /// inherits, initial where it does not.
+///
+/// Since 1.15 a rule under `@container` applies where its condition
+/// holds for the element: each condition of its list asks the nearest
+/// element above it with the name it gives, and a size container
+/// (`container-type`) on each axis its query asks the size of - its
+/// content box as given when it was entered -; `style()` asks that
+/// element's custom properties. The `cq` units are of the nearest size
+/// container above the element on their axis, the small viewport's
+/// without. A query or unit that asks a container not yet laid out is
+/// unknown, or the small viewport's, and the style's
+/// `containment.queried` says it asked: the caller styles the element
+/// again once the container is laid out.
 ///
 /// CONTEXT:
 /// - Waits: only if the font hook waits.
