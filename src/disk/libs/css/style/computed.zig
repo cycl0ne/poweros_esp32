@@ -356,7 +356,7 @@ pub const Builder = struct {
         b.metrics = null;
     }
 
-    fn bytes(b: *Builder, group: Group) []u8 {
+    pub fn bytes(b: *Builder, group: Group) []u8 {
         return switch (group) {
             inline else => |g| std.mem.asBytes(&@field(b, @tagName(g))),
         };

@@ -46,6 +46,9 @@ const Origin = sheet_module.Origin;
 const selectors = @import("selectors.zig");
 const media = @import("media.zig");
 const values_module = @import("values.zig");
+const animations = @import("animations.zig");
+const interpolate = @import("interpolate.zig");
+const transitions = @import("transitions.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -124,6 +127,9 @@ const Entry = struct {
     /// The rule is under an `@container` condition, asked of each
     /// element it matches (row 13).
     container: bool = false,
+    /// The rule is under `@starting-style`: it holds for an element
+    /// styled for its starting style alone (1.17).
+    starting: bool = false,
 };
 
 const unstyled: u8 = 0xFF;
@@ -576,6 +582,8 @@ const Matched = struct {
     pseudo: u8,
     /// Its rule is under an `@container` condition (`Entry.container`).
     container: bool = false,
+    /// Its rule is under `@starting-style` (`Entry.starting`).
+    starting: bool = false,
 };
 
 const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
@@ -1200,8 +1208,9 @@ pub const Cascade = struct {
                 .media => try c.mediaHolds(condition.queries.?),
                 // Asked of each element a rule under it matches.
                 .container => true,
-                // A transition's start is not styled before row 15.
-                .starting_style => false,
+                // Asked of each element a rule under it matches: those
+                // styled for their starting style (1.17).
+                .starting_style => true,
             };
             if (!c.index.condition_answers.append(m, answer)) return error.OutOfMemory;
         }
@@ -1293,11 +1302,17 @@ pub const Cascade = struct {
     /// Whether the condition `first` of an occurrence's sheet is, or is
     /// in, an `@container` rule.
     fn underContainer(c: *const Cascade, occurrence: *const Occurrence, first: u32) bool {
+        return c.under(occurrence, first, .container);
+    }
+
+    /// Whether the condition `first` of an occurrence's sheet is, or is
+    /// in, a condition of that kind.
+    fn under(c: *const Cascade, occurrence: *const Occurrence, first: u32, kind: @FieldType(sheet_module.Condition, "kind")) bool {
         _ = c;
         var at = first;
         const conditions = occurrence.sheet.conditions.items();
         while (at != none) : (at = conditions[at].parent) {
-            if (conditions[at].kind == .container) return true;
+            if (conditions[at].kind == kind) return true;
         }
         return false;
     }
@@ -1428,6 +1443,7 @@ pub const Cascade = struct {
         const list = rule.selectors;
         try c.ask(list);
         const under_container = c.underContainer(&c.index.occurrences.items()[occurrence], rule.condition);
+        const under_starting = c.under(&c.index.occurrences.items()[occurrence], rule.condition, .starting_style);
         for (list.items(), 0..) |*complex, i| {
             if (complex.invalid) continue;
             const entry = Entry{
@@ -1437,6 +1453,7 @@ pub const Cascade = struct {
                 .specificity = complex.specificity,
                 .pseudo = pseudoCode(selectors.subjectPseudo(list, complex)),
                 .container = under_container,
+                .starting = under_starting,
             };
             if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
             const number: u32 = @intCast(c.index.entries.len - 1);
@@ -1858,7 +1875,7 @@ pub const Cascade = struct {
             if (rule.scope != none) {
                 proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place) orelse continue;
             } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, c.matchContext(null, entry.pseudo))) continue;
-            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container };
+            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting };
             if (entry.pseudo == 0) {
                 const global = occurrence.first_rule + entry.rule;
                 if (c.stamps.items()[global] == c.stamp) {
@@ -2010,6 +2027,7 @@ pub const Cascade = struct {
         for (matched) |found| {
             if (found.pseudo != pseudo) continue;
             if (found.container and !try c.containersHold(found, pseudo)) continue;
+            if (found.starting and !(if (given) |g| g.flags.starting_style else false)) continue;
             const occurrence = &c.index.occurrences.items()[found.occurrence];
             const rule = &occurrence.sheet.rules.items()[found.rule];
             const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
@@ -2289,6 +2307,8 @@ pub const Cascade = struct {
             if (computed.slotOf(property) == null) continue;
             try c.computeOne(&b, property, customs);
         }
+        // Its animations and transitions at its time (1.17).
+        if (pseudo == 0) if (given) |g| try c.animate(&b, g, customs);
         try b.finish();
         // A size container's size asked by a rule's condition.
         if (c.asked_container) b.containment.queried = true;
@@ -2303,14 +2323,18 @@ pub const Cascade = struct {
     /// none, its default is already there (inherited or initial).
     fn computeOne(c: *Cascade, b: *computed.Builder, property: properties.Id, customs: *const CustomMap) Error!void {
         const declaration = c.decisionOf(property) orelse return;
-        const part = c.partOf(property);
+        try c.applySpecified(b, property, c.partOf(property).declared, declaration.value, customs);
+    }
+
+    /// A declared value applied to the builder.
+    fn applySpecified(c: *Cascade, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, value: properties.Specified, customs: *const CustomMap) Error!void {
         const inherited = properties.get(property).inherited;
-        switch (declaration.value) {
+        switch (value) {
             .matches => |run| try b.apply(property, .{
-                .values = &part.declared.values,
-                .store = &part.declared.store,
-                .matches = part.declared.store.matches.items()[run.start..][0..run.count],
-                .address = addressOf(part.declared),
+                .values = &declared.values,
+                .store = &declared.store,
+                .matches = declared.store.matches.items()[run.start..][0..run.count],
+                .address = addressOf(declared),
             }),
             .initial => b.reset(property),
             .wide => |w| switch (w) {
@@ -2319,7 +2343,7 @@ pub const Cascade = struct {
                 // unset, and a revert that found nothing below it.
                 else => if (inherited) b.inherit(property) else b.reset(property),
             },
-            .pending => |pending| try c.computePending(b, property, part, pending, customs),
+            .pending => |pending| try c.computePending(b, property, declared, pending, customs),
         }
     }
 
@@ -2332,10 +2356,10 @@ pub const Cascade = struct {
     /// A value with var() in it: the custom properties put in, read as
     /// the property it was written for, and applied; invalid at
     /// computed-value time when it is no value, and then unset.
-    fn computePending(c: *Cascade, b: *computed.Builder, property: properties.Id, part: *const Part, pending: anytype, customs: *const CustomMap) Error!void {
+    fn computePending(c: *Cascade, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, pending: anytype, customs: *const CustomMap) Error!void {
         const m = c.memory;
         const inherited = properties.get(property).inherited;
-        const text = part.declared.textOf(.{ .start = pending.start, .end = pending.end });
+        const text = declared.textOf(.{ .start = pending.start, .end = pending.end });
         c.text.clear();
         var resolver = MapResolver{ .cascade = c, .map = customs };
         const ok = try custom.substitute(m, text, resolver.resolver(), &c.text, 0);
@@ -2350,7 +2374,7 @@ pub const Cascade = struct {
                 for (out.items()) |d| {
                     if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
                     switch (d.value) {
-                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count], .address = addressOf(part.declared) }),
+                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count], .address = addressOf(declared) }),
                         .initial => return b.reset(property),
                         .wide => |w| return switch (w) {
                             .inherit => b.inherit(property),
@@ -2363,6 +2387,209 @@ pub const Cascade = struct {
             }
         }
         if (inherited) b.inherit(property) else b.reset(property);
+    }
+
+    // --- animations and transitions (1.17) -----------------------------------------------
+
+    /// A `@keyframes` rule found: the sheet it is in, and itself.
+    const Keyframes = struct { sheet: *const Sheet, rule: *const sheet_module.KeyframesRule };
+
+    /// The `@keyframes` rule of a name (CSS Animations 1 §3): of those
+    /// whose conditions hold, the one in the strongest layer, the last of
+    /// them (CSS Cascade 5 §6.4.3); names are compared as written.
+    fn keyframesOf(c: *const Cascade, name: []const u8) ?Keyframes {
+        var best: ?Keyframes = null;
+        var best_rank: u32 = 0;
+        for (c.index.occurrences.items()) |*occurrence| {
+            if (!occurrence.active) continue;
+            for (occurrence.sheet.keyframes.items()) |*rule| {
+                if (!std.mem.eql(u8, rule.name, name)) continue;
+                if (!c.conditionsHold(occurrence, rule.condition)) continue;
+                const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
+                const rank = (@as(u32, @intFromEnum(occurrence.origin)) << 16) | c.index.layers.items()[layer_node].rank;
+                if (best == null or rank >= best_rank) {
+                    best = .{ .sheet = occurrence.sheet, .rule = rule };
+                    best_rank = rank;
+                }
+            }
+        }
+        return best;
+    }
+
+    /// The element's animations at the times `css.Element` gives, and its
+    /// transitions at its time, put over its values (CSS Animations 1 §4,
+    /// CSS Transitions 1 §3): each animation over those before it, the
+    /// transitions over them all (CSS Cascade 5 §6.1's origins).
+    fn animate(c: *Cascade, b: *computed.Builder, given: *const css.Element, customs: *const CustomMap) Error!void {
+        const a = &b.animations;
+        var named = false;
+        for (0..a.name_count) |k| {
+            if (a.names.?[k] != null) named = true;
+        }
+        const set = transitions.setOf(given.transitions);
+        const transitioning = if (set) |s| s.list.len > 0 else false;
+        if (!transitioning and !named) return;
+        const m = c.memory;
+        // The values worked out, `currentcolor` as well, are what is mixed.
+        const work = m.create(computed.Builder) orelse return error.OutOfMemory;
+        defer m.destroy(computed.Builder, work);
+        work.* = b.*;
+        try work.finish();
+        var animated = Allowed.initEmpty();
+        // The transitions whose end is still the value.
+        if (set) |s| for (s.list.items()) |t| {
+            t.applied = if (interpolate.valueOf(work, t.property)) |v| interpolate.same(t.property, v, t.to.value()) else false;
+        };
+        if (named) for (0..a.name_count) |k| {
+            const name = a.names.?[k] orelse continue;
+            // One without a time has just begun.
+            const time = if (k < given.animation_time_count) given.animation_times.?[k] else 0;
+            if (std.math.isNan(time)) continue;
+            const found = c.keyframesOf(std.mem.span(name)) orelse continue;
+            const timing = animations.timingOf(a, k);
+            const progress = animations.progressOf(timing, time) orelse continue;
+            try c.runKeyframes(b, work, found, timing, progress, customs, &animated);
+        };
+        if (set) |s| for (s.list.items()) |t| {
+            if (!t.applied) continue;
+            const p = transitions.progressOf(t, given.time) orelse continue;
+            _ = try interpolate.mix(work, t.property, t.from.value(), t.to.value(), p, true);
+            animated.set(t.property);
+        };
+        var it = animated.iterator(.{});
+        while (it.next()) |i| interpolate.copySlot(b, work, @intCast(i));
+    }
+
+    /// One animation's keyframes at `progress`, mixed into `work` for
+    /// each property they give (CSS Animations 1 §3): between the two
+    /// keyframes on either side that give it, a keyframe at 0% and at
+    /// 100% that does not taken as the value beneath.
+    fn runKeyframes(c: *Cascade, b: *const computed.Builder, work: *computed.Builder, found: Keyframes, timing: animations.Timing, progress: f64, customs: *const CustomMap, animated: *Allowed) Error!void {
+        const m = c.memory;
+        const declared = &found.sheet.declared;
+        const all = found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count];
+        // A view timeline's named ranges are not placed yet: those
+        // keyframes are left out.
+        var frames: List(sheet_module.Keyframe) = .{};
+        defer frames.deinit(m);
+        for (all) |f| if (f.range == .normal) {
+            if (!frames.append(m, f)) return error.OutOfMemory;
+        };
+        const list = frames.items();
+        if (list.len == 0) return;
+        // In order of their offsets, those of one offset as written.
+        std.sort.insertion(sheet_module.Keyframe, list, {}, struct {
+            fn less(_: void, x: sheet_module.Keyframe, y: sheet_module.Keyframe) bool {
+                return x.offset < y.offset;
+            }
+        }.less);
+        // What each gives, and its values once worked out, made when
+        // first needed.
+        const gives = m.alloc(Allowed, list.len) orelse return error.OutOfMemory;
+        defer m.free(Allowed, gives);
+        const built = m.alloc(?*computed.Builder, list.len) orelse return error.OutOfMemory;
+        @memset(built, null);
+        defer {
+            for (built) |kb| if (kb) |x| m.destroy(computed.Builder, x);
+            m.free(?*computed.Builder, built);
+        }
+        var any = Allowed.initEmpty();
+        for (list, gives) |f, *g| {
+            g.* = Allowed.initEmpty();
+            for (declared.declarationsOf(f.block)) |d| {
+                const property = physicalOf(d.property, b.text.writing_mode, b.text.direction);
+                if (interpolate.animatable(property)) g.set(property);
+            }
+            any.setUnion(g.*);
+        }
+        const timing_function = properties.id("animation-timing-function");
+        var it = any.iterator(.{});
+        while (it.next()) |i| {
+            const property: properties.Id = @intCast(i);
+            // The keyframes on either side, -1 for the value beneath.
+            var before: isize = -1;
+            var before_offset: f64 = 0;
+            var after: isize = -1;
+            var after_offset: f64 = 1;
+            for (list, gives, 0..) |f, g, n| {
+                if (!g.isSet(property)) continue;
+                const offset: f64 = f.offset;
+                if (offset <= progress) {
+                    before = @intCast(n);
+                    before_offset = offset;
+                } else {
+                    after = @intCast(n);
+                    after_offset = offset;
+                    break;
+                }
+            }
+            // At a keyframe of 100%, its value.
+            if (after < 0 and before >= 0 and before_offset >= 1) {
+                after = before;
+                after_offset = before_offset;
+            }
+            const span = after_offset - before_offset;
+            const local = if (span <= 0) 1 else (progress - before_offset) / span;
+            // The keyframe's own easing, else the animation's.
+            var easing = timing.easing;
+            if (before >= 0) {
+                const kb = try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs);
+                if (keyframeGives(declared, list[@intCast(before)], timing_function) and kb.animations.easing_count > 0) easing = kb.animations.easings.?[0];
+            }
+            const x = if (before >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property) else interpolate.valueOf(work, property);
+            const y = if (after >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property) else interpolate.valueOf(work, property);
+            _ = try interpolate.mix(work, property, x orelse continue, y orelse continue, animations.ease(easing, local), false);
+            animated.set(property);
+        }
+    }
+
+    fn keyframeGives(declared: *const sheet_module.Declared, f: sheet_module.Keyframe, property: properties.Id) bool {
+        for (declared.declarationsOf(f.block)) |d| if (d.property == property) return true;
+        return false;
+    }
+
+    /// A keyframe's values: the element's, its declarations put over them
+    /// - those of the font first, which the others' units take -, and
+    /// worked out.
+    fn keyframeBuilder(c: *Cascade, b: *const computed.Builder, declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, built: []?*computed.Builder, n: usize, customs: *const CustomMap) Error!*computed.Builder {
+        if (built[n]) |kb| return kb;
+        const kb = c.memory.create(computed.Builder) orelse return error.OutOfMemory;
+        kb.* = b.*;
+        built[n] = kb;
+        const declarations = declared.declarationsOf(list[n].block);
+        for ([_]bool{ true, false }) |first| {
+            for (declarations) |d| {
+                const property = physicalOf(d.property, kb.text.writing_mode, kb.text.direction);
+                const is_early = std.mem.indexOfScalar(properties.Id, &early, property) != null;
+                if (is_early != first) continue;
+                if (!interpolate.animatable(property) and property != properties.id("animation-timing-function")) continue;
+                try c.applySpecified(kb, property, declared, d.value, customs);
+                if (property == properties.id("font-size")) kb.settleFontSize();
+            }
+        }
+        try kb.finish();
+        return kb;
+    }
+
+    /// The element's transitions kept up as its style changes from
+    /// `before` to `after` (`StartTransitions`): the properties `after`'s
+    /// animations give start none.
+    pub fn startTransitions(c: *Cascade, given: *css.Element, before: *const css.Style, after: *const css.Style) Error!bool {
+        try c.build();
+        var animated = Allowed.initEmpty();
+        const a = after.animations;
+        for (0..a.name_count) |k| {
+            const name = a.names.?[k] orelse continue;
+            const found = c.keyframesOf(std.mem.span(name)) orelse continue;
+            for (found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count]) |f| {
+                for (found.sheet.declared.declarationsOf(f.block)) |d| animated.set(physicalOf(d.property, after.text.writing_mode, after.text.direction));
+            }
+        }
+        return transitions.start(c.memory, given, before, after, &animated, &physicalOf);
+    }
+
+    pub fn freeTransitions(c: *Cascade, given: ?*css.Transitions) void {
+        transitions.free(c.memory, given);
     }
 
     /// The element's custom properties: its parent's, with those it

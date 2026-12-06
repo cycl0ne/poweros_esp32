@@ -46,6 +46,8 @@ const SourceSizeA = @import("cascade/sourcesize.zig").SourceSizeA;
 const FontFace = @import("cascade/fontface.zig").FontFace;
 const StateEffects = @import("cascade/stateeffects.zig").StateEffects;
 const RestartCascade = @import("cascade/restartcascade.zig").RestartCascade;
+const StartTransitions = @import("cascade/starttransitions.zig").StartTransitions;
+const FreeTransitions = @import("cascade/freetransitions.zig").FreeTransitions;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -102,6 +104,8 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/fontface.zig"),
     @embedFile("cascade/stateeffects.zig"),
     @embedFile("cascade/restartcascade.zig"),
+    @embedFile("cascade/starttransitions.zig"),
+    @embedFile("cascade/freetransitions.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -203,6 +207,12 @@ fn lvoStateEffects(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Elem
 fn lvoRestartCascade(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
     return RestartCascade(cb, cascade);
 }
+fn lvoStartTransitions(cb: *CSSBase, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) callconv(.c) bool {
+    return StartTransitions(cb, cascade, element, before, after);
+}
+fn lvoFreeTransitions(cb: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) callconv(.c) void {
+    return FreeTransitions(cb, cascade, transitions);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -242,6 +252,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoFontFace),
     vec(lvoStateEffects),
     vec(lvoRestartCascade),
+    vec(lvoStartTransitions),
+    vec(lvoFreeTransitions),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

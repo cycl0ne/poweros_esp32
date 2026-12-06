@@ -31,6 +31,7 @@
 //! is kept as its block, for the rows that use it.
 
 const std = @import("std");
+const css = @import("sdk").css;
 const memory_module = @import("memory.zig");
 const Memory = memory_module.Memory;
 const List = memory_module.List;
@@ -201,6 +202,27 @@ pub const Kept = struct {
     condition: u32 = none,
 };
 
+/// A `@keyframes` rule read (1.17): its name and its keyframes, the
+/// sheet's `keyframe_list` from `first`, `count` of them, in the order
+/// they were written.
+pub const KeyframesRule = struct {
+    name: []const u8,
+    layer: u32 = none,
+    condition: u32 = none,
+    first: u32 = 0,
+    count: u32 = 0,
+};
+
+/// A keyframe: one of its selector's offsets - from 0 to 1, of a view
+/// timeline's `range` where it names one - and its declarations, but
+/// those marked `!important`. A selector of several offsets makes one
+/// keyframe for each, sharing the declarations.
+pub const Keyframe = struct {
+    offset: f32,
+    range: css.RangeName = .normal,
+    block: Block,
+};
+
 pub const KeptKind = enum(u8) {
     font_face,
     counter_style,
@@ -210,6 +232,51 @@ pub const KeptKind = enum(u8) {
     font_palette_values,
     view_transition,
 };
+
+/// A keyframe selector's offsets, into `out`; null where one does not
+/// read.
+fn keyframeOffsets(values: *const syntax.Values, range: syntax.Range, out: []Keyframe) ?usize {
+    var cursor = syntax.Cursor.of(values, range);
+    var n: usize = 0;
+    while (true) {
+        cursor.skipWhitespace();
+        if (cursor.done() or n == out.len) return null;
+        var k = Keyframe{ .offset = 0, .block = .{} };
+        switch (cursor.kind()) {
+            .ident => {
+                const word = values.string(cursor.value().value);
+                if (std.ascii.eqlIgnoreCase(word, "from")) {
+                    k.offset = 0;
+                } else if (std.ascii.eqlIgnoreCase(word, "to")) {
+                    k.offset = 1;
+                } else {
+                    var lower: [16]u8 = undefined;
+                    if (word.len > lower.len) return null;
+                    for (word, 0..) |c, i| lower[i] = if (c == '-') '_' else std.ascii.toLower(c);
+                    k.range = std.meta.stringToEnum(css.RangeName, lower[0..word.len]) orelse return null;
+                    if (k.range == .normal or k.range == .scroll) return null;
+                    cursor.skip();
+                    cursor.skipWhitespace();
+                    if (cursor.done() or cursor.kind() != .percentage) return null;
+                    k.offset = @floatCast(cursor.value().number / 100);
+                }
+            },
+            .percentage => {
+                const p = cursor.value().number;
+                if (p < 0 or p > 100) return null;
+                k.offset = @floatCast(p / 100);
+            },
+            else => return null,
+        }
+        out[n] = k;
+        n += 1;
+        cursor.skip();
+        cursor.skipWhitespace();
+        if (cursor.done()) return n;
+        if (cursor.kind() != .comma) return null;
+        cursor.skip();
+    }
+}
 
 pub const Namespace = selectors.Namespaces.Prefix;
 
@@ -241,6 +308,9 @@ pub const Sheet = struct {
     default_namespace: ?[]const u8 = null,
     registrations: List(custom.Registration) = .{},
     kept: List(Kept) = .{},
+    /// Its `@keyframes` rules, read (1.17).
+    keyframes: List(KeyframesRule) = .{},
+    keyframe_list: List(Keyframe) = .{},
     /// The sheet's own media (`CSSA_Media`); null for all.
     queries: ?*media.MediaList = null,
     /// Selector lists the sheet made itself: `&` for declarations after
@@ -280,6 +350,8 @@ pub const Sheet = struct {
         sheet.imports.deinit(m);
         sheet.namespaces.deinit(m);
         sheet.kept.deinit(m);
+        sheet.keyframes.deinit(m);
+        sheet.keyframe_list.deinit(m);
         sheet.synthetic.deinit(m);
         m.free(u8, sheet.address);
         sheet.declared.deinit();
@@ -693,9 +765,62 @@ const Reader = struct {
                     else => unreachable,
                 };
                 if (!r.sheet.kept.append(r.memory(), .{ .kind = kind, .prelude = item.prelude, .block = syntax.inside(r.values(), b), .layer = context.layer, .condition = context.condition })) return error.OutOfMemory;
+                if (kind == .keyframes) try r.keyframes(item, b, context);
                 return null;
             },
         }
+    }
+
+    /// A `@keyframes` rule (CSS Animations 1 §3): its name - a name but
+    /// `none` and the CSS-wide keywords, or a string -, then each
+    /// keyframe whose selector reads, `from`, `to`, percentages from 0%
+    /// to 100%, or a view timeline's range and a percentage (CSS
+    /// Scroll-driven Animations 1 §4.5). A rule of another name is not
+    /// read; a keyframe of another selector is left out.
+    fn keyframes(r: *Reader, item: syntax.Item, block: u32, context: Context) Error!void {
+        const m = r.memory();
+        const text = r.values();
+        var cursor = syntax.Cursor.of(text, item.prelude);
+        cursor.skipWhitespace();
+        if (cursor.done()) return;
+        const kind = cursor.kind();
+        if (kind != .ident and kind != .string) return;
+        const rule_name = text.string(cursor.value().value);
+        if (kind == .ident) {
+            for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule", "default" }) |word| {
+                if (std.ascii.eqlIgnoreCase(rule_name, word)) return;
+            }
+        } else if (rule_name.len == 0) return;
+        cursor.skip();
+        cursor.skipWhitespace();
+        if (!cursor.done()) return;
+        var rule = KeyframesRule{ .name = rule_name, .layer = context.layer, .condition = context.condition, .first = @intCast(r.sheet.keyframe_list.len) };
+        var items: List(syntax.Item) = .{};
+        defer items.deinit(m);
+        try syntax.blockContents(m, text, syntax.inside(text, block), &items);
+        var declarations: List(syntax.Item) = .{};
+        defer declarations.deinit(m);
+        for (items.items()) |keyframe| {
+            if (keyframe.kind != .qualified_rule) continue;
+            const inner = keyframe.block orelse continue;
+            var offsets: [16]Keyframe = undefined;
+            const n = keyframeOffsets(text, keyframe.prelude, &offsets) orelse continue;
+            var inner_items: List(syntax.Item) = .{};
+            defer inner_items.deinit(m);
+            try syntax.blockContents(m, text, syntax.inside(text, inner), &inner_items);
+            declarations.clear();
+            for (inner_items.items()) |d| {
+                if (d.kind != .declaration or d.important) continue;
+                if (!declarations.append(m, d)) return error.OutOfMemory;
+            }
+            const read = try r.sheet.declared.readBlock(declarations.items());
+            for (offsets[0..n]) |*k| {
+                k.block = read;
+                if (!r.sheet.keyframe_list.append(m, k.*)) return error.OutOfMemory;
+            }
+        }
+        rule.count = @intCast(r.sheet.keyframe_list.len - rule.first);
+        if (!r.sheet.keyframes.append(m, rule)) return error.OutOfMemory;
     }
 
     fn addCondition(r: *Reader, condition: Condition) Error!u32 {

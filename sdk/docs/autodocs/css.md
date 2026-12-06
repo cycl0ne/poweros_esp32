@@ -20,6 +20,7 @@ Generated from the source by `./zig build autodoc`.
 - [DisposeSheet](#disposesheet) - A sheet given back with the sheets imported into it. Null does nothing.
 - [EnterShadowTree](#entershadowtree) - A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
 - [FontFace](#fontface) - A face of the cascade's `@font-face` rules: the fonts a page brings, for the program to fetch and to match the families of `css.Font` against before the system's.
+- [FreeTransitions](#freetransitions) - An element's transitions given back: for a program that drops the element, or the page, while some still run.
 - [ImportSheet](#importsheet) - The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
 - [LeaveElement](#leaveelement) - The element entered last and not yet left, left, once its children are done.
 - [LeaveShadowTree](#leaveshadowtree) - The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
@@ -36,6 +37,7 @@ Generated from the source by `./zig build autodoc`.
 - [ScopeElement](#scopeelement) - The element entered last made `:scope` to `MatchSelector` until it is left.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
 - [SourceSizeA](#sourcesizea) - The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
+- [StartTransitions](#starttransitions) - An element's transitions kept up as its style changes (CSS Transitions 1 §3): for a program that styles an element again - a state changed, a class, the page's size - and is to show its values going over from the old style to the new.
 - [StateEffects](#stateeffects) - The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
@@ -876,6 +878,64 @@ while (cb.FontFace(cascade, index)) |face| : (index += 1) {
         if (source.kind == .url) fetchFont(family, face.base, source.text);
     }
 }
+```
+
+## FreeTransitions
+
+An element's transitions given back: for a program that drops the element, or the page, while some still run.
+
+**SYNOPSIS**
+
+```zig
+fn FreeTransitions(cb: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) void
+```
+
+**SINCE**
+
+1.17. LVO -156.
+
+**INPUTS**
+
+- `cascade` - the cascade whose `StartTransitions` made them.
+- `transitions` - `css.Element.transitions`; null is none.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+The transitions and the values they kept are given back.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`transitions` is not to be used after it; the caller sets the
+element's to null.
+
+**NOTES**
+
+Before `DisposeCascade`: the transitions are in the cascade's memory.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StartTransitions`
+
+**EXAMPLES**
+
+```zig
+cb.FreeTransitions(cascade, element.transitions);
+element.transitions = null;
 ```
 
 ## ImportSheet
@@ -2021,6 +2081,101 @@ None known.
 // 1024 pixels wide: 50vw is 512.
 const width = cb.SourceSizeA(cascade, "(max-width: 600px) 100vw, 50vw");
 const shown = if (width >= 0) width else viewport_width;
+```
+
+## StartTransitions
+
+An element's transitions kept up as its style changes (CSS Transitions 1 §3): for a program that styles an element again - a state changed, a class, the page's size - and is to show its values going over from the old style to the new.
+
+**SYNOPSIS**
+
+```zig
+fn StartTransitions(cb: *CSSBase, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool
+```
+
+**SINCE**
+
+1.17. LVO -152.
+
+**INPUTS**
+
+- `cascade` - the cascade that styled the element.
+- `element` - the element as it was styled: `time` the time the
+  change happens at, in seconds on the page's clock; `transitions`
+  the transitions this call left it, or null.
+- `before` - the style the element had, as it was shown: its
+  transitions in it.
+- `after` - the style the cascade answered it now.
+
+**RESULT**
+
+True while one of its transitions runs: the element is to be styled
+again as its time goes on.
+
+**BEHAVIOR**
+
+The transitions done by `time` end. With `before` the same as `after`
+that is all; otherwise those of properties `after`'s
+`transition-property` no longer names are cancelled, and each
+property it names (`all` every one that animates, a shorthand its
+longhands) whose value changed starts one from its value in `before`
+to that in `after`, after `transition-delay`, over
+`transition-duration`, eased by `transition-timing-function` - but
+where the two are not interpolated and `transition-behavior` is not
+`allow-discrete`, where its duration and delay together are not more
+than 0, and for a property one of `after`'s animations gives (CSS
+Animations 1 §4: an animation's change starts none). A transition
+still running goes on while its end is the property's value; one
+whose property changed again is replaced, by one from where it was,
+a reversal shortened as much as the one before had run (CSS
+Transitions 1 §3's reversing shortening factor). `element.transitions`
+is made, changed, or given back when none is left.
+
+The cascade shows each transition when it styles the element: at
+`element.time`, between its two values, while the value the element
+would have without it is still its end; before its delay is over its
+first value (a transition fills backwards). Transitions are put over
+animations and every declaration (CSS Cascade 5 §6.1).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The transitions are the library's, the values they go between
+copied: they outlive the styles, and a `ResetCascade`. They are given
+back by this call once none is left, or with `FreeTransitions` -
+before the cascade is disposed of.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`. A
+value with a calculation or a gradient in it is not copied: such a
+property does not transition. Without the memory for one, no
+transition starts. An element first styled transitions from its
+starting style: styled before with `css.ElementFlags.starting_style`,
+as `@starting-style` rules hold for it.
+
+**BUGS**
+
+Transforms of different functions are not mixed through a matrix;
+they go over half way.
+
+**SEE ALSO**
+
+`FreeTransitions`, `StyleElement`, `RestartCascade`
+
+**EXAMPLES**
+
+```zig
+element.time = clock.seconds();
+const now = styleAgain(node);
+if (cb.StartTransitions(cascade, &element, node.style, now)) schedule(node);
+node.style = now;
 ```
 
 ## StateEffects

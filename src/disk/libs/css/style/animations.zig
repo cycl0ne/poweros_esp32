@@ -401,3 +401,195 @@ pub fn timelineScope(b: *Builder, s: Source) Error!void {
     b.animations.timeline_scope_count = @intCast(n);
     b.animations.timeline_scope = if (n == 0) null else try computed.keepSlice(b, [*:0]const u8, list[0..n]);
 }
+
+// --- running them (1.17) -------------------------------------------------------------
+
+/// An animation's timing: the items of its lists at its place, as CSS
+/// Animations 1 §4 takes a list with fewer items again from its first.
+pub const Timing = struct {
+    duration: f64 = 0,
+    delay: f64 = 0,
+    iterations: f64 = 1,
+    direction: css.AnimationDirection = .normal,
+    fill: css.FillMode = .none,
+    easing: css.Easing = .{},
+    composition: css.Composition = .replace,
+    /// On a scroll or view timeline: the time is a progress, the
+    /// duration `auto` the whole timeline, and the delays none.
+    progress: bool = false,
+};
+
+fn itemOf(comptime T: type, count: u32, items: ?[*]const T, k: usize, initial: T) T {
+    if (count == 0) return initial;
+    return items.?[k % count];
+}
+
+pub fn timingOf(a: *const css.Animations, k: usize) Timing {
+    const timeline = itemOf(css.Timeline, a.timeline_count, a.timelines, k, .{});
+    const progress = timeline.kind == .scroll or timeline.kind == .view or timeline.kind == .named;
+    var duration: f64 = itemOf(f32, a.duration_count, a.durations, k, -1);
+    if (duration < 0) duration = if (progress) 1 else 0;
+    return .{
+        .duration = duration,
+        .delay = if (progress) 0 else itemOf(f32, a.delay_count, a.delays, k, 0),
+        .iterations = itemOf(f32, a.iteration_count, a.iterations, k, 1),
+        .direction = itemOf(css.AnimationDirection, a.direction_count, a.directions, k, .normal),
+        .fill = itemOf(css.FillMode, a.fill_mode_count, a.fill_modes, k, .none),
+        .easing = itemOf(css.Easing, a.easing_count, a.easings, k, .{}),
+        .composition = itemOf(css.Composition, a.composition_count, a.compositions, k, .replace),
+        .progress = progress,
+    };
+}
+
+/// Where an animation is at `time` (Web Animations 1 §4.8): its
+/// iteration's progress from 0 to 1, its direction applied; null where
+/// it has no effect - before its delay or after its end without a fill
+/// that keeps it.
+pub fn progressOf(t: Timing, time: f64) ?f64 {
+    const count = @max(0, t.iterations);
+    const local = if (t.progress) time * t.duration else time;
+    const active = if (t.duration == 0 or count == 0) 0 else t.duration * count;
+    const Phase = enum { before, active, after };
+    const phase: Phase = if (local < t.delay) .before else if (active > 0 and local < t.delay + active) .active else .after;
+    var overall: f64 = undefined;
+    switch (phase) {
+        .before => {
+            if (t.fill != .backwards and t.fill != .both) return null;
+            overall = 0;
+        },
+        .after => {
+            if (t.fill != .forwards and t.fill != .both) return null;
+            if (std.math.isInf(count)) return null;
+            overall = count;
+        },
+        .active => overall = (local - t.delay) / t.duration,
+    }
+    var iteration = @floor(overall);
+    var simple = overall - iteration;
+    // At an iteration's end after the active phase, the end of the last.
+    if (phase == .after and simple == 0 and count > 0) {
+        simple = 1;
+        iteration -= 1;
+    }
+    const odd = @mod(iteration, 2) == 1;
+    return switch (t.direction) {
+        .normal => simple,
+        .reverse => 1 - simple,
+        .alternate => if (odd) 1 - simple else simple,
+        .alternate_reverse => if (odd) simple else 1 - simple,
+    };
+}
+
+/// An easing function's output at `x` (CSS Easing 2 §2).
+pub fn ease(e: css.Easing, x: f64) f64 {
+    return switch (e.kind) {
+        .linear => x,
+        .ease => bezier(0.25, 0.1, 0.25, 1, x),
+        .ease_in => bezier(0.42, 0, 1, 1, x),
+        .ease_out => bezier(0, 0, 0.58, 1, x),
+        .ease_in_out => bezier(0.42, 0, 0.58, 1, x),
+        .cubic_bezier => bezier(e.x1, e.y1, e.x2, e.y2, x),
+        .steps => steps(e, x),
+        .stops => linear(e.stops.?[0..e.stop_count], x),
+    };
+}
+
+/// A cubic Bézier curve from (0, 0) to (1, 1) at `x`: its parameter
+/// found by Newton's method, by halving where that does not settle;
+/// outside 0 to 1 the line its end goes on in (§2.2).
+fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) f64 {
+    if (x <= 0) {
+        if (x1 > 0) return y1 / x1 * x;
+        if (y1 == 0 and x2 > 0) return y2 / x2 * x;
+        return 0;
+    }
+    if (x >= 1) {
+        if (x2 < 1) return 1 + (y2 - 1) / (x2 - 1) * (x - 1);
+        if (y2 == 1 and x1 < 1) return 1 + (y1 - 1) / (x1 - 1) * (x - 1);
+        return 1;
+    }
+    const cx = 3 * x1;
+    const bx = 3 * (x2 - x1) - cx;
+    const ax = 1 - cx - bx;
+    const cy = 3 * y1;
+    const by = 3 * (y2 - y1) - cy;
+    const ay = 1 - cy - by;
+    const curveX = struct {
+        fn at(a: f64, b: f64, c: f64, t: f64) f64 {
+            return ((a * t + b) * t + c) * t;
+        }
+    }.at;
+    var t = x;
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        const err = curveX(ax, bx, cx, t) - x;
+        if (@abs(err) < 1e-7) return curveX(ay, by, cy, t);
+        const slope = (3 * ax * t + 2 * bx) * t + cx;
+        if (@abs(slope) < 1e-6) break;
+        t -= err / slope;
+    }
+    var low: f64 = 0;
+    var high: f64 = 1;
+    t = x;
+    i = 0;
+    while (i < 40) : (i += 1) {
+        const v = curveX(ax, bx, cx, t);
+        if (@abs(v - x) < 1e-7) break;
+        if (v < x) low = t else high = t;
+        t = (low + high) / 2;
+    }
+    return curveX(ay, by, cy, t);
+}
+
+/// `steps()` at `x` (§2.3).
+fn steps(e: css.Easing, x: f64) f64 {
+    const n: f64 = @floatFromInt(e.steps);
+    var step = @floor(x * n);
+    switch (e.position) {
+        .start, .jump_start, .jump_both => step += 1,
+        else => {},
+    }
+    if (x >= 0 and step < 0) step = 0;
+    const jumps: f64 = switch (e.position) {
+        .jump_both => n + 1,
+        .jump_none => n - 1,
+        else => n,
+    };
+    if (x <= 1 and step > jumps) step = jumps;
+    return step / jumps;
+}
+
+/// `linear()` at `x` (§2.1.3): between the stops it falls between, the
+/// last of those at its input; before the first and after the last, on
+/// the line the two there make.
+fn linear(stops: []const css.LinearStop, x: f64) f64 {
+    if (stops.len == 1) return stops[0].output;
+    var i: usize = 0;
+    // The last pair whose first stop is at x or before.
+    while (i + 2 < stops.len and stops[i + 1].input <= x) i += 1;
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (b.input == a.input) return if (x < a.input) a.output else b.output;
+    return a.output + (b.output - a.output) * (x - a.input) / (b.input - a.input);
+}
+
+test "easing functions and an animation's progress (1.17)" {
+    const testing = std.testing;
+    try testing.expectApproxEqAbs(@as(f64, 0.5), ease(.{ .kind = .linear }, 0.5), 1e-9);
+    // ease-in-out is symmetric.
+    try testing.expectApproxEqAbs(@as(f64, 0.5), ease(.{ .kind = .ease_in_out }, 0.5), 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 0.8024033877399112), ease(.{ .kind = .ease }, 0.5), 1e-5);
+    try testing.expectEqual(@as(f64, 0.25), ease(.{ .kind = .steps, .steps = 4 }, 0.3));
+    try testing.expectEqual(@as(f64, 0.5), ease(.{ .kind = .steps, .steps = 4, .position = .start }, 0.3));
+    try testing.expectEqual(@as(f64, 1.0 / 3.0), ease(.{ .kind = .steps, .steps = 4, .position = .jump_none }, 0.3));
+    const stops = [_]css.LinearStop{ .{ .output = 0, .input = 0 }, .{ .output = 1, .input = 0.5 }, .{ .output = 0, .input = 1 } };
+    try testing.expectEqual(@as(f64, 0.5), ease(.{ .kind = .stops, .stop_count = 3, .stops = &stops }, 0.75));
+    const t = Timing{ .duration = 2, .delay = 1, .iterations = 2, .direction = .alternate };
+    try testing.expectEqual(@as(?f64, null), progressOf(t, 0.5));
+    try testing.expectEqual(@as(?f64, 0.25), progressOf(t, 1.5));
+    try testing.expectEqual(@as(?f64, 0.75), progressOf(t, 3.5));
+    try testing.expectEqual(@as(?f64, null), progressOf(t, 6));
+    const kept = Timing{ .duration = 2, .iterations = 1.5, .fill = .both };
+    try testing.expectEqual(@as(?f64, 0.5), progressOf(kept, 10));
+    try testing.expectEqual(@as(?f64, 0), progressOf(.{ .duration = 1, .delay = 1, .fill = .backwards }, 0));
+}

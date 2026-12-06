@@ -48,6 +48,8 @@ pub const LVO = struct {
     pub const FontFace = libraries.lvo(34);
     pub const StateEffects = libraries.lvo(35);
     pub const RestartCascade = libraries.lvo(36);
+    pub const StartTransitions = libraries.lvo(37);
+    pub const FreeTransitions = libraries.lvo(38);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -86,6 +88,8 @@ pub const Fn = struct {
     pub const FontFace = *const fn (*CSSBase, *css.Cascade, u32) callconv(.c) ?*const css.FontFace;
     pub const StateEffects = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.ElementState) callconv(.c) u32;
     pub const RestartCascade = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
+    pub const StartTransitions = *const fn (*CSSBase, *css.Cascade, *css.Element, *const css.Style, *const css.Style) callconv(.c) bool;
+    pub const FreeTransitions = *const fn (*CSSBase, *css.Cascade, ?*css.Transitions) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -259,5 +263,15 @@ pub const CSSBase = opaque {
     /// The walk begun again, the styles the cascade answered kept: an element styled as before is answered the same style. Kept until `ResetCascade`.
     pub fn RestartCascade(self: *CSSBase, cascade: *css.Cascade) void {
         return libraries.call(self, LVO.RestartCascade, Fn.RestartCascade, .{cascade});
+    }
+
+    /// The element's transitions kept up as its style changes from `before` to `after` at `element.time`: those done ended, those of properties `after` no longer transitions cancelled, and one started for each property `after` transitions whose value changed; `element.transitions` made, changed or given back. True while one runs. With `before` the same as `after` it only ends what is done.
+    pub fn StartTransitions(self: *CSSBase, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+        return libraries.call(self, LVO.StartTransitions, Fn.StartTransitions, .{ cascade, element, before, after });
+    }
+
+    /// The transitions given back; null is none.
+    pub fn FreeTransitions(self: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) void {
+        return libraries.call(self, LVO.FreeTransitions, Fn.FreeTransitions, .{ cascade, transitions });
     }
 };

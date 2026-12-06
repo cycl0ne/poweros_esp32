@@ -1211,3 +1211,109 @@ test "container queries (1.15): sizes and names, style(), the cq units, and what
     try testing.expect(first.style("u").containment.queried);
     try testing.expectEqual(@as(f32, @floatCast(first.cascade.settings.width / 2)), first.style("u").box.width.value.px);
 }
+
+/// An element on its own styled: entered and left.
+fn styleAlone(cascade: *Cascade, e: *const css.Element) !*const css.Style {
+    const got = (try cascade.enter(e)).?;
+    cascade.leave();
+    return got;
+}
+
+test "animations and transitions (1.17): keyframes at an animation's time, transitions between two styles, @starting-style" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@keyframes fade { from { opacity: 0 } 50% { opacity: 1; animation-timing-function: steps(2) } to { opacity: 0.5 } }
+        \\@keyframes grow { to { width: 100px; background-color: rgb(0 0 255) } }
+        \\@keyframes slide { from { margin-left: 10px } }
+        \\@keyframes slide { from { margin-left: 20px } }
+        \\@layer base { @keyframes slide { from { margin-left: 30px } } }
+        \\@media (width > 100000px) { @keyframes slide { from { margin-left: 40px } } }
+        \\.a { animation: fade 2s linear, grow 1s linear both, slide 1s linear; width: 0px; background-color: rgb(255 0 0); margin-left: 0px }
+        \\.t { transition: opacity 1s linear, visibility 1s; opacity: 1 }
+        \\.t.off { opacity: 0; visibility: hidden }
+        \\@starting-style { .t { opacity: 0 } }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const c = page.cascade;
+
+    // Animations at their times.
+    const a_classes = [_][*:0]const u8{"a"};
+    var times = [_]f64{ 0.5, 0.5, 0.25 };
+    var e = css.Element{ .name = "div", .classes = &a_classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    var s = try styleAlone(c, &e);
+    // fade: a quarter of the way, half way from 0 to 1.
+    try testing.expectApproxEqAbs(@as(f32, 0.5), s.box.opacity, 1e-5);
+    // grow: half way from the value beneath to its end.
+    try testing.expectApproxEqAbs(@as(f32, 50), s.box.width.value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 0xFF800080), s.background.color.argb);
+    // slide: the last rule of the name not in a layer, at a quarter.
+    try testing.expectApproxEqAbs(@as(f32, 15), s.edges.margin[3].value.px, 1e-3);
+    c.restart();
+    // fade past its 50% keyframe, eased by its steps(2); grow done and
+    // kept (`both`); slide done, not kept.
+    times = .{ 1.5, 5, 2 };
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), s.box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 100), s.box.width.value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), s.background.color.argb);
+    try testing.expectApproxEqAbs(@as(f32, 0), s.edges.margin[3].value.px, 1e-3);
+    // Before it began (a negative time) and without a time: not applied.
+    c.restart();
+    times = .{ -1, std.math.nan(f64), 0.5 };
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 1), s.box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), s.box.width.value.px, 1e-3);
+
+    // A transition from the starting style.
+    c.restart();
+    const t_classes = [_][*:0]const u8{"t"};
+    var t = css.Element{ .name = "p", .classes = &t_classes, .class_count = 1, .flags = .{ .root = true, .starting_style = true } };
+    const starting = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0), starting.box.opacity, 1e-5);
+    c.restart();
+    t.flags.starting_style = false;
+    const first = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 1), first.box.opacity, 1e-5);
+    try testing.expect(try c.startTransitions(&t, starting, first));
+    try testing.expect(t.transitions != null);
+    c.restart();
+    t.time = 0.25;
+    s = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), s.box.opacity, 1e-5);
+    c.restart();
+    t.time = 0.5;
+    const half = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), half.box.opacity, 1e-5);
+    // Going on: nothing new starts.
+    try testing.expect(try c.startTransitions(&t, s, half));
+    // Turned back half way: back from where it was, in half the time;
+    // `visibility` goes over shown.
+    c.restart();
+    const off_classes = [_][*:0]const u8{ "t", "off" };
+    t.classes = &off_classes;
+    t.class_count = 2;
+    const off = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0), off.box.opacity, 1e-5);
+    try testing.expect(try c.startTransitions(&t, half, off));
+    c.restart();
+    t.time = 0.75;
+    s = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), s.box.opacity, 1e-5);
+    try testing.expectEqual(css.Visibility.visible, s.text.visibility);
+    // Done: the values the style has, the transitions given back.
+    c.restart();
+    t.time = 1.6;
+    s = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0), s.box.opacity, 1e-5);
+    try testing.expectEqual(css.Visibility.hidden, s.text.visibility);
+    try testing.expect(!try c.startTransitions(&t, s, s));
+    try testing.expect(t.transitions == null);
+
+    // One still running when the page is dropped.
+    c.restart();
+    t.classes = &t_classes;
+    t.class_count = 1;
+    const on = try styleAlone(c, &t);
+    try testing.expect(try c.startTransitions(&t, s, on));
+    c.freeTransitions(t.transitions);
+}

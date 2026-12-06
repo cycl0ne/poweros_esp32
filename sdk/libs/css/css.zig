@@ -254,7 +254,26 @@ pub const Element = extern struct {
     /// ask, where `flags.container_laid` says so (1.15).
     container_width: f32 = 0,
     container_height: f32 = 0,
+    /// The time the element's animations and transitions are worked out
+    /// at, in seconds on the document's timeline: a page's clock (1.17).
+    time: f64 = 0,
+    /// Each animation's time, one for each item of `animation-name`: the
+    /// seconds since it began on the document's timeline - when its name
+    /// came into the element's style -, or for one on a scroll or view
+    /// timeline its progress through the timeline, from 0 to 1. Past the
+    /// last, one that has just begun: 0. NaN for one not to be applied
+    /// (1.17).
+    animation_time_count: u32 = 0,
+    animation_times: ?[*]const f64 = null,
+    /// The element's transitions, as `StartTransitions` leaves them: the
+    /// cascade shows each between its two values at `time` (1.17).
+    transitions: ?*Transitions = null,
 };
+
+/// The transitions an element runs: the values each goes between, and
+/// when. The library's, made and kept up by `StartTransitions`, given
+/// back with `FreeTransitions`. Since 1.17.
+pub const Transitions = opaque {};
 
 pub const ElementFlags = packed struct(u32) {
     /// Not an HTML element in an HTML document: names are matched as
@@ -270,7 +289,11 @@ pub const ElementFlags = packed struct(u32) {
     /// size container, is laid out, and they are its content box's size,
     /// 0 too. Without it a query of its size is unknown. Since 1.15.
     container_laid: bool = false,
-    _: u27 = 0,
+    /// Styled for its starting style (CSS Transitions 2 §3.2): the
+    /// `@starting-style` rules hold, as they do when an element is first
+    /// styled and its transitions are to start from them. Since 1.17.
+    starting_style: bool = false,
+    _: u26 = 0,
 };
 
 /// The pseudo-elements `StylePseudo` styles: CSSPE_BEFORE and the rest

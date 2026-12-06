@@ -86,3 +86,8 @@ f32 SourceSizeA(*css.Cascade cascade, [*:0]const u8 sizes)
 u32 StateEffects(*css.Cascade cascade, *const css.Element element, *const css.ElementState states)
 /// The walk begun again, the styles the cascade answered kept: an element styled as before is answered the same style. Kept until `ResetCascade`.
 void RestartCascade(*css.Cascade cascade)
+// Since 1.17: transitions
+/// The element's transitions kept up as its style changes from `before` to `after` at `element.time`: those done ended, those of properties `after` no longer transitions cancelled, and one started for each property `after` transitions whose value changed; `element.transitions` made, changed or given back. True while one runs. With `before` the same as `after` it only ends what is done.
+bool StartTransitions(*css.Cascade cascade, *css.Element element, *const css.Style before, *const css.Style after)
+/// The transitions given back; null is none.
+void FreeTransitions(*css.Cascade cascade, ?*css.Transitions transitions)
