@@ -15,7 +15,8 @@
 //! it was -, or for one paused (`animation-play-state`) how far it had
 //! come. The cascade is told, as the element is described, each
 //! animation's time since it began (`css.Element.animation_times`); one
-//! the element did not have before has just begun.
+//! the element did not have before has just begun. One on a scroll or
+//! view timeline is not applied: the page has none yet.
 //!
 //! **Its transitions.** Where a state given an element changes its
 //! style, or the page is styled again for one, the cascade is asked to
@@ -60,6 +61,10 @@ pub const Run = struct {
     /// had come when it was.
     start: f64,
     paused: bool = false,
+    /// On the document's timeline, as its style last said
+    /// (`animation-timeline: auto`); else on a scroll or view timeline,
+    /// which a page does not run yet: not applied.
+    timed: bool = true,
 };
 
 /// What an element's animations and transitions keep.
@@ -145,7 +150,7 @@ pub const Motions = struct {
         e.time = time;
         const motion = ms.of(node) orelse return;
         motion.times.clear();
-        for (motion.runs.items()) |r| try motion.times.append(m, if (r.paused) r.start else time - r.start);
+        for (motion.runs.items()) |r| try motion.times.append(m, if (!r.timed) std.math.nan(f64) else if (r.paused) r.start else time - r.start);
         e.animation_time_count = @intCast(motion.times.len);
         e.animation_times = if (motion.times.len > 0) motion.times.items().ptr else null;
         e.transitions = motion.transitions;
@@ -173,6 +178,9 @@ pub const Motions = struct {
             for (old.items()) |r| freeName(m, r.name);
             old.deinit(m);
         }
+        // One on a scroll or view timeline begun now was styled as at
+        // its start, before the element was known: styled again.
+        var untimed_new = false;
         if (named) for (0..a.name_count) |k| {
             const name: []const u8 = if (a.names.?[k]) |n| std.mem.span(n) else "";
             var run: ?Run = null;
@@ -190,6 +198,8 @@ pub const Motions = struct {
                 @memcpy(copy, name);
                 break :blk Run{ .name = copy, .start = time };
             };
+            r.timed = itemOf(css.Timeline, a.timeline_count, a.timelines, k, .{}).kind == .auto;
+            if (run == null and !r.timed and name.len > 0) untimed_new = true;
             const play = if (a.play_state_count == 0) css.PlayState.running else a.play_states.?[k % a.play_state_count];
             if (play == .paused and !r.paused) {
                 r.start = time - r.start;
@@ -203,7 +213,7 @@ pub const Motions = struct {
                 return error.OutOfMemory;
             };
         };
-        motion.live = running(motion, style, time);
+        motion.live = untimed_new or running(motion, style, time);
     }
 };
 

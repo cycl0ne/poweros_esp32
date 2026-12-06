@@ -3446,3 +3446,24 @@ test "animations and transitions (1.12): what is drawn alone painted again; a st
     // The infinite one still runs.
     try testing.expectApproxEqAbs(@as(f32, 0.1), recordStyle(&laid, "b").box.opacity, 1e-4);
 }
+
+test "animations and transitions (1.12): one on a scroll or a view timeline not applied once a frame - which html.library's caller asks for after a layout - styled it again; then nothing left to run" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 0 } }
+        \\#s { height: 10px; opacity: 0.5; animation: f 1s linear; animation-timeline: scroll() }
+        \\#v { height: 10px; opacity: 0.5; animation: f 1s linear; animation-timeline: view() }
+        \\</style><div id=s></div><div id=v></div>
+    , 400, 300);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    clock.t = 0.5;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "s").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "v").box.opacity, 1e-5);
+    clock.t = 1;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
+}
