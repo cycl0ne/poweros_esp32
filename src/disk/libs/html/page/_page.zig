@@ -49,6 +49,8 @@ const DosBase = sdk.interface.dos.DosBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
 const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
 const VectorBase = sdk.interface.vector.VectorBase;
+const TimerBase = sdk.interface.timer.TimerBase;
+const timer = sdk.devices.timer;
 const vector = sdk.vector;
 const truetypeshaping = sdk.truetypeshaping;
 const datatypes = sdk.datatypes;
@@ -78,6 +80,9 @@ const _look = @import("_look.zig");
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
 pub const CSS_REVISION = 14;
+/// The first css.library that runs animations and transitions: the
+/// cascade reads `css.Element`'s times, and starts transitions.
+pub const TRANSITIONS_REVISION = 17;
 pub const DISKFONT_REVISION = 19;
 pub const GRAPHICS_REVISION = 61;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
@@ -144,7 +149,53 @@ pub const Held = struct {
     /// The memory of its page in the engine: all it holds, given back
     /// with it (1.8).
     heap: heap_mod.Heap = undefined,
+    /// timer.device, for the page's time - its animations' and
+    /// transitions' (1.12) -: the E-clock, in microseconds since the
+    /// page was made. Not open, and the time stands still at 0, as in
+    /// the host tests.
+    clock: timer.TimeRequest = .{},
+    clock_open: bool = false,
+    clock_start: u64 = 0,
+    /// The user wants less motion (`HPA_ReducedMotion`).
+    reduced_motion: bool = false,
 };
+
+/// The E-clock now, in microseconds; 0 without timer.device.
+fn eclock(h: *const Held) u64 {
+    if (!h.clock_open) return 0;
+    const tb: *TimerBase = @ptrCast(@alignCast(h.clock.node.device.?));
+    var value: timer.EClockVal = .{};
+    const rate = tb.ReadEClock(&value);
+    if (rate == 0) return 0;
+    const ticks = value.toTicks();
+    return ticks / rate * 1_000_000 + ticks % rate * 1_000_000 / rate;
+}
+
+/// timer.device opened for the page's time; where it cannot be, the time
+/// stands still.
+pub fn openClock(h: *Held) void {
+    const sys = h.hb.sys_base;
+    if (sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &h.clock.node, 0) != 0) return;
+    h.clock_open = true;
+    h.clock_start = eclock(h);
+}
+
+pub fn closeClock(h: *Held) void {
+    if (!h.clock_open) return;
+    h.hb.sys_base.CloseDevice(&h.clock.node);
+    h.clock_open = false;
+}
+
+/// What tells the engine's page its time, in seconds.
+pub fn seconds(h: *Held) seam.Seconds {
+    return .{ .context = h, .now = secondsNow };
+}
+
+fn secondsNow(context: ?*anyopaque) f64 {
+    const h: *Held = @ptrCast(@alignCast(context.?));
+    if (!h.clock_open) return 0;
+    return @as(f64, @floatFromInt(eclock(h) -% h.clock_start)) / 1_000_000;
+}
 
 /// The memory of the page in the engine: its heap (1.8).
 pub fn pageMemoryOf(h: *Held) engine.memory.Memory {
@@ -249,6 +300,8 @@ const styler_vtable = seam.Styler.VTable{
     .sourceSize = sourceSize,
     .stateEffects = stateEffects,
     .restart = restart,
+    .startTransitions = startTransitions,
+    .freeTransitions = freeTransitions,
 };
 
 fn cssOf(context: *anyopaque) *CSSBase {
@@ -292,7 +345,7 @@ fn disposeDeclarations(context: *anyopaque, d: *css.Declarations) void {
 }
 
 /// A cascade's tags from what the page is styled for.
-fn cascadeTags(settings: *const seam.Settings, tags: *[10]utility.TagItem) void {
+fn cascadeTags(settings: *const seam.Settings, tags: *[11]utility.TagItem) void {
     tags.* = .{
         .{ .tag = css.CSSA_Width, .data = @intFromFloat(@max(0, settings.width)) },
         .{ .tag = css.CSSA_Height, .data = @intFromFloat(@max(0, settings.height)) },
@@ -303,12 +356,13 @@ fn cascadeTags(settings: *const seam.Settings, tags: *[10]utility.TagItem) void 
         .{ .tag = css.CSSA_Quirks, .data = @intFromBool(settings.quirks) },
         if (settings.palette) |p| .{ .tag = css.CSSA_Palette, .data = @intFromPtr(p) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         if (settings.font_hook) |f| .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(f) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        .{ .tag = css.CSSA_ReducedMotion, .data = @intFromBool(settings.reduced_motion) },
         .{},
     };
 }
 
 fn createCascade(context: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
-    var tags: [10]utility.TagItem = undefined;
+    var tags: [11]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     return cssOf(context).CreateCascadeTagList(&tags);
 }
@@ -340,7 +394,7 @@ fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
 }
 fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
-    var tags: [10]utility.TagItem = undefined;
+    var tags: [11]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     cssOf(context).ResetCascade(c, &tags);
 }
@@ -372,6 +426,15 @@ fn stateEffects(context: *anyopaque, c: *css.Cascade, element: *const css.Elemen
 }
 fn restart(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).RestartCascade(c);
+}
+/// css.library 1.17's: an older one transitions nothing.
+fn startTransitions(context: *anyopaque, c: *css.Cascade, e: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+    const cb = cssOf(context);
+    if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < TRANSITIONS_REVISION) return false;
+    return cb.StartTransitions(c, e, before, after);
+}
+fn freeTransitions(context: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
+    cssOf(context).FreeTransitions(c, t);
 }
 
 // --- the system's look -------------------------------------------------------------

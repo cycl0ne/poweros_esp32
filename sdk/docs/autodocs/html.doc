@@ -1,6 +1,7 @@
 TABLE OF CONTENTS
 
 html.library/ActivateNode
+html.library/AnimatePage
 html.library/CreateHTMLElement
 html.library/CreateHTMLText
 html.library/CreatePageTagList
@@ -142,6 +143,80 @@ html.library/TargetText
 	        },
 	        else => {},
 	    }
+html.library/AnimatePage                              html.library/AnimatePage
+
+   NAME
+	AnimatePage -- A frame of the page's CSS animations and transitions at the time now: what they move styled again, and drawn again.
+
+   SYNOPSIS
+	    fn AnimatePage(hb: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32
+
+   SINCE
+	1.12. LVO -160.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `damage`: where what must be drawn again goes, in pixels.
+
+   RESULT
+	How long until the next frame is due, in microseconds: a sixtieth of
+	a second while an animation or a transition runs - one waiting for
+	its delay too -; 0 where none does, and for a page not laid out.
+
+   BEHAVIOR
+	The page's time is timer.device's E-clock, in seconds since the page
+	was made (`CreatePageTagList`). An element's animations begin as it
+	is first styled with their names in `animation-name` - a name it
+	keeps as its style changes goes on where it was -, and stand still
+	while `animation-play-state` pauses them; its transitions start as a
+	state given it (`SetNodeState`, `ActivateNode`, `PageKey`) changes
+	its style, and, as the page is laid out the first time, from its
+	starting style (`@starting-style`). css.library 1.17 interpolates the
+	values; an older one runs none.
+
+	Each call styles again the elements whose animations or transitions
+	ran at the last frame, at the time now, as a state given each would:
+	where only what is drawn changed - a colour, an opacity, a transform
+	-, their boxes are painted again, and the damage is the page; where a
+	size or a place changed, the page is laid out again at the size it
+	has, and the program reads `PageSize` again. A transition a state
+	started is shown at once, from where it starts, by the call that
+	gave the state.
+
+	A program shows the page's motion by calling it on a timer - after
+	`LayoutPage`, and after each call that gave a state, while the last
+	answer was not 0 -, and drawing the damage (`DrawPage`). The page
+	keeps the styles of the frames it painted again until it is styled
+	whole: every 600 frames it is laid out again, which gives them back.
+
+	`prefers-reduced-motion: reduce` holds where the page was made with
+	`HPA_ReducedMotion`: the page's own rules choose what moves less.
+
+   CONTEXT
+	- Waits: yes, where the page is laid out again: a picture or a font
+	  the page names may be fetched.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page.
+	- Process: a Process, as for `LayoutPage`.
+
+   OWNERSHIP
+	None.
+
+   NOTES
+	Animations on a scroll or view timeline (`animation-timeline:
+	scroll()`, `view()`) are not run: they stand at their start.
+
+   BUGS
+	The damage is the whole page, even where one box moved.
+
+   SEE ALSO
+	`LayoutPage`, `DrawPage`, `SetNodeState`, `PageSize`
+
+   EXAMPLES
+	    var damage: graphics.Rect = .{};
+	    const next = hb.AnimatePage(page, &damage);
+	    if (damage.max_x > damage.min_x) redraw(damage);
+	    if (next != 0) wakeIn(next);
 html.library/CreateHTMLElement                  html.library/CreateHTMLElement
 
    NAME
@@ -257,6 +332,8 @@ html.library/TargetText
 	    between the system's and the page's (none).
 	  - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
 	    of a page that brings none of its own (`SYSTEM`).
+	  - `HPA_ReducedMotion` - `bool`: the user wants less motion, and
+	    `prefers-reduced-motion: reduce` holds (false). Since 1.12.
 
    RESULT
 	The page, not yet laid out; null without the memory, or without
@@ -296,6 +373,11 @@ html.library/TargetText
 	scheme, the palette's dark `Canvas` on one that allows a dark scheme
 	(`color-scheme: light dark`) for a user who prefers it.
 
+	The page has a time, from timer.device's E-clock, in seconds since
+	it was made: its CSS animations begin as their elements are first
+	styled, its transitions as a style changes, and `AnimatePage` shows
+	them as the time goes on. Without timer.device it stands still at 0.
+
    CONTEXT
 	- Waits: yes: a style sheet is fetched through the hook, the
 	  libraries are opened, and `ENV:Sys/font.prefs` is read for the
@@ -306,8 +388,8 @@ html.library/TargetText
 
    OWNERSHIP
 	The page is the caller's until `DisposePage`, and keeps css.library,
-	diskfont.library, graphics.library and utility.library open until
-	then, and datatypes.library from its first picture. It reads the
+	diskfont.library, graphics.library, utility.library and timer.device
+	open until then, and datatypes.library from its first picture. It reads the
 	document as it is laid out: the document must last as long as the
 	page, and must not be changed while a page call runs. The screen,
 	the hook and the user's sheet are copied or held as the call gives

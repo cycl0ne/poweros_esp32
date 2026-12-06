@@ -78,6 +78,7 @@ const fields = @import("fields.zig");
 const forms_mod = @import("forms.zig");
 const top_mod = @import("top.zig");
 const restyle = @import("restyle.zig");
+const animate = @import("animate.zig");
 
 /// A box of the top layer, kept until the root's box takes it, last:
 /// its `::backdrop` before it, those of the layer in the order shown.
@@ -232,6 +233,19 @@ pub const Builder = struct {
     /// element's being entered.
     records: ?*restyle.Records = null,
     record: ?*restyle.Record = null,
+    /// The page's animations and transitions (`animate.zig`): each
+    /// element's kept up as it is styled; none, and none runs. With
+    /// `transitions`, its transitions started from its style before -
+    /// `old_records`' where the page kept them (`keep`: the cascade
+    /// begun again, its styles kept), else on the page's first walk
+    /// (`first`) from its starting style -; `motion_started` where one
+    /// was.
+    motions: ?*animate.Motions = null,
+    transitions: bool = false,
+    old_records: ?*const restyle.Records = null,
+    keep: bool = false,
+    first: bool = false,
+    motion_started: bool = false,
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
@@ -281,7 +295,9 @@ pub const Builder = struct {
                 .leave => s.vtable.leave(s.context, b.cascade),
                 .text => {},
             };
-            s.vtable.reset(s.context, b.cascade, b.settings);
+            // Begun again for the walk that styles; the styles of the
+            // walk before kept where the page keeps them.
+            if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
         }
 
         var w = try walk.Walk.init(b.memory, top);
@@ -386,15 +402,49 @@ pub const Builder = struct {
         return .{ .style = style, .own = own, .hinted = hinted };
     }
 
+    /// The element's animations kept up as it is styled, and its
+    /// transitions started from its style before - or, where it had none
+    /// shown, from its starting style (CSS Transitions 2 §3.2) - where
+    /// its style may transition (`animate.zig`).
+    fn moved(b: *Builder, ms: *animate.Motions, node: *const Node, element: *css.Element, style: *const css.Style, parent: ?*const css.Style) Error!void {
+        const s = b.styler;
+        if (b.transitions) if (s.vtable.startTransitions) |start| {
+            const had = if (ms.of(node)) |m| m.transitions != null else false;
+            if (had or animate.transitions(style)) {
+                var before: ?*const css.Style = null;
+                if (b.old_records) |old| {
+                    const rec = old.get(node);
+                    before = if (rec != null and rec.?.style.box.display.box != .none) rec.?.style else b.startingStyle(element, parent);
+                } else if (b.first) before = b.startingStyle(element, parent);
+                if (before) |was| if (was != style) {
+                    if (start(s.context, b.cascade, element, was, style)) b.motion_started = true;
+                };
+            }
+        };
+        try ms.styled(b.memory, node, style, b.describer.time, element.transitions);
+    }
+
+    /// The element entered last styled for its starting style: as the
+    /// `@starting-style` rules have it. Null for the root, and where the
+    /// cascade does not answer.
+    fn startingStyle(b: *Builder, element: *css.Element, parent: ?*const css.Style) ?*const css.Style {
+        const p = parent orelse return null;
+        element.flags.starting_style = true;
+        defer element.flags.starting_style = false;
+        return b.styler.vtable.styleOver(b.styler.context, b.cascade, null, 0, p);
+    }
+
     /// An element entered: styled, and given its box; false where it
     /// has none and what it holds is not walked.
     fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, walk_order: u32) Error!bool {
         const s = b.styler;
         var element: css.Element = undefined;
-        const entered = try b.styled(node, place, marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
+        const open_style = if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null;
+        const entered = try b.styled(node, place, marks, &element, open_style);
         defer b.drop(entered);
         const style = entered.style;
         b.entered += 1;
+        if (b.motions) |ms| try b.moved(ms, node, &element, style, open_style);
         b.record = null;
         if (b.records) |records| {
             try records.put(b.memory, node, .{ .order = walk_order, .style = style });

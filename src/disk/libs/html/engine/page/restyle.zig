@@ -33,6 +33,13 @@
 //! that comes or goes, a box in a style the builder made of the
 //! element's (a field's, a marker's picture's), a first line's style -
 //! and the page is styled and laid out again whole.
+//!
+//! **Moving.** Each element styled again keeps its animations up
+//! (`animate.zig`); where a state changed its style, its transitions
+//! start from its style before (`StartTransitions`). A frame of the
+//! page's animations (`moving`) styles again the elements that move as
+//! a state given each would, and comes to the same: painted again, or
+//! styled and laid out again whole.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -47,6 +54,7 @@ const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const pictures_mod = @import("pictures.zig");
 const page_mod = @import("page.zig");
+const animate = @import("animate.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -147,7 +155,7 @@ const PictureSlot = struct { box: *Box, to: *const pictures_mod.Picture };
 pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
     const s = page.options.styler;
     const effects = s.vtable.stateEffects orelse return .whole;
-    const restart = s.vtable.restart orelse return .whole;
+    if (s.vtable.restart == null) return .whole;
     const cascade = page.cascade orelse return .whole;
     if (!page.laid or page.root == null or page.records.count == 0) return .whole;
     const m = page.memory;
@@ -161,16 +169,8 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
     try flipped(&flips, m, was.target, now.target, .{ .target = true }, .{ .target_within = true });
     if (flips.len == 0) return .unseen;
 
-    var b = build_mod.Builder.init(m, &page.boxes, s, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
+    var b = builderFor(page, cascade);
     defer b.deinit();
-    b.describer.user = page.user;
-    b.describer.forms = &page.forms;
-    b.forms = &page.forms;
-    b.describer.top = &page.top;
-    b.top = &page.top;
-    b.describer.containers = &page.containers;
-    b.pictures = &page.pictures;
-    b.mark_words = page.mark_words;
 
     // What their rules reach.
     var flags: PointerMap(u8) = .{};
@@ -191,6 +191,55 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
         }
     }
     if (targets.len == 0) return .unseen;
+    return walkTo(page, &b, &flags, &targets, true);
+}
+
+/// The elements whose animations or transitions ran styled again at the
+/// page's time (`animate.zig`), as a state given each would style it
+/// alone - and what it holds where its style changed.
+pub fn moving(page: *Page, nodes: []const *const Node) Error!Outcome {
+    const s = page.options.styler;
+    if (s.vtable.restart == null) return .whole;
+    const cascade = page.cascade orelse return .whole;
+    if (!page.laid or page.root == null or page.records.count == 0) return .whole;
+    const m = page.memory;
+    var b = builderFor(page, cascade);
+    defer b.deinit();
+    var flags: PointerMap(u8) = .{};
+    defer flags.deinit(m);
+    var targets: List(*const Node) = .{};
+    defer targets.deinit(m);
+    for (nodes) |n| try mark(&flags, &targets, m, n, reached);
+    if (targets.len == 0) return .unseen;
+    return walkTo(page, &b, &flags, &targets, false);
+}
+
+/// A builder for styling elements again as the page's last walk styled
+/// them.
+fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
+    var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
+    b.describer.user = page.user;
+    b.describer.forms = &page.forms;
+    b.forms = &page.forms;
+    b.describer.top = &page.top;
+    b.top = &page.top;
+    b.describer.containers = &page.containers;
+    b.describer.motions = &page.motions;
+    b.describer.time = page.time;
+    b.pictures = &page.pictures;
+    b.mark_words = page.mark_words;
+    return b;
+}
+
+/// The walk to the elements `flags` marks, styling each again, and what
+/// came of it: the boxes given their new styles where only what is drawn
+/// changed. `states`: a state changed - the elements' transitions are
+/// started from their styles before.
+fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *List(*const Node), states: bool) Error!Outcome {
+    const s = page.options.styler;
+    const restart = s.vtable.restart.?;
+    const cascade = page.cascade.?;
+    const m = page.memory;
     for (targets.items()) |t| {
         var at = t.parent;
         while (at) |n| : (at = n.parent) {
@@ -235,6 +284,15 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
             const st = try b.styled(e.node, e.place, marks, &element, if (parent) |p| p.style else null);
             defer b.drop(st);
             const style = st.style;
+            // Its animations kept up; its transitions started where a
+            // state changed its style (`animate.zig`).
+            if (states and style != rec.style) if (s.vtable.startTransitions) |start| {
+                const had = if (page.motions.of(e.node)) |mo| mo.transitions != null else false;
+                if (had or animate.transitions(style)) {
+                    if (start(s.context, cascade, &element, rec.style, style)) page.motion_started = true;
+                }
+            };
+            try page.motions.styled(m, e.node, style, page.time, element.transitions);
             const in_within = if (parent) |p| p.within else false;
             const within = in_within or f & reached_within != 0;
             const own_changed = style != rec.style;
@@ -294,7 +352,7 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
             } else if (descend) {
                 if (e.node.space == tree.NS_SVG) return .whole;
                 const all = within or own_changed;
-                const last = if (all) null else lastAbove(e.node, &flags);
+                const last = if (all) null else lastAbove(e.node, flags);
                 try levels.append(m, .{ .style = style, .within = within, .all = all, .last = last, .passed = !all and last == null });
             } else {
                 s.vtable.leave(s.context, cascade);

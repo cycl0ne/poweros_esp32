@@ -240,6 +240,12 @@ pub const Group = struct {
     /// Its mask's layers in the store's, where they start and how many:
     /// it shows as much as they do.
     masks: [2]u32 = .{ 0, 0 },
+    /// As far as what it holds draws, from its corner, in pixels - its
+    /// filter's reach and its backdrop's shape with it, cut to its clips
+    /// - as the page measures it once it is painted; null where that
+    /// is not known: something in it moves with a scroll and no clip in
+    /// it holds it. Its layer is no larger (`groupSource`).
+    ink: ?Span = null,
 };
 
 /// A `clip-path`'s basic shape, in pixels from its group's corner: a
@@ -1514,8 +1520,8 @@ fn primitiveOf(f: Filter, region: vector.Rect, table: *[2]f32) vector.FilterPrim
 
 /// The part of a group's own pixels that can land within `clip` under
 /// its transform - and those its filter draws in from as far as
-/// `filtered` around -, within `reach` - what it may hold at all -, all
-/// from the group's corner; null where none can.
+/// `filtered` around -, within `reach` - what it may hold at all - and
+/// its `ink`, all from the group's corner; null where none can.
 pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
     var out = clip;
     if (g.matrix) |m| {
@@ -1525,6 +1531,8 @@ pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
     // What its filter draws in from around it.
     out = .{ out[0] -| filtered, out[1] -| filtered, out[2] +| filtered, out[3] +| filtered };
     out = .{ @max(out[0], reach[0]), @max(out[1], reach[1]), @min(out[2], reach[2]), @min(out[3], reach[3]) };
+    // Nothing past what it holds draws.
+    if (g.ink) |k| out = .{ @max(out[0], k[0]), @max(out[1], k[1]), @min(out[2], k[2]), @min(out[3], k[3]) };
     // Nothing past its rounded box, or its clip path, shows.
     if (g.clip) |c| {
         const b = outward(.{ c.x, c.y, c.width, c.height });
@@ -1549,7 +1557,7 @@ pub fn groupDestination(g: Group, source: Span, clip: Span) ?Span {
 }
 
 /// The whole pixels a box `x`, `y`, `width` by `height` touches.
-fn outward(b: [4]f32) Span {
+pub fn outward(b: [4]f32) Span {
     const big: f32 = 1 << 24;
     return .{
         @intFromFloat(std.math.clamp(@floor(b[0]), -big, big)),

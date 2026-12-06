@@ -1176,3 +1176,34 @@ test "html: a bold and an italic made where the family has none (1.7): as Blink 
     try testing.expect(try left(&canvas, gb, page, document, hb, "italic") > try left(&canvas, gb, page, document, hb, "plain"));
     try testing.expectEqual(try left(&canvas, gb, page, document, hb, "plain"), try left(&canvas, gb, page, document, hb, "upright"));
 }
+
+test "html: animations (1.12): AnimatePage asks for the next frame while one runs, none where the user wants less motion (HPA_ReducedMotion) and the page's rules stop it; a page not laid out none" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    // Without timer.device the time stands still at 0: the animation at
+    // its start, running.
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes w { from { width: 100px } to { width: 200px } }
+        \\#a { height: 10px; animation: w 1s linear infinite }
+        \\@media (prefers-reduced-motion: reduce) { #a { animation: none; width: 50px } }
+        \\</style><div id=a></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    var damage: graphics.Rect = .{};
+    var box: graphics.Rect = .{};
+    for ([_]bool{ false, true }) |reduce| {
+        const tags = [_]TagItem{ .{ .tag = html.HPA_ReducedMotion, .data = @intFromBool(reduce) }, .{} };
+        const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+        defer hb.DisposePage(page);
+        try testing.expectEqual(@as(u32, 0), hb.AnimatePage(page, &damage));
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 300, 100));
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "a").?, &box));
+        try testing.expectEqual(@as(i32, if (reduce) 50 else 100), box.max_x - box.min_x);
+        const next = hb.AnimatePage(page, &damage);
+        try testing.expectEqual(@as(u32, if (reduce) 0 else 16_667), next);
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "a").?, &box));
+        try testing.expectEqual(@as(i32, if (reduce) 50 else 100), box.max_x - box.min_x);
+    }
+}

@@ -54,6 +54,8 @@ pub const HostStyler = struct {
         .sourceSize = sourceSize,
         .stateEffects = stateEffects,
         .restart = restart,
+        .startTransitions = startTransitions,
+        .freeTransitions = freeTransitions,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -98,6 +100,7 @@ pub const HostStyler = struct {
             .quirks = s.quirks,
             .palette = s.palette,
             .font_hook = s.font_hook,
+            .reduced_motion = s.reduced_motion,
         };
     }
     fn createCascade(_: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
@@ -162,6 +165,12 @@ pub const HostStyler = struct {
 
     fn restart(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).restart();
+    }
+    fn startTransitions(_: *anyopaque, c: *css.Cascade, e: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+        return cascadeOf(c).startTransitions(e, before, after) catch (e.transitions != null);
+    }
+    fn freeTransitions(_: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
+        cascadeOf(c).freeTransitions(t);
     }
 };
 
@@ -3361,4 +3370,79 @@ test "columns (1.11): a flow balanced in three columns, a spanner parting it, a 
     var a6: ?*const Node = tree.findId(laid.doc.public.node, "m").?.first;
     for (0..10) |_| a6 = a6.?.next;
     try testing.expectEqual(a6, laid.page.hit(230 * 64, 25 * 64).?.place.node);
+}
+
+/// A page's clock a test sets.
+const TestClock = struct {
+    t: f64 = 0,
+    fn now(context: ?*anyopaque) f64 {
+        const clock: *TestClock = @ptrCast(@alignCast(context.?));
+        return clock.t;
+    }
+};
+
+fn recordStyle(laid: *Laid, id: []const u8) *const css.Style {
+    return laid.page.records.get(byId(laid, id)).?.style;
+}
+
+test "animations and transitions (1.12): frames at the page's time, laid out again for a size, painted again for what is drawn; a transition from the starting style, one a state starts" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes w { from { width: 100px } to { width: 200px } }
+        \\#a { height: 10px; animation: w 2s linear }
+        \\#d { height: 10px; width: 100px; transition: width 1s linear } @starting-style { #d { width: 0px } }
+        \\</style><div id=a></div><div id=d></div>
+    , 400, 300);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    // At 0: the animation at its start; the transition at its starting
+    // style.
+    try expectRect(&laid, "a", .{ 0, 0, 100, 10 });
+    try expectRect(&laid, "d", .{ 0, 10, 0, 10 });
+    clock.t = 0.5;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(page_mod.Redrawn.laid_out, laid.page.redrawn);
+    try expectRect(&laid, "a", .{ 0, 0, 125, 10 });
+    try expectRect(&laid, "d", .{ 0, 10, 50, 10 });
+    // Both done: their values, and nothing left to run.
+    clock.t = 3;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try expectRect(&laid, "a", .{ 0, 0, 400, 10 });
+    try expectRect(&laid, "d", .{ 0, 10, 100, 10 });
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
+}
+
+test "animations and transitions (1.12): what is drawn alone painted again; a state's transition shown from where it starts, turned back half way" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 1 } }
+        \\#b { height: 10px; animation: f 1s linear infinite }
+        \\#c { height: 10px; background: rgb(0 0 255); transition: background-color 1s linear } #c:hover { background: rgb(255 0 0) }
+        \\</style><div id=b></div><div id=c></div>
+    , 400, 300);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    try testing.expectApproxEqAbs(@as(f32, 0), recordStyle(&laid, "b").box.opacity, 1e-5);
+    clock.t = 0.25;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), recordStyle(&laid, "b").box.opacity, 1e-5);
+    // Hovered: the background goes from blue, shown at once.
+    clock.t = 1;
+    try testing.expect(try laid.page.setState(byId(&laid, "c"), state_bits.HTMLSTATE_HOVER, state_bits.HTMLSTATE_HOVER));
+    try testing.expectEqual(@as(u32, 0xFF0000FF), recordStyle(&laid, "c").background.color.argb);
+    clock.t = 1.5;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(@as(u32, 0xFF800080), recordStyle(&laid, "c").background.color.argb);
+    // Left half way: back to blue from where it was, in half the time.
+    try testing.expect(try laid.page.setState(byId(&laid, "c"), state_bits.HTMLSTATE_HOVER, 0));
+    try testing.expectEqual(@as(u32, 0xFF800080), recordStyle(&laid, "c").background.color.argb);
+    clock.t = 2.1;
+    _ = try laid.page.animate();
+    try testing.expectEqual(@as(u32, 0xFF0000FF), recordStyle(&laid, "c").background.color.argb);
+    // The infinite one still runs.
+    try testing.expectApproxEqAbs(@as(f32, 0.1), recordStyle(&laid, "b").box.opacity, 1e-4);
 }

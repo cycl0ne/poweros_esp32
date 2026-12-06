@@ -27,6 +27,7 @@ const mem = std.mem;
 const ascii = std.ascii;
 const css = @import("sdk").css;
 const sdk_html = @import("sdk").html;
+const vector = @import("sdk").vector;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -51,6 +52,7 @@ const pictures_mod = @import("pictures.zig");
 const walk = @import("../walk.zig");
 const position = @import("position.zig");
 const restyle = @import("restyle.zig");
+const animate_mod = @import("animate.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -102,6 +104,9 @@ pub const Options = struct {
     /// What tells the time, in nanoseconds, for `Page.took`; none, and
     /// nothing is timed.
     clock: ?*const fn () u64 = null,
+    /// What tells the page's time, in seconds, for its animations and
+    /// transitions (`animate.zig`); none, and it stands still at 0.
+    seconds: ?seam.Seconds = null,
     /// What measures the paths boxes are moved along (`offset-path`);
     /// none, and they are moved along a ray alone.
     paths: ?seam.Paths = null,
@@ -205,8 +210,26 @@ pub const Page = struct {
     has_marks: []u32 = &.{},
     mark_words: u32 = 0,
     /// What the last `setState` that changed a state did to what is
-    /// drawn.
+    /// drawn, or the last `animate`.
     redrawn: Redrawn = .nothing,
+    /// Its time, in seconds, as `Options.seconds` told it last, and its
+    /// elements' animations and transitions (`animate.zig`).
+    time: f64 = 0,
+    motions: animate_mod.Motions = .{},
+    /// Frames painted again since the page was styled whole: the
+    /// cascade keeps their styles till then.
+    frames: u32 = 0,
+    /// The next walk of the whole page keeps the styles of the last -
+    /// the cascade begun again, not reset -, so that each element's
+    /// transitions start from its style before (a state changed it).
+    keep_styles: bool = false,
+    /// Styled at least once: an element first styled after that starts
+    /// its transitions from its starting style only where the page kept
+    /// its styles.
+    styled_once: bool = false,
+    /// A transition was started since the last frame: one is shown at
+    /// once, from where it starts.
+    motion_started: bool = false,
 
     pub fn create(memory: Memory, document: *const sdk_html.Document, options: Options) Error!*Page {
         const page = memory.create(Page) orelse return error.OutOfMemory;
@@ -237,6 +260,7 @@ pub const Page = struct {
         page.units.deinit(page.memory);
         page.unit_links.deinit(page.memory);
         page.kept.deinit(page.memory);
+        page.motions.deinit(page.memory, s, page.cascade);
         page.records.deinit(page.memory);
         page.containers.deinit(page.memory);
         page.near.deinit(page.memory);
@@ -350,8 +374,12 @@ pub const Page = struct {
         page.root = null;
         page.boxes.deinit();
         page.results.deinit();
+        // The styles of the last walk kept where a state changed the
+        // page: what its elements' transitions start from.
+        const keep = page.keep_styles and page.cascade != null and s.vtable.restart != null and page.styled_once;
+        page.keep_styles = false;
         if (page.cascade) |c| {
-            s.vtable.reset(s.context, c, &settings);
+            if (keep) s.vtable.restart.?(s.context, c) else s.vtable.reset(s.context, c, &settings);
         } else {
             const c = s.vtable.createCascade(s.context, &settings) orelse return error.OutOfMemory;
             page.cascade = c;
@@ -371,9 +399,24 @@ pub const Page = struct {
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
-        page.records.clear();
+        // The elements' records as they were, for their transitions.
+        var old_records = page.records;
+        page.records = .{};
+        defer old_records.deinit(page.memory);
         b.records = &page.records;
+        page.time = page.clockNow();
+        b.describer.motions = &page.motions;
+        b.describer.time = page.time;
+        b.motions = &page.motions;
+        b.transitions = true;
+        b.keep = keep;
+        b.old_records = if (keep) &old_records else null;
+        b.first = !page.styled_once;
+        page.motions.begin();
         page.root = try b.build(page.document.node);
+        page.styled_once = true;
+        if (b.motion_started) page.motion_started = true;
+        try page.motions.sweep(page.memory, s, page.cascade);
         page.memory.free(u32, page.has_marks);
         page.has_marks = b.marks;
         page.mark_words = b.mark_words;
@@ -452,6 +495,69 @@ pub const Page = struct {
         try scrolling.resnap(page);
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
         try page.findTargetMarks();
+        // A transition started by the layout - from an element's starting
+        // style - shown from where it starts.
+        if (page.motion_started) _ = try page.frame();
+    }
+
+    /// The page's time now: what `Options.seconds` says, else 0.
+    fn clockNow(page: *const Page) f64 {
+        const s = page.options.seconds orelse return page.time;
+        return s.now(s.context);
+    }
+
+    /// A frame of the page's animations and transitions at the time now
+    /// (`animate.zig`): the elements whose animations or transitions ran
+    /// at the last frame styled again - painted again where only what is
+    /// drawn changed, else laid out again -, `redrawn` what that did.
+    /// How long until the next frame is due, in microseconds; 0 where
+    /// nothing runs.
+    pub fn animate(page: *Page) Error!u64 {
+        page.redrawn = .nothing;
+        return page.frame();
+    }
+
+    fn frame(page: *Page) Error!u64 {
+        page.motion_started = false;
+        if (!page.laid or page.motions.list.len == 0) return 0;
+        const v = page.viewport orelse return 0;
+        const s = page.options.styler;
+        const m = page.memory;
+        page.time = page.clockNow();
+        var targets: List(*const Node) = .{};
+        defer targets.deinit(m);
+        for (page.motions.list.items()) |motion| {
+            if (!motion.live) continue;
+            const rec = page.records.get(motion.node) orelse continue;
+            // Its transitions done by now ended.
+            if (motion.transitions != null) if (s.vtable.startTransitions) |start| if (page.cascade) |c| {
+                var e = css.Element{ .name = "", .time = page.time, .transitions = motion.transitions };
+                _ = start(s.context, c, &e, rec.style, rec.style);
+                motion.transitions = e.transitions;
+            };
+            try targets.append(m, motion.node);
+        }
+        if (targets.len == 0) return 0;
+        page.frames += 1;
+        // Every so many frames styled whole, the styles kept for the
+        // frames given back.
+        const outcome: restyle.Outcome = if (page.frames >= animate_mod.frames_kept) .whole else restyle.moving(page, targets.items()) catch .whole;
+        switch (outcome) {
+            .unseen => {},
+            .painted => {
+                if (page.redrawn == .nothing) page.redrawn = .painted;
+                try page.repaint();
+            },
+            .whole => {
+                page.frames = 0;
+                page.redrawn = .laid_out;
+                try page.layOut(v[0], v[1]);
+            },
+        }
+        for (page.motions.list.items()) |motion| {
+            if (motion.live) return animate_mod.frame_us;
+        }
+        return 0;
     }
 
     /// The page laid out until it settles: styled again for its size
@@ -604,6 +710,7 @@ pub const Page = struct {
         defer p.deinit();
         try p.page(root, page.width, page.height, ground);
         page.reachOfDisplay();
+        page.inkOfGroups();
     }
 
     /// The viewport held to the page as large as it is now.
@@ -668,6 +775,138 @@ pub const Page = struct {
                     if (r <= current[0] or b <= current[1]) continue;
                     page.width = @max(page.width, r);
                     page.height = @max(page.height, b);
+                },
+            }
+        }
+    }
+
+    /// How far what each group holds draws (`fx.Group.ink`), from the
+    /// display list: what its items cover - text as far up and down as
+    /// its glyphs may reach -, within the clips they are in, the groups
+    /// in it as far as they land, moved; and two pixels round it, clear,
+    /// that what it lands on as it is moved is mixed with at its edges.
+    /// Something moved by a scroll in it is held by a clip in it, or it
+    /// is not known. Nor is it for one laid down so that what is under
+    /// it goes where it draws nothing (`source-in` and the like): its
+    /// layer is as large as it may show.
+    fn inkOfGroups(page: *Page) void {
+        const Frame = struct {
+            /// The page's pixels drawn in it so far.
+            ink: fx_mod.Span = nothing,
+            /// Something in it moves as it is drawn: how far, not known.
+            loose: bool = false,
+            /// A clip's, in the page's pixels; for a group, its entry in
+            /// the effects and its corner.
+            clip: ?fx_mod.Span = null,
+            effect: u32 = 0,
+            corner: [2]i32 = .{ 0, 0 },
+
+            const nothing = fx_mod.Span{ std.math.maxInt(i32), std.math.maxInt(i32), std.math.minInt(i32), std.math.minInt(i32) };
+
+            fn add(f: *@This(), b: fx_mod.Span) void {
+                if (b[2] <= b[0] or b[3] <= b[1]) return;
+                f.ink = .{ @min(f.ink[0], b[0]), @min(f.ink[1], b[1]), @max(f.ink[2], b[2]), @max(f.ink[3], b[3]) };
+            }
+        };
+        // The page itself at the bottom, never ended.
+        var frames: [64]Frame = undefined;
+        frames[0] = .{};
+        var depth: usize = 1;
+        var beyond: usize = 0;
+        const effects = page.fx.effects.items();
+        for (page.display.items()) |item| {
+            const at = &frames[depth - 1];
+            switch (item.kind) {
+                .clip, .group => {
+                    if (beyond > 0 or depth == frames.len) {
+                        // Too deep to follow: what holds it not known.
+                        beyond += 1;
+                        at.loose = true;
+                        continue;
+                    }
+                    var f = Frame{};
+                    if (item.kind == .clip) {
+                        f.clip = .{ @divFloor(item.x, seam.unit), @divFloor(item.y, seam.unit), ceilPixels(item.x +| item.width), ceilPixels(item.y +| item.height) };
+                    } else {
+                        f.effect = item.effect;
+                        f.corner = .{ fx_mod.pixels(item.x), fx_mod.pixels(item.y) };
+                        // A backdrop is drawn within its shape.
+                        const g = effects[item.effect].group;
+                        if (g.backdrop[1] > 0) if (g.shape) |r| {
+                            const b = fx_mod.outward(.{ r.x, r.y, r.width, r.height });
+                            f.add(.{ f.corner[0] + b[0], f.corner[1] + b[1], f.corner[0] + b[2], f.corner[1] + b[3] });
+                        };
+                    }
+                    frames[depth] = f;
+                    depth += 1;
+                },
+                .unclip, .ungroup => {
+                    if (beyond > 0) {
+                        beyond -= 1;
+                        continue;
+                    }
+                    if (depth == 1) continue;
+                    depth -= 1;
+                    const f = frames[depth];
+                    const under = &frames[depth - 1];
+                    if (f.clip) |c| {
+                        const b = if (f.loose) c else fx_mod.Span{ @max(f.ink[0], c[0]), @max(f.ink[1], c[1]), @min(f.ink[2], c[2]), @min(f.ink[3], c[3]) };
+                        under.add(b);
+                        continue;
+                    }
+                    const g = &effects[f.effect].group;
+                    // From its corner, cut to its clips.
+                    var local = fx_mod.Span{ f.ink[0] -| f.corner[0], f.ink[1] -| f.corner[1], f.ink[2] -| f.corner[0], f.ink[3] -| f.corner[1] };
+                    var held = !f.loose;
+                    if (g.clip) |r| {
+                        const b = fx_mod.outward(.{ r.x, r.y, r.width, r.height });
+                        local = if (held) .{ @max(local[0], b[0]), @max(local[1], b[1]), @min(local[2], b[2]), @min(local[3], b[3]) } else b;
+                        held = true;
+                    }
+                    if (g.clip_path) |c| {
+                        const b = fx_mod.outward(c.bounds);
+                        local = if (held) .{ @max(local[0], b[0]), @max(local[1], b[1]), @min(local[2], b[2]), @min(local[3], b[3]) } else b;
+                        held = true;
+                    }
+                    if (!held) {
+                        g.ink = null;
+                        under.loose = true;
+                        continue;
+                    }
+                    const clears = switch (g.blend) {
+                        vector.BLEND_CLEAR, vector.BLEND_COPY, vector.BLEND_SOURCE_IN, vector.BLEND_DESTINATION_IN, vector.BLEND_SOURCE_OUT, vector.BLEND_DESTINATION_ATOP => true,
+                        else => false,
+                    };
+                    if (local[2] <= local[0] or local[3] <= local[1]) {
+                        g.ink = if (clears) null else .{ 0, 0, 0, 0 };
+                        continue;
+                    }
+                    const filtered = fx_mod.filterReach(&page.fx, g.*) +| 2;
+                    local = .{ local[0] -| filtered, local[1] -| filtered, local[2] +| filtered, local[3] +| filtered };
+                    g.ink = if (clears) null else local;
+                    // Where it lands, moved.
+                    var lands = local;
+                    if (g.matrix) |m| lands = fx_mod.outward(fx_mod.transformedBounds(m, @floatFromInt(local[0]), @floatFromInt(local[1]), @floatFromInt(local[2] - local[0]), @floatFromInt(local[3] - local[1])));
+                    under.add(.{ f.corner[0] +| lands[0], f.corner[1] +| lands[1], f.corner[0] +| lands[2], f.corner[1] +| lands[3] });
+                },
+                // Moved as it is drawn, by as far as a box is scrolled.
+                .scroll, .fixed, .sticky => at.loose = true,
+                .unshift => {},
+                else => {
+                    // Text as far up and down as its glyphs may reach, and
+                    // across, as it is drawn (`DrawPage`); its outline the
+                    // stroke's width further.
+                    const reach: i32 = switch (item.kind) {
+                        .text => @divTrunc(item.height, 2) +| seam.unit,
+                        .stroke => @divTrunc(item.height, 2) +| seam.unit +| @as(i32, @intCast(@max(item.stroke, 0))),
+                        else => 0,
+                    };
+                    at.add(.{
+                        @divFloor(item.x -| reach, seam.unit) - 1,
+                        @divFloor(item.y -| reach, seam.unit) - 1,
+                        ceilPixels(item.x +| item.width +| reach) + 1,
+                        ceilPixels(item.y +| item.height +| reach) + 1,
+                    });
                 },
             }
         }
@@ -840,6 +1079,8 @@ pub const Page = struct {
         }
         if (!changed) return false;
         page.redrawn = .laid_out;
+        // The time the state changed at: what its transitions start at.
+        page.time = page.clockNow();
         const v = page.viewport orelse return true;
         const clock = page.options.clock;
         const started = if (clock) |c| c() else 0;
@@ -856,8 +1097,14 @@ pub const Page = struct {
                 try page.repaint();
                 if (clock) |c| page.took = .{ styled - started, 0, c() - styled };
             },
-            .whole => try page.layOut(v[0], v[1]),
+            .whole => {
+                // The styles before kept: what transitions start from.
+                page.keep_styles = true;
+                try page.layOut(v[0], v[1]);
+            },
         }
+        // A transition the state started shown from where it starts.
+        if (page.motion_started) _ = try page.frame();
         return true;
     }
 
@@ -1335,6 +1582,11 @@ fn sameSizes(a: *const walk.ContainerSizes, b: *const walk.ContainerSizes) bool 
         if (other[0] != e.value[0] or other[1] != e.value[1]) return false;
     }
     return true;
+}
+
+/// 64ths of a pixel as the whole pixels they reach into, upward.
+fn ceilPixels(v: i32) i32 {
+    return @divFloor(v +| (seam.unit - 1), seam.unit);
 }
 
 fn keyOf(box: *const Box) ?*const Node {

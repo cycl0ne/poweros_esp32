@@ -63,6 +63,7 @@ pub fn DisposePage(hb: *HTMLBase, page: ?*html.Page) void {
     h.heap.deinit();
     h.gb.FreeRastPort(h.rp);
     if (h.user_sheet) |copy| memory.free(u8, copy);
+    _page.closeClock(h);
     _page.closeLibraries(h);
     memory.destroy(Held, h);
 }

@@ -104,6 +104,7 @@ const reftest_folders = [_][]const u8{
     "css/motion",                 "css/css-grid",                  "html/rendering",
     "html/semantics",             "css/css-scroll-snap",           "css/css-contain",
     "css/css-conditional",        "css/css-multicol",              "css/css-break",
+    "css/css-animations",         "css/css-transitions",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of

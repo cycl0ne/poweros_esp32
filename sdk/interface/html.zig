@@ -52,6 +52,7 @@ pub const LVO = struct {
     pub const ScrollTarget = libraries.lvo(36);
     pub const RevealNode = libraries.lvo(37);
     pub const PageStale = libraries.lvo(38);
+    pub const AnimatePage = libraries.lvo(39);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -92,6 +93,7 @@ pub const Fn = struct {
     pub const ScrollTarget = *const fn (*HTMLBase, *html.Page, i32, i32, i32, i32, *html.ScrollTo) callconv(.c) bool;
     pub const RevealNode = *const fn (*HTMLBase, *html.Page, *const html.Node, *html.ScrollTo) callconv(.c) bool;
     pub const PageStale = *const fn (*HTMLBase, *const html.Page) callconv(.c) bool;
+    pub const AnimatePage = *const fn (*HTMLBase, *html.Page, *graphics.Rect) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -275,5 +277,10 @@ pub const HTMLBase = opaque {
     /// Whether parts of the page with content-visibility: auto came near the view since it was laid out (ScrollNode) and are still skipped: LayoutPage at the size it has lays them out, not styling the page again.
     pub fn PageStale(self: *HTMLBase, page: *const html.Page) bool {
         return libraries.call(self, LVO.PageStale, Fn.PageStale, .{page});
+    }
+
+    /// A frame of the page's CSS animations and transitions at the time now (timer.device's E-clock): the elements they move styled again - painted again where only what is drawn changed, else laid out again -, what must be drawn again into `damage`. How long until the next frame is due, in microseconds; 0 where nothing runs.
+    pub fn AnimatePage(self: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.AnimatePage, Fn.AnimatePage, .{ page, damage });
     }
 };

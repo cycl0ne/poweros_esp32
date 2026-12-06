@@ -566,6 +566,9 @@ pub const HPA_UserSheet = HPA_Dummy + 3;
 /// `HTMLLOOK_*`: the look of a page that brings no style sheet of its
 /// own. Default `HTMLLOOK_SYSTEM`.
 pub const HPA_Look = HPA_Dummy + 4;
+/// `bool`: the user wants less motion - `prefers-reduced-motion: reduce`
+/// holds in the page's style sheets (since 1.12). Default false.
+pub const HPA_ReducedMotion = HPA_Dummy + 5;
 
 /// `HPA_Look`: a page with no look of its own - no style sheet, no
 /// `style` attribute, no colour attribute - in the system's look for

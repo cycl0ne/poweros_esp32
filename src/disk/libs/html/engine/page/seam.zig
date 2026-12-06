@@ -250,6 +250,16 @@ pub const Settings = struct {
     quirks: bool = false,
     palette: ?*const css.Palette = null,
     font_hook: ?*const css.FontHook = null,
+    /// The user wants less motion (`prefers-reduced-motion: reduce`,
+    /// css.library 1.17's `CSSA_ReducedMotion`).
+    reduced_motion: bool = false,
+};
+
+/// What tells a page's time, in seconds, for its animations and
+/// transitions (`Options.seconds`).
+pub const Seconds = struct {
+    context: ?*anyopaque = null,
+    now: *const fn (context: ?*anyopaque) f64,
 };
 
 /// The styling seam: css.library's calls by what they do.
@@ -308,6 +318,12 @@ pub const Styler = struct {
         /// what it reaches; without them, the whole page.
         stateEffects: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 = null,
         restart: ?*const fn (context: *anyopaque, cascade: *css.Cascade) void = null,
+        /// An element's transitions kept up as its style goes from
+        /// `before` to `after` at `element.time` (css.library 1.17's
+        /// `StartTransitions`): whether one runs; `element.transitions`
+        /// what the cascade left it. Without them, nothing transitions.
+        startTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool = null,
+        freeTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, transitions: *css.Transitions) void = null,
     };
 };
 

@@ -15,6 +15,7 @@ const tree = @import("tree.zig");
 const states = @import("states.zig");
 const forms_mod = @import("page/forms.zig");
 const top_mod = @import("page/top.zig");
+const animate = @import("page/animate.zig");
 
 const Node = tree.Node;
 
@@ -198,6 +199,11 @@ pub const Describer = struct {
     /// in pixels, which `@container` and the `cq` units of what it holds
     /// ask; none, and none is laid out.
     containers: ?*const ContainerSizes = null,
+    /// The page's animations and transitions (`page/animate.zig`), at
+    /// `time`: each element's times and transitions told the cascade;
+    /// none, and none runs.
+    motions: ?*animate.Motions = null,
+    time: f64 = 0,
     /// Room for a field's value as its states are found.
     scratch: List(u8) = .{},
     bytes: List(u8) = .{},
@@ -258,7 +264,7 @@ pub const Describer = struct {
         }
         const id: ?[*:0]const u8 = if (tree.attribute(node, "id")) |a| (if (a.length > 0) a.value else null) else null;
         const laid: ?*const [2]f32 = if (d.containers) |c| c.get(node) else null;
-        return .{
+        var e = css.Element{
             .name = node.name.?,
             .namespace = switch (node.space) {
                 tree.NS_HTML => null,
@@ -287,6 +293,8 @@ pub const Describer = struct {
             },
             .marks = marks,
         };
+        if (d.motions) |ms| try ms.describe(d.memory, node, d.time, &e);
+        return e;
     }
 };
 

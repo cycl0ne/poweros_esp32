@@ -277,6 +277,8 @@ const Styler = struct {
         .sourceSize = sourceSize,
         .stateEffects = stateEffects,
         .restart = restart,
+        .startTransitions = startTransitions,
+        .freeTransitions = freeTransitions,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -321,6 +323,7 @@ const Styler = struct {
             .quirks = s.quirks,
             .palette = s.palette,
             .font_hook = s.font_hook,
+            .reduced_motion = s.reduced_motion,
         };
     }
     fn createCascade(_: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
@@ -385,6 +388,12 @@ const Styler = struct {
 
     fn restart(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).restart();
+    }
+    fn startTransitions(_: *anyopaque, c: *css.Cascade, e: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+        return cascadeOf(c).startTransitions(e, before, after) catch (e.transitions != null);
+    }
+    fn freeTransitions(_: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
+        cascadeOf(c).freeTransitions(t);
     }
 };
 
