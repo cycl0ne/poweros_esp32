@@ -1213,6 +1213,7 @@ fn forgetLaid(box: *Box) void {
     box.cell = .{};
     box.clamp_lines = std.math.maxInt(u32);
     box.clamp_ellipsis = null;
+    box.multicol = null;
     if (box.marker) |m| forgetLaid(m);
     var child = box.first;
     while (child) |c| : (child = c.next) forgetLaid(c);
@@ -1271,6 +1272,9 @@ const Revealer = struct {
                 dy = s.y;
             }
         }
+        // In a multi-column container's columns, as near as it is: all
+        // that is in it shown, which its flow does not place.
+        if (box.multicol != null) inner = .{ std.math.minInt(i32), std.math.minInt(i32), std.math.maxInt(i32), std.math.maxInt(i32) };
         if (box.lines) |ls| {
             for (ls.lines) |ln| {
                 for (ls.fragments[ln.first..][0..ln.count]) |frag| {
@@ -1386,6 +1390,25 @@ const Finder = struct {
             return;
         }
         if (box.kind == .block and splits(box, f.node)) f.add(.{ .x = x, .y = y, .width = box.width, .height = box.height });
+        if (box.multicol) |m| {
+            // In a multi-column container: found in its flow, shown
+            // where the piece it begins in is.
+            const before = f.found;
+            f.found = null;
+            f.inside(box, x, y);
+            if (f.found) |r| {
+                const d = box_mod.shiftOf(m, r.y - y);
+                const shown = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
+                f.found = if (before) |b| join(b, shown) else shown;
+            } else f.found = before;
+            return;
+        }
+        f.inside(box, x, y);
+    }
+
+    /// What is in a box, its border box at (`x`, `y`): its lines, or its
+    /// blocks.
+    fn inside(f: *Finder, box: *const Box, x: i32, y: i32) void {
         if (box.lines) |ls| {
             const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
             const cy = y + box.border[box_mod.top] + box.padding[box_mod.top];
@@ -1512,6 +1535,13 @@ const Hitter = struct {
                     h.part = sdk_html.HTMLHP_CONTENT;
                 }
             }
+        }
+        // In a multi-column container: where in its flow the piece the
+        // point is in, or the nearest, is laid out.
+        if (box.multicol) |m| {
+            const d = box_mod.shiftAt(m, h.x - x, h.y - y);
+            h.x -= d[0];
+            h.y -= d[1];
         }
         if (box.lines) |ls| {
             if (in) h.lines(box, ls, x, y);

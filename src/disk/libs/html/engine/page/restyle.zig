@@ -442,13 +442,15 @@ fn ownerOf(box: *const Box) ?*const Node {
 /// laid out as it was: what differs is drawn alone - colours,
 /// backgrounds, shadows, outlines, decorations, the corners, a
 /// transform or a filter for another, SVG's painting, the caret and the
-/// pointer, custom properties, `visibility` but `collapse` -, and
-/// nothing the builder makes boxes of: whether it is a stacking context
-/// (`opacity` below 1 or not, a transform or none, a filter or none)
-/// stays.
+/// pointer, custom properties, `visibility` but `collapse`, a column
+/// rule -, and nothing the builder makes boxes of: whether it is a
+/// stacking context (`opacity` below 1 or not, a transform or none, a
+/// filter or none) stays.
 pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
     if (old.font != new.font or old.list != new.list or old.position != new.position or old.shape != new.shape or
-        old.generated != new.generated or old.layout != new.layout or old.grid != new.grid) return false;
+        old.generated != new.generated or old.layout != new.layout or old.grid != new.grid or old.containment != new.containment) return false;
+    // A column rule is drawn alone.
+    if (old.columns != new.columns and !sameBut(css.Columns, old.columns, new.columns, &.{ "rule_width", "rule_style", "rule_color" })) return false;
     if (old.text != new.text) {
         // `collapse` takes a table's row or column out.
         if (old.text.visibility != new.text.visibility and (old.text.visibility == .collapse or new.text.visibility == .collapse)) return false;

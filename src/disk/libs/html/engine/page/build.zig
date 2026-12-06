@@ -69,6 +69,7 @@ const sources = @import("sources.zig");
 const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
@@ -516,6 +517,13 @@ pub const Builder = struct {
             box.flags.list_item = display.list_item and box.kind != .@"inline";
             box.flags.root = parent == null;
             box.flags.hidden = style.text.visibility != .visible;
+            // A multi-column container lays its content out in columns,
+            // a flow root (CSS Multi-column Layout 1's 2) - a button's
+            // content too.
+            if (box_mod.multicolOf(style, box.kind) and box.part == .none and (box.field == .none or box.field == .button) and !box.flags.replaced) {
+                box.flags.multicol = true;
+                box.flags.flow_root = true;
+            }
         }
 
         var into: *Box = if (made) |box| box else if (parent) |p| p.into else {
@@ -548,6 +556,28 @@ pub const Builder = struct {
                 if (p.content != null and p.summary == node) {
                     p.box.?.insertBefore(box, p.content.?);
                 } else try b.attach(p.into, box);
+                // `column-span: all` on a block in the flow of a
+                // multi-column container: across its columns, a flow
+                // root (CSS Multi-column Layout 1's 6.1).
+                // A fieldset's legend is above its content, which is in
+                // the columns (HTML's rendering, 15.3.13).
+                const legend = tag == .legend and node.space == tree.NS_HTML and node.parent != null and tree.isHtml(node.parent.?, .fieldset);
+                if ((style.columns.span_all or legend) and box.kind == .block and box.out == .none and (box.part == .none or box.part == .wrapper)) {
+                    // Through the blocks in its flow that begin no
+                    // formatting context of their own, and hold no box
+                    // positioned `fixed` (as Blink has it).
+                    var up = box.parent;
+                    while (up) |pb| : (up = pb.parent) {
+                        if (pb.flags.multicol) {
+                            box.flags.spanner = true;
+                            box.flags.flow_root = true;
+                            break;
+                        }
+                        if (legend and !style.columns.span_all) break;
+                        if (pb.kind != .block or pb.out != .none or pb.flags.flow_root or pb.part != .none or pb.flags.replaced) break;
+                        if (position_mod.holdsFixed(pb) or box_mod.containOf(pb) != 0) break;
+                    }
+                }
             } else b.root = box;
             if (parent != null and top_order == null) try b.placed(box);
         }

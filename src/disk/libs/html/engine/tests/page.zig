@@ -3337,3 +3337,28 @@ test "content-visibility: auto (1.10): parts far from the view skipped, as high 
     try testing.expectEqual(@as(i32, 1200 * 64), laid.page.view[1]);
     try testing.expect(!drawsText(&laid, "Far"));
 }
+
+test "columns (1.11): a flow balanced in three columns, a spanner parting it, a block's room broken across the next set; each line drawn once, in its column, and found there" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } .m { columns: 3; column-gap: 10px; width: 320px }</style>
+        \\<div id=m class=m>a1<br>a2<br>a3<br>a4<br>a5<br>a6<h2 id=s style="column-span: all; margin: 0; height: 30px">S</h2><div id=t style="height: 90px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Two lines in each column, then the spanner, then the block's 90
+    // shared out as 30 in each.
+    try expectRect(&laid, "m", .{ 0, 0, 320, 100 });
+    try expectRect(&laid, "s", .{ 0, 40, 320, 30 });
+    try expectRect(&laid, "t", .{ 0, 70, 100, 90 });
+    var drawn: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.eql(u8, item.text, "a3")) drawn += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), drawn);
+    try testing.expectEqual(@as(i32, 110 * 64), drawnItem(&laid, "a3").?.x);
+    try testing.expectEqual(@as(i32, 220 * 64), drawnItem(&laid, "a5").?.x);
+    // The sixth line, in the third column's second row.
+    var a6: ?*const Node = tree.findId(laid.doc.public.node, "m").?.first;
+    for (0..10) |_| a6 = a6.?.next;
+    try testing.expectEqual(a6, laid.page.hit(230 * 64, 25 * 64).?.place.node);
+}

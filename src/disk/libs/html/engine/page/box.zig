@@ -163,7 +163,15 @@ pub const Flags = packed struct(u32) {
     /// as size containment makes it, what it holds neither laid out, nor
     /// drawn, nor found.
     skipped: bool = false,
-    _: u11 = 0,
+    /// A multi-column container (CSS Multi-column Layout 1): a block
+    /// container whose `column-count` or `column-width` is not `auto`,
+    /// a flow root, its content laid out in columns (`columns.zig`).
+    multicol: bool = false,
+    /// A box of `column-span: all` in the flow of a multi-column
+    /// container, its child: across all its columns, between the
+    /// column sets before and after it; a flow root.
+    spanner: bool = false,
+    _: u9 = 0,
 };
 
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side
@@ -208,6 +216,18 @@ pub fn isGridContainer(box: *const Box) bool {
 /// Whether a box's children are its items: a flex or a grid container's.
 pub fn holdsItems(box: *const Box) bool {
     return isFlexContainer(box) or isGridContainer(box);
+}
+
+/// A box whose style makes it a multi-column container, `kind` its kind:
+/// a block container - not a flex or grid container, a table's part, a
+/// picture - whose `column-count` or `column-width` is not `auto` (CSS
+/// Multi-column Layout 1's 2).
+pub fn multicolOf(style: *const css.Style, kind: Kind) bool {
+    if (kind != .block and kind != .inline_block) return false;
+    const c = style.columns;
+    if (c.count == 0 and c.width_auto) return false;
+    const d = style.box.display;
+    return d.internal == .none and (d.inside == .flow or d.inside == .flow_root);
 }
 
 /// The kinds of containment an element's style asks for (CSS Contain 2's
@@ -443,6 +463,10 @@ pub const Box = struct {
     /// out once more within the same before anything in it is laid out
     /// otherwise (`flow.layoutBlock`); in the layout's pool.
     laid: ?*@import("flow.zig").Laid = null,
+    /// A multi-column container's columns as laid out (`columns.zig`):
+    /// where the pieces of its flow are shown, and its rules; null where
+    /// it holds nothing.
+    multicol: ?*Multicol = null,
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;
@@ -515,6 +539,64 @@ pub const Face = struct {
 /// are cut from: the text of all its inline content, white space
 /// collapsed as CSS Text says, one string (`text`), each item of the
 /// content a range of it or a mark in it.
+/// A multi-column container's content as it is shown (`Box.multicol`):
+/// laid out as one flow as wide as a column, then cut into pieces - its
+/// columns, and the boxes spanning them - each shown moved to its place.
+pub const Multicol = struct {
+    pieces: []Piece = &.{},
+    rules: []Rule = &.{},
+};
+
+/// A piece of a multi-column container's flow, from `top` to `bottom`
+/// down its border box: shown moved across by `dx` and down by `dy`, a
+/// column's from `left` - in its border box too - `width` across, a
+/// spanner's across its content box.
+pub const Piece = struct {
+    top: i32,
+    bottom: i32,
+    dx: i32,
+    dy: i32,
+    left: i32,
+    width: i32,
+};
+
+/// A column rule (`column-rule`) between two columns: its rectangle in
+/// the container's border box.
+pub const Rule = struct { x: i32, y: i32, width: i32, height: i32 };
+
+/// The piece a place `y` down a multi-column container's flow is in -
+/// the first or the last where it is before or after them all -, as how
+/// far it is shown moved: across and down.
+pub fn shiftOf(m: *const Multicol, y: i32) [2]i32 {
+    if (m.pieces.len == 0) return .{ 0, 0 };
+    for (m.pieces) |p| {
+        if (y < p.bottom) return .{ p.dx, p.dy };
+    }
+    const last = m.pieces[m.pieces.len - 1];
+    return .{ last.dx, last.dy };
+}
+
+/// The piece a point shown at (`x`, `y`) in a multi-column container's
+/// border box is in, or the nearest, as how far it is shown moved: what
+/// is subtracted to have where in the flow it is.
+pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
+    var best: ?Piece = null;
+    var best_far: i64 = std.math.maxInt(i64);
+    for (m.pieces) |p| {
+        const t = p.top + p.dy;
+        const b = p.bottom + p.dy;
+        const far_y: i64 = if (y < t) t - y else if (y >= b) y - b + 1 else 0;
+        const far_x: i64 = if (x < p.left) p.left - x else if (x >= p.left + p.width) x - (p.left + p.width) + 1 else 0;
+        const far = far_x + far_y * 4;
+        if (far < best_far) {
+            best_far = far;
+            best = p;
+        }
+    }
+    const p = best orelse return .{ 0, 0 };
+    return .{ p.dx, p.dy };
+}
+
 pub const Lines = struct {
     /// The block's text, and after it the hyphens its lines broken at
     /// soft hyphens end with (`Fragment.hyphen`).

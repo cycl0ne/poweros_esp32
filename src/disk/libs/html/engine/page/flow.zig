@@ -57,6 +57,7 @@ const grid = @import("grid.zig");
 const shape_mod = @import("shape.zig");
 const fields = @import("fields.zig");
 const transform = @import("transform.zig");
+const columns = @import("columns.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -95,6 +96,9 @@ pub const Layout = struct {
     /// What the grid a subgrid is in gives it, as the subgrid is laid out
     /// or measured (`grid.Frame`, its box named in it).
     subgrid: ?*const grid.Frame = null,
+    /// While a multi-column container's content is measured: the widths
+    /// of the spanners in its flow, which are not a column's.
+    spans: ?*Sizes = null,
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
@@ -226,6 +230,12 @@ pub const Containing = struct {
     /// that does not fit beside them - settles them first, without its
     /// margin, and goes below them (Blink's adjoining floats).
     adjoining: ?usize = null,
+    /// A multi-column container's content box's width, its flow laid out
+    /// as wide as a column: what a spanner in its flow is laid out
+    /// across (`columns.zig`) - and where that content box is across its
+    /// formatting context, which the spanner begins at.
+    span_width: ?i32 = null,
+    span_x: i32 = 0,
 };
 
 /// What laying out a block hands its caller about its margins.
@@ -896,6 +906,7 @@ pub const Laid = struct {
         sticky: ?*box_mod.Sticky,
         clamp_lines: u32,
         clamp_ellipsis: ?[]const u8,
+        multicol: ?*box_mod.Multicol,
 
         fn of(b: *const Box) Left {
             return .{
@@ -913,6 +924,7 @@ pub const Laid = struct {
                 .sticky = b.sticky,
                 .clamp_lines = b.clamp_lines,
                 .clamp_ellipsis = b.clamp_ellipsis,
+                .multicol = b.multicol,
             };
         }
     };
@@ -937,6 +949,7 @@ pub const Laid = struct {
         b.sticky = e.sticky;
         b.clamp_lines = e.clamp_lines;
         b.clamp_ellipsis = e.clamp_ellipsis;
+        b.multicol = e.multicol;
     }
 };
 
@@ -1091,6 +1104,11 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             .strut = if (top_collapses) cb.strut else .{},
             .adjoining = if (top_collapses) cb.adjoining else null,
             .measuring_cell = cell and cb.cell_height == null and restrictedCell(box),
+            // A spanner in its flow spans the multi-column container's
+            // columns (`columns.zig`), but in a formatting context of
+            // its own.
+            .span_width = if (flow_root) null else cb.span_width,
+            .span_x = cb.span_x,
         };
         if (replaced) {
             empty = false;
@@ -1119,6 +1137,13 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             content = made.height;
             tracks_reach = made.reach;
             empty = false;
+        } else if (box.flags.multicol) {
+            // Its content in columns (`columns.zig`): balanced, or as
+            // high as it is given.
+            const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, height.? - bars.h) else null;
+            const made = try columns.layout(l, box, inner, known, if (most) |m| @max(0, m - bars.h) else null);
+            content = made.height;
+            empty = made.empty;
         } else if (box.flags.lines) {
             const r = try line.layout(l, box, content_width, inner);
             if (r.nonempty) {
@@ -1138,8 +1163,9 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
                 content = r.height + r.bottom.sum();
             }
         }
-        // A flow root holds its floats.
-        if (flow_root and !replaced) {
+        // A flow root holds its floats - a multi-column container in its
+        // columns.
+        if (flow_root and !replaced and !box.flags.multicol) {
             if (own_floats.lowest()) |low| content = @max(content, low - box.border[top] - box.padding[top]);
         }
         // `line-clamp`: an auto height ends with the last line it keeps.
@@ -1468,6 +1494,24 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
             return;
         }
     }
+    if (box.multicol) |m| {
+        // A multi-column container's content as far as its pieces are
+        // shown: as far across as its last column's, as far down as the
+        // lowest.
+        var inner = [2]i32{ x, y };
+        reachInside(box, x, y, &inner);
+        for (m.pieces) |p| {
+            reach[0] = @max(reach[0], inner[0] +| p.dx);
+            reach[1] = @max(reach[1], y +| p.bottom +| p.dy);
+        }
+        return;
+    }
+    reachInside(box, x, y, reach);
+}
+
+/// The right and bottom edges of a box's lines and children, as they
+/// are laid out.
+fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     if (box.lines) |ls| {
         const cx = x + box.border[left] + box.padding[left];
         const cy = y + box.border[top] + box.padding[top];
@@ -1612,10 +1656,24 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
             try position.wait(l, c, parent, sx, sy);
             continue;
         }
+        // A spanner across its multi-column container's content box, not
+        // a column, below the floats of the column set before it
+        // (`columns.zig`).
+        const spans = c.flags.spanner and inner.span_width != null;
+        const own = if (spans) Containing{
+            .width = inner.span_width.?,
+            .height = inner.height,
+            .rtl = inner.rtl,
+            .align_blocks = inner.align_blocks,
+            .bfc_x = inner.span_x,
+            .bfc_y = inner.bfc_y,
+            .strut = inner.strut,
+            .adjoining = inner.adjoining,
+        } else inner;
         // Where its border box begins, as far as is known: its own top
         // margin collapsed with those before it - with those at its
         // parent's top, which move its parent, where it is first.
-        resolveEdges(l, c, inner.percent_basis orelse inner.width);
+        resolveEdges(l, c, own.percent_basis orelse own.width);
         const was_top = at_top;
         var before = if (at_top) inner.strut else pending;
         before.add(c.margin[top]);
@@ -1623,7 +1681,7 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // Clearance: below the floats it clears - below those adjoining
         // its margin, whatever the margin, which would carry them down.
         var cleared = false;
-        const clear = clearOf(c, inner.rtl);
+        const clear = if (spans) float_mod.Clear.both else clearOf(c, inner.rtl);
         if (clear != .none) {
             if (l.bfc.clearance(clear)) |low| {
                 const carried = if (adjoining) |from| l.bfc.clearanceFrom(clear, from) != null else false;
@@ -1636,7 +1694,7 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
                 }
             }
         }
-        var cb = inner;
+        var cb = own;
         cb.bfc_y = inner.bfc_y + est;
         cb.strut = if (cleared) .{} else before;
         cb.adjoining = if (was_top and !cleared) adjoining else null;
@@ -1647,10 +1705,10 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         if (avoidsFloats(c) and l.bfc.floats.len > 0) {
             var placed = Beside{ .y = est, .room = null };
             if (adjoining != null and !cleared) {
-                const here = try besideFloats(l, c, inner, 0);
-                if (here.y != 0) placed = here else placed = try besideFloats(l, c, inner, est);
+                const here = try besideFloats(l, c, own, 0);
+                if (here.y != 0) placed = here else placed = try besideFloats(l, c, own, est);
             } else {
-                placed = try besideFloats(l, c, inner, est);
+                placed = try besideFloats(l, c, own, est);
             }
             if (placed.y != est) {
                 cleared = true;
@@ -1684,6 +1742,8 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
             }
         }
         c.x = x0 + c.margin[left];
+        // A spanner from its multi-column container's content box.
+        if (spans) c.x += inner.span_x - inner.bfc_x;
         // Margins that meet collapse on with what follows - but where
         // clearance put it below floats, it is where it was put.
         if (o.through and !cleared) continue;
@@ -1922,10 +1982,11 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
     if (box.part == .wrapper) return table.intrinsic(l, box);
     // Size containment along its width: what `contain-intrinsic-width`
     // gives, what it holds not (CSS Contain 2's 3.3) - a grid's columns
-    // as if it had no items where it gives nothing.
+    // as if it had no items where it gives nothing, a multi-column
+    // container's as if they held that.
     if (!box.flags.replaced and box_mod.widthContained(box) and !(box_mod.isGridContainer(box) and box.style.containment.intrinsic_width.none)) {
         const w = box_mod.intrinsicOf(box, false);
-        return .{ .min = w, .max = w };
+        return columned(l, box, .{ .min = w, .max = w });
     }
     if (box_mod.isFlexContainer(box)) return flex.intrinsic(l, box);
     if (box_mod.isGridContainer(box)) return grid.intrinsic(l, box);
@@ -1946,8 +2007,14 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
     if (box.field != .none) {
         if (try fieldWidth(l, box)) |w| return .{ .min = w, .max = w };
     }
-    if (box.flags.lines) return line.intrinsic(l, box);
+    if (box.flags.lines) return columned(l, box, try line.intrinsic(l, box));
     var s = Sizes{};
+    // A multi-column container's spanners, as wide as its columns
+    // together at least: those in the blocks in its flow too.
+    var spans = Sizes{};
+    const outer_spans = l.spans;
+    if (box.flags.multicol) l.spans = &spans;
+    defer l.spans = outer_spans;
     // The floats one after another are side by side, as wide as they
     // all are together; a flow root goes beside them, and a block that
     // clears them below (Blink's `ComputeMinMaxSizes`).
@@ -1956,6 +2023,13 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
     while (child) |c| : (child = c.next) {
         if (c.out.absolutely()) continue;
         const contribution = try contributionOf(l, c);
+        if (c.flags.spanner) {
+            if (l.spans) |sp| {
+                sp.min = @max(sp.min, contribution.min);
+                sp.max = @max(sp.max, contribution.max);
+                continue;
+            }
+        }
         s.min = @max(s.min, contribution.min);
         // One that clears them, a float too, below them.
         if (c.style.layout.clear != .none) floats = 0;
@@ -1973,7 +2047,35 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
         s.min += barRoom(box.style);
         s.max += barRoom(box.style);
     }
-    return s;
+    const made = columned(l, box, s);
+    return .{ .min = @max(made.min, spans.min), .max = @max(made.max, spans.max) };
+}
+
+/// A multi-column container's content widths from a column's
+/// (`columns.sizesOf`); any other box's as they are.
+fn columned(l: *Layout, box: *const Box, s: Sizes) Sizes {
+    if (!box.flags.multicol) return s;
+    return columns.sizesOf(l, box.style, s);
+}
+
+/// What a multi-column container's flow takes (`layoutFlow`): its
+/// height from its content box's top, and whether it holds nothing.
+pub const Flowed = struct { height: i32 = 0, empty: bool = true };
+
+/// A multi-column container's content laid out as one flow in `inner`,
+/// as wide as a column (`columns.zig`): its lines, or its children with
+/// their margins inside it, as a flow root's.
+pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
+    if (box.flags.lines) {
+        const r = try line.layout(l, box, inner.width, inner);
+        if (!r.nonempty) return .{};
+        box.first_baseline = r.first_baseline + box.border[top] + box.padding[top];
+        box.last_baseline = r.last_baseline + box.border[top] + box.padding[top];
+        return .{ .height = r.height, .empty = false };
+    }
+    if (box.first == null) return .{};
+    const r = try layoutChildren(l, box, inner, false);
+    return .{ .height = r.height + r.bottom.sum(), .empty = r.through };
 }
 
 /// A field's own width, its content box's (`fields.zig`): `size`
@@ -2228,4 +2330,12 @@ pub fn shiftContent(box: *Box, dy: i32) void {
     if (box.marker) |m| m.y += dy;
     if (box.first_baseline) |*b| b.* += dy;
     if (box.last_baseline) |*b| b.* += dy;
+    // A multi-column container's pieces and rules with its flow.
+    if (box.multicol) |m| {
+        for (m.pieces) |*p| {
+            p.top += dy;
+            p.bottom += dy;
+        }
+        for (m.rules) |*r| r.y += dy;
+    }
 }

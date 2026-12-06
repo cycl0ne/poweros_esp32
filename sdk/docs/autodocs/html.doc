@@ -1146,6 +1146,28 @@ html.library/TargetText
 	(`PageStale`), it is laid out again as it was styled, and the view
 	kept on what it shows where parts above it grew.
 
+	Since 1.11 a block with `column-count` or `column-width` lays its
+	content out in columns (CSS Multi-column Layout 1): as many and as
+	wide as its width, the count and the width and `column-gap` make
+	them, its content one flow as wide as a column, broken between its
+	blocks and lines - not in a box that is monolithic, as `break-before`,
+	`break-after`, `break-inside`, `orphans` and `widows` force or avoid -
+	and anywhere in a block's room below what it holds or in a float that
+	holds nothing. The columns are balanced, as Blink balances them,
+	where its height is not given; filled one after another where it is,
+	or where `max-height` holds it and `column-fill` is `auto`, more
+	columns past its end where the flow does not fit. `column-span: all`
+	lays a block in the flow - in blocks that begin no formatting context
+	too - across all the columns, parting them into sets, each balanced
+	alone; a fieldset's legend stays above its columns, a button's
+	content has them. `column-rule` is drawn between the columns that
+	hold something, the last set's to the content box's end where the
+	height is given; a line, or a box painted whole, is drawn in the
+	column it begins in, all of it, and what is positioned in the flow
+	is broken across the columns as the flow is. What is at a point and
+	where a node is are found through the columns; a column that holds a
+	multi-column container breaks it not.
+
 	An `<img>` is as large as its picture, a side the page gives the
 	other by the picture's ratio, held in by `min-width` and `max-width`
 	as CSS 2 holds a replaced element, on the baseline where it is
