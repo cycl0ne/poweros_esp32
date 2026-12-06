@@ -2197,6 +2197,10 @@ test "revision 19: fonts added from memory - TrueType, a collection, WOFF and WO
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch unreachable;
+    // Room for the glyphs made as they are measured: in exec's test RAM
+    // alone 'A' and the 'C' made of it may not be, and are measured as
+    // .notdef.
+    try rig.lend();
     try testing.expect(rig.dfb.lib().revision >= 19);
     const truetype_init = @import("../../truetype/truetype_init.zig");
     const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
@@ -2303,6 +2307,8 @@ test "revision 19: fonts added from memory - TrueType, a collection, WOFF and WO
     const other_tags = [_]TagItem{ .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(handles[0]) }, .{ .tag = diskfont.DFA_Em, .data = 20 * 64 }, .{} };
     const other = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 20, .tags = &other_tags }) orelse return error.NoFont;
     try testing.expect(other != page);
+    // 'A' 640 units, 'C' 1800, 'D' and 'E' 900 each.
+    try testing.expectEqual(@as(i32, 13 + 30 + 36 + 18 + 18), try lengthIn(&rig, other, "ABCDE"));
     try testing.expectEqual(try lengthIn(&rig, other, "ABCDE"), try lengthIn(&rig, page, "ABCDE"));
     gb.CloseFont(other);
     const outline_tags = [_]TagItem{ .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(unpacked_font) }, .{} };
