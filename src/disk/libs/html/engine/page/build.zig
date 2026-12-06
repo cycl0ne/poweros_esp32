@@ -2073,8 +2073,8 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
         if (box.kind == .inline_block) box.kind = .block;
     }
     // Layout and paint containment make a formatting context of its own
-    // (CSS Contain 2's 3.2, 3.4).
-    if (box.kind == .block and box_mod.layoutContained(box)) box.flags.flow_root = true;
+    // (CSS Contain 2's 3.2, 3.4), and so does a size container.
+    if (box.kind == .block and (box_mod.layoutContained(box) or box_mod.sizeContainer(box))) box.flags.flow_root = true;
     // `content-visibility: hidden` skips what it holds (CSS Contain 2's
     // 4): a box it contains - not a table's.
     box.flags.skipped = style.containment.content_visibility == .hidden and box.part == .none and

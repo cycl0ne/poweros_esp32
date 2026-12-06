@@ -168,6 +168,7 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
     b.forms = &page.forms;
     b.describer.top = &page.top;
     b.top = &page.top;
+    b.describer.containers = &page.containers;
     b.pictures = &page.pictures;
     b.mark_words = page.mark_words;
 

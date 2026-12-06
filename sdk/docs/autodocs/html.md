@@ -1353,7 +1353,8 @@ it holds. A `<details>` shows its `<summary>` and, open, its
 details are.
 
 Since 1.10 a box is contained as CSS Contain 2 says (`contain`, and
-what `container-type` and `content-visibility` add): its layout - a
+what `container-type` - size containment and style, a formatting
+context of its own - and `content-visibility` add): its layout - a
 formatting context, a stacking context and the containing block of
 what is positioned in it of its own, no baseline to be aligned by,
 what it holds no one's to scroll to -; its painting - that and what
@@ -1362,7 +1363,14 @@ it holds cut off at its overflow clip edge -; its size - as large as
 tracks sized without its items -; its style - the counters and quotes
 in it its own. Neither the root nor the body contained gives its
 background or its overflow to the viewport. `content-visibility:
-hidden` lays out, draws and finds nothing of what a box holds.
+hidden` lays out, draws and finds nothing of what a box holds. Where
+the page has size containers (CSS Conditional 5's container
+queries), it is styled again with their content boxes as they were
+laid out - for `@container` and the `cq` units of what they hold -
+and laid out again, until they stay, four times at most: the sizes
+kept with the page for the next layout. A scroll bar a container has
+for what it holds does not count against its size; one it always
+has does.
 
 An `<img>` is as large as its picture, a side the page gives the
 other by the picture's ratio, held in by `min-width` and `max-width`

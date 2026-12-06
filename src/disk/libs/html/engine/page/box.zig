@@ -211,7 +211,8 @@ pub fn holdsItems(box: *const Box) bool {
 
 /// The kinds of containment an element's style asks for (CSS Contain 2's
 /// 3, as `css.CSSCN_*`): `contain`'s, a container's (`container-type`:
-/// size or inline-size containment, layout and style) and those of
+/// size or inline-size containment and style - not layout, which CSS
+/// Conditional 5 no longer asks for, as Blink has it) and those of
 /// `content-visibility` (layout, style and paint; `hidden` size too) -
 /// whatever box it makes.
 pub fn containmentOf(style: *const css.Style) u32 {
@@ -219,8 +220,8 @@ pub fn containmentOf(style: *const css.Style) u32 {
     var bits = c.contain;
     switch (c.container_type) {
         .normal => {},
-        .size => bits |= css.CSSCN_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE,
-        .inline_size => bits |= css.CSSCN_INLINE_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE,
+        .size => bits |= css.CSSCN_SIZE | css.CSSCN_STYLE,
+        .inline_size => bits |= css.CSSCN_INLINE_SIZE | css.CSSCN_STYLE,
     }
     switch (c.content_visibility) {
         .visible => {},
@@ -269,6 +270,13 @@ pub fn heightContained(box: *const Box) bool {
 /// is positioned in it, absolutely or fixed.
 pub fn layoutContained(box: *const Box) bool {
     return containOf(box) & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
+}
+
+/// A size container (`container-type` not `normal`) where its size may
+/// be contained: a formatting context of its own (CSS Conditional 5's
+/// 2.1).
+pub fn sizeContainer(box: *const Box) bool {
+    return box.style.containment.container_type != .normal and containOf(box) & (css.CSSCN_SIZE | css.CSSCN_INLINE_SIZE) != 0;
 }
 
 /// The width or height `contain-intrinsic-*` gives a box whose size is

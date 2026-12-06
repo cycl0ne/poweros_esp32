@@ -174,6 +174,10 @@ pub const UserStates = struct {
     target: ?*const Node = null,
 };
 
+/// The size containers laid out, by their elements: the content box of
+/// each, in pixels.
+pub const ContainerSizes = memory_mod.PointerMap([2]f32);
+
 /// Elements described as `css.Element` has them, in room reused for
 /// each: css.library copies what it keeps.
 pub const Describer = struct {
@@ -189,6 +193,11 @@ pub const Describer = struct {
     /// The page's top layer: its modal dialogs (`:modal`) and its
     /// popovers showing (`:popover-open`); none.
     top: ?*const top_mod.TopLayer = null,
+    /// The size containers as the page's last layout laid them out
+    /// (CSS Conditional 5's container queries): each one's content box,
+    /// in pixels, which `@container` and the `cq` units of what it holds
+    /// ask; none, and none is laid out.
+    containers: ?*const ContainerSizes = null,
     /// Room for a field's value as its states are found.
     scratch: List(u8) = .{},
     bytes: List(u8) = .{},
@@ -248,6 +257,7 @@ pub const Describer = struct {
             try d.attributes.append(d.memory, .{ .name = a.name, .namespace = a.namespace, .value = a.value });
         }
         const id: ?[*:0]const u8 = if (tree.attribute(node, "id")) |a| (if (a.length > 0) a.value else null) else null;
+        const laid: ?*const [2]f32 = if (d.containers) |c| c.get(node) else null;
         return .{
             .name = node.name.?,
             .namespace = switch (node.space) {
@@ -266,11 +276,14 @@ pub const Describer = struct {
             .count = place.count,
             .type_index = place.type_index,
             .type_count = place.type_count,
+            .container_width = if (laid) |size| size[0] else 0,
+            .container_height = if (laid) |size| size[1] else 0,
             .flags = .{
                 .not_html = !(node.space == tree.NS_HTML and d.html_document),
                 .root = if (node.parent) |p| p.kind == tree.DOCUMENT else false,
                 .empty = isEmpty(node),
                 .rtl = states.isRightToLeft(node),
+                .container_laid = laid != null,
             },
             .marks = marks,
         };

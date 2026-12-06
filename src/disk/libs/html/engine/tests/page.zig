@@ -3275,3 +3275,22 @@ test "containment (1.10): style containment keeping the counters a list's items 
         }
     }
 }
+
+test "container queries (1.10): styled again with the containers' sizes as laid out - cq units, a container's width set by another's query, until they stay" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .c { container-type: inline-size; width: 300px }
+        \\.t { height: 10px } @container (min-width: 250px) { .t { height: 30px } } .u { height: 10cqw }
+        \\.w { width: 100px } @container (min-width: 350px) { .w { width: 300px } }</style>
+        \\<div class=c><div id=t class=t></div><div id=u class=u></div></div>
+        \\<div class=c style="width: 200px"><div id=t2 class=t></div></div>
+        \\<div class=c style="width: 400px"><div class="c w"><div id=m class=t></div></div></div>
+    , 500, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "t", .{ 0, 0, 300, 30 });
+    try expectRect(&laid, "u", .{ 0, 30, 300, 30 });
+    try expectRect(&laid, "t2", .{ 0, 60, 200, 10 });
+    // Its container as wide as the one around it made it, then it as
+    // high as that width makes it.
+    try expectRect(&laid, "m", .{ 0, 70, 300, 30 });
+}

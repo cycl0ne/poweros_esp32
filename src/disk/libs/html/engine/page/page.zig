@@ -189,6 +189,10 @@ pub const Page = struct {
     /// styled and since by `setState` (`restyle.zig`), and the marks
     /// for `:has()` of that walk, `mark_words` for each element.
     records: restyle.Records = .{},
+    /// The size containers as the last layout laid them out (CSS
+    /// Conditional 5's container queries): each one's content box in
+    /// pixels, which what it holds is styled with (`queryContainers`).
+    containers: walk.ContainerSizes = .{},
     has_marks: []u32 = &.{},
     mark_words: u32 = 0,
     /// What the last `setState` that changed a state did to what is
@@ -225,6 +229,7 @@ pub const Page = struct {
         page.unit_links.deinit(page.memory);
         page.kept.deinit(page.memory);
         page.records.deinit(page.memory);
+        page.containers.deinit(page.memory);
         page.memory.free(u32, page.has_marks);
         page.forms.deinit();
         page.pending.deinit(page.memory);
@@ -351,6 +356,7 @@ pub const Page = struct {
         b.forms = &page.forms;
         b.describer.top = &page.top;
         b.top = &page.top;
+        b.describer.containers = &page.containers;
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
@@ -383,11 +389,15 @@ pub const Page = struct {
         const h = @as(i32, @intCast(@min(height, 1 << 20))) * seam.unit;
         page.width = w;
         page.height = h;
-        const root = page.root orelse {
+        var root = page.root orelse {
             page.laid = true;
             return;
         };
         try flow.layoutRoot(&page.layout, root, w, h);
+        root = (try page.queryContainers(root, width, height)) orelse {
+            page.laid = true;
+            return;
+        };
         const laid = if (clock) |c| c() else 0;
         // A select's list under it: laid out once more where the select
         // is not where the list was put.
@@ -418,6 +428,30 @@ pub const Page = struct {
         try scrolling.resnap(page);
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
         try page.findTargetMarks();
+    }
+
+    /// Container queries (CSS Conditional 5's 2): where the size
+    /// containers laid out are not as large as they were when what they
+    /// hold was styled - the first time, none was laid out -, the page
+    /// styled again with their sizes and laid out again, until they stay:
+    /// `max_container_rounds` times at most, a container's size may hang
+    /// on another's queries. The root's box as it is then, null where
+    /// none is made.
+    fn queryContainers(page: *Page, laid: *Box, width: u32, height: u32) Error!?*Box {
+        var root = laid;
+        var sizes: walk.ContainerSizes = .{};
+        defer sizes.deinit(page.memory);
+        var rounds: u32 = 0;
+        while (true) : (rounds += 1) {
+            sizes.clear();
+            try measureContainers(page.memory, &sizes, root);
+            if (sameSizes(&sizes, &page.containers)) return root;
+            std.mem.swap(walk.ContainerSizes, &sizes, &page.containers);
+            if (rounds == max_container_rounds) return root;
+            try page.style(width, height);
+            root = page.root orelse return null;
+            try flow.layoutRoot(&page.layout, root, page.width, page.height);
+        }
     }
 
     /// Painted again as it is laid out: after a state changed what is
@@ -1045,6 +1079,44 @@ pub const ScrollState = struct {
 
 /// The element a box that scrolls keeps its place by: its own, not a
 /// pseudo-element's or an anonymous box's.
+/// How many times a page is styled and laid out again for its size
+/// containers.
+const max_container_rounds = 4;
+
+/// The content boxes of the size containers in `box`, by their elements,
+/// in pixels: an element's principal box whose `container-type` is not
+/// `normal` and whose size may be contained.
+fn measureContainers(memory: Memory, sizes: *walk.ContainerSizes, box: *const Box) Error!void {
+    if (box.node) |n| {
+        if (box.pseudo == .none and !box.flags.anonymous and box_mod.sizeContainer(box)) {
+            var w = box.contentWidth();
+            var h = box.contentHeight();
+            // Less the bars it always has - not those it has for what it
+            // holds, which its size would hang on (csswg-drafts#10043).
+            if (box.scroll) |s| {
+                const st = box.style;
+                if (st.box.overflow_y == .scroll or st.layout.scrollbar_gutter.stable) w -= s.bar_v;
+                if (st.box.overflow_x == .scroll) h -= s.bar_h;
+            }
+            const unit: f32 = @floatFromInt(seam.unit);
+            try sizes.put(memory, n, .{ @as(f32, @floatFromInt(@max(0, w))) / unit, @as(f32, @floatFromInt(@max(0, h))) / unit });
+        }
+    }
+    var child = box.first;
+    while (child) |c| : (child = c.next) try measureContainers(memory, sizes, c);
+}
+
+/// Whether two sets of containers' sizes are the same.
+fn sameSizes(a: *const walk.ContainerSizes, b: *const walk.ContainerSizes) bool {
+    if (a.count != b.count) return false;
+    for (a.room) |e| {
+        if (e.key == 0) continue;
+        const other = b.get(@ptrFromInt(e.key)) orelse return false;
+        if (other[0] != e.value[0] or other[1] != e.value[1]) return false;
+    }
+    return true;
+}
+
 fn keyOf(box: *const Box) ?*const Node {
     if (box.flags.anonymous or box.pseudo != .none) return null;
     const n = box.node orelse return null;
