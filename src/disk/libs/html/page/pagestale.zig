@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! PageStale: whether parts of a page came near the view and wait to be
-//! laid out.
+//! laid out, or a scroll moved the timelines of its animations.
 
 const sdk = @import("sdk");
 const html = sdk.html;
@@ -9,7 +9,9 @@ const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
 
 /// Whether parts of the page with `content-visibility: auto` came near
-/// the view since it was laid out, and wait to be laid out.
+/// the view since it was laid out, and wait to be laid out; or a scroll
+/// moved what an animation on a scroll or view timeline shows (since
+/// 1.14).
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -23,8 +25,9 @@ const _page = @import("_page.zig");
 ///
 /// RESULT:
 /// True where `ScrollNode` moved the viewport, or a box that scrolls,
-/// so that a part skipped came near the view; false where none did,
-/// and for a page not laid out.
+/// so that a part skipped came near the view, or an animation on a
+/// scroll or view timeline is somewhere else in its range; false where
+/// none did, and for a page not laid out.
 ///
 /// BEHAVIOR:
 /// A box with `content-visibility: auto` far from the view is laid out
@@ -39,6 +42,14 @@ const _page = @import("_page.zig");
 /// without styling the page again, and keeps the view on what it shows
 /// where parts above it grew: the program reads `PageSize` and where
 /// the viewport is (`NodeScroll` for no node) again after it.
+///
+/// An animation whose `animation-timeline` is `scroll()`, `view()` or a
+/// timeline's name runs through its range as its scroller is scrolled
+/// (CSS Scroll-driven Animations 1). `ScrollNode` takes where each such
+/// animation is then, and the page is stale where one shows something
+/// else; `LayoutPage` at the size the page has styles those elements
+/// again - painting the page again where only what is drawn changed -
+/// and lays nothing else out (since 1.14).
 ///
 /// A program that lays the page out on a process of its own, and moves
 /// the view on a task that may not, asks after a scroll, and has the
@@ -73,5 +84,5 @@ const _page = @import("_page.zig");
 pub fn PageStale(hb: *HTMLBase, page: *const html.Page) bool {
     _ = hb;
     const h = _page.heldOfConst(page);
-    return h.page.laid and h.page.stale;
+    return h.page.isStale();
 }

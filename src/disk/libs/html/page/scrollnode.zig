@@ -50,7 +50,10 @@ const _page = @import("_page.zig");
 /// Since 1.10 it lays nothing out: where the viewport or a box moved so
 /// that a part with `content-visibility: auto` whose contents are
 /// skipped comes near the view, the page is stale (`PageStale`), and
-/// `LayoutPage` at the size it has lays that part out.
+/// `LayoutPage` at the size it has lays that part out. Since 1.14 it
+/// styles nothing either: where it moved an animation on a scroll or
+/// view timeline on in its range, the page is stale, and `LayoutPage`
+/// at the size it has styles that element again.
 ///
 /// CONTEXT:
 /// - Waits: no.

@@ -117,6 +117,13 @@ const _page = @import("_page.zig");
 /// (`PageStale`), it is laid out again as it was styled, and the view
 /// kept on what it shows where parts above it grew.
 ///
+/// Since 1.14 an animation on a scroll or view timeline (CSS
+/// Scroll-driven Animations 1) is shown where it is in its range as the
+/// page is laid out: once laid out, what such animations show is styled
+/// again - the page laid out again where that changes more than what is
+/// drawn. Where only a scroll moved them since (`PageStale`), those
+/// elements alone are styled again.
+///
 /// Since 1.11 a block with `column-count` or `column-width` lays its
 /// content out in columns (CSS Multi-column Layout 1): as many and as
 /// wide as its width, the count and the width and `column-gap` make

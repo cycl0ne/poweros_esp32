@@ -31,7 +31,7 @@ Generated from the source by `./zig build autodoc`.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
 - [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
-- [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out.
+- [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out; or a scroll moved what an animation on a scroll or view timeline shows (since 1.14).
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
 - [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
 - [QueryHTML](#queryhtml) - The first element at or under `from` that a CSS selector names, as `querySelector()` finds it.
@@ -1479,6 +1479,13 @@ was laid out at the same size and only parts came near since
 (`PageStale`), it is laid out again as it was styled, and the view
 kept on what it shows where parts above it grew.
 
+Since 1.14 an animation on a scroll or view timeline (CSS
+Scroll-driven Animations 1) is shown where it is in its range as the
+page is laid out: once laid out, what such animations show is styled
+again - the page laid out again where that changes more than what is
+drawn. Where only a scroll moved them since (`PageStale`), those
+elements alone are styled again.
+
 Since 1.11 a block with `column-count` or `column-width` lays its
 content out in columns (CSS Multi-column Layout 1): as many and as
 wide as its width, the count and the width and `column-gap` make
@@ -1931,7 +1938,7 @@ hb.PageSize(page, &width, &height);
 
 ## PageStale
 
-Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out.
+Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out; or a scroll moved what an animation on a scroll or view timeline shows (since 1.14).
 
 **SYNOPSIS**
 
@@ -1950,8 +1957,9 @@ fn PageStale(hb: *HTMLBase, page: *const html.Page) bool
 **RESULT**
 
 True where `ScrollNode` moved the viewport, or a box that scrolls,
-so that a part skipped came near the view; false where none did,
-and for a page not laid out.
+so that a part skipped came near the view, or an animation on a
+scroll or view timeline is somewhere else in its range; false where
+none did, and for a page not laid out.
 
 **BEHAVIOR**
 
@@ -1967,6 +1975,14 @@ stale. `LayoutPage` at the size the page has lays it out then
 without styling the page again, and keeps the view on what it shows
 where parts above it grew: the program reads `PageSize` and where
 the viewport is (`NodeScroll` for no node) again after it.
+
+An animation whose `animation-timeline` is `scroll()`, `view()` or a
+timeline's name runs through its range as its scroller is scrolled
+(CSS Scroll-driven Animations 1). `ScrollNode` takes where each such
+animation is then, and the page is stale where one shows something
+else; `LayoutPage` at the size the page has styles those elements
+again - painting the page again where only what is drawn changed -
+and lays nothing else out (since 1.14).
 
 A program that lays the page out on a process of its own, and moves
 the view on a task that may not, asks after a scroll, and has the
@@ -2547,7 +2563,10 @@ it is then.
 Since 1.10 it lays nothing out: where the viewport or a box moved so
 that a part with `content-visibility: auto` whose contents are
 skipped comes near the view, the page is stale (`PageStale`), and
-`LayoutPage` at the size it has lays that part out.
+`LayoutPage` at the size it has lays that part out. Since 1.14 it
+styles nothing either: where it moved an animation on a scroll or
+view timeline on in its range, the page is stale, and `LayoutPage`
+at the size it has styles that element again.
 
 **CONTEXT**
 

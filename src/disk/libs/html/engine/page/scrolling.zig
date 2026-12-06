@@ -43,7 +43,7 @@ pub const Target = struct {
 };
 
 /// A box that scrolls, or the viewport, as scrolling reads it.
-const Scroller = struct {
+pub const Scroller = struct {
     node: ?*const Node,
     box: ?*Box,
     /// Its style: the root's for the viewport.
@@ -60,7 +60,7 @@ const Scroller = struct {
     user: [2]bool,
 };
 
-fn scrollerOf(page: *Page, node: ?*const Node) ?Scroller {
+pub fn scrollerOf(page: *Page, node: ?*const Node) ?Scroller {
     const root = page.root orelse return null;
     const n = node orelse {
         const v = page.viewportRect();
@@ -228,7 +228,7 @@ fn px(v: f32) i32 {
 
 /// A scroller's `scroll-padding` along an axis: its start and its end,
 /// in 64ths; `auto` none.
-fn padding(s: *const Scroller, axis: usize) [2]i32 {
+pub fn padding(s: *const Scroller, axis: usize) [2]i32 {
     const ui = s.style.ui;
     const basis: f32 = @as(f32, @floatFromInt(s.port[axis])) / seam.unit;
     // Top and bottom along y, left and right along x.
@@ -259,9 +259,9 @@ fn findStyle(box: *const Box, node: *const Node) ?*const css.Style {
 /// A scroller's axes as its writing mode has them: which physical axis
 /// (0 x, 1 y) is its block axis, and whether each runs from its end -
 /// right to left, bottom to top.
-const Axes = struct { block: usize, flipped: [2]bool };
+pub const Axes = struct { block: usize, flipped: [2]bool };
 
-fn axesOf(style: *const css.Style) Axes {
+pub fn axesOf(style: *const css.Style) Axes {
     const rtl = style.text.direction == .rtl;
     return switch (style.text.writing_mode) {
         .horizontal_tb => .{ .block = 1, .flipped = .{ rtl, false } },

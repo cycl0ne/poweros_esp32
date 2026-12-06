@@ -2730,6 +2730,9 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     defer ctx.fonts.enter(null);
     try page.layOut(r.width, r.height);
     try marksOf(doc).scrolls.apply(doc, page);
+    // Animations on scroll or view timelines the scrolls moved shown
+    // where they are now, as `LayoutPage` shows them.
+    if (page.timelines_moved) try page.layOutAsked(r.width, r.height);
     if (ctx.act) |list| try act(doc, page, list);
     @memset(r.pens, 0xFFFFFFFF);
     drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ page.target_marks.items(), page.marks.items() });

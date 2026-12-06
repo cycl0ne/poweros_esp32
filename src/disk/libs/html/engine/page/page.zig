@@ -53,6 +53,7 @@ const walk = @import("../walk.zig");
 const position = @import("position.zig");
 const restyle = @import("restyle.zig");
 const animate_mod = @import("animate.zig");
+const timelines = @import("timelines.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -207,6 +208,13 @@ pub const Page = struct {
     /// A part skipped came near the view since the page was laid out
     /// (`scrollNode`): `layOutAsked` at the size it has lays it out.
     stale: bool = false,
+    /// A scroll moved an animation on a scroll or view timeline since
+    /// the page was laid out (`scrollNode`): `layOutAsked` at the size
+    /// it has styles it again (1.14).
+    timelines_moved: bool = false,
+    /// A frame for the timelines a layout moved is being made: the
+    /// layouts it makes do not make another.
+    following: bool = false,
     has_marks: []u32 = &.{},
     mark_words: u32 = 0,
     /// What the last `setState` that changed a state did to what is
@@ -434,7 +442,28 @@ pub const Page = struct {
     /// (`stale`), its boxes laid out again as they are, not styled.
     pub fn layOutAsked(page: *Page, width: u32, height: u32) Error!void {
         const same = if (page.viewport) |v| v[0] == width and v[1] == height else false;
+        // Only timelines moved by a scroll: what they animate styled
+        // again, painted again where only what is drawn changed.
+        if (same and !page.stale and page.timelines_moved and page.laid and page.root != null) {
+            page.timelines_moved = false;
+            return page.followFrame();
+        }
         return page.layOutAs(width, height, !(same and page.stale and page.laid and page.root != null));
+    }
+
+    /// Whether the page is stale (`PageStale`): a part skipped came near
+    /// the view, or a scroll moved a timeline.
+    pub fn isStale(page: *const Page) bool {
+        return page.laid and (page.stale or page.timelines_moved);
+    }
+
+    /// A frame for the animations whose timelines moved, unless one is
+    /// being made: the layout it may make does not make another.
+    fn followFrame(page: *Page) Error!void {
+        if (page.following) return;
+        page.following = true;
+        defer page.following = false;
+        _ = try page.frame();
     }
 
     fn layOutAs(page: *Page, width: u32, height: u32, styled_again: bool) Error!void {
@@ -495,6 +524,11 @@ pub const Page = struct {
         try scrolling.resnap(page);
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
         try page.findTargetMarks();
+        // The scroll and view timelines as the page is laid out now:
+        // what they animate styled again at once, as a browser does after
+        // the layout that makes a timeline.
+        page.timelines_moved = false;
+        if (timelines.follow(page) and !page.following) return page.followFrame();
         // A transition started by the layout - from an element's starting
         // style - shown from where it starts.
         if (page.motion_started) _ = try page.frame();
@@ -554,6 +588,8 @@ pub const Page = struct {
                 try page.layOut(v[0], v[1]);
             },
         }
+        // A timeline its style changed, or a range: followed again.
+        _ = timelines.follow(page);
         for (page.motions.list.items()) |motion| {
             if (motion.live) return animate_mod.frame_us;
         }
@@ -956,6 +992,7 @@ pub const Page = struct {
             if (to[0] == page.view[0] and to[1] == page.view[1]) return null;
             page.view = to;
             if (page.lazy and !page.stale) page.stale = page.anyNear(null);
+            if (timelines.follow(page)) page.timelines_moved = true;
             return .{ .x = to[0], .y = to[1], .width = v[2], .height = v[3] };
         };
         const root = page.root orelse return null;
@@ -972,6 +1009,7 @@ pub const Page = struct {
         s.y = to[1];
         try page.keepScroll(n, to[0], to[1]);
         if (page.lazy and !page.stale) page.stale = page.anyNear(null);
+        if (timelines.follow(page)) page.timelines_moved = true;
         return page.drawnArea(box);
     }
 

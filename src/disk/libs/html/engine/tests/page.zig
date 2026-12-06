@@ -3447,7 +3447,7 @@ test "animations and transitions (1.12): what is drawn alone painted again; a st
     try testing.expectApproxEqAbs(@as(f32, 0.1), recordStyle(&laid, "b").box.opacity, 1e-4);
 }
 
-test "animations and transitions (1.12): one on a scroll or a view timeline not applied once a frame - which html.library's caller asks for after a layout - styled it again; then nothing left to run" {
+test "animations and transitions (1.12): one on a scroll or a view timeline of a viewport that does not scroll not applied - the timeline inactive (1.14) -, and nothing to run" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 0 } }
@@ -3460,7 +3460,7 @@ test "animations and transitions (1.12): one on a scroll or a view timeline not 
     laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
     clock.t = 0.5;
     try testing.expectEqual(@as(u64, 0), try laid.page.animate());
-    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
     try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "s").box.opacity, 1e-5);
     try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "v").box.opacity, 1e-5);
     clock.t = 1;
@@ -3509,3 +3509,82 @@ test "a link followed: its address read against the page's with the place it nam
         try testing.expectEqualStrings(c[1], pendingText(&page.pending.address));
     }
 }
+
+test "scroll timelines (1.14): scroll() of the viewport - its progress as the page is laid out, then as it is scrolled, styled again by the layout asked for; a range of it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; height: 1000px } @keyframes f { from { opacity: 0 } to { opacity: 1 } }
+        \\#s { height: 10px; opacity: 0.25; animation: f linear; animation-timeline: scroll() }
+        \\#r { height: 10px; opacity: 0.25; animation: f linear; animation-timeline: scroll(root block); animation-range: 25% 75% }
+        \\</style><div id=s></div><div id=r></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Laid out at its start: the first keyframe; the range's not begun.
+    try testing.expectApproxEqAbs(@as(f32, 0), recordStyle(&laid, "s").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), recordStyle(&laid, "r").box.opacity, 1e-5);
+    try testing.expect(!laid.page.isStale());
+    // 700 pixels to scroll: half way.
+    _ = try laid.page.scrollNode(null, 0, 350 * 64);
+    try testing.expect(laid.page.isStale());
+    try laid.page.layOutAsked(400, 300);
+    try testing.expect(!laid.page.isStale());
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "s").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "r").box.opacity, 1e-5);
+    // At its end the last keyframe, the timeline's boundary; past the
+    // range's end not applied.
+    _ = try laid.page.scrollNode(null, 0, 700 * 64);
+    try laid.page.layOutAsked(400, 300);
+    try testing.expectApproxEqAbs(@as(f32, 1), recordStyle(&laid, "s").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), recordStyle(&laid, "r").box.opacity, 1e-5);
+    // Nothing on the page's clock to run.
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+}
+
+test "scroll timelines (1.14): view() of an element in a box that scrolls - cover, a named range, an inset; a scroll timeline by its name through timeline-scope, a view timeline by its name above" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 1 } }
+        \\#box { height: 100px; overflow: auto } .gap { height: 200px }
+        \\.v { height: 50px; opacity: 0.25; animation: f linear }
+        \\#cover { animation-timeline: view() }
+        \\#entry { animation-timeline: view(); animation-range: entry }
+        \\#inset { animation-timeline: view(block 20px 30px) }
+        \\#named { view-timeline: --v }
+        \\#inner { height: 10px; opacity: 0.25; animation: f linear; animation-timeline: --v }
+        \\#scope { timeline-scope: --t } #sc { height: 100px; overflow: auto; scroll-timeline: --t }
+        \\#t { height: 10px; opacity: 0.25; animation: f linear; animation-timeline: --t }
+        \\</style>
+        \\<div id=box><div class=gap></div><div id=cover class=v></div><div class=gap></div></div>
+        \\<div id=box2 style="height: 100px; overflow: auto"><div class=gap></div><div id=entry class=v></div><div class=gap></div></div>
+        \\<div style="height: 100px; overflow: auto" id=box3><div class=gap></div><div id=inset class=v></div><div class=gap></div></div>
+        \\<div style="height: 100px; overflow: auto" id=box4><div class=gap></div><div id=named style="height: 50px"><div id=inner></div></div><div class=gap></div></div>
+        \\<div id=scope><div id=t></div><div id=sc><div style="height: 300px"></div></div></div>
+    , 400, 2000);
+    defer laid.deinit();
+    const byIdOf = struct {
+        fn of(l: *Laid, id: []const u8) *const Node {
+            return tree.findId(l.doc.public.node, id).?;
+        }
+    }.of;
+    // At the start nothing has come in: not applied.
+    try testing.expectApproxEqAbs(@as(f32, 0.25), recordStyle(&laid, "cover").box.opacity, 1e-5);
+    // Its start 200 down, 50 high, in a scrollport of 100: covered from
+    // a scroll of 100 to one of 250.
+    _ = try laid.page.scrollNode(byIdOf(&laid, "box"), 0, 175 * 64);
+    // entry from 100 to 150.
+    _ = try laid.page.scrollNode(byIdOf(&laid, "box2"), 0, 125 * 64);
+    // The scrollport 20 smaller at its start, 30 at its end: covered
+    // from 130 to 230.
+    _ = try laid.page.scrollNode(byIdOf(&laid, "box3"), 0, 180 * 64);
+    _ = try laid.page.scrollNode(byIdOf(&laid, "box4"), 0, 175 * 64);
+    // 200 to scroll.
+    _ = try laid.page.scrollNode(byIdOf(&laid, "sc"), 0, 100 * 64);
+    try testing.expect(laid.page.isStale());
+    try laid.page.layOutAsked(400, 2000);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "cover").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "entry").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "inset").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "inner").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "t").box.opacity, 1e-5);
+}
+
