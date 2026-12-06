@@ -196,7 +196,7 @@ const Stream = struct {
 
     /// The text of `box` and of what it holds, in the order of the tree.
     fn collect(s: *Stream, box: *const Box) Error!void {
-        if (box.flags.clamped) return;
+        if (box.flags.clamped or box.flags.skipped) return;
         if (box.lines) |ls| {
             try s.boundary();
             for (ls.items) |*it| switch (it.kind) {

@@ -3224,3 +3224,54 @@ test "states styled again (E50): visibility shown and hidden painted again, coll
     try expectRestyled(&laid, &whole, "r1", hover, 0, .laid_out);
     try testing.expectEqual(before, drawnHash(laid.page));
 }
+
+fn drawsText(laid: *Laid, text: []const u8) bool {
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.indexOf(u8, item.text, text) != null) return true;
+    }
+    return false;
+}
+
+test "containment (1.10): size containment as large as contain-intrinsic-size says, a grid's tracks without its items; layout containment a formatting context of its own; content-visibility: hidden drawing nothing it holds" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=s style="contain: size; width: 100px"><div style="height: 50px"></div></div>
+        \\<div id=i style="contain: size; contain-intrinsic-size: 30px 20px; float: left"><div style="width: 200px; height: 50px"></div></div>
+        \\<div id=g style="contain: size; display: grid; grid-template: 40px / 60px; float: left"><div style="width: 300px; height: 300px"></div></div>
+        \\<div id=n style="container-type: inline-size; float: left; height: 10px"><div style="width: 300px"></div></div>
+        \\<div style="clear: both; height: 10px"><div style="float: left; width: 20px; height: 10px"></div><div id=l style="contain: layout; height: 10px"></div></div>
+        \\<div id=h style="content-visibility: hidden; height: 20px"><div style="height: 100px">unseen</div></div>
+        \\<div id=v style="contain: paint; height: 20px">seen</div>
+    , 400, 300);
+    defer laid.deinit();
+    // As if it held nothing: no height of its own.
+    try expectRect(&laid, "s", .{ 0, 0, 100, 0 });
+    try expectRect(&laid, "i", .{ 0, 0, 30, 20 });
+    // The grid's one track each way, its item larger.
+    try expectRect(&laid, "g", .{ 30, 0, 60, 40 });
+    // A container's inline size contained: as narrow as nothing.
+    try expectRect(&laid, "n", .{ 90, 0, 0, 10 });
+    // Beside the float, which it does not flow around.
+    try expectRect(&laid, "l", .{ 20, 40, 380, 10 });
+    try expectRect(&laid, "h", .{ 0, 50, 400, 20 });
+    try testing.expect(!drawsText(&laid, "unseen"));
+    try testing.expect(drawsText(&laid, "seen"));
+}
+
+test "containment (1.10): style containment keeping the counters a list's items step and the quotes in it; the body's background its own where it is contained" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; background: rgb(0, 0, 255); contain: style } q { quotes: "A" "Z" "1" "9" }</style>
+        \\<ol><li>a</li><li>b</li><div style="contain: style"><li>x</li><li>y</li></div><li>c</li></ol>
+        \\<p><q>o<span style="contain: style"><q>i</q><q>j</q></span></q>
+    , 400, 300);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{ "1. ", "2. ", "1. ", "2. ", "3. ", "A", "1", "9", "1", "9", "Z" });
+    // The canvas the root's, transparent: the page's ground.
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.flags.root) {
+            try testing.expect(item.colour != 0xFF0000FF);
+        }
+    }
+}

@@ -448,7 +448,14 @@ fn scrolledArea(box: *const Box, x: i32, y: i32) Area {
 
 pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
     const st = box.style;
-    const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+    var o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+    // Paint containment cuts off at the overflow clip edge as `clip`
+    // does (CSS Contain 2's 3.4).
+    if (box_mod.containOf(box) & css.CSSCN_PAINT != 0) {
+        for (&o) |*v| if (v.* == .visible) {
+            v.* = .clip;
+        };
+    }
     const port = box.scrollport();
     var a = Area{ .x = x + port[0], .y = y + port[1], .width = port[2], .height = port[3] };
     if (o[0] == .clip or o[1] == .clip) {
@@ -1397,8 +1404,11 @@ pub const Painter = struct {
         // no picture (CSS Backgrounds 3 §2.11.2), as if it were the
         // root's.
         var from = root;
-        if (!hasBackground(root.style)) {
-            if (bodyOf(root)) |body| from = body;
+        if (!hasBackground(root.style) and box_mod.containmentOf(root.style) == 0) {
+            if (bodyOf(root)) |body| {
+                // Not from a body contained (CSS Contain 2's 3).
+                if (box_mod.containmentOf(body.style) == 0) from = body;
+            }
         }
         p.canvas_from = from;
         try p.rect(root, 0, 0, width, height, ground);
@@ -1849,6 +1859,8 @@ pub const Painter = struct {
     /// floats, then its lines - or its picture -, and where it cuts them
     /// off, their outlines.
     fn content(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        // Its contents skipped (`content-visibility`): none drawn.
+        if (box.flags.skipped) return;
         const opened = try p.openLinksOf(box, x, y);
         const outlined = p.outlines.len;
         try p.blocks(box, x, y);
@@ -1972,6 +1984,7 @@ pub const Painter = struct {
     /// those not around its containing block. `container` is the block
     /// whose border box `box`'s children are placed in, at (`ox`, `oy`).
     fn collect(p: *Painter, out: *List(Layer), box: *const Box, container: *const Box, ox: i32, oy: i32) Error!void {
+        if (box.flags.skipped) return;
         var child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or c.flags.clamped) continue;

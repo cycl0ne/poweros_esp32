@@ -8,7 +8,10 @@
 //! parent. A reversed counter made with no value starts where the
 //! elements after it make it start, known once the walk has passed
 //! them: a text that read it before is written again then
-//! (`View.waits`).
+//! (`View.waits`). Inside an element with style containment (CSS
+//! Contain 2's 3.3) what steps or sets a counter steps or sets one made
+//! inside it - a new one where there is none -; the counters outside
+//! are read there still.
 //!
 //! And the counter styles a counter is written in: the ones CSS Counter
 //! Styles 3 makes ready, as far as this module knows them; a name it
@@ -56,16 +59,38 @@ const Touch = struct {
     set: ?i32 = null,
 };
 
+/// Where style containment begins: the element's depth, and how many
+/// counters there were as it was entered - made outside it.
+const Floor = struct {
+    depth: u32,
+    at: usize,
+};
+
 pub const Counters = struct {
     memory: Memory,
     list: List(Counter) = .{},
     starts: List(Start) = .{},
     touched: List(Touch) = .{},
+    floors: List(Floor) = .{},
 
     pub fn deinit(c: *Counters) void {
         c.list.deinit(c.memory);
         c.starts.deinit(c.memory);
         c.touched.deinit(c.memory);
+        c.floors.deinit(c.memory);
+    }
+
+    /// An element at `depth` with style containment, its own counters
+    /// applied: what it holds steps and sets only the counters made in
+    /// it (CSS Contain 2's 3.3).
+    pub fn contain(c: *Counters, depth: u32) Error!void {
+        try c.floors.append(c.memory, .{ .depth = depth, .at = c.list.len });
+    }
+
+    /// The element at `depth` left: its containment, and that of those
+    /// in it, ends.
+    pub fn uncontain(c: *Counters, depth: u32) void {
+        while (c.floors.len > 0 and c.floors.items()[c.floors.len - 1].depth >= depth) c.floors.len -= 1;
     }
 
     /// What `generated` does to the counters, for an element at `depth`
@@ -186,9 +211,12 @@ pub const Counters = struct {
         return null;
     }
 
+    /// The innermost counter of `name` an element may step or set - one
+    /// made inside the style containment it is in -, else one made.
     fn innermostOrNew(c: *Counters, name: []const u8, depth: u32) Error!*Counter {
+        const floor = if (c.floors.len > 0) c.floors.items()[c.floors.len - 1].at else 0;
         var i = c.list.len;
-        while (i > 0) {
+        while (i > floor) {
             i -= 1;
             const k = &c.list.items()[i];
             if (mem.eql(u8, k.name, name)) return k;

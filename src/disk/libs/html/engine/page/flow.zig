@@ -563,7 +563,17 @@ fn naturalOf(box: *const Box) Natural {
             else => {},
         }
     }
-    if (n.ratio == null) {
+    // Size containment: the size `contain-intrinsic-size` gives along
+    // what is contained, and no ratio of its own (CSS Contain 2's 3.3).
+    const width_contained = box_mod.widthContained(box);
+    const height_contained = box_mod.heightContained(box);
+    if (width_contained or height_contained) {
+        n.ratio = null;
+        n.defaults = false;
+        if (width_contained) n.width = box_mod.intrinsicOf(box, false);
+        if (height_contained) n.height = box_mod.intrinsicOf(box, true);
+    }
+    if (n.ratio == null and !width_contained and !height_contained) {
         if (n.width) |w| {
             if (n.height) |h| {
                 if (w > 0 and h > 0) n.ratio = .{ w, h };
@@ -1084,6 +1094,9 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         };
         if (replaced) {
             empty = false;
+        } else if (box.flags.skipped) {
+            // Its contents skipped: none of them laid out, its size its
+            // containment's (CSS Contain 2's 4).
         } else if (box_mod.isFlexContainer(box)) {
             // Its items, in the height it is given or as high as they
             // make it, within its least and greatest heights; a ratio's
@@ -1138,6 +1151,13 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (box.field != .none and !replaced) {
             if (try fieldHeight(l, box)) |h| content = h;
         }
+        // Size containment: as high as `contain-intrinsic-height` makes
+        // it, whatever it holds (CSS Contain 2's 3.3) - a grid as high as
+        // its rows sized as if it had no items where it gives nothing.
+        // What it holds still reaches as far as it does.
+        const flow_height = content;
+        if (!replaced and box_mod.heightContained(box) and !(box_mod.isGridContainer(box) and st.containment.intrinsic_height.none))
+            content = box_mod.intrinsicOf(box, true);
         var used = height orelse content + bars.h;
         if (ratio_grows) used = @max(used, content + bars.h);
         if (most) |m| used = @min(used, m);
@@ -1152,7 +1172,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             const free = used - content - bars.h;
             if (free > 0 or (free < 0 and box.field == .text)) shiftContent(box, @divTrunc(free, 2));
         }
-        if (box.flags.list_item) try line.placeMarker(l, box);
+        if (box.flags.list_item and !box.flags.skipped) try line.placeMarker(l, box);
 
         out.bottom.add(box.margin[bottom]);
         if (bottom_collapses and !empty) out.bottom.merge(inner_bottom);
@@ -1170,7 +1190,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         // What it holds reaches past its scrollport: bars where it may
         // have them, and laid out again with them.
-        var reach = overflowOf(box, content);
+        var reach = overflowOf(box, flow_height);
         // A grid's tracks with its end paddings.
         if (tracks_reach) |r| {
             if (!rtl) reach[0] = @max(reach[0], box.padding[left] + r[0] + box.padding[right]);
@@ -1197,6 +1217,12 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         l.waiting.len = waiting_mark;
     }
 
+    // Layout containment keeps its baselines in: it has none to be
+    // aligned by (CSS Contain 2's 3.2).
+    if (!replaced and box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) {
+        box.first_baseline = null;
+        box.last_baseline = null;
+    }
     if (flow_root) {
         // Nothing inside collapses with its own margins.
         out.top = .{};
@@ -1423,7 +1449,24 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
     if (!own) {
         reach[0] = @max(reach[0], x + box.width);
         reach[1] = @max(reach[1], y + box.height);
-        if (box.flags.clips) return;
+        // What layout containment holds is ink overflow, no one's to
+        // scroll to (CSS Contain 2's 3.2).
+        if (box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return;
+        if (box.flags.clips) {
+            // What a box cuts off and scrolls not - `overflow: clip`,
+            // paint containment - reaches as far as its overflow clip
+            // edge, `overflow-clip-margin` past its padding box (as
+            // Blink has it).
+            if (box.flags.scrolls) return;
+            var inner = reach.*;
+            reachOf(box, x, y, &inner, true);
+            const a = @import("paint.zig").clipArea(box, x, y);
+            const painted = box_mod.containOf(box) & css.CSSCN_PAINT != 0;
+            const st = box.style.box;
+            reach[0] = @max(reach[0], if (painted or st.overflow_x == .clip) @min(inner[0], a.x +| a.width) else inner[0]);
+            reach[1] = @max(reach[1], if (painted or st.overflow_y == .clip) @min(inner[1], a.y +| a.height) else inner[1]);
+            return;
+        }
     }
     if (box.lines) |ls| {
         const cx = x + box.border[left] + box.padding[left];
@@ -1877,6 +1920,13 @@ fn fixedLength(size: css.Size) ?i32 {
 /// A box's least and greatest content widths from what it holds.
 fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
     if (box.part == .wrapper) return table.intrinsic(l, box);
+    // Size containment along its width: what `contain-intrinsic-width`
+    // gives, what it holds not (CSS Contain 2's 3.3) - a grid's columns
+    // as if it had no items where it gives nothing.
+    if (!box.flags.replaced and box_mod.widthContained(box) and !(box_mod.isGridContainer(box) and box.style.containment.intrinsic_width.none)) {
+        const w = box_mod.intrinsicOf(box, false);
+        return .{ .min = w, .max = w };
+    }
     if (box_mod.isFlexContainer(box)) return flex.intrinsic(l, box);
     if (box_mod.isGridContainer(box)) return grid.intrinsic(l, box);
     if (box.flags.replaced) {

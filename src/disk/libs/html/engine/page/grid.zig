@@ -217,6 +217,10 @@ const Item = struct {
     definite: [2]bool = .{ false, false },
     placed: bool = false,
     contribution: [2]Contribution = .{ .{}, .{} },
+    /// Its least contribution along each axis where the grid's size is
+    /// contained there, and its tracks sized without it: what it is
+    /// stretched to no less than (`containedSizes`).
+    contained_min: [2]i32 = .{ 0, 0 },
     align_x: Alignment = .{ .place = .stretch, .safe = false },
     align_y: Alignment = .{ .place = .stretch, .safe = false },
     /// Its border-box width as it was laid out, and its baselines from
@@ -554,11 +558,13 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     try buildTracks(&g, row, height);
 
     try columnContributions(&g);
+    containedSizes(&g, column);
     try sizeTracks(&g, column, inner.width, .layout, 0, null);
     // The items' widths with the room `justify-content` puts between the
     // columns.
     alignTracks(&g, column, inner.width);
     try rowContributions(&g);
+    containedSizes(&g, row);
     try sizeTracks(&g, row, height, .layout, least, most);
 
     const rows_total = g.axes[row].total();
@@ -578,9 +584,11 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height_in: ?i32, least: 
     // Columns sized once more where an item's widths hang on the rows'
     // heights (§12.1's third step), the rows then again (its fourth).
     if (try remeasure(&g)) {
+        containedSizes(&g, column);
         try sizeTracks(&g, column, inner.width, .layout, 0, null);
         alignTracks(&g, column, inner.width);
         try rowContributions(&g);
+        containedSizes(&g, row);
         try sizeTracks(&g, row, if (height == null) null else content_height, .layout, least, most);
         if (height == null) {
             content_height = g.axes[row].total();
@@ -634,12 +642,25 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     // Its rows, for the heights of items whose rows are fixed.
     try buildTracks(&g, row, fixedSize(st, st.box.height, bp_h));
     try columnContributions(&g);
+    containedSizes(&g, column);
     var s = Sizes{};
     try sizeTracks(&g, column, null, .min_content, 0, null);
     s.min = g.axes[column].total();
     try sizeTracks(&g, column, null, .max_content, 0, null);
     s.max = @max(s.min, g.axes[column].total());
     return s;
+}
+
+/// Size containment: the tracks along what is contained sized as if the
+/// grid had no items - its columns along its width, its rows along its
+/// height -, which are laid out in them (CSS Contain 2's 3.3).
+fn containedSizes(g: *Grid, a: usize) void {
+    const contained = if (a == column) box_mod.widthContained(g.box) else box_mod.heightContained(g.box);
+    if (!contained) return;
+    for (g.items.items()) |*it| {
+        it.contained_min[a] = it.contribution[a].min;
+        it.contribution[a] = .{};
+    }
 }
 
 /// The room `auto-fill` fills: a size given, else the greatest, held in
@@ -2548,7 +2569,12 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         const kept = c.margin;
         const bp_h = c.border[top] + c.border[bottom] + c.padding[top] + c.padding[bottom];
         var forced: ?i32 = null;
-        if (stretchesDown(it)) forced = @max(0, area.height - c.margin[top] - c.margin[bottom] - bp_h);
+        if (stretchesDown(it)) {
+            // In rows sized without it (size containment), as high as
+            // it is at least (its automatic least height).
+            const room = @max(area.height, it.contained_min[row]);
+            forced = @max(0, room - c.margin[top] - c.margin[bottom] - bp_h);
+        }
         try layOutItem(g, it, w, area.width, area.height, forced, true, false);
         c.margin = kept;
         it.ascent = c.margin[top] + (c.first_baseline orelse c.height);

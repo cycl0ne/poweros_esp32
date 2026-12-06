@@ -90,6 +90,18 @@ const _page = @import("_page.zig");
 /// `::details-content`, the summary's marker a triangle turned as the
 /// details are.
 ///
+/// Since 1.10 a box is contained as CSS Contain 2 says (`contain`, and
+/// what `container-type` and `content-visibility` add): its layout - a
+/// formatting context, a stacking context and the containing block of
+/// what is positioned in it of its own, no baseline to be aligned by,
+/// what it holds no one's to scroll to -; its painting - that and what
+/// it holds cut off at its overflow clip edge -; its size - as large as
+/// `contain-intrinsic-size` says, else as if it held nothing, a grid's
+/// tracks sized without its items -; its style - the counters and quotes
+/// in it its own. Neither the root nor the body contained gives its
+/// background or its overflow to the viewport. `content-visibility:
+/// hidden` lays out, draws and finds nothing of what a box holds.
+///
 /// An `<img>` is as large as its picture, a side the page gives the
 /// other by the picture's ratio, held in by `min-width` and `max-width`
 /// as CSS 2 holds a replaced element, on the baseline where it is

@@ -121,6 +121,9 @@ const Open = struct {
     after_line: ?*const css.Style = null,
     /// How deep it is among the elements, from 1.
     depth: u32,
+    /// Style containment: how many quotes were open as it was entered,
+    /// as many as are open again once it is left (CSS Contain 2's 3.3).
+    quotes_kept: ?u32 = null,
     /// Its style on the first formatted line, where that differs: a
     /// block container's for the root inline box of its lines there,
     /// an inline element's its own. Null where nothing it holds can be
@@ -406,12 +409,18 @@ pub const Builder = struct {
         }
         const depth: u32 = if (parent) |p| p.depth + 1 else 1;
         try b.counters.apply(style.generated, depth, display.list_item and display.box != .contents);
+        // Style containment: the counters and quotes in it its own - not
+        // where it makes no box (`display: contents`).
+        const quotes_kept: ?u32 = if (display.box == .normal and box_mod.containmentOf(style) & css.CSSCN_STYLE != 0) b.quote_depth else null;
+        if (quotes_kept != null) try b.counters.contain(depth);
 
         const tag = tree.tagIn(node);
         // The body's overflow is the viewport's where the root's is
-        // visible (CSS Overflow 3's 3.3): it cuts nothing off itself.
+        // visible (CSS Overflow 3's 3.3): it cuts nothing off itself. Not
+        // where either is contained (CSS Contain 2's 3).
         const to_viewport = tag == .body and node.space == tree.NS_HTML and b.open.len == 1 and
-            parent.?.style.box.overflow_x == .visible and parent.?.style.box.overflow_y == .visible;
+            parent.?.style.box.overflow_x == .visible and parent.?.style.box.overflow_y == .visible and
+            box_mod.containmentOf(parent.?.style) == 0 and box_mod.containmentOf(style) == 0;
         var made: ?*Box = null;
         // What an `<img>` whose picture is missing says in its place.
         var alt_text: ?[]const u8 = null;
@@ -550,9 +559,11 @@ pub const Builder = struct {
             if (own_content) try b.fieldContent(made.?, node, style);
             if (label) |words| try b.labelled(made.?, node, style, words, depth);
             b.counters.leave(depth);
+            b.counters.uncontain(depth);
+            if (quotes_kept) |q| b.quote_depth = q;
             return false;
         }
-        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth };
+        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
         const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
@@ -844,6 +855,8 @@ pub const Builder = struct {
         s.vtable.leave(s.context, b.cascade);
         b.entered -= 1;
         b.counters.leave(top.depth);
+        b.counters.uncontain(top.depth);
+        if (top.quotes_kept) |q| b.quote_depth = q;
         if (top.box) |box| {
             b.box_depth -= if (box.part == .table) 2 else 1;
             // The top layer last in the root's box.
@@ -2059,6 +2072,13 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
         // An atomic inline taken out of the flow is a block (CSS 2's 9.7).
         if (box.kind == .inline_block) box.kind = .block;
     }
+    // Layout and paint containment make a formatting context of its own
+    // (CSS Contain 2's 3.2, 3.4).
+    if (box.kind == .block and box_mod.layoutContained(box)) box.flags.flow_root = true;
+    // `content-visibility: hidden` skips what it holds (CSS Contain 2's
+    // 4): a box it contains - not a table's.
+    box.flags.skipped = style.containment.content_visibility == .hidden and box.part == .none and
+        box_mod.containOf(box) & css.CSSCN_PAINT != 0;
 }
 
 /// What a box's style makes of it beside its place: positioned; a
@@ -2066,11 +2086,14 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
 /// one besides - opacity, a transform, a filter, `isolation`, a blend,
 /// `will-change`); what is inside it cut off at its edges, and scrolled
 /// (CSS Overflow 3), the root's overflow being the viewport's - and the
-/// body's, where it is taken there (`overflows` false).
+/// body's, where it is taken there (`overflows` false). Layout and paint
+/// containment make a stacking context; paint containment cuts off what
+/// it holds as `overflow: clip` does (CSS Contain 2's 3.2, 3.4).
 fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) void {
     const l = style.layout;
     const b = style.box;
     if (box.kind == .text or box.kind == .line_break) return;
+    const contained = box_mod.containOf(box);
     box.flags.positioned = l.position != .static;
     box.flags.stacking = root or
         (box.flags.positioned and !l.z_index_auto) or
@@ -2081,12 +2104,12 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
         style.effects.mask_image_count > 0 and style.effects.mask_images.?[0].kind != .none or
         b.isolation == .isolate or b.mix_blend_mode != .normal or
         b.clip_path != null or b.mask_image != null or
-        l.will_change.stacking;
+        l.will_change.stacking or contained & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
     if (root or !overflows) return;
     // Overflow is a block container's or an inline block's.
     if (box.kind == .@"inline" or box.flags.replaced) return;
     const o = box_mod.usedOverflow(b.overflow_x, b.overflow_y);
-    box.flags.clips = o[0] != .visible or o[1] != .visible;
+    box.flags.clips = o[0] != .visible or o[1] != .visible or contained & css.CSSCN_PAINT != 0;
     box.flags.scrolls = box_mod.scrollsAlong(o[0]) or box_mod.scrollsAlong(o[1]);
 }
 

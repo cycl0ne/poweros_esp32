@@ -1206,6 +1206,8 @@ const Hitter = struct {
                 if (h.onBars(box, s, x, y)) return;
             }
         }
+        // Its contents skipped (`content-visibility`): none found.
+        if (box.flags.skipped) return;
         const kept = [2]i32{ h.x, h.y };
         defer {
             h.x = kept[0];

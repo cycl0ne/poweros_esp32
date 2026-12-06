@@ -158,7 +158,11 @@ pub const Flags = packed struct(u32) {
     /// showing or the `::backdrop` of one, a child of the root's box,
     /// drawn above all else in the order shown.
     top_layer: bool = false,
-    _: u12 = 0,
+    /// Its contents skipped (`content-visibility: hidden`, CSS Contain
+    /// 2's 4): it is laid out as size containment makes it, what it
+    /// holds neither laid out, nor drawn, nor found.
+    skipped: bool = false,
+    _: u11 = 0,
 };
 
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side
@@ -203,6 +207,77 @@ pub fn isGridContainer(box: *const Box) bool {
 /// Whether a box's children are its items: a flex or a grid container's.
 pub fn holdsItems(box: *const Box) bool {
     return isFlexContainer(box) or isGridContainer(box);
+}
+
+/// The kinds of containment an element's style asks for (CSS Contain 2's
+/// 3, as `css.CSSCN_*`): `contain`'s, a container's (`container-type`:
+/// size or inline-size containment, layout and style) and those of
+/// `content-visibility` (layout, style and paint; `hidden` size too) -
+/// whatever box it makes.
+pub fn containmentOf(style: *const css.Style) u32 {
+    const c = style.containment;
+    var bits = c.contain;
+    switch (c.container_type) {
+        .normal => {},
+        .size => bits |= css.CSSCN_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE,
+        .inline_size => bits |= css.CSSCN_INLINE_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE,
+    }
+    switch (c.content_visibility) {
+        .visible => {},
+        .auto => bits |= css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT,
+        .hidden => bits |= css.CSSCN_SIZE | css.CSSCN_LAYOUT | css.CSSCN_STYLE | css.CSSCN_PAINT,
+    }
+    return bits;
+}
+
+/// The containment a box has (CSS Contain 2's 3): its element's, where
+/// it applies. None of size, layout and paint applies to a box that is
+/// not its element's principal box - a run of text, an anonymous box -,
+/// nor to an inline box that is not atomic, nor to ruby's boxes inside
+/// it, nor to a table's internal boxes - but a cell's layout and paint
+/// -; size containment not to a table, its wrapper or its box, but to
+/// its caption. Style containment applies to all (the walk keeps an
+/// element's counters and quotes in it, `counters.zig`).
+pub fn containOf(box: *const Box) u32 {
+    const bits = containmentOf(box.style);
+    if (bits & ~css.CSSCN_STYLE == 0) return bits;
+    if (box.flags.anonymous or box.kind == .text or box.kind == .line_break or box.kind == .@"inline") return bits & css.CSSCN_STYLE;
+    switch (box.style.box.display.internal) {
+        .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => return bits & css.CSSCN_STYLE,
+        else => {},
+    }
+    var kept = bits;
+    if (box.part != .none and box.part != .caption) kept &= ~(css.CSSCN_SIZE | css.CSSCN_INLINE_SIZE);
+    if (box.part.internal() and box.part != .cell) kept &= ~(css.CSSCN_LAYOUT | css.CSSCN_PAINT);
+    return kept;
+}
+
+/// A box whose size is contained along its width (size or inline-size
+/// containment): its content counts for nothing in it but what
+/// `contain-intrinsic-width` says.
+pub fn widthContained(box: *const Box) bool {
+    return containOf(box) & (css.CSSCN_SIZE | css.CSSCN_INLINE_SIZE) != 0;
+}
+
+/// A box whose size is contained along its height: size containment.
+pub fn heightContained(box: *const Box) bool {
+    return containOf(box) & css.CSSCN_SIZE != 0;
+}
+
+/// A box whose layout is contained, or its painting: a formatting
+/// context of its own, a stacking context, the containing block of what
+/// is positioned in it, absolutely or fixed.
+pub fn layoutContained(box: *const Box) bool {
+    return containOf(box) & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
+}
+
+/// The width or height `contain-intrinsic-*` gives a box whose size is
+/// contained, in 64ths: its length, or nothing.
+pub fn intrinsicOf(box: *const Box, height: bool) i32 {
+    const c = box.style.containment;
+    const size = if (height) c.intrinsic_height else c.intrinsic_width;
+    if (size.none) return 0;
+    return seam.fromPx(size.length);
 }
 
 /// Whether an inline box has effects a block put out of it (CSS 2's

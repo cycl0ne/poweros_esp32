@@ -144,11 +144,13 @@ fn holdsAbsolute(b: *const Box) bool {
 
 /// Whether a box is the containing block of those positioned `fixed`
 /// inside it: a transform - `translate`, `rotate`, `scale` and an
-/// offset path too -, a filter, `will-change` naming one.
+/// offset path too -, a filter, `will-change` naming one, layout or
+/// paint containment (CSS Contain 2's 3.2, 3.4).
 fn holdsFixed(b: *const Box) bool {
     const e = b.style.effects;
     return b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
-        e.offset_path.kind != .none or b.style.box.filter_count > 0 or b.style.layout.will_change.fixed_container;
+        e.offset_path.kind != .none or b.style.box.filter_count > 0 or b.style.layout.will_change.fixed_container or
+        box_mod.layoutContained(b);
 }
 
 /// A box positioned absolutely, met as `container` is laid out, its

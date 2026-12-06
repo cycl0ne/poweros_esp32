@@ -191,6 +191,9 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
         },
         .hr => hrHints(node, h),
         .img => imageHints(node, h),
+        // A canvas's size in pixels its ratio, not its size (HTML's
+        // §15.4.3).
+        .canvas => ratioHint(node, h),
         // An image button is drawn as an `<img>` is (HTML's §15.4.3).
         .input => if (tree.attributeValue(node, "type")) |t| {
             if (ascii.eqlIgnoreCase(t, "image")) imageHints(node, h);
@@ -276,18 +279,7 @@ fn tableAbove(node: *const Node) ?*const Node {
 fn imageHints(node: *const Node, h: *Hints) void {
     if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
     if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
-    // The two its ratio until its picture gives its own (the
-    // standard's "map to the aspect-ratio property (using
-    // dimension rules)").
-    if (tree.attributeValue(node, "width")) |wv| {
-        if (tree.attributeValue(node, "height")) |hv| {
-            const w = dimension(wv);
-            const ht = dimension(hv);
-            if (w != null and ht != null and !w.?.percent and !ht.?.percent and w.?.value > 0 and ht.?.value > 0) {
-                h.add("aspect-ratio", "auto {d} / {d}", .{ w.?.value, ht.?.value });
-            }
-        }
-    }
+    ratioHint(node, h);
     if (tree.attributeValue(node, "hspace")) |v| {
         h.addDimension("margin-left", v, true);
         h.addDimension("margin-right", v, true);
@@ -308,6 +300,19 @@ fn imageHints(node: *const Node, h: *Hints) void {
         else if (ascii.eqlIgnoreCase(v, "top")) h.add("vertical-align", "top", .{}) //
         else if (ascii.eqlIgnoreCase(v, "middle") or ascii.eqlIgnoreCase(v, "absmiddle") or ascii.eqlIgnoreCase(v, "abscenter")) h.add("vertical-align", "middle", .{}) //
         else if (ascii.eqlIgnoreCase(v, "bottom") or ascii.eqlIgnoreCase(v, "baseline")) h.add("vertical-align", "baseline", .{});
+    }
+}
+
+/// `width` and `height` as a ratio, until a picture gives its own (the
+/// standard's "map to the aspect-ratio property (using dimension
+/// rules)").
+fn ratioHint(node: *const Node, h: *Hints) void {
+    const wv = tree.attributeValue(node, "width") orelse return;
+    const hv = tree.attributeValue(node, "height") orelse return;
+    const w = dimension(wv);
+    const ht = dimension(hv);
+    if (w != null and ht != null and !w.?.percent and !ht.?.percent and w.?.value > 0 and ht.?.value > 0) {
+        h.add("aspect-ratio", "auto {d} / {d}", .{ w.?.value, ht.?.value });
     }
 }
 
