@@ -106,7 +106,9 @@ const _request = @import("_request.zig");
 /// NOTES:
 /// A request takes some 14 KiB, and 8 KiB more with HTTP_Unzip; a TLS
 /// connection some 75 KiB more. The answer's head is read into the
-/// request's 8 KiB: one longer fails with HTTPERR_PROTOCOL.
+/// request's 8 KiB, or into a buffer made larger for one that does not
+/// fit - 32, 128, at most 256 KiB (since 1.6): one longer fails with
+/// HTTPERR_PROTOCOL.
 ///
 /// BUGS:
 /// None known.

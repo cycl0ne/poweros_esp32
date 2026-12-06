@@ -57,5 +57,5 @@ pub fn GetHeader(_: *HttpBase, request: *http.Request, name: [*:0]const u8) ?[*:
     if (own.phase == .writing) return null;
     var count: usize = 0;
     while (name[count] != 0) count += 1;
-    return _protocol.findHeader(own.buffer[0..own.head.body_at], name[0..count]);
+    return _protocol.findHeader(own.room[0..own.head.body_at], name[0..count]);
 }

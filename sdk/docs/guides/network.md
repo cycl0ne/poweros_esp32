@@ -421,7 +421,9 @@ const request = hb.OpenRequest(client, "GET", url, null, &err) orelse {
 
 A client and its requests belong to the task whose socket base they use.
 A request takes some 14 KiB, and 8 KiB more while it unpacks; the head
-of an answer must fit in 8 KiB. `C:net/HTTPGet` is written on it.
+of an answer is read into 8 KiB of it, or into a buffer made larger for
+one that does not fit - 32, 128, at most 256 KiB, as browsers take (since
+1.6). `C:net/HTTPGet` is written on it.
 
 ## JSON: json.library
 

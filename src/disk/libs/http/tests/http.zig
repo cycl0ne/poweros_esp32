@@ -794,7 +794,9 @@ test "what is refused, and why" {
     try testing.expectEqual(http.HTTPERR_PROTOCOL, rig.hb.ReadRequest(nonsense, &buffer, buffer.len));
     rig.hb.CloseRequest(nonsense);
     try testing.expectEqual(http.HTTPERR_TRUNCATED, rig.refused("GET", "http://h/", null));
-    try testing.expectEqual(http.HTTPERR_PROTOCOL, rig.refused("GET", "http://h/", null));
+    // A head past the request's 8 KiB is read on (1.6), and this one is
+    // cut short.
+    try testing.expectEqual(http.HTTPERR_TRUNCATED, rig.refused("GET", "http://h/", null));
     // A server that takes the request and closes.
     try testing.expectEqual(http.HTTPERR_CLOSED, rig.refused("GET", "http://h/", null));
     // No more connections to be had.
@@ -895,4 +897,33 @@ test "the pool keeps four connections, the one idle longest closed for a fifth" 
     rig.hb.CloseRequest(again);
     try rig.deinit();
     for (server.fakes[0..5]) |*fake| try testing.expect(fake.closed);
+}
+
+test "an answer's head longer than the request's 8 KiB: read into a larger buffer, up to 256 KiB (1.6)" {
+    // As Wikipedia's are, with 7 KiB of security policies.
+    const policy = "Content-Security-Policy: " ++ ("a" ** 20000) ++ "\r\n";
+    const too_long = "X-Filler: " ++ ("b" ** (256 * 1024)) ++ "\r\n";
+    var rig = try Rig.init(&.{
+        .{ .answers = &.{
+            "HTTP/1.1 302 Found\r\nLocation: /b\r\n" ++ policy ++ "Content-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n" ++ policy ++ "Content-Type: text/plain\r\n\r\nhello",
+        }, .piece = 1400 },
+        .{ .answers = &.{"HTTP/1.1 200 OK\r\n" ++ too_long ++ "Content-Length: 0\r\n\r\n"}, .piece = 1400 },
+    }, null);
+    var buffer: [64]u8 = undefined;
+
+    // Its redirect followed over the same connection, the next head read
+    // into the buffer made larger for the first.
+    const page = try rig.open("GET", "http://example.org/a", null);
+    try testing.expectEqual(@as(usize, 200), rig.attr(page, http.HTTP_Status));
+    try testing.expectEqualStrings("http://example.org/b", rig.attrText(page, http.HTTP_URL));
+    try testing.expectEqualStrings("text/plain", std.mem.span(rig.hb.GetHeader(page, "content-type").?));
+    try testing.expectEqual(@as(usize, 20000), std.mem.span(rig.hb.GetHeader(page, "Content-Security-Policy").?).len);
+    try testing.expectEqualStrings("hello", try rig.readAll(page, &buffer, 3));
+    rig.hb.CloseRequest(page);
+    try testing.expectEqual(@as(usize, 1), server.made);
+
+    // Past 256 KiB it is no HTTP.
+    try testing.expectEqual(http.HTTPERR_PROTOCOL, rig.refused("GET", "http://elsewhere/", null));
+    try rig.deinit();
 }

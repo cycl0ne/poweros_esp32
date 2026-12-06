@@ -140,7 +140,7 @@ pub const HTTPERR_HOST: i32 = -4;
 /// HTTP_GetVerdict and HTTP_GetAlert why.
 pub const HTTPERR_TLS: i32 = -5;
 /// The answer is not HTTP: no status line - `HTTP/1.x` or `ICY` - a head
-/// too long, chunks that make no sense.
+/// longer than 256 KiB, chunks that make no sense.
 pub const HTTPERR_PROTOCOL: i32 = -6;
 /// More redirects than HTTP_Redirects allows, or one to nowhere.
 pub const HTTPERR_REDIRECT: i32 = -7;
