@@ -1197,6 +1197,7 @@ test "what a state reaches (1.14): StateEffects answers from the compounds that 
     const tab_classes = [_][*:0]const u8{"tab"};
     const tab = css.Element{ .name = "input", .classes = &tab_classes, .class_count = 1 };
     try testing.expectEqual(css.CSSSE_SIBLINGS, cb.StateEffects(cascade, &tab, &.{ .checked = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "input" }, &.{ .checked = true }));
     // `:read-only` tests `read_write`; a rule that does not hold, nothing.
     try testing.expectEqual(css.CSSSE_SELF, cb.StateEffects(cascade, &css.Element{ .name = "input" }, &.{ .read_write = true }));
     try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "em" }, &.{ .active = true }));
@@ -1224,7 +1225,30 @@ test "what a state reaches (1.14): StateEffects answers from the compounds that 
     const box_classes = [_][*:0]const u8{"box"};
     try testing.expectEqual(all, cb.StateEffects(cascade, &css.Element{ .name = "div", .classes = &box_classes, .class_count = 1 }, &.{ .focus = true }));
 
+    // In `:not()`, of the element the compound that holds it is of: an
+    // element that cannot be a `.stack` reaches nothing by it.
+    const third_text = ".stack:not(:active) > .more { color: red } :is(.right .body):active:not([x]) .avatar { color: red } .icon:where(:not(:active)) { color: red }";
+    const third = cb.ParseSheetTagList(third_text, third_text.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, third));
+    const stack_classes = [_][*:0]const u8{"stack"};
+    try testing.expectEqual(css.CSSSE_DESCENDANTS, cb.StateEffects(cascade, &css.Element{ .name = "div", .classes = &stack_classes, .class_count = 1 }, &.{ .active = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "html" }, &.{ .active = true }));
+    // `defined`, true by default, changes where it is given false.
+    const fourth_text = "x-y:not(:defined) + p { color: red }";
+    const fourth = cb.ParseSheetTagList(fourth_text, fourth_text.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, fourth));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &css.Element{ .name = "x-y" }, &.{ .hover = true }));
+    try testing.expectEqual(css.CSSSE_SIBLINGS, cb.StateEffects(cascade, &css.Element{ .name = "x-y" }, &.{ .defined = false }));
+    // `:where()` names nothing itself: `.icon` holds it.
+    const icon_classes = [_][*:0]const u8{"icon"};
+    try testing.expectEqual(css.CSSSE_SELF, cb.StateEffects(cascade, &css.Element{ .name = "span", .classes = &icon_classes, .class_count = 1 }, &.{ .active = true }));
+    // Its name in `:is()`.
+    const body_classes = [_][*:0]const u8{"body"};
+    try testing.expectEqual(css.CSSSE_DESCENDANTS, cb.StateEffects(cascade, &css.Element{ .name = "div", .classes = &body_classes, .class_count = 1 }, &.{ .active = true }));
+
     cb.DisposeCascade(cascade);
+    cb.DisposeSheet(fourth);
+    cb.DisposeSheet(third);
     cb.DisposeSheet(second);
     cb.DisposeSheet(sheet);
     try rig.close();

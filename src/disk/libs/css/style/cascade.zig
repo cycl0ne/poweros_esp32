@@ -247,6 +247,16 @@ const StateSite = struct {
     /// The `css.ElementState` bits it tests, in it or in a list it holds.
     states: u64,
     reach: u32,
+    /// For the subject of a selector in a list a compound holds that is
+    /// of the same element - `:is()`, `:not()`, `:where()`, the rule `&`
+    /// names -: that compound, which the element must match too.
+    also: ?Also = null,
+};
+
+/// A compound by its list and its index among the list's compounds.
+const Also = struct {
+    list: *const selectors.SelectorList,
+    compound: u32,
 };
 
 /// The bit of `css.ElementState` a pseudo-class tests; null for one that
@@ -266,11 +276,23 @@ fn stateBit(class: selectors.PseudoClass) ?u6 {
 }
 
 /// Whether an element may be matched by a compound, its pseudo-classes
-/// aside: its name, id, classes and attributes' names, in any case - so
-/// that it may answer yes where the compound would not match, never no
-/// where it would.
+/// aside: its name, id, classes and attributes' names, in any case, and
+/// those of a subject of `:is()` and `:where()` and of the rule `&`
+/// names - so that it may answer yes where the compound would not match,
+/// never no where it would.
 fn mayMatchCompound(list: *const selectors.SelectorList, compound: *const selectors.Compound, e: *const css.Element) bool {
+    return mayMatchDepth(list, compound, e, 0);
+}
+
+fn mayMatchDepth(list: *const selectors.SelectorList, compound: *const selectors.Compound, e: *const css.Element, depth: u32) bool {
     for (list.simplesOf(compound)) |simple| switch (simple) {
+        .pseudo_class => |pc| switch (pc.class) {
+            .is, .where => if (depth < 8 and !mayMatchAny(list, list.listOf(pc.list), e, depth + 1)) return false,
+            else => {},
+        },
+        .nesting => if (list.parent) |parent| {
+            if (depth < 8 and !mayMatchAny(parent, parent.items(), e, depth + 1)) return false;
+        },
         .type => |t| if (!std.ascii.eqlIgnoreCase(list.string(t.name), std.mem.span(e.name))) return false,
         .id => |piece| {
             const id = e.id orelse return false;
@@ -293,6 +315,28 @@ fn mayMatchCompound(list: *const selectors.SelectorList, compound: *const select
         else => {},
     };
     return true;
+}
+
+/// Whether a compound names anything an element may be told by
+/// (`mayMatchCompound`): a name, an id, a class, an attribute, a list of
+/// `:is()` or `:where()`, the rule `&` names.
+fn constrains(list: *const selectors.SelectorList, compound: *const selectors.Compound) bool {
+    for (list.simplesOf(compound)) |simple| switch (simple) {
+        .type, .id, .class, .attribute, .nesting => return true,
+        .pseudo_class => |pc| if (pc.class == .is or pc.class == .where) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Whether an element may be the subject of one of `complexes`.
+fn mayMatchAny(list: *const selectors.SelectorList, complexes: []const selectors.Complex, e: *const css.Element, depth: u32) bool {
+    for (complexes) |*complex| {
+        if (complex.invalid) continue;
+        const compounds = list.compoundsOf(complex);
+        if (compounds.len > 0 and mayMatchDepth(list, &compounds[compounds.len - 1], e, depth)) return true;
+    }
+    return false;
 }
 
 // --- the walk -------------------------------------------------------------------------
@@ -949,14 +993,20 @@ pub const Cascade = struct {
     /// What a change of the states `states` of the element `given`
     /// describes - its name, id, classes and attributes; its own states
     /// are not read - reaches of the rules that hold: `css.CSSSE_*`
-    /// (1.14's `StateEffects`).
+    /// (1.14's `StateEffects`). The states that change are those `states`
+    /// has otherwise than `css.ElementState`'s defaults: `defined` by
+    /// false.
     pub fn stateEffects(c: *Cascade, given: *const css.Element, states: css.ElementState) Error!u32 {
         try c.buildStates();
-        const bits: u64 = @bitCast(states);
+        const bits = @as(u64, @bitCast(states)) ^ @as(u64, @bitCast(css.ElementState{}));
         var reach: u32 = 0;
         for (c.index.state_sites.items()) |site| {
             if (site.states & bits == 0 or reach & site.reach == site.reach) continue;
-            if (mayMatchCompound(site.list, &site.list.compounds[site.compound], given)) reach |= site.reach;
+            if (!mayMatchCompound(site.list, &site.list.compounds[site.compound], given)) continue;
+            if (site.also) |a| {
+                if (!mayMatchCompound(a.list, &a.list.compounds[a.compound], given)) continue;
+            }
+            reach |= site.reach;
         }
         return reach;
     }
@@ -970,14 +1020,14 @@ pub const Cascade = struct {
         for (c.index.entries.items()) |entry| {
             const occurrence = &c.index.occurrences.items()[entry.occurrence];
             const list = occurrence.sheet.rules.items()[entry.rule].selectors;
-            try c.statesOf(list, &list.items()[entry.complex], null, false);
+            try c.statesOf(list, &list.items()[entry.complex], null, false, null);
         }
         for (c.index.occurrences.items()) |occurrence| {
             if (!occurrence.active) continue;
             for (occurrence.sheet.scopes.items()) |scope| {
                 for ([2]?*const selectors.SelectorList{ scope.start, scope.end }) |limit| {
                     const list = limit orelse continue;
-                    for (list.items()) |*complex| try c.statesOf(list, complex, null, true);
+                    for (list.items()) |*complex| try c.statesOf(list, complex, null, true, null);
                 }
             }
         }
@@ -991,11 +1041,16 @@ pub const Cascade = struct {
     /// child combinator follows, its later siblings where a sibling one
     /// does. Where elements above or before it may be styled by it
     /// (`anywhere`) - in `:has()`, `:nth-last-child(... of S)`, `@scope`'s
-    /// roots and limits, `::slotted()` and `::cue()` -, anything.
-    fn statesOf(c: *Cascade, list: *const selectors.SelectorList, complex: *const selectors.Complex, outer: ?u32, anywhere: bool) Error!void {
+    /// roots and limits, `::slotted()` and `::cue()` -, anything. The
+    /// subject, where the list is of the element of a compound that holds
+    /// it, must match that compound too (`also`).
+    fn statesOf(c: *Cascade, list: *const selectors.SelectorList, complex: *const selectors.Complex, outer: ?u32, anywhere: bool, also: ?Also) Error!void {
         if (complex.invalid) return;
         const compounds = list.compoundsOf(complex);
         for (compounds, 0..) |*compound, i| {
+            const at = complex.compounds.first + @as(u32, @intCast(i));
+            // A subject that names nothing itself passes on what holds it.
+            const same: ?Also = if (i + 1 == compounds.len and also != null and !constrains(list, compound)) also else .{ .list = list, .compound = at };
             const reach: u32 = if (anywhere) any_reach else if (i + 1 == compounds.len) outer orelse css.CSSSE_SELF else switch (compounds[i + 1].combinator) {
                 .descendant, .child => css.CSSSE_DESCENDANTS,
                 else => css.CSSSE_SIBLINGS,
@@ -1009,21 +1064,21 @@ pub const Cascade = struct {
                     // siblings that match S: their states reach the later
                     // ones; `:nth-last-child()` the later: the earlier.
                     for (list.listOf(pc.list)) |*inner| switch (pc.class) {
-                        .has, .nth_last_child => try c.statesOf(list, inner, null, true),
-                        .nth_child => try c.statesOf(list, inner, reach | css.CSSSE_SIBLINGS, anywhere),
-                        else => try c.statesOf(list, inner, reach, anywhere),
+                        .has, .nth_last_child => try c.statesOf(list, inner, null, true, null),
+                        .nth_child => try c.statesOf(list, inner, reach | css.CSSSE_SIBLINGS, anywhere, null),
+                        else => try c.statesOf(list, inner, reach, anywhere, same),
                     };
                 },
                 .pseudo_element => |pe| for (list.listOf(pe.list)) |*inner| {
-                    try c.statesOf(list, inner, null, true);
+                    try c.statesOf(list, inner, null, true, null);
                 },
                 .nesting => if (list.parent) |parent| {
-                    for (parent.items()) |*inner| try c.statesOf(parent, inner, reach, anywhere);
+                    for (parent.items()) |*inner| try c.statesOf(parent, inner, reach, anywhere, same);
                 },
                 else => {},
             };
             if (states == 0) continue;
-            const site = StateSite{ .list = list, .compound = complex.compounds.first + @as(u32, @intCast(i)), .states = states, .reach = reach };
+            const site = StateSite{ .list = list, .compound = at, .states = states, .reach = reach, .also = if (i + 1 == compounds.len) also else null };
             if (!c.index.state_sites.append(c.memory, site)) return error.OutOfMemory;
         }
     }

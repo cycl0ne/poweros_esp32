@@ -1613,7 +1613,9 @@ css.library/SystemColour
 	- `element` - the element whose states change, described as for
 	  `StyleElement`: its name, id, classes and attributes are read, its
 	  own states not.
-	- `states` - the states that change, each set: `hover`, `focus` ...
+	- `states` - the states that change, each given otherwise than
+	  `css.ElementState`'s default: `hover`, `focus` ... true, `defined`
+	  false.
 
    RESULT
 	`css.CSSSE_*` or'd: `CSSSE_SELF` the element and its
@@ -1630,19 +1632,26 @@ css.library/SystemColour
 	`:focus-within`, `:checked` ...; `:read-only` and `:any-link` test
 	`read_write` and `link`), in the selector itself, in a list one of
 	its compounds holds (`:is()`, `:not()`, `:nth-child(... of S)`) or
-	through `&` in the rule it is nested in. A compound answers when the
-	element may match it - its name, id, classes and attributes' names
-	are those the compound names, in any case; its other pseudo-classes
-	are taken to match - with what an element it matches reaches: itself
-	where it is the selector's subject, what is inside it where a
-	descendant or child combinator follows it, its later siblings where a
-	sibling combinator does; in a list a compound holds, what that
-	compound reaches where it is the list's subject, and in
-	`:nth-child(... of S)` the later siblings too. A compound in
-	`:has()`, in `:nth-last-child(... of S)`, in `@scope`'s roots and
-	limits or in `::slotted()` and `::cue()` reaches any element - an
-	element above the one it matches, or before it, may be styled by it
-	-: `CSSSE_ANCESTORS` and the rest, where the element may match it.
+	through `&` in the rule it is nested in.
+
+	A compound answers when the element may match it: its name, id,
+	classes and attributes' names are those the compound names, in any
+	case - its own, and those of a subject of its `:is()` and `:where()`
+	and of the rule `&` names -, its other pseudo-classes taken to match.
+	The subject of a selector in `:is()`, `:not()`, `:where()` or in the
+	rule `&` names is of the same element as the compound that holds it,
+	which the element must then match too.
+
+	What it answers is what an element it matches reaches: itself where
+	it is the selector's subject, what is inside it where a descendant
+	or child combinator follows it, its later siblings where a sibling
+	combinator does; in a list a compound holds, what that compound
+	reaches where it is the list's subject, and in `:nth-child(... of S)`
+	the later siblings too. A compound in `:has()`, in
+	`:nth-last-child(... of S)`, in `@scope`'s roots and limits or in
+	`::slotted()` and `::cue()` reaches any element - an element above
+	the one it matches, or before it, may be styled by it -:
+	`CSSSE_ANCESTORS` and the rest.
 
 	The answer may name more than changes - a rule whose other
 	conditions do not hold for the element -, never less, for the rules
