@@ -1935,7 +1935,9 @@ css.library/SystemColour
 	(`CSSSC_HIGHLIGHT`) without a style made for each element, and
 	`::target-text` likewise, in `CSSSC_MARK` -, for
 	`CSSPE_NONE` once an element has
-	been left since the one entered last was, for any other `pseudo` or
+	been left since the one entered last was, for `CSSPE_NONE` with
+	`css.ElementFlags.starting_style` where no `@starting-style` rule
+	holds for the element (since 1.17: it has no starting style), for any other `pseudo` or
 	an `up` past the elements entered, in a walk that looks ahead
 	(`MarkElement`), and when there was not the memory.
 
@@ -1961,6 +1963,13 @@ css.library/SystemColour
 	first letter its margins, paddings, borders and `float` besides.
 	Custom properties are the element entered last's, or for
 	`CSSPE_NONE` its parent's.
+
+	Since 1.17, `CSSPE_NONE` styles the element for its starting style
+	where the `css.Element` it was entered with has
+	`flags.starting_style`, set by the caller now: the rules under
+	`@starting-style` hold too (CSS Transitions 2 §3.1), over `parent` -
+	the style its parent had before -, its custom properties, which its
+	children take, left as its own style made them.
 
 	`::after` is styled as the element is entered, as `StylePseudo`
 	styles it: what the element holds is entered and left before its

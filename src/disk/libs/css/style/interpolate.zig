@@ -132,6 +132,7 @@ fn Ops(comptime T: type) type {
                 .@"struct" => |s| if (s.layout != .@"packed") {
                     if (T == css.Colour) return mixColour(out, x, y, p);
                     if (T == css.LengthPercentage) return mixLength(out, x, y, p);
+                    if (comptime isIndividual(T)) return mixIndividual(T, out, x, y, p);
                     if (@hasField(T, "kind") and x.kind != y.kind) {
                         out.* = if (p < 0.5) x.* else y.*;
                         return false;
@@ -176,6 +177,7 @@ fn Ops(comptime T: type) type {
                 .@"struct" => |s| if (s.layout != .@"packed") {
                     if (T == css.Colour) return false;
                     if (T == css.LengthPercentage) return addLength(out, beneath);
+                    if (comptime isIndividual(T)) return addIndividual(T, out, beneath, accumulate);
                     if (@hasField(T, "kind") and out.kind != beneath.kind) return false;
                     var sum = out.*;
                     inline for (comptime planOf(T)) |e| {
@@ -207,6 +209,10 @@ fn Ops(comptime T: type) type {
                     if (s.layout == .@"packed") return false;
                     if (T == css.Colour) return true;
                     if (T == css.LengthPercentage) return x.kind != .expression and y.kind != .expression;
+                    if (comptime isIndividual(T)) {
+                        var out: T = undefined;
+                        return mixIndividual(T, &out, x, y, 0.5);
+                    }
                     if (@hasField(T, "kind") and x.kind != y.kind) return false;
                     @setEvalBranchQuota(100_000);
                     inline for (comptime planOf(T)) |e| {
@@ -482,6 +488,11 @@ pub fn animatable(property: properties.Id) bool {
     if (slot.group == .animations) return false;
     return switch (property) {
         properties.id("direction"), properties.id("unicode-bidi"), properties.id("writing-mode"), properties.id("text-orientation") => false,
+        // Not animatable, as their specifications say (CSS Contain 2's
+        // §3 and §6, CSS Will Change 1, Scroll-driven Animations 1, CSS
+        // View Transitions 1).
+        properties.id("contain"), properties.id("container-type"), properties.id("container-name"), properties.id("will-change") => false,
+        properties.id("scroll-timeline-name"), properties.id("scroll-timeline-axis"), properties.id("view-timeline-name"), properties.id("view-timeline-axis"), properties.id("view-timeline-inset"), properties.id("timeline-scope") => false,
         else => true,
     };
 }
@@ -857,5 +868,99 @@ fn addLength(out: *css.LengthPercentage, beneath: *const css.LengthPercentage) b
     if (out.kind == .expression or beneath.kind == .expression) return false;
     const kind: css.LengthKind = if (out.kind == beneath.kind) out.kind else .both;
     out.* = .{ .px = out.px + beneath.px, .percent = out.percent + beneath.percent, .kind = kind };
+    return true;
+}
+
+// --- translate, rotate, scale -------------------------------------------------
+
+/// The individual transform properties (CSS Transforms 2 §5): `none`
+/// mixed as the identity - no move, no turn, a factor of 1 -, not
+/// flipped.
+fn isIndividual(comptime T: type) bool {
+    return T == css.Translate or T == css.Rotate or T == css.Scale;
+}
+
+/// `v`, or for `none` the identity of its kind; a turn's about `axis`.
+fn identityOr(comptime T: type, v: *const T, axis: [3]f32) T {
+    if (!v.none) return v.*;
+    return switch (T) {
+        css.Translate => .{ .none = false },
+        css.Rotate => .{ .none = false, .axis = axis, .angle = 0 },
+        css.Scale => .{ .none = false, .factors = .{ 1, 1, 1 } },
+        else => unreachable,
+    };
+}
+
+/// Whether two axes of a turn point the same way.
+fn sameAxis(a: [3]f32, b: [3]f32) bool {
+    const la = @sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    const lb = @sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    if (la == 0 or lb == 0) return la == lb;
+    for (0..3) |i| if (@abs(a[i] / la - b[i] / lb) > 1e-5) return false;
+    return true;
+}
+
+/// Two of them mixed at `p`: each `none` the identity; turns about
+/// different axes flipped half way (a browser turns them as
+/// quaternions).
+fn mixIndividual(comptime T: type, out: *T, x: *const T, y: *const T, p: f64) bool {
+    if (x.none and y.none) {
+        out.* = x.*;
+        return true;
+    }
+    const axis_x: [3]f32 = if (T == css.Rotate) (if (x.none) y.axis else x.axis) else .{ 0, 0, 1 };
+    const axis_y: [3]f32 = if (T == css.Rotate) (if (y.none) x.axis else y.axis) else .{ 0, 0, 1 };
+    const a = identityOr(T, x, axis_x);
+    const c = identityOr(T, y, axis_y);
+    switch (T) {
+        css.Translate => {
+            var r = css.Translate{ .none = false };
+            _ = mixLength(&r.x, &a.x, &c.x, p);
+            _ = mixLength(&r.y, &a.y, &c.y, p);
+            r.z = @floatCast(lerp(a.z, c.z, p));
+            out.* = r;
+        },
+        css.Rotate => {
+            if (!sameAxis(a.axis, c.axis) and a.angle != 0 and c.angle != 0) {
+                out.* = if (p < 0.5) x.* else y.*;
+                return false;
+            }
+            out.* = .{ .none = false, .axis = if (a.angle != 0) a.axis else c.axis, .angle = @floatCast(lerp(a.angle, c.angle, p)) };
+        },
+        css.Scale => {
+            var r = css.Scale{ .none = false };
+            for (0..3) |i| r.factors[i] = @floatCast(lerp(a.factors[i], c.factors[i], p));
+            out.* = r;
+        },
+        else => unreachable,
+    }
+    return true;
+}
+
+/// `beneath` added to `out`: moves summed, turns about the same axis
+/// summed, factors multiplied - or for `accumulate` summed as their
+/// excess over 1 (Web Animations 1 §5.4.4, CSS Transforms 2 §5).
+fn addIndividual(comptime T: type, out: *T, beneath: *const T, accumulate: bool) bool {
+    if (beneath.none) return true;
+    if (out.none) {
+        out.* = beneath.*;
+        return true;
+    }
+    switch (T) {
+        css.Translate => {
+            var r = out.*;
+            if (!addLength(&r.x, &beneath.x) or !addLength(&r.y, &beneath.y)) return false;
+            r.z += beneath.z;
+            out.* = r;
+        },
+        css.Rotate => {
+            if (!sameAxis(out.axis, beneath.axis)) return false;
+            out.angle += beneath.angle;
+        },
+        css.Scale => for (0..3) |i| {
+            out.factors[i] = if (accumulate) out.factors[i] + beneath.factors[i] - 1 else out.factors[i] * beneath.factors[i];
+        },
+        else => unreachable,
+    }
     return true;
 }

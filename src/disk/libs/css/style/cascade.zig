@@ -2839,6 +2839,15 @@ pub const Cascade = struct {
         const which = pseudo orelse {
             if (up != 0) return null;
             const given = c.last_given orelse return null;
+            // Its starting style (1.17): none where no rule under
+            // `@starting-style` holds for it - its style would be the
+            // one it has.
+            if (given.flags.starting_style) {
+                const any = for (c.matched.items()) |found| {
+                    if (found.starting) break true;
+                } else false;
+                if (!any) return null;
+            }
             // Its custom properties are still its parent's: no property
             // of the first line is one.
             const shadow = c.shadowAt(c.depth - 1);
