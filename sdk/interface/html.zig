@@ -210,7 +210,7 @@ pub const HTMLBase = opaque {
         return libraries.call(self, LVO.PageText, Fn.PageText, .{ page, from, to, buffer, size });
     }
 
-    /// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; the page styled and laid out again where that changes anything, and what must be drawn again, in pixels, into `damage`. False where nothing changed, for a node not of the page's document, or without the memory.
+    /// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; what that reaches styled again - painted again where only what is drawn changed, else laid out again -, and what must be drawn again, in pixels, into `damage`, empty where nothing drawn changed. False where no state changed, or for a node not of the page's document.
     pub fn SetNodeState(self: *HTMLBase, page: *html.Page, node: *const html.Node, which: u32, set: u32, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.SetNodeState, Fn.SetNodeState, .{ page, node, which, set, damage });
     }

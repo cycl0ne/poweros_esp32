@@ -301,6 +301,13 @@ pub const Styler = struct {
         /// (`SourceSizeA`); null where no entry does, or the styler
         /// cannot tell: the viewport's width then.
         sourceSize: ?*const fn (context: *anyopaque, cascade: *css.Cascade, sizes: []const u8) ?f32 = null,
+        /// What a change of the states `states` of `element` reaches
+        /// (css.library 1.14's `StateEffects`): `css.CSSSE_*` or'd. With
+        /// `restart`, the walk begun again with the styles kept
+        /// (`RestartCascade`), a state given an element styles again only
+        /// what it reaches; without them, the whole page.
+        stateEffects: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 = null,
+        restart: ?*const fn (context: *anyopaque, cascade: *css.Cascade) void = null,
     };
 };
 

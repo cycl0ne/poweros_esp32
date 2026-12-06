@@ -60,7 +60,7 @@ bool NodeBox(*html.Page page, *const html.Node node, *graphics.Rect box)
 /// The text of the page from one place to another as it reads, a block a line, into `buffer`, cut to `size` with a NUL; the length of the whole.
 usize PageText(*html.Page page, *const html.Place from, *const html.Place to, ?[*]u8 buffer, usize size)
 // What the user does (since 1.2)
-/// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; the page styled and laid out again where that changes anything, and what must be drawn again, in pixels, into `damage`. False where nothing changed, for a node not of the page's document, or without the memory.
+/// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; what that reaches styled again - painted again where only what is drawn changed, else laid out again -, and what must be drawn again, in pixels, into `damage`, empty where nothing drawn changed. False where no state changed, or for a node not of the page's document.
 bool SetNodeState(*html.Page page, *const html.Node node, u32 which, u32 set, *graphics.Rect damage)
 /// The text from one place to another marked - in either order, as PageText takes them - and drawn in the ::selection colours the page gives it, the system's Highlight and HighlightText where it gives none; nothing marked for a null place. What must be drawn again, in pixels, into `damage`; false where nothing need be.
 bool MarkPage(*html.Page page, ?*const html.Place from, ?*const html.Place to, *graphics.Rect damage)

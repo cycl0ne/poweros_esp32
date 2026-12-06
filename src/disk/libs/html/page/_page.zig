@@ -67,16 +67,17 @@ const _measures = @import("_measures.zig");
 const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's own fonts
-/// of a page (`FontFace`, 1.12) and diskfont.library's fonts added from
-/// memory (`AddFontData`, 1.19); css.library's fields,
-/// pointer and scrolling (`css.UI`, 1.11), its grids (`css.Grid`, 1.10),
+/// The first revisions with what a page takes: css.library's states
+/// that reach (`StateEffects`) and its walks begun again
+/// (`RestartCascade`, 1.14), its own fonts of a page (`FontFace`, 1.12)
+/// and diskfont.library's fonts added from memory (`AddFontData`, 1.19);
+/// css.library's fields, pointer and scrolling (`css.UI`, 1.11), its grids (`css.Grid`, 1.10),
 /// its effects (1.9), `align-content: safe` and the display before a box
 /// was made a block (1.8), diskfont.library's faces at an em (1.17),
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 12;
+pub const CSS_REVISION = 14;
 pub const DISKFONT_REVISION = 19;
 pub const GRAPHICS_REVISION = 61;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
@@ -246,6 +247,8 @@ const styler_vtable = seam.Styler.VTable{
     .systemColour = systemColour,
     .matchMedia = matchMedia,
     .sourceSize = sourceSize,
+    .stateEffects = stateEffects,
+    .restart = restart,
 };
 
 fn cssOf(context: *anyopaque) *CSSBase {
@@ -363,6 +366,12 @@ fn sourceSize(context: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
     var room: [512]u8 = undefined;
     const width = cssOf(context).SourceSizeA(c, terminated(sizes, &room) orelse return null);
     return if (width >= 0) width else null;
+}
+fn stateEffects(context: *anyopaque, c: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 {
+    return cssOf(context).StateEffects(c, element, &states);
+}
+fn restart(context: *anyopaque, c: *css.Cascade) void {
+    cssOf(context).RestartCascade(c);
 }
 
 // --- the system's look -------------------------------------------------------------

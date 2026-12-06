@@ -2605,10 +2605,11 @@ fn SetNodeState(hb: *HTMLBase, page: *html.Page, node: *const html.Node, which: 
 
 **RESULT**
 
-True where anything changed, with `damage` set; false where nothing
-did, for a node that is not an element of the page's document, and
-without the memory - the page then has nothing to draw until it is
-laid out again.
+True where anything changed, with `damage` set - empty where no style
+changed with it, and nothing is drawn otherwise; false where nothing
+did, for a node that is not an element of the page's document. Without
+the memory true, the whole page damaged, and the page has nothing to
+draw until it is laid out again.
 
 **BEHAVIOR**
 
@@ -2616,10 +2617,17 @@ Each state is held by one element at a time: given to `node`, it is
 taken from the element that had it. What holds one passes a part of
 it to the elements it is in - `:hover` and `:active` are theirs too,
 and `:focus-within` and `:target-within` -, as a browser has them.
-Where anything changed, the page is styled and laid out again for
-the viewport `LayoutPage` last laid it out for, and `damage` is the
-whole page; before the first `LayoutPage` the states are kept for
-it.
+Where anything changed, what it reaches by the page's style sheets is
+styled again (css.library 1.14's `StateEffects`): the elements whose
+states changed, what they hold, the siblings after them, as the rules
+that test the states say. Where only what is drawn changed - colours,
+backgrounds, borders' colours and corners, shadows, outlines,
+decorations, a transform or a filter for another, the caret, the
+pointer -, the page is painted again, not laid out; else - a box's
+size, a pseudo-element that comes or goes, a state in `:has()` - it
+is styled and laid out again whole for the viewport `LayoutPage` last
+laid it out for. `damage` is then the whole page. Before the first
+`LayoutPage` the states are kept for it.
 
 **CONTEXT**
 
@@ -2637,8 +2645,9 @@ page goes: it must stay in the document that long.
 
 `HTMLSTATE_TARGET` is what a reader sets as it goes to a place on a
 page - html.datatype's `DTM_GOTO` -, so a page draws its target as
-its style sheet says. Until a later revision restyles only the
-elements a state changes, the whole page is laid out again.
+its style sheet says. Since 1.9 a state styles again only what it
+reaches, and lays out nothing where only what is drawn changes: a
+reader may give `:hover` to every element the pointer is over.
 
 **BUGS**
 

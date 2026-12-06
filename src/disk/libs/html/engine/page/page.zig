@@ -50,6 +50,7 @@ const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
 const walk = @import("../walk.zig");
 const position = @import("position.zig");
+const restyle = @import("restyle.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -105,6 +106,11 @@ pub const Options = struct {
     /// none, and they are moved along a ray alone.
     paths: ?seam.Paths = null,
 };
+
+/// What a state given an element did to what is drawn (`setState`):
+/// nothing, where no style changed with it; the page painted again,
+/// where only what is drawn changed; laid out again.
+pub const Redrawn = enum { nothing, painted, laid_out };
 
 pub const Page = struct {
     memory: Memory,
@@ -179,6 +185,15 @@ pub const Page = struct {
     /// boxes, to lay them out, and to paint them, in `Options.clock`'s
     /// nanoseconds: what htmlcompare's `--memory` prints.
     took: [3]u64 = .{ 0, 0, 0 },
+    /// What each element was styled as, by the last time the page was
+    /// styled and since by `setState` (`restyle.zig`), and the marks
+    /// for `:has()` of that walk, `mark_words` for each element.
+    records: restyle.Records = .{},
+    has_marks: []u32 = &.{},
+    mark_words: u32 = 0,
+    /// What the last `setState` that changed a state did to what is
+    /// drawn.
+    redrawn: Redrawn = .nothing,
 
     pub fn create(memory: Memory, document: *const sdk_html.Document, options: Options) Error!*Page {
         const page = memory.create(Page) orelse return error.OutOfMemory;
@@ -209,6 +224,8 @@ pub const Page = struct {
         page.units.deinit(page.memory);
         page.unit_links.deinit(page.memory);
         page.kept.deinit(page.memory);
+        page.records.deinit(page.memory);
+        page.memory.free(u32, page.has_marks);
         page.forms.deinit();
         page.pending.deinit(page.memory);
         page.top.deinit(page.memory);
@@ -337,7 +354,13 @@ pub const Page = struct {
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
+        page.records.clear();
+        b.records = &page.records;
         page.root = try b.build(page.document.node);
+        page.memory.free(u32, page.has_marks);
+        page.has_marks = b.marks;
+        page.mark_words = b.mark_words;
+        b.marks = &.{};
     }
 
     /// Styled - the document may have changed since the last time -,
@@ -387,6 +410,43 @@ pub const Page = struct {
         page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
         page.restoreScrolls(root);
+        try page.paintBoxes(root, w, h);
+        if (clock) |c| page.took = .{ styled - started, laid - styled, c() - laid };
+        page.holdView(w, h);
+        page.laid = true;
+        // Where a box snaps, it is at a snap position.
+        try scrolling.resnap(page);
+        if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
+        try page.findTargetMarks();
+    }
+
+    /// Painted again as it is laid out: after a state changed what is
+    /// drawn of its boxes and nothing of where they are (`restyle.zig`).
+    fn repaint(page: *Page) Error!void {
+        const root = page.root orelse return;
+        const v = page.viewport orelse return;
+        page.laid = false;
+        page.display.clear();
+        page.fx.clear();
+        page.marks.clear();
+        page.target_marks.clear();
+        page.units.clear();
+        page.unit_links.clear();
+        errdefer page.display.clear();
+        const w = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit;
+        const h = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit;
+        page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
+        page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
+        try page.paintBoxes(root, w, h);
+        page.holdView(w, h);
+        page.laid = true;
+        if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
+        try page.findTargetMarks();
+    }
+
+    /// The boxes laid out painted into the display list, for a viewport
+    /// `w` by `h`, and the page as large as what it draws reaches.
+    fn paintBoxes(page: *Page, root: *Box, w: i32, h: i32) Error!void {
         var p = paint.Painter{
             .memory = page.memory,
             .layout = &page.layout,
@@ -410,17 +470,14 @@ pub const Page = struct {
         defer p.deinit();
         try p.page(root, page.width, page.height, ground);
         page.reachOfDisplay();
-        if (clock) |c| page.took = .{ styled - started, laid - styled, c() - laid };
-        // The viewport held to the page as large as it is now.
+    }
+
+    /// The viewport held to the page as large as it is now.
+    fn holdView(page: *Page, w: i32, h: i32) void {
         page.view = .{
             std.math.clamp(page.view[0], 0, @max(0, page.width - w)),
             std.math.clamp(page.view[1], 0, @max(0, page.height - h)),
         };
-        page.laid = true;
-        // Where a box snaps, it is at a snap position.
-        try scrolling.resnap(page);
-        if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
-        try page.findTargetMarks();
     }
 
     /// The page as large as what it draws reaches - within the clips it
@@ -624,11 +681,13 @@ pub const Page = struct {
     /// `which` of the states a program gives (`HTMLSTATE_*`) given to
     /// `node` where `set` has them, and taken from it where it does not.
     /// Each is held by one element at a time: the one that had it before
-    /// has it no more. Where that changes anything the page is styled
-    /// and laid out again for the viewport it was laid out for - the
-    /// whole page, until row 10 restyles only what changed. Whether
-    /// anything did.
+    /// has it no more. Where that changes anything, what the states reach
+    /// is styled again for the viewport the page was laid out for
+    /// (`restyle.zig`): where only what is drawn changed, the page is
+    /// painted again; else styled and laid out again whole. Whether any
+    /// state changed; `redrawn` what that did.
     pub fn setState(page: *Page, node: *const Node, which: u32, set: u32) Error!bool {
+        const was = page.user;
         var changed = false;
         const slots = [_]struct { bit: u32, slot: *?*const Node }{
             .{ .bit = sdk_html.HTMLSTATE_HOVER, .slot = &page.user.hover },
@@ -644,7 +703,20 @@ pub const Page = struct {
             changed = true;
         }
         if (!changed) return false;
-        if (page.viewport) |v| try page.layOut(v[0], v[1]);
+        page.redrawn = .laid_out;
+        const v = page.viewport orelse return true;
+        const clock = page.options.clock;
+        const started = if (clock) |c| c() else 0;
+        switch (restyle.restyle(page, was) catch .whole) {
+            .unseen => page.redrawn = .nothing,
+            .painted => {
+                page.redrawn = .painted;
+                const styled = if (clock) |c| c() else 0;
+                try page.repaint();
+                if (clock) |c| page.took = .{ styled - started, 0, c() - styled };
+            },
+            .whole => try page.layOut(v[0], v[1]),
+        }
         return true;
     }
 

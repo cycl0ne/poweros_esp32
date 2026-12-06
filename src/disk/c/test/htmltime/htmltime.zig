@@ -26,8 +26,13 @@
 //! scrolling through it draws them; a scroll of a cursor key's 40 pixels
 //! and a wheel notch's 120 drawn at eight places down it; the page laid
 //! out again as it is, ROUNDS times, and once 200 pixels narrower; and
-//! the first link hovered and left (`SetNodeState`), which lays the
-//! whole page out again. With each the time, and what the page keeps:
+//! the first link hovered and left (`SetNodeState`); and (1.2) its first
+//! thirty links hovered one after another, as a pointer goes over them -
+//! with html.library 1.9 styled again where a state reaches, painted
+//! again where only what is drawn changes, laid out again else: how many
+//! changed nothing drawn (`damage` empty), how many were drawn again,
+//! how long each took on average and at most. With each the time, and
+//! what the page keeps:
 //! the memory free before it was made less the memory free after - its
 //! sheets, styles, boxes, display list, fonts and pictures - and,
 //! once it is disposed of, what it did not give back.
@@ -55,7 +60,7 @@ const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLTime";
-const VERSION_STRING = "\x00$VER: HTMLTime 1.1 (04.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLTime 1.2 (06.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N";
@@ -92,7 +97,8 @@ const MSG_FIRST = "  first view drawn in %lu us: %lu us from the file\n";
 const MSG_WHOLE = "  all %lu views drawn in %lu us: %lu us from the file; %lu files read in all, the page keeps %lu KB\n";
 const MSG_SCROLL = "  a scroll drawn: %lu pixels in %lu us, %lu in %lu us (mean of %lu places)\n";
 const MSG_AGAIN = "  laid out again in %lu us (mean %lu of %lu); %lu pixels narrower in %lu us\n";
-const MSG_HOVER = "  a link hovered and left: laid out again in %lu and %lu us\n";
+const MSG_HOVER = "  a link hovered and left: in %lu and %lu us\n";
+const MSG_LINKS = "  %lu links hovered one after another: %lu changed nothing drawn, %lu drawn again; %lu us on average, %lu at most\n";
 const MSG_NOLINK = "  no link to hover\n";
 const MSG_GONE = "  disposed of: %lu KB not given back\n";
 
@@ -130,6 +136,31 @@ fn countNodes(top: *const html.Node) u64 {
 }
 
 const quirks_names = [_][*:0]const u8{ "no quirks", "limited quirks", "quirks" };
+
+/// The first thirty links of the page hovered one after another, as a
+/// pointer goes over them, and the last left: how many changed nothing
+/// drawn, how long each took.
+fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, page: *html.Page, top: *const html.Node) void {
+    var links: [30]*html.Node = undefined;
+    const count = hb.QueryHTMLAll(top, "a[href]", &links, links.len);
+    if (count == 0) return;
+    var nothing: u64 = 0;
+    var total: u64 = 0;
+    var most: u64 = 0;
+    for (links[0..@min(count, links.len)]) |link| {
+        var damage: graphics.Rect = .{};
+        const start = now(tb);
+        _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, &damage);
+        const took = now(tb) - start;
+        total += took;
+        most = @max(most, took);
+        if (damage.width() <= 0 or damage.height() <= 0) nothing += 1;
+    }
+    var damage: graphics.Rect = .{};
+    _ = hb.SetNodeState(page, links[@min(count, links.len) - 1], html.HTMLSTATE_HOVER, 0, &damage);
+    const hovered: u64 = @min(count, links.len);
+    _ = Printf(dl, MSG_LINKS, .{ hovered, nothing, hovered - nothing, total / hovered, most });
+}
 
 /// The file's bytes in memory of their own, given back with FreeVec;
 /// null, said why, where it cannot be read.
@@ -451,6 +482,7 @@ fn timePage(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, documen
         start = now(tb);
         _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, 0, &damage);
         _ = Printf(dl, MSG_HOVER, .{ over_us, now(tb) - start });
+        hoverLinks(hb, dl, tb, page, document.node);
     } else {
         _ = Printf(dl, MSG_NOLINK, .{});
     }

@@ -52,6 +52,8 @@ pub const HostStyler = struct {
         .systemColour = systemColour,
         .matchMedia = matchMedia,
         .sourceSize = sourceSize,
+        .stateEffects = stateEffects,
+        .restart = restart,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -152,6 +154,14 @@ pub const HostStyler = struct {
     fn sourceSize(_: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
         const size = (cascadeOf(c).sourceSize(sizes) catch return null) orelse return null;
         return @floatCast(size);
+    }
+
+    fn stateEffects(_: *anyopaque, c: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 {
+        return cascadeOf(c).stateEffects(element, states) catch (css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS);
+    }
+
+    fn restart(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).restart();
     }
 };
 
@@ -3074,4 +3084,143 @@ test "the system's look: lists inside lists counted as GitHub counts them, a tas
     // A list in a list in Roman numerals, one in two in letters; one
     // that says how it counts as it says; the task's item no disc.
     try expectTexts(&laid, &.{ "1. ", "i. ", "a. ", "• ", "i. ", "1. ", "1. " });
+}
+
+const state_bits = @import("sdk").html;
+
+/// What the display list draws, without its pointers: each item's kind,
+/// place, size, colour, text and effect.
+fn drawnHash(page: *const page_mod.Page) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (page.display.items()) |item| {
+        h.update(mem.asBytes(&item.kind));
+        h.update(mem.asBytes(&[_]i32{ item.x, item.y, item.width, item.height, item.baseline, item.stroke }));
+        h.update(mem.asBytes(&item.colour));
+        h.update(mem.asBytes(&item.effect));
+        h.update(&.{ @intFromBool(item.ink), @intFromBool(item.rtl) });
+        h.update(item.text);
+    }
+    h.update(mem.asBytes(&[_]i32{ page.width, page.height }));
+    return h.final();
+}
+
+/// A state given the element `id` of `laid`, which styles again what it
+/// reaches, against a page laid out whole with the same states: drawn
+/// the same, and `redrawn` as said.
+fn expectRestyled(laid: *Laid, whole: *Laid, id: []const u8, which: u32, set: u32, redrawn: page_mod.Redrawn) !void {
+    try testing.expect(try laid.page.setState(byId(laid, id), which, set));
+    try testing.expectEqual(redrawn, laid.page.redrawn);
+    whole.page.user = .{
+        .hover = if (laid.page.user.hover) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+        .active = if (laid.page.user.active) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+        .focus = if (laid.page.user.focus) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+        .target = if (laid.page.user.target) |n| byId(whole, tree.attributeValue(n, "id").?) else null,
+    };
+    try whole.page.layOut(400, 300);
+    if (drawnHash(laid.page) != drawnHash(whole.page)) {
+        std.debug.print("#{s}: drawn otherwise than laid out whole\n", .{id});
+        return error.TestExpectedEqual;
+    }
+}
+
+test "states styled again (E50): what a state reaches painted again where only what is drawn changes, laid out again where more does, drawn as a page laid out whole" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } a { color: blue } a:hover { color: red; text-decoration: underline; background: yellow }
+        \\.card { padding: 4px; border: 1px solid grey } .card:hover { border-color: red; box-shadow: 0 0 3px black } .card:hover .title { color: green }
+        \\li:hover + li { outline: 2px solid blue } .grow:hover { padding: 10px } button:focus { outline: 3px solid orange }
+        \\p:target { opacity: 0.5 } .o:hover { opacity: 0.8 } .o:hover::before { content: "!" } .t:hover::after { color: red }
+        \\.t::after { content: "?" }
+        \\</style>
+        \\<p id=p>Text <a id=a href=#>link <b id=b>bold</b></a> more</p>
+        \\<div class=card id=c><span class=title id=ti>T</span> <span id=s>x</span></div>
+        \\<ul id=u><li id=l1>one<li id=l2>two</ul>
+        \\<div class=grow id=g>g</div><button id=f>f</button><div class="o t" id=o style="opacity: 0.9">o</div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const before = drawnHash(laid.page);
+    const hover = state_bits.HTMLSTATE_HOVER;
+    // A link's colours and its decoration; what it holds, which no rule
+    // of a state reaches, changes nothing.
+    try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "b", hover, hover, .nothing);
+    // A card's border and shadow, and its title's colour (`.card:hover
+    // .title`).
+    try expectRestyled(&laid, &whole, "c", hover, hover, .painted);
+    // The item after the one hovered (`li:hover + li`).
+    try expectRestyled(&laid, &whole, "l1", hover, hover, .painted);
+    // A padding: laid out again; and when it goes.
+    try expectRestyled(&laid, &whole, "g", hover, hover, .laid_out);
+    try expectRestyled(&laid, &whole, "g", hover, 0, .laid_out);
+    // Less opaque still, an `::after` coloured; a `::before` that comes
+    // is laid out.
+    try expectRestyled(&laid, &whole, "o", hover, hover, .laid_out);
+    // The focus's outline, a target's opacity from none.
+    try expectRestyled(&laid, &whole, "f", state_bits.HTMLSTATE_FOCUS, state_bits.HTMLSTATE_FOCUS, .painted);
+    try expectRestyled(&laid, &whole, "p", state_bits.HTMLSTATE_TARGET, state_bits.HTMLSTATE_TARGET, .laid_out);
+    try expectRestyled(&laid, &whole, "p", state_bits.HTMLSTATE_TARGET, 0, .laid_out);
+    try expectRestyled(&laid, &whole, "f", state_bits.HTMLSTATE_FOCUS, 0, .painted);
+    // Back where it began: drawn as it was.
+    try expectRestyled(&laid, &whole, "o", hover, 0, .laid_out);
+    try testing.expectEqual(before, drawnHash(laid.page));
+}
+
+test "states styled again (E50): a state in :has() lays the page out again; one that reaches the elements after another painted again many times over" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } main:has(a:focus) { color: red } i:hover ~ i { color: green } i:hover { background: #ABCDEF }</style>
+        \\<main id=m><a id=a href=#>a</a> <i id=i1>1</i><i id=i2>2</i><i id=i3>3</i></main>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const hover = state_bits.HTMLSTATE_HOVER;
+    try expectRestyled(&laid, &whole, "a", state_bits.HTMLSTATE_FOCUS, state_bits.HTMLSTATE_FOCUS, .laid_out);
+    var round: usize = 0;
+    while (round < 20) : (round += 1) {
+        try expectRestyled(&laid, &whole, "i1", hover, hover, .painted);
+        try expectRestyled(&laid, &whole, "i2", hover, hover, .painted);
+        try expectRestyled(&laid, &whole, "i3", hover, hover, .painted);
+    }
+    try expectRestyled(&laid, &whole, "i3", hover, 0, .painted);
+}
+
+test "states styled again (E50): visibility shown and hidden painted again, collapse laid out; a calculation styled the same; what is not shown, and a :has() its element cannot be in, not asked" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } h2 a { visibility: hidden; background: yellow } h2:hover > a { visibility: visible; color: red }
+        \\.w { width: min(100%, 20em) } .w:hover { background: yellow } section:has(.never:hover) { padding: 9px } span:hover { color: blue }
+        \\tr:hover + tr { visibility: collapse } .hid { display: none } .box:hover .hid { color: red }
+        \\</style>
+        \\<h2 id=h>Title <a id=ha href=#>#</a></h2><div class=w id=w>w</div>
+        \\<section><span id=s>s</span></section>
+        \\<table><tr id=r1><td>1</td></tr><tr id=r2><td>2</td></tr></table>
+        \\<div class=box id=bx>box <svg class=hid width=10 height=10><rect width=10 height=10 /></svg> <i class=hid>i</i></div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const before = drawnHash(laid.page);
+    const hover = state_bits.HTMLSTATE_HOVER;
+    // The heading's link shown, then hidden as the pointer goes on.
+    try expectRestyled(&laid, &whole, "h", hover, hover, .painted);
+    // A width of `min()` styled the same each time.
+    try expectRestyled(&laid, &whole, "w", hover, hover, .painted);
+    // `.never:hover` in `:has()`: a span cannot be one.
+    try expectRestyled(&laid, &whole, "s", hover, hover, .painted);
+    // What `.box:hover .hid` reaches is not shown, before or after.
+    try expectRestyled(&laid, &whole, "bx", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "bx", hover, 0, .nothing);
+    // A row collapsed: laid out again, and back.
+    try expectRestyled(&laid, &whole, "r1", hover, hover, .laid_out);
+    try expectRestyled(&laid, &whole, "r1", hover, 0, .laid_out);
+    try testing.expectEqual(before, drawnHash(laid.page));
 }

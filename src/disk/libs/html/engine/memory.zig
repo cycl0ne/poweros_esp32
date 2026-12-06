@@ -173,6 +173,12 @@ pub fn PointerMap(comptime V: type) type {
             memory.free(Entry, map.room);
             map.* = .{};
         }
+
+        /// Every entry taken out, the room kept.
+        pub fn clear(map: *Self) void {
+            for (map.room) |*e| e.* = .{};
+            map.count = 0;
+        }
     };
 }
 

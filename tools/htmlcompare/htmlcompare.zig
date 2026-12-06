@@ -119,8 +119,9 @@
 //!   before them. With `--memory`, in place of the boxes, what each
 //!   page holds part by part - its tree, its style sheets, its styles,
 //!   its boxes, what layout leaves, its display list, its pictures - and
-//!   how long each step takes, laid out once and again: the html and css
-//!   plan's row 12.
+//!   how long each step takes, laid out once and again, and its first
+//!   thirty links hovered one after another (`Page.setState`): the html
+//!   and css plan's row 12.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -274,6 +275,8 @@ const Styler = struct {
         .systemColour = systemColour,
         .matchMedia = matchMedia,
         .sourceSize = sourceSize,
+        .stateEffects = stateEffects,
+        .restart = restart,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -374,6 +377,14 @@ const Styler = struct {
     fn sourceSize(_: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
         const size = (cascadeOf(c).sourceSize(sizes) catch return null) orelse return null;
         return @floatCast(size);
+    }
+
+    fn stateEffects(_: *anyopaque, c: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 {
+        return cascadeOf(c).stateEffects(element, states) catch (css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS);
+    }
+
+    fn restart(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).restart();
     }
 };
 
@@ -4545,7 +4556,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
 /// line each: its boxes within a pixel of Chrome's, and what it uses
 /// that a later row lays out.
 /// `--memory`: what a page holds and how long it takes, part by part,
-/// in place of its boxes against Chrome's.
+/// and its first links hovered, in place of its boxes against Chrome's.
 var corpus_memory = false;
 
 /// The time for the engine's `Options.clock`.
@@ -4637,6 +4648,42 @@ fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []co
     std.debug.print("    time, ms: parsed {d:.1}, page made {d:.1}; laid out {d:.1} (styled {d:.1}, laid out {d:.1}, painted {d:.1}), again {d:.1} ({d:.1}, {d:.1}, {d:.1})\n", .{
         ms(parse_ns), ms(create_ns), ms(first_ns), ms(first[0]), ms(first[1]), ms(first[2]),
         ms(again_ns), ms(again[0]),  ms(again[1]), ms(again[2]),
+    });
+    try hoverLinks(page, &doc.public);
+}
+
+/// The first links of a page hovered one after another, as a reader's
+/// pointer goes over them, and left: how long each took, and how many
+/// were painted again, laid out again, or changed nothing drawn
+/// (`Page.setState`).
+fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
+    const most = 30;
+    var counts = [3]usize{ 0, 0, 0 };
+    var took = [3]u64{ 0, 0, 0 };
+    var last: ?*const html.tree.Node = null;
+    var hovered: usize = 0;
+    var at: ?*const html.tree.Node = document.node;
+    while (at) |n| : (at = tree.nextInTree(n, document.node)) {
+        if (hovered == most) break;
+        if (n.kind != tree.ELEMENT or tree.tagIn(n) != .a or tree.attributeValue(n, "href") == null) continue;
+        const t = hostClock();
+        _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, sdk.html.HTMLSTATE_HOVER);
+        const i = @intFromEnum(page.redrawn);
+        counts[i] += 1;
+        took[i] += hostClock() - t;
+        hovered += 1;
+        last = n;
+    }
+    if (last) |n| _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, 0);
+    if (hovered == 0) return;
+    std.debug.print("    {d} links hovered: {d} changed nothing drawn ({d:.2} ms each), {d} painted again ({d:.2} ms), {d} laid out again ({d:.1} ms)\n", .{
+        hovered,
+        counts[0],
+        ms(took[0]) / @as(f64, @floatFromInt(@max(counts[0], 1))),
+        counts[1],
+        ms(took[1]) / @as(f64, @floatFromInt(@max(counts[1], 1))),
+        counts[2],
+        ms(took[2]) / @as(f64, @floatFromInt(@max(counts[2], 1))),
     });
 }
 

@@ -76,6 +76,7 @@ const inline_svg = @import("inline_svg.zig");
 const fields = @import("fields.zig");
 const forms_mod = @import("forms.zig");
 const top_mod = @import("top.zig");
+const restyle = @import("restyle.zig");
 
 /// A box of the top layer, kept until the root's box takes it, last:
 /// its `::backdrop` before it, those of the layer in the order shown.
@@ -214,6 +215,15 @@ pub const Builder = struct {
     entered: usize = 0,
     /// The words of marks each element keeps for `:has()`; 0 for none.
     mark_words: u32 = 0,
+    /// The marks of the walk that looked ahead, each element's
+    /// `mark_words` in the order of the walk: the caller's to take
+    /// (`Page.style`), else given back with the builder.
+    marks: []u32 = &.{},
+    /// What each element was styled as, for the page's restyles
+    /// (`restyle.zig`); none, and nothing is kept. `record` is the
+    /// element's being entered.
+    records: ?*restyle.Records = null,
+    record: ?*restyle.Record = null,
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
@@ -231,6 +241,7 @@ pub const Builder = struct {
     }
 
     pub fn deinit(b: *Builder) void {
+        b.memory.free(u32, b.marks);
         b.describer.deinit();
         b.open.deinit(b.memory);
         b.counters.deinit();
@@ -243,14 +254,13 @@ pub const Builder = struct {
     /// boxes: its root element's box, or null where it has none.
     pub fn build(b: *Builder, top: *const Node) Error!?*Box {
         const s = b.styler;
-        var marks: []u32 = &.{};
-        defer b.memory.free(u32, marks);
         var words: u32 = 0;
         if (s.vtable.usesHas(s.context, b.cascade)) {
             words = s.vtable.markWords(s.context, b.cascade);
             b.mark_words = words;
-            marks = b.memory.alloc(u32, walk.countElements(top) * words) orelse return error.OutOfMemory;
-            @memset(marks, 0);
+            b.marks = b.memory.alloc(u32, walk.countElements(top) * words) orelse return error.OutOfMemory;
+            @memset(b.marks, 0);
+            const marks = b.marks;
             var w = try walk.Walk.init(b.memory, top);
             defer w.deinit();
             var order: usize = 0;
@@ -272,9 +282,9 @@ pub const Builder = struct {
         var order: usize = 0;
         while (try w.next()) |event| switch (event) {
             .enter => |e| {
-                const element_marks: ?[*]u32 = if (words > 0) marks[order * words ..].ptr else null;
+                const element_marks: ?[*]u32 = if (words > 0) b.marks[order * words ..].ptr else null;
                 order += 1;
-                if (!try b.enter(e.node, e.place, element_marks)) {
+                if (!try b.enter(e.node, e.place, element_marks, @intCast(order - 1))) {
                     // No box: what it holds is not walked, and its marks
                     // are passed over.
                     w.skipChildren();
@@ -317,13 +327,13 @@ pub const Builder = struct {
     /// An element's style, and the declarations it was made from, which
     /// the cascade reads while the element is the one entered last - its
     /// pseudo-elements', its first line's -: given back with `drop`.
-    const Styled = struct {
+    pub const Styled = struct {
         style: *const css.Style,
         own: ?*css.Declarations = null,
         hinted: ?*css.Declarations = null,
     };
 
-    fn drop(b: *Builder, st: Styled) void {
+    pub fn drop(b: *Builder, st: Styled) void {
         const s = b.styler;
         if (st.own) |d| s.vtable.disposeDeclarations(s.context, d);
         if (st.hinted) |d| s.vtable.disposeDeclarations(s.context, d);
@@ -334,7 +344,7 @@ pub const Builder = struct {
     /// attributes or SVG's presentation attributes. `element` is the
     /// caller's: the cascade reads it again for the element's first line
     /// while it is the one entered last.
-    fn styled(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, element: *css.Element) Error!Styled {
+    pub fn styled(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, element: *css.Element, parent: ?*const css.Style) Error!Styled {
         const s = b.styler;
         element.* = try b.describer.describe(node, place, marks);
         var own: ?*css.Declarations = null;
@@ -351,7 +361,7 @@ pub const Builder = struct {
         }
         if (node.space == tree.NS_HTML) {
             var h = hints_mod.Hints{};
-            hints_mod.of(node, &h, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
+            hints_mod.of(node, &h, parent);
             if (h.count > 0) {
                 hinted = s.vtable.parseHints(s.context, h.items());
                 element.hints = hinted;
@@ -370,13 +380,18 @@ pub const Builder = struct {
 
     /// An element entered: styled, and given its box; false where it
     /// has none and what it holds is not walked.
-    fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32) Error!bool {
+    fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, walk_order: u32) Error!bool {
         const s = b.styler;
         var element: css.Element = undefined;
-        const entered = try b.styled(node, place, marks, &element);
+        const entered = try b.styled(node, place, marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
         defer b.drop(entered);
         const style = entered.style;
         b.entered += 1;
+        b.record = null;
+        if (b.records) |records| {
+            try records.put(b.memory, node, .{ .order = walk_order, .style = style });
+            b.record = records.get(node);
+        }
         const display = style.box.display;
         if (display.box == .none) return false;
         const parent: ?*const Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
@@ -436,6 +451,7 @@ pub const Builder = struct {
             if (replaced and node.space == tree.NS_SVG) {
                 // An `<svg>`: what it holds styled and drawn as a picture.
                 box.picture = try b.inlineSvgOf(node, style, marks);
+                if (b.record) |r| r.svg = true;
             } else if (tag == .img) {
                 box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
@@ -539,10 +555,10 @@ pub const Builder = struct {
         var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
-        opened.selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style) orelse
-            if (parent) |p| p.selection else null;
-        opened.target_text = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style) orelse
-            if (parent) |p| p.target_text else null;
+        const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
+        const own_target = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style);
+        opened.selection = own_selection orelse if (parent) |p| p.selection else null;
+        opened.target_text = own_target orelse if (parent) |p| p.target_text else null;
         if (made != null and isContainer(made.?)) {
             try b.firstsOf(&opened, made.?);
         } else if (made == null or made.?.kind == .@"inline") {
@@ -562,6 +578,16 @@ pub const Builder = struct {
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
         const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
         opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        if (b.record) |r| {
+            r.pseudos = true;
+            r.before = before;
+            r.after = opened.after;
+            r.selection = own_selection;
+            r.target_text = own_target;
+            r.container = opened.container;
+            r.own_firsts = opened.own_line or opened.own_letter;
+            r.line = opened.line != null;
+        }
         if (opened.after != null and opened.line != null) opened.after_line = s.vtable.styleOver(s.context, b.cascade, .after, 0, opened.line.?);
         try b.open.append(b.memory, opened);
         if (before) |st| try b.generate(into, node, st, before_line, .before, depth);
@@ -955,7 +981,7 @@ pub const Builder = struct {
     /// while it is the element entered, written out as an SVG file
     /// (`inline_svg.zig`) and made from its `data:` address; null without
     /// the picture seam, or where the picture cannot be made.
-    fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32) Error!?*const pictures_mod.Picture {
+    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32) Error!?*const pictures_mod.Picture {
         const p = b.pictures orelse return null;
         const s = b.styler;
         var out = inline_svg.Out{ .memory = b.memory };
@@ -983,7 +1009,7 @@ pub const Builder = struct {
                     continue;
                 }
                 var element: css.Element = undefined;
-                const st = try b.styled(e.node, e.place, element_marks, &element);
+                const st = try b.styled(e.node, e.place, element_marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
                 b.entered += 1;
                 styles.append(b.memory, st) catch |err| {
                     b.drop(st);
@@ -1371,7 +1397,12 @@ pub const Builder = struct {
     /// else the counter in the item's `list-style-type`.
     fn makeMarker(b: *Builder, item: *Box, node: *const Node) Error!void {
         const s = b.styler;
-        const style = s.vtable.stylePseudo(s.context, b.cascade, .marker) orelse item.style;
+        const own = s.vtable.stylePseudo(s.context, b.cascade, .marker);
+        if (b.record) |r| {
+            r.marked = true;
+            r.marker = own;
+        }
+        const style = own orelse item.style;
         var room: [128]u8 = undefined;
         var w = counters_mod.Writer{ .buffer = &room };
         var view = b.counters.view();
