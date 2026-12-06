@@ -550,6 +550,7 @@ const Groups = struct {
     grid: intern.Set(css.Grid) = .{},
     ui: intern.Set(css.UI) = .{},
     containment: intern.Set(css.Containment) = .{},
+    columns: intern.Set(css.Columns) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -2460,6 +2461,7 @@ pub const Cascade = struct {
             .grid = try c.groups.grid.intern(table, values, &b.grid),
             .ui = try c.groups.ui.intern(table, values, &b.ui),
             .containment = try c.groups.containment.intern(table, values, &b.containment),
+            .columns = try c.groups.columns.intern(table, values, &b.columns),
         };
         return c.groups.style.intern(table, values, &style);
     }

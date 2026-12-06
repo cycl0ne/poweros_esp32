@@ -2019,6 +2019,55 @@ pub const Containment = extern struct {
     queried: bool = false,
 };
 
+// --- columns and breaks (1.16) ---------------------------------------------------------
+
+/// `column-fill`: the columns' content balanced among them, or filled
+/// one after the other (`auto`). Since 1.16.
+pub const ColumnFill = enum(u8) { balance, auto, balance_all };
+
+/// `break-before` and `break-after` (CSS Fragmentation 3): where a box
+/// may, must or must not be broken from the one before or after it;
+/// `page-break-before` and `-after`'s `always` is `page`. Since 1.16.
+pub const BreakBetween = enum(u8) { auto, avoid, always, all, avoid_page, page, left, right, recto, verso, avoid_column, column, avoid_region, region };
+
+/// `break-inside`: whether a box may be broken inside. Since 1.16.
+pub const BreakInside = enum(u8) { auto, avoid, avoid_page, avoid_column, avoid_region };
+
+/// The columns an element lays its content out in (CSS Multi-column
+/// Layout 1), and where boxes may be broken across columns and pages
+/// (CSS Fragmentation 3): row 14's properties. `widows` and `orphans`
+/// are inherited, the others not; `column-gap` is the layout group's.
+/// Since 1.16 (E51).
+pub const Columns = extern struct {
+    /// `column-count`: as many columns at most; 0 for `auto`.
+    count: u32 = 0,
+    /// `column-width`: each column as wide as this at least, in CSS
+    /// pixels; `width_auto` for `auto`.
+    width_auto: bool = true,
+    width: f32 = 0,
+    /// `column-rule-width`, in pixels - 0 where its style is `none` or
+    /// `hidden` -, `-style` and `-color` (`currentcolor` the element's
+    /// colour): the rule between two columns.
+    rule_width: f32 = 3,
+    rule_style: BorderStyle = .none,
+    rule_color: Colour = .{ .current = true },
+    /// `column-span: all`: the box spans the columns of the multi-column
+    /// container it is in.
+    span_all: bool = false,
+    fill: ColumnFill = .balance,
+    break_before: BreakBetween = .auto,
+    break_after: BreakBetween = .auto,
+    break_inside: BreakInside = .auto,
+    /// `widows` and `orphans`: the fewest of a block's lines left at the
+    /// top of a column or page after a break, and at its bottom before.
+    widows: u32 = 2,
+    orphans: u32 = 2,
+    /// `box-decoration-break: clone`: each piece of a box broken across
+    /// columns, pages or lines has its own borders, padding and
+    /// background; `slice` cuts the box's through.
+    decoration_clone: bool = false,
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -2046,6 +2095,8 @@ pub const Style = extern struct {
     ui: *const UI = &no_ui,
     /// Since 1.15.
     containment: *const Containment = &no_containment,
+    /// Since 1.16.
+    columns: *const Columns = &no_columns,
 };
 
 /// The effects group's initial values: what a style a program makes of
@@ -2062,6 +2113,10 @@ pub const no_ui = UI{};
 /// The containment group's initial values, as `no_effects` is the
 /// effects group's.
 pub const no_containment = Containment{};
+
+/// The columns group's initial values, as `no_effects` is the effects
+/// group's.
+pub const no_columns = Columns{};
 
 // --- a page's own fonts (1.12) ----------------------------------------------------------
 

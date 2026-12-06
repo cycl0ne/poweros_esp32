@@ -189,3 +189,11 @@ css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s dat
 css/css-scroll-snap/parsing/scroll-snap-stop-before.html	*	not every browser: scroll-snap-stop: before
 css/css-scroll-snap/parsing/scroll-snap-type-pair.html	*	not every browser: scroll-snap-type's pair
 css/css-ui/parsing/cursor-computed.html	gradient(	the gradients cursor-invalid.html refuses
+
+# Row 14, columns and breaks (css.library 1.16, E51): CSS Multi-column
+# Layout 2's column heights and wrapping, and `column-span: auto`, and
+# CSS Overflow 5's ::column, which not every browser has.
+css/css-multicol/parsing/columns-computed.html	/	not every browser: columns' column-height (Multi-column Layout 2)
+css/css-multicol/parsing/columns-valid.html	/	not every browser: columns' column-height (Multi-column Layout 2)
+css/css-multicol/parsing/column-span-valid.html	"auto"	not every browser: column-span: auto (Multi-column Layout 2)
+css/css-multicol/parsing/column-pseudo-valid.html	*	not every browser: ::column (CSS Overflow 5)

@@ -154,6 +154,7 @@ const size_grammar = "auto | <length-percentage [0,∞]> | min-content | max-con
 const max_size_grammar = "none | <length-percentage [0,∞]> | min-content | max-content | fit-content | fit-content( <length-percentage [0,∞]> ) | stretch | -webkit-fill-available";
 const opacity_grammar = "<number> | <percentage>";
 const border_style_grammar = "<line-style>";
+const break_between_grammar = "auto | avoid | always | all | avoid-page | page | left | right | recto | verso | avoid-column | column | avoid-region | region";
 const border_width_grammar = "<line-width>";
 
 /// The properties: longhands, their logical forms, shorthands, aliases.
@@ -486,6 +487,21 @@ pub const table = [_]Property{
     long("contain-intrinsic-height", false, "none", "auto? [ none | <length [0,∞]> ]"),
     long("container-type", false, "normal", "normal | size | inline-size"),
     long("container-name", false, "none", "none | <custom-ident !none !and !not !or>+"),
+    // Columns and breaks (CSS Multi-column Layout 1, CSS Fragmentation
+    // 3): row 14 (E51).
+    long("column-count", false, "auto", "auto | <integer [1,∞]>"),
+    long("column-width", false, "auto", "auto | <length [0,∞]>"),
+    long("column-rule-width", false, "medium", "<line-width>"),
+    long("column-rule-style", false, "none", border_style_grammar),
+    long("column-rule-color", false, "currentcolor", "<color>"),
+    long("column-span", false, "none", "none | all"),
+    long("column-fill", false, "balance", "auto | balance | balance-all"),
+    long("break-before", false, "auto", break_between_grammar),
+    long("break-after", false, "auto", break_between_grammar),
+    long("break-inside", false, "auto", "auto | avoid | avoid-page | avoid-column | avoid-region"),
+    long("widows", true, "2", "<integer [1,∞]>"),
+    long("orphans", true, "2", "<integer [1,∞]>"),
+    long("box-decoration-break", false, "slice", "slice | clone"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -565,6 +581,13 @@ pub const table = [_]Property{
     short("caret", "<'caret-color'> || <'caret-animation'> || <'caret-shape'>", &.{ "caret-color", "caret-animation", "caret-shape" }, .parts),
     short("contain-intrinsic-size", "<'contain-intrinsic-width'>{1,2}", intrinsic_sizes, .pair),
     short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
+    short("columns", "<'column-width'> || <'column-count'>", &.{ "column-width", "column-count" }, .parts),
+    short("column-rule", "<'column-rule-width'> || <'column-rule-style'> || <'column-rule-color'>", &.{ "column-rule-width", "column-rule-style", "column-rule-color" }, .parts),
+    // CSS 2's breaks, as CSS Fragmentation 3 reads them: `always` is
+    // `page`.
+    short("page-break-before", "auto | always | avoid | left | right", &.{"break-before"}, .special),
+    short("page-break-after", "auto | always | avoid | left | right", &.{"break-after"}, .special),
+    short("page-break-inside", "auto | avoid", &.{"break-inside"}, .special),
     short("flex-flow", "<'flex-direction'> || <'flex-wrap'>", &.{ "flex-direction", "flex-wrap" }, .parts),
     short("flex", "none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]", &.{ "flex-grow", "flex-shrink", "flex-basis" }, .special),
     short("gap", "<'row-gap'> <'column-gap'>?", &.{ "row-gap", "column-gap" }, .pair),
@@ -685,6 +708,18 @@ pub const table = [_]Property{
     alias("-webkit-text-decoration-style", "text-decoration-style"),
     alias("-webkit-appearance", "appearance"),
     alias("-webkit-user-select", "user-select"),
+    // The columns' names before CSS Multi-column Layout 1, as Blink and
+    // WebKit still read them.
+    alias("-webkit-columns", "columns"),
+    alias("-webkit-column-count", "column-count"),
+    alias("-webkit-column-width", "column-width"),
+    alias("-webkit-column-gap", "column-gap"),
+    alias("-webkit-column-rule", "column-rule"),
+    alias("-webkit-column-rule-width", "column-rule-width"),
+    alias("-webkit-column-rule-style", "column-rule-style"),
+    alias("-webkit-column-rule-color", "column-rule-color"),
+    alias("-webkit-column-span", "column-span"),
+    alias("-webkit-box-decoration-break", "box-decoration-break"),
 };
 
 /// `font-language-override`'s string: one to four characters from U+20
@@ -1488,6 +1523,14 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
             if (given[1] == null) given[1] = try keywordValue(memory, store, first, "block-ellipsis", "ellipsis");
             given[2] = try keywordValue(memory, store, first, "continue", if (legacy) "-webkit-legacy" else "collapse");
         }
+    }
+    if (std.mem.startsWith(u8, name, "page-break-")) {
+        // CSS Fragmentation 3's legacy shorthands: the word as it is,
+        // but `always`, which is `page`.
+        const first = matches[0];
+        const word = if (std.ascii.eqlIgnoreCase(first.node.text, "always")) "page" else first.node.text;
+        var lower: [8]u8 = undefined;
+        given[0] = try keywordValue(memory, store, first, p.longhands[0], std.ascii.lowerString(&lower, word[0..@min(word.len, lower.len)]));
     }
     if (std.mem.eql(u8, name, "grid-row") or std.mem.eql(u8, name, "grid-column") or std.mem.eql(u8, name, "grid-area")) fillGridLines(store, name, &given);
     for (p.longhands, 0..) |longhand, i| {

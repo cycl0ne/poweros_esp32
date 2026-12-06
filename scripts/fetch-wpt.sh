@@ -36,6 +36,8 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # `<details>`, dialogs and popovers. Row 13, containment and containers:
 # css-contain's parsing tests and reftests (css-conditional's container
 # queries and css-sizing's contain-intrinsic-size are fetched already).
+# Row 14, columns: css-multicol's and css-break's parsing tests and
+# reftests.
 paths="
 /LICENSE.md
 /css/support/
@@ -119,6 +121,8 @@ paths="
 /html/semantics/
 /html/rendering/
 /css/css-contain/
+/css/css-multicol/
+/css/css-break/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

@@ -1625,6 +1625,43 @@ fn outlineColor(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+// --- the columns group (1.16) -----------------------------------------------------------
+
+fn columnCount(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.columns.count == 0) try out.writeAll("auto") else try integer(out, @intCast(style.columns.count));
+    return .written;
+}
+
+fn columnWidth(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.columns.width_auto) try out.writeAll("auto") else try px(out, style.columns.width);
+    return .written;
+}
+
+fn columnRuleWidth(out: *Writer, style: *const css.Style) Error!Written {
+    try px(out, style.columns.rule_width);
+    return .written;
+}
+
+fn columnSpan(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.columns.span_all) "all" else "none");
+    return .written;
+}
+
+fn widowsText(out: *Writer, style: *const css.Style) Error!Written {
+    try integer(out, @intCast(style.columns.widows));
+    return .written;
+}
+
+fn orphansText(out: *Writer, style: *const css.Style) Error!Written {
+    try integer(out, @intCast(style.columns.orphans));
+    return .written;
+}
+
+fn decorationBreak(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.columns.decoration_clone) "clone" else "slice");
+    return .written;
+}
+
 // --- the containment group (1.15) --------------------------------------------------------
 
 /// `contain`: `strict` and `content` for their kinds, the rest in the
@@ -2274,6 +2311,19 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "contain-intrinsic-height", intrinsicOf(1) },
     .{ "container-type", keywordOf("containment", "container_type") },
     .{ "container-name", &containerNameText },
+    .{ "column-count", &columnCount },
+    .{ "column-width", &columnWidth },
+    .{ "column-rule-width", &columnRuleWidth },
+    .{ "column-rule-style", keywordOf("columns", "rule_style") },
+    .{ "column-rule-color", colourOf("columns", "rule_color") },
+    .{ "column-span", &columnSpan },
+    .{ "column-fill", keywordOf("columns", "fill") },
+    .{ "break-before", keywordOf("columns", "break_before") },
+    .{ "break-after", keywordOf("columns", "break_after") },
+    .{ "break-inside", keywordOf("columns", "break_inside") },
+    .{ "widows", &widowsText },
+    .{ "orphans", &orphansText },
+    .{ "box-decoration-break", &decorationBreak },
     .{ "-webkit-box-orient", &boxOrient },
     .{ "text-overflow", &textOverflow },
     .{ "max-lines", &maxLines },

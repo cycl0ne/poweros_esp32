@@ -32,6 +32,7 @@ const fontrules = @import("fontrules.zig");
 const grid = @import("grid.zig");
 const ui = @import("ui.zig");
 const containment = @import("containment.zig");
+const columns_mod = @import("columns.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -212,6 +213,7 @@ pub const Builder = struct {
     grid: css.Grid,
     ui: css.UI,
     containment: css.Containment,
+    columns: css.Columns,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -235,6 +237,7 @@ pub const Builder = struct {
             .grid = initial.grid,
             .ui = initial.ui,
             .containment = initial.containment,
+            .columns = initial.columns,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
@@ -346,6 +349,7 @@ pub const Builder = struct {
         for (0..4) |i| {
             if (b.edges.border_style[i] == .none or b.edges.border_style[i] == .hidden) b.edges.border_width[i] = 0;
         }
+        if (b.columns.rule_style == .none or b.columns.rule_style == .hidden) b.columns.rule_width = 0;
         const current = b.text.color;
         for (&b.edges.border_color) |*c| resolveCurrent(c, current);
         resolveCurrent(&b.box.text_decoration_color, current);
@@ -361,6 +365,7 @@ pub const Builder = struct {
         resolveCurrent(&b.layout.scrollbar_thumb, current);
         resolveCurrent(&b.layout.scrollbar_track, current);
         resolveCurrent(&b.effects.outline_color, current);
+        resolveCurrent(&b.columns.rule_color, current);
         resolveCurrent(&b.effects.text_stroke_color, current);
         resolveCurrent(&b.effects.text_fill_color, current);
         resolveCurrent(&b.ui.accent_color, current);
@@ -504,7 +509,7 @@ pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui, containment, columns };
 
 pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -913,6 +918,20 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "contain-intrinsic-height", field(.containment, "intrinsic_height", containment.intrinsicInto(1)) },
     .{ "container-type", keywordInto(.containment, "container_type") },
     .{ "container-name", fields(.containment, "container_name_count", "container_names", containment.containerName) },
+    // The columns group (1.16).
+    .{ "column-count", field(.columns, "count", columns_mod.count) },
+    .{ "column-width", fields(.columns, "width_auto", "width", columns_mod.width) },
+    .{ "column-rule-width", field(.columns, "rule_width", columns_mod.ruleWidth) },
+    .{ "column-rule-style", keywordInto(.columns, "rule_style") },
+    .{ "column-rule-color", field(.columns, "rule_color", colourInto(.columns, "rule_color")) },
+    .{ "column-span", field(.columns, "span_all", columns_mod.span) },
+    .{ "column-fill", keywordInto(.columns, "fill") },
+    .{ "break-before", keywordInto(.columns, "break_before") },
+    .{ "break-after", keywordInto(.columns, "break_after") },
+    .{ "break-inside", keywordInto(.columns, "break_inside") },
+    .{ "widows", field(.columns, "widows", columns_mod.linesInto(0)) },
+    .{ "orphans", field(.columns, "orphans", columns_mod.linesInto(1)) },
+    .{ "box-decoration-break", field(.columns, "decoration_clone", columns_mod.decorationBreak) },
 };
 
 /// A field of a struct in the effects group (`border_image.slice`).
@@ -974,9 +993,9 @@ const inherited_spans: []const Span = build: {
         } else unreachable;
         if (!inherited) continue;
         const slot = entry[1];
-        if (slot.group == .layout or slot.group == .effects or slot.group == .ui) list = list ++ &[_]Span{.{ .group = slot.group, .offset = slot.offset, .size = slot.size }};
+        if (slot.group == .layout or slot.group == .effects or slot.group == .ui or slot.group == .columns) list = list ++ &[_]Span{.{ .group = slot.group, .offset = slot.offset, .size = slot.size }};
         if (slot.also) |also| {
-            if (also.group == .layout or also.group == .effects or also.group == .ui) list = list ++ &[_]Span{also};
+            if (also.group == .layout or also.group == .effects or also.group == .ui or also.group == .columns) list = list ++ &[_]Span{also};
         }
     }
     break :build list;
@@ -1002,6 +1021,7 @@ pub const initial = struct {
     pub const grid = css.Grid{};
     pub const ui = css.UI{};
     pub const containment = css.Containment{};
+    pub const columns = css.Columns{};
 };
 
 // --- reading a value ----------------------------------------------------------------
@@ -2885,13 +2905,13 @@ fn countersInto(comptime which: []const u8, comptime default: i32) Handler {
 
 // --- the layout (1.7) ---------------------------------------------------------------
 
-fn firstLeaf(s: Source) ?Match {
+pub fn firstLeaf(s: Source) ?Match {
     for (s.matches) |m| if (m.role == .leaf) return m;
     return null;
 }
 
 /// An integer, as `<integer>` rounds it, within an i32.
-fn integerOf(b: *Builder, s: Source, m: Match) Error!i32 {
+pub fn integerOf(b: *Builder, s: Source, m: Match) Error!i32 {
     const n = try numberOf(b, s, m);
     return @intFromFloat(std.math.clamp(@round(n), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
 }
@@ -4134,4 +4154,43 @@ test "containment computed (1.15): contain, content-visibility, contain-intrinsi
     try applyText(&b, "container", "none");
     try testing.expectEqual(css.ContainerType.normal, b.containment.container_type);
     try testing.expectEqual(@as(u32, 0), b.containment.container_name_count);
+}
+
+test "columns computed (1.16): counts, widths, rules, spans, breaks, widows and orphans" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const context = Context{ .memory = arena.memory() };
+    var b = Builder.init(&context);
+    try testing.expectEqual(@as(u32, 0), b.columns.count);
+    try testing.expect(b.columns.width_auto);
+    try applyText(&b, "columns", "3 10em");
+    try testing.expectEqual(@as(u32, 3), b.columns.count);
+    try testing.expect(!b.columns.width_auto);
+    try testing.expectEqual(@as(f32, 160), b.columns.width);
+    try applyText(&b, "columns", "auto");
+    try testing.expectEqual(@as(u32, 0), b.columns.count);
+    try testing.expect(b.columns.width_auto);
+    try applyText(&b, "column-rule", "thin dotted red");
+    try testing.expectEqual(@as(f32, 1), b.columns.rule_width);
+    try testing.expectEqual(css.BorderStyle.dotted, b.columns.rule_style);
+    try applyText(&b, "column-span", "all");
+    try testing.expect(b.columns.span_all);
+    try applyText(&b, "column-fill", "balance-all");
+    try testing.expectEqual(css.ColumnFill.balance_all, b.columns.fill);
+    try applyText(&b, "page-break-before", "always");
+    try testing.expectEqual(css.BreakBetween.page, b.columns.break_before);
+    try applyText(&b, "page-break-after", "left");
+    try testing.expectEqual(css.BreakBetween.left, b.columns.break_after);
+    try applyText(&b, "break-inside", "avoid-column");
+    try testing.expectEqual(css.BreakInside.avoid_column, b.columns.break_inside);
+    try applyText(&b, "widows", "3");
+    try applyText(&b, "orphans", "4");
+    try testing.expectEqual(@as(u32, 3), b.columns.widows);
+    try testing.expectEqual(@as(u32, 4), b.columns.orphans);
+    try applyText(&b, "-webkit-box-decoration-break", "clone");
+    try testing.expect(b.columns.decoration_clone);
+    // A rule with no style has no width.
+    try applyText(&b, "column-rule", "5px none");
+    try b.finish();
+    try testing.expectEqual(@as(f32, 0), b.columns.rule_width);
 }

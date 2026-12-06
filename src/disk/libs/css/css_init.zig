@@ -111,7 +111,13 @@ pub const LIBRARY_VERSION = 1;
 /// with custom properties -, and the `cq` units of their sizes, given by
 /// `css.Element.container_width` and `-height` where
 /// `ElementFlags.container_laid` says so.
-pub const LIBRARY_REVISION = 15;
+/// 16: columns and breaks (E51): `css.Columns`, a group of its own at
+/// the end of `css.Style` - `column-count`, `column-width` and
+/// `columns`, `column-rule-width`, `-style`, `-color` and `column-rule`,
+/// `column-span`, `column-fill`, `break-before`, `break-after` and
+/// `break-inside` with CSS 2's `page-break-*`, `widows`, `orphans` and
+/// `box-decoration-break`, and the `-webkit-` names of the columns'.
+pub const LIBRARY_REVISION = 16;
 const BUILD_DATE = "06.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
