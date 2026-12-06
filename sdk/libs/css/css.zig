@@ -260,9 +260,12 @@ pub const Element = extern struct {
     /// Each animation's time, one for each item of `animation-name`: the
     /// seconds since it began on the document's timeline - when its name
     /// came into the element's style -, or for one on a scroll or view
-    /// timeline its progress through the timeline, from 0 to 1. Past the
-    /// last, one that has just begun: 0. NaN for one not to be applied
-    /// (1.17).
+    /// timeline its progress through its range on the timeline
+    /// (`animation-range`): 0 at its start, 1 at its end, below 0 before
+    /// it and above 1 after it, its iterations sharing it alike and the
+    /// animation active at both its ends (1.18). Past the last, one that
+    /// has just begun: 0. NaN for one not to be applied - one whose
+    /// timeline is inactive (1.17).
     animation_time_count: u32 = 0,
     animation_times: ?[*]const f64 = null,
     /// The element's transitions, as `StartTransitions` leaves them: the

@@ -414,8 +414,9 @@ pub const Timing = struct {
     fill: css.FillMode = .none,
     easing: css.Easing = .{},
     composition: css.Composition = .replace,
-    /// On a scroll or view timeline: the time is a progress, the
-    /// duration `auto` the whole timeline, and the delays none.
+    /// On a scroll or view timeline: the time is a progress through the
+    /// animation's range, which its iterations share, and the delays
+    /// none.
     progress: bool = false,
 };
 
@@ -447,7 +448,8 @@ pub fn timingOf(a: *const css.Animations, k: usize) Timing {
 /// that keeps it.
 pub fn progressOf(t: Timing, time: f64) ?f64 {
     const count = @max(0, t.iterations);
-    const local = if (t.progress) time * t.duration else time;
+    if (t.progress) return progressAlong(t, count, time);
+    const local = time;
     const active = if (t.duration == 0 or count == 0) 0 else t.duration * count;
     const Phase = enum { before, active, after };
     const phase: Phase = if (local < t.delay) .before else if (active > 0 and local < t.delay + active) .active else .after;
@@ -464,10 +466,37 @@ pub fn progressOf(t: Timing, time: f64) ?f64 {
         },
         .active => overall = (local - t.delay) / t.duration,
     }
+    return directed(t, overall, count, phase == .after);
+}
+
+/// Where an animation on a scroll or view timeline is at `p`, its
+/// progress through its range (Web Animations 2's progress-based
+/// timelines, since 1.18): its iterations share the range alike - a
+/// duration in seconds as well as `auto`, as Web Animations 2 makes
+/// times proportions of it -, and it is active at both ends of it, as
+/// Blink keeps one at such a timeline's boundary. A duration of 0 or
+/// iterations without end make it end where it begins.
+fn progressAlong(t: Timing, count: f64, p: f64) ?f64 {
+    const empty = t.duration == 0 or count == 0 or std.math.isInf(count);
+    if (empty or p > 1) {
+        if (t.fill != .forwards and t.fill != .both) return null;
+        if (std.math.isInf(count)) return null;
+        return directed(t, count, count, true);
+    }
+    if (p < 0) {
+        if (t.fill != .backwards and t.fill != .both) return null;
+        return directed(t, 0, count, false);
+    }
+    return directed(t, p * count, count, p == 1);
+}
+
+/// The progress through the iteration `overall` falls in, its direction
+/// applied; `at_end` where the animation is at its end, an iteration's
+/// end the end of the last.
+fn directed(t: Timing, overall: f64, count: f64, at_end: bool) f64 {
     var iteration = @floor(overall);
     var simple = overall - iteration;
-    // At an iteration's end after the active phase, the end of the last.
-    if (phase == .after and simple == 0 and count > 0) {
+    if (at_end and simple == 0 and count > 0) {
         simple = 1;
         iteration -= 1;
     }
@@ -592,4 +621,26 @@ test "easing functions and an animation's progress (1.17)" {
     const kept = Timing{ .duration = 2, .iterations = 1.5, .fill = .both };
     try testing.expectEqual(@as(?f64, 0.5), progressOf(kept, 10));
     try testing.expectEqual(@as(?f64, 0), progressOf(.{ .duration = 1, .delay = 1, .fill = .backwards }, 0));
+}
+
+test "an animation on a scroll or view timeline: its iterations share its range, active at both ends (1.18)" {
+    const testing = std.testing;
+    // Two iterations, alternating, of a duration given in seconds: each
+    // half the range.
+    const t = Timing{ .duration = 3, .iterations = 2, .direction = .alternate, .progress = true };
+    try testing.expectEqual(@as(?f64, 0), progressOf(t, 0));
+    try testing.expectEqual(@as(?f64, 0.5), progressOf(t, 0.25));
+    try testing.expectEqual(@as(?f64, 0.5), progressOf(t, 0.75));
+    // At the end of the range the end of the last iteration: alternated,
+    // its start.
+    try testing.expectEqual(@as(?f64, 0), progressOf(t, 1));
+    try testing.expectEqual(@as(?f64, 1), progressOf(.{ .duration = 1, .progress = true }, 1));
+    // Outside it only as its fill keeps it.
+    try testing.expectEqual(@as(?f64, null), progressOf(t, -0.1));
+    try testing.expectEqual(@as(?f64, null), progressOf(t, 1.1));
+    const both = Timing{ .duration = 1, .fill = .both, .progress = true };
+    try testing.expectEqual(@as(?f64, 0), progressOf(both, -0.5));
+    try testing.expectEqual(@as(?f64, 1), progressOf(both, 1.5));
+    // Iterations without end: none.
+    try testing.expectEqual(@as(?f64, null), progressOf(.{ .duration = 1, .iterations = std.math.inf(f64), .progress = true }, 0.5));
 }

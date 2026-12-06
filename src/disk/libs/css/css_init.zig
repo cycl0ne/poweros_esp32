@@ -133,7 +133,12 @@ pub const LIBRARY_VERSION = 1;
 /// element's style changes, `FreeTransitions` gives them back, and
 /// `css.ElementFlags.starting_style` styles an element for its
 /// `@starting-style`.
-pub const LIBRARY_REVISION = 17;
+/// 18: an animation on a scroll or view timeline is shown at its
+/// progress through its range (`css.Element.animation_times`), its
+/// iterations sharing the range alike - a duration in seconds as well as
+/// `auto` -, and active at both ends of it, as Blink keeps one at such a
+/// timeline's boundary.
+pub const LIBRARY_REVISION = 18;
 const BUILD_DATE = "06.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
