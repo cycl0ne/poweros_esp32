@@ -14,8 +14,8 @@
 //! the object's box, on a stack of its own as large as a deep page
 //! needs, so a long page takes as long as it takes and nothing waits on
 //! it. `GM_RENDER` draws with `DrawPage`; while the page is being laid
-//! out it draws only the ground, and the program, told the layout is
-//! done (`DTA_Sync`), has it drawn again. `DTA_TopVert` and
+//! out it draws the page as it was drawn last (since 2.5), and the
+//! program, told the layout is done (`DTA_Sync`), has it drawn again. `DTA_TopVert` and
 //! `DTA_TopHoriz` count pixels, as text.datatype's do.
 //!
 //! **What a reader does.** Dragging the pointer over the page marks its
@@ -83,6 +83,16 @@
 //! is made for a user who wants less motion (`HPA_ReducedMotion`): its
 //! `prefers-reduced-motion: reduce` rules hold.
 //!
+//! **Drawn in one piece** (since 2.5). The page is drawn into a picture
+//! of its own as large as the box, in the window's format, and laid onto
+//! the window from there: what the window shows changes at once. While
+//! the page is laid out again - the window made larger or smaller, a
+//! part come near the view - the picture is what is drawn, as much of it
+//! as fits, and where the box grew the colour the page had at its last
+//! corner, as a browser shows a window it is still laying out; 2.4 drew
+//! the screen's grey ground there till the layout was done. Without
+//! memory for the picture the page is drawn on the window as before.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -115,6 +125,7 @@ const exec = sdk.exec;
 const dos = sdk.dos;
 const utility = sdk.utility;
 const graphics = sdk.graphics;
+const rtg = sdk.rtg;
 const intuition = sdk.intuition;
 const classes = intuition.classes;
 const classusr = intuition.classusr;
@@ -156,7 +167,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 4,
+    .revision = 5,
     .date = "06.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -323,6 +334,16 @@ pub const Data = extern struct {
     /// The layout process was asked to lay out the parts that came near
     /// the view (`PageStale`), and has not yet.
     stale_asked: bool = false,
+    /// The page as it was drawn last, as large as the box was then
+    /// (since 2.5): drawn into first and laid onto the window in one
+    /// piece, and shown while the page is laid out again. Kept by
+    /// `shown_lock`: a window's refresh and the program's draw it on
+    /// tasks of their own.
+    shown: ?*rtg.Surface = null,
+    shown_rp: ?*graphics.RastPort = null,
+    shown_width: i32 = 0,
+    shown_height: i32 = 0,
+    shown_lock: exec.SignalSemaphore = undefined,
     /// What the gadget is doing while it is active.
     mode: Mode = .none,
     /// The press was on what takes keys: the gadget keeps the keyboard
@@ -532,6 +553,9 @@ fn dispose(base: *Base, own: *Data) void {
     own.body = null;
     if (own.keymap) |lib| sys.CloseLibrary(lib);
     own.keymap = null;
+    sys.ObtainSemaphore(&own.shown_lock);
+    defer sys.ReleaseSemaphore(&own.shown_lock);
+    forgetShown(base.graphics_base, own);
 }
 
 // --- laid out -----------------------------------------------------------------
@@ -681,15 +705,14 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
     const top_horiz = askSuper(base, cl, o, dtc.DTA_TopHoriz);
     const top_vert = askSuper(base, cl, o, dtc.DTA_TopVert);
     if (top_horiz != own.view_x or top_vert != own.view_y) viewAt(base, own, top_horiz, top_vert);
-    // The ground alone while the page is being laid out; else where the
-    // page does not reach, not under it: drawn in place, a page that
-    // moves would flicker.
-    if (!sys.AttemptSemaphoreShared(&own.lock)) return support.fill(gb, rp, box, own.screen.ground);
+    // While the page is being laid out - after the window was made
+    // larger or smaller, say -, the page as it was drawn last; else
+    // the ground where the page does not reach, not under it: drawn in
+    // place, a page that moves would flicker.
+    if (!sys.AttemptSemaphoreShared(&own.lock)) return showLast(base, own, rp, box);
     defer sys.ReleaseSemaphore(&own.lock);
     const page = own.page orelse return support.fill(gb, rp, box, own.screen.ground);
-    if (own.laid_width == 0) return support.fill(gb, rp, box, own.screen.ground);
-    // The ground where the page does not reach.
-    groundBeyond(gb, rp, box, own.width - top_horiz, own.height - top_vert, own.screen.ground);
+    if (own.laid_width == 0) return showLast(base, own, rp, box);
     // The view, or a box in the page, scrolled so that a part skipped
     // came near (`content-visibility: auto`): the layout process asked
     // to lay it out, once; it is drawn as large as it was skipped till
@@ -708,18 +731,89 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
         .max_y = @min(clip.max_y, box.top + box.height),
     };
     if (within.max_x <= within.min_x or within.max_y <= within.min_y) return;
-    gb.SetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&within) }, .{} });
-    defer gb.SetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&clip) }, .{} });
     const area = graphics.Rect{
         .min_x = top_horiz,
         .min_y = top_vert,
         .max_x = top_horiz + box.width,
         .max_y = top_vert + box.height,
     };
-    htmlOf(base).DrawPage(page, rp, box.left - top_horiz, box.top - top_vert, &area);
+    // Drawn into the picture of the page first, then laid onto the
+    // window in one piece; straight onto the window without memory for
+    // one.
+    sys.ObtainSemaphore(&own.shown_lock);
+    const into = shownFor(gb, own, rp, box.width, box.height);
+    const at: [2]i32 = if (into != null) .{ 0, 0 } else .{ box.left, box.top };
+    const to = into orelse rp;
+    const part = graphics.Rect{ .min_x = within.min_x - box.left + at[0], .min_y = within.min_y - box.top + at[1], .max_x = within.max_x - box.left + at[0], .max_y = within.max_y - box.top + at[1] };
+    var was: graphics.Rect = .{};
+    gb.GetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&was) }, .{} });
+    gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&part) }, .{} });
+    // The ground where the page does not reach.
+    groundBeyond(gb, to, .{ .left = at[0], .top = at[1], .width = box.width, .height = box.height }, own.width - top_horiz, own.height - top_vert, own.screen.ground);
+    htmlOf(base).DrawPage(page, to, at[0] - top_horiz, at[1] - top_vert, &area);
+    gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&was) }, .{} });
+    if (into != null) gb.BltBitMapRastPort(own.shown.?, part.min_x, part.min_y, rp, within.min_x, within.min_y, within.max_x - within.min_x, within.max_y - within.min_y);
+    sys.ReleaseSemaphore(&own.shown_lock);
     // A frame drawn while the page moves: the next handed to the layout
     // process, once till it is shown.
     if (own.moving and !@atomicRmw(bool, &own.frame_asked, .Xchg, true, .acq_rel)) kick(base, o, info);
+}
+
+/// The page as it was drawn last, laid onto the window at the box's
+/// corner, as much of it as fits; where the box is larger now, the
+/// colour the page had at its last corner, as a browser shows a window
+/// made larger before the page is laid out for it. The ground where it
+/// has not been drawn.
+fn showLast(base: *Base, own: *Data, rp: *graphics.RastPort, box: gc.Box) void {
+    const sys = base.sys_base;
+    const gb = base.graphics_base;
+    sys.ObtainSemaphore(&own.shown_lock);
+    defer sys.ReleaseSemaphore(&own.shown_lock);
+    const shown = own.shown orelse return support.fill(gb, rp, box, own.screen.ground);
+    const w = @min(box.width, own.shown_width);
+    const h = @min(box.height, own.shown_height);
+    gb.BltBitMapRastPort(shown, 0, 0, rp, box.left, box.top, w, h);
+    var corner: graphics.Pen = own.screen.ground;
+    _ = gb.ReadPixel(own.shown_rp.?, own.shown_width - 1, own.shown_height - 1, &corner);
+    groundBeyond(gb, rp, box, w, h, corner | 0xFF00_0000);
+}
+
+/// The picture of the page for a box `width` by `height`, its RastPort:
+/// the one there is where it is that large, else one made anew in the
+/// format of the window's, `rp`. Null without memory for it. Under
+/// `shown_lock`.
+fn shownFor(gb: *sdk.interface.graphics.GraphicsBase, own: *Data, rp: *graphics.RastPort, width: i32, height: i32) ?*graphics.RastPort {
+    if (own.shown_rp) |made| {
+        if (own.shown_width == width and own.shown_height == height) return made;
+    }
+    forgetShown(gb, own);
+    var format: u32 = @intFromEnum(rtg.PixelFormat.bgra32);
+    gb.GetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_Format, .data = @intFromPtr(&format) }, .{} });
+    const surface = gb.AllocBitMapTagList(&[_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = @intCast(width) },
+        .{ .tag = graphics.BMTAG_Height, .data = @intCast(height) },
+        .{ .tag = graphics.BMTAG_Format, .data = format },
+        .{},
+    }) orelse return null;
+    const made = gb.CreateRastPortTagList(&[_]TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(surface) }, .{} }) orelse {
+        gb.FreeBitMap(surface);
+        return null;
+    };
+    own.shown = surface;
+    own.shown_rp = made;
+    own.shown_width = width;
+    own.shown_height = height;
+    return made;
+}
+
+/// The picture of the page given back. Under `shown_lock`.
+fn forgetShown(gb: *sdk.interface.graphics.GraphicsBase, own: *Data) void {
+    if (own.shown_rp) |made| gb.FreeRastPort(made);
+    if (own.shown) |surface| gb.FreeBitMap(surface);
+    own.shown_rp = null;
+    own.shown = null;
+    own.shown_width = 0;
+    own.shown_height = 0;
 }
 
 /// The ground in `box` right of `across` and below `down` pixels from
@@ -1888,6 +1982,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const own = classes.instData(Data, cl, obj);
             own.* = .{};
             base.sys_base.InitSemaphore(&own.lock);
+            base.sys_base.InitSemaphore(&own.shown_lock);
             base.sys_base.InitSemaphore(&own.work.lock);
             const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
             const failure = make(base, cl, obj, dl);
