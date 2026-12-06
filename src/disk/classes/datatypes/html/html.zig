@@ -47,17 +47,19 @@
 //! (`SetFieldValue`). The object is made with `GA_HoverMoves` (intuition
 //! 1.123): the pointer over the page is the one its `cursor` asks for -
 //! the hand over a link, the I-beam over text -, and the link or the
-//! field under it has `:hover`, the one pressed `:active`.
+//! element under it has `:hover`, the one pressed `:active`.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
 //! layout process (`DoAsyncLayout`), which tells the program what to
 //! draw again with `DTA_Sync`, as after any layout. The gadget stays
 //! active until that is done, so that a link or a form is still told
-//! with its gadget-up. Until html.library restyles only what a state
-//! changes, `:hover` is given to the link, the button, the field or the
-//! label under the pointer and not to every element, so that a page is
-//! not laid out again at each element the pointer crosses.
+//! with its gadget-up. Since 2.2, with html.library 1.9 - which styles
+//! again only what a state reaches, and paints the page again where only
+//! what is drawn changes -, `:hover` and `:active` are given to the
+//! element under the pointer, as a browser gives them; with an older
+//! html.library, which lays the page out again for each, to the link,
+//! the button, the field or the label under it alone.
 //!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
@@ -132,8 +134,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 1,
-    .date = "04.12.2026",
+    .revision = 2,
+    .date = "06.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -166,6 +168,9 @@ const HTML_REVISION = 2;
 /// page asks (`ActivateNode` to `RevealNode`); an older one is read and
 /// shown as 2.0 shows it.
 const FORMS_REVISION = 6;
+/// The first that styles again only what a state reaches: `:hover`
+/// given to every element.
+const RESTYLE_REVISION = 9;
 
 /// The stack a page is laid out on: a page's boxes are laid out by
 /// calls in calls, as deep as its elements are in each other.
@@ -275,6 +280,8 @@ pub const Data = extern struct {
     link_type: [type_most + 1]u8 = @splat(0),
     /// Whether html.library uses the page as well as reads it (1.6).
     forms: bool = false,
+    /// Whether it styles again only what a state reaches (1.9).
+    restyles: bool = false,
     /// What the gadget is doing while it is active.
     mode: Mode = .none,
     /// The press was on what takes keys: the gadget keeps the keyboard
@@ -354,6 +361,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     const own = classes.instData(Data, cl, o);
     if (hb.lib().revision < HTML_REVISION and hb.lib().version <= html.HTML_VERSION) return datatypes.DTERROR_INVALID_DATA;
     own.forms = hb.lib().revision >= FORMS_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.restyles = hb.lib().revision >= RESTYLE_REVISION or hb.lib().version > html.HTML_VERSION;
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.123; an older one does not look).
     if (own.forms) {
@@ -1033,9 +1041,17 @@ fn pointerFor(cursor: u32) u32 {
     };
 }
 
-/// What `:hover` is given to under the pointer: the link, else the
+/// What `:hover` is given to under the pointer: the element, a text's
+/// own (html.library 1.9); with an older html.library the link, else the
 /// button, the field, the list, the label or the summary it is in.
-fn hoverTarget(hit: html.Hit) ?*const html.Node {
+fn hoverTarget(own: *const Data, hit: html.Hit) ?*const html.Node {
+    if (own.restyles) {
+        var under = hit.node;
+        while (under) |n| : (under = n.parent) {
+            if (n.kind == html.HTML_ELEMENT) return n;
+        }
+        return hit.link;
+    }
     if (hit.link) |link| return link;
     var at = hit.node;
     var depth: u32 = 0;
@@ -1062,7 +1078,7 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     // The page busy: the pointer as it was.
     const hit = hitAt(base, own, at.x, at.y, false) orelse return own.pointer_type;
     own.pointer_type = if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
-    askHover(base, o, own, if (hit.part == html.HTMLHP_CONTENT) hoverTarget(hit) else null, h.gadget_info);
+    askHover(base, o, own, if (hit.part == html.HTMLHP_CONTENT) hoverTarget(own, hit) else null, h.gadget_info);
     return own.pointer_type;
 }
 
@@ -1365,7 +1381,7 @@ fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.Gadget
     // A press takes away what was marked.
     if (own.marked and markTo(base, own, null)) support.redraw(base.intuition_base, o, info);
     if (own.forms) {
-        if (hoverTarget(hit)) |pressed| askActive(base, o, own, pressed, info);
+        if (hoverTarget(own, hit)) |pressed| askActive(base, o, own, pressed, info);
     }
     return gc.GMR_MEACTIVE;
 }
