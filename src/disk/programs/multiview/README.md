@@ -21,6 +21,13 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 
 ## Using it
 
+- The line at the top says where what is shown came from: a page's
+  address on the web, or a file's whole name. Type another there -
+  `https://example.com/`, `Work:Pages/index.html`, `#notes` for a place
+  on the page shown - and press Return to go to it, as a link would;
+  Backspace comes back. An address with no `https://` before it, like
+  `example.com/news`, is on the web when no file has that name. Ctrl-L
+  puts the cursor in the line, and Escape there puts back what it said.
 - The scroll bars on the right and at the bottom move the view over what
   does not fit.
 - A file dragged from the desktop and dropped on the window is shown in

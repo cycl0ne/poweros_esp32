@@ -6,7 +6,8 @@
 //!
 //! It opens the named file through datatypes.library, which decides from
 //! the file's own contents what class reads it, and puts the object that
-//! comes back in a window with a scroll bar on the right and one below.
+//! comes back in a window with a scroll bar on the right and one below,
+//! under a line with its address.
 //! Without a name it asks for one with a file requester. `CLIP` takes
 //! the contents of a clipboard unit instead of a file, `SCALE` shows a
 //! picture at the size of the window rather than its own, and
@@ -31,6 +32,15 @@
 //! fetched whole through http.library and shown from memory, and the
 //! network is opened for the first one and not before (fetch.zig); where
 //! a link leads is the SDK's `http.address`, as html.library reads it.
+//!
+//! **An address is typed** (since 1.12). Above the object is a line with
+//! where it came from: a page's address on the web, a file's whole name.
+//! What is typed there is gone to with Return as a link is - the page
+//! left is remembered, Backspace comes back -: an address on the web, a
+//! file, `#` and a place on the page shown. An address with no scheme
+//! whose first part names a host - `example.com/a` - and that is no file
+//! is on the web, by `https://`. Ctrl-L puts the cursor there. Without
+//! string.gadget the window has no such line.
 //!
 //! **A form is sent** (since 1.11). A form a page sends with GET is a
 //! link with its entries in its query, and is followed as one is. One
@@ -73,6 +83,7 @@ const utility = sdk.utility;
 const intuition = sdk.intuition;
 const wn = intuition.windows;
 const gc = intuition.gadgetclass;
+const st = sdk.gadgets.string;
 const lg = intuition.layoutgclass;
 const wc = intuition.windowclass;
 const icc = intuition.icclass;
@@ -96,10 +107,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.11";
+const VERSION = "1.12";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (04.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (06.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -128,9 +139,16 @@ const ID_VERT = 1;
 const ID_HORIZ = 2;
 /// The object's, so that a press let go on it is told from the bars'.
 const ID_OBJECT = 3;
+/// The line an address is typed in.
+const ID_ADDRESS = 4;
 
 /// The key that goes back.
 const KEY_BACK = 8;
+/// Ctrl-L: the cursor into the address.
+const KEY_ADDRESS = 12;
+/// The raw keys that end a line typed in as one that is to be gone to.
+const raw_return: u32 = 0x44;
+const raw_enter: u32 = 0x43;
 
 // --- what is connected to what ------------------------------------------------
 //
@@ -169,13 +187,50 @@ const to_object_map = [_]TagItem{
 };
 
 /// The object in a layout, which fills the part of the window inside
-/// the border.
+/// the border, under the line its address is typed in where there is
+/// one (`field`: the layout's from here on, and disposed of where no
+/// layout is made).
 ///
 /// The bars are not in it: they live in the borders, and are the window
 /// object's.
-fn build(ib: *IntuitionBase, object: *Object) ?*Object {
-    return ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+fn build(ib: *IntuitionBase, field: ?*Object, object: *Object) ?*Object {
+    const line = field orelse return ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
         .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(object) },
+        .{},
+    });
+    // A little room round the line, none round the object.
+    const row = ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+        .{ .tag = lg.LAYOUTA_Margin, .data = 2 },
+        .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(line) },
+        .{},
+    }) orelse {
+        ib.DisposeObject(line);
+        return null;
+    };
+    return ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+        .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(row) },
+        .{ .tag = lg.CHILDA_WeightHeight, .data = 0 },
+        .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(object) },
+        .{},
+    }) orelse {
+        ib.DisposeObject(row); // and the line in it
+        return null;
+    };
+}
+
+/// The line the address of what is shown is typed in, showing it: a
+/// page's address on the web, a file's whole name. Null without
+/// string.gadget.
+fn addressField(shown: *const Shown) ?*Object {
+    if (!shown.typed) return null;
+    const now = &shown.session.now;
+    var whole: links.Location = .{};
+    const text: [*:0]const u8 = if (now.web or now.len == 0) now.name() else if (wholeName(shown.dl, now.name(), &whole)) whole.name() else now.name();
+    return shown.ib.NewObjectTagList(null, st.STRING_CLASS, &[_]TagItem{
+        .{ .tag = gc.GA_ID, .data = ID_ADDRESS },
+        .{ .tag = gc.GA_RelVerify, .data = 1 },
+        .{ .tag = gc.STRINGA_MaxChars, .data = links.location_most + 1 },
+        .{ .tag = gc.STRINGA_TextVal, .data = @intFromPtr(text) },
         .{},
     });
 }
@@ -321,6 +376,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(utility_lib);
     const ub: *UtilityBase = @ptrCast(utility_lib);
 
+    // The line an address is typed in; without it, none.
+    const string_lib = sys.OpenLibrary(st.STRING_LIBRARY, 0);
+    defer if (string_lib) |lib| sys.CloseLibrary(lib);
+
     const screen_name: ?[*:0]const u8 = @ptrFromInt(argv[arg_pubscreen]);
     const screen = ib.LockPubScreen(screen_name) orelse {
         _ = Printf(dl, MSG_NOSCREEN, .{});
@@ -344,7 +403,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     session.hook = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
     session.fetchFor(true);
 
-    const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .screen = screen, .scale = argv[arg_scale] != 0, .session = session };
+    const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .screen = screen, .scale = argv[arg_scale] != 0, .session = session, .typed = string_lib != null };
 
     // The clipboard, or a file or a page on the web - named, or asked
     // for.
@@ -520,6 +579,9 @@ const Shown = struct {
     screen: *intuition.Screen,
     scale: bool,
     session: *Session,
+    /// Whether the window has a line to type an address in: string.gadget
+    /// was opened.
+    typed: bool,
 
     /// `object` in a window - where the last one was, when there was one
     /// - until the window is closed, or a link pressed or a file dropped
@@ -532,7 +594,8 @@ const Shown = struct {
         // From here on the object is the layout's child, and a layout
         // disposes of what is in it: this program disposes of the object
         // itself only while it is still in no layout.
-        const layout = build(ib, object) orelse {
+        const field = addressField(shown);
+        const layout = build(ib, field, object) orelse {
             dt.DisposeDTObject(object);
             _ = Printf(dl, MSG_NOMEMORY, .{});
             return .{ .done = dos.RETURN_FAIL };
@@ -670,15 +733,26 @@ const Shown = struct {
                     wc.WMHI_IDCMPUPDATE => draw = true,
                     // A press let go on the object: on a link, it is
                     // followed.
-                    wc.WMHI_GADGETUP => if (word & wc.WMHI_GADGETMASK == ID_OBJECT) {
-                        if (shown.follow(object, window)) |next| {
+                    wc.WMHI_GADGETUP => switch (word & wc.WMHI_GADGETMASK) {
+                        ID_OBJECT => if (shown.follow(object, window)) |next| {
                             keep_size = true;
                             return .{ .next = next };
-                        }
+                        },
+                        // Return in the address: where it says gone to.
+                        ID_ADDRESS => if (field != null and (code == raw_return or code == raw_enter)) {
+                            if (shown.goTo(field.?, object, window)) |next| {
+                                keep_size = true;
+                                return .{ .next = next };
+                            }
+                        },
+                        else => {},
                     },
                     wc.WMHI_VANILLAKEY => switch (word & wc.WMHI_KEYMASK) {
                         27 => return .{ .done = dos.RETURN_OK },
                         ' ' => pause(dt, object, window),
+                        KEY_ADDRESS => if (field) |line| {
+                            _ = ib.ActivateGadget(line, window, null);
+                        },
                         KEY_BACK => if (shown.goBack(object, window, made)) |next| {
                             keep_size = true;
                             return .{ .next = next };
@@ -741,12 +815,76 @@ const Shown = struct {
     fn follow(shown: *const Shown, object: *Object, window: *intuition.Window) ?*Object {
         const session = shown.session;
         const link = pressedLink(shown.ib, object) orelse return null;
-        const top = ask(shown.ib, object, dtc.DTA_TopVert);
         if (postedForm(shown, object)) |form| {
             defer shown.sys.FreeVec(form.body.ptr);
-            return shown.post(window, link, &form, top);
+            return shown.post(window, link, &form, ask(shown.ib, object, dtc.DTA_TopVert));
         }
-        switch (links.resolve(shown.ub, &session.now, link, &session.next)) {
+        return shown.lead(object, window, link, &session.now);
+    }
+
+    /// What the address line says gone to, as a link is: an address on
+    /// the web, a file, a place on this page. Read as it is, not against
+    /// the page shown; one with no scheme whose first part names a host
+    /// and that is no file is on the web, by `https://`.
+    fn goTo(shown: *const Shown, field: *Object, object: *Object, window: *intuition.Window) ?*Object {
+        var at: usize = 0;
+        _ = shown.ib.GetAttr(gc.STRINGA_TextVal, field, &at);
+        const given: [*:0]const u8 = if (at != 0) @ptrFromInt(at) else "";
+        var end: usize = 0;
+        while (given[end] != 0) end += 1;
+        var start: usize = 0;
+        while (start < end and given[start] == ' ') start += 1;
+        while (end > start and given[end - 1] == ' ') end -= 1;
+        if (end == start) return null;
+        const text = given[start..end];
+        // Copied, with `https://` before a host's name: the line's own
+        // text is the line's.
+        var address: [links.location_most + 1]u8 = undefined;
+        const web = shown.isHost(text);
+        const prefix: []const u8 = if (web) "https://" else "";
+        if (prefix.len + text.len > links.location_most) {
+            shown.tell(window, text, WHY_UNREADABLE);
+            return null;
+        }
+        @memcpy(address[0..prefix.len], prefix);
+        @memcpy(address[prefix.len..][0..text.len], text);
+        // Read against nowhere: as it is written.
+        const nowhere: links.Location = .{};
+        return shown.lead(object, window, address[0 .. prefix.len + text.len], &nowhere);
+    }
+
+    /// Whether `text` is a host's name and a path, with no scheme - its
+    /// first part, up to a `/`, `?` or `#`, has a dot and no colon - and
+    /// no file is called so.
+    fn isHost(shown: *const Shown, text: []const u8) bool {
+        var first = text.len;
+        for (text, 0..) |byte, k| {
+            if (byte == ':') return false;
+            if (first == text.len and (byte == '/' or byte == '?' or byte == '#')) first = k;
+        }
+        const host = text[0..first];
+        if (host.len == 0 or host[0] == '.') return false;
+        const dot = for (host) |byte| {
+            if (byte == '.') break true;
+        } else false;
+        if (!dot) return false;
+        var name: [links.location_most + 1]u8 = undefined;
+        if (text.len > links.location_most) return true;
+        @memcpy(name[0..text.len], text);
+        name[text.len] = 0;
+        const lock = shown.dl.Lock(@ptrCast(&name), dos.SHARED_LOCK) orelse return true;
+        shown.dl.UnLock(lock);
+        return false;
+    }
+
+    /// Where `link`, read against `from`, leads gone to: a place on this
+    /// page scrolled to, or the page it leads to opened, to be shown in
+    /// place of this one; where it leads nowhere, said why in a
+    /// requester.
+    fn lead(shown: *const Shown, object: *Object, window: *intuition.Window, link: []const u8, from: *const links.Location) ?*Object {
+        const session = shown.session;
+        const top = ask(shown.ib, object, dtc.DTA_TopVert);
+        switch (links.resolve(shown.ub, from, link, &session.next)) {
             .nowhere => |why| shown.tell(window, link, switch (why) {
                 .kind => WHY_KIND,
                 .unreadable => WHY_UNREADABLE,
