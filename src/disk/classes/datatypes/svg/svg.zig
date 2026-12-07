@@ -57,7 +57,11 @@
 //! `height` given way, `draw.intrinsicIn`); one made as a page's picture
 //! (`PDTA_AsImage`) reads no file, only `data:` addresses. The root's
 //! `background-color` covers all of the picture, and a `viewBox` of no
-//! width or no height draws nothing.
+//! width or no height draws nothing. Since 1.12 such a picture's
+//! `prefers-color-scheme` is light unless `PDTA_Screen` names a screen:
+//! the default public screen is not looked up, as the task that makes
+//! it - a page's layout - may be one a program waits for with the
+//! screens held.
 //!
 //! **Transforms as CSS has them** (since 1.11): an element's `transform`
 //! comes after its `translate`, `rotate` and `scale`, about its
@@ -124,8 +128,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 11,
-    .date = "04.12.2026",
+    .revision = 12,
+    .date = "07.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
     .Instance = Data,
@@ -708,13 +712,18 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const new: *classusr.OpSet = @ptrCast(@alignCast(msg));
             const ub = base.utility_base;
             const screen: ?*intuition.Screen = @ptrFromInt(ub.GetTagData(pic.PDTA_Screen, 0, new.attr_list));
+            const as_image = ub.GetTagData(pic.PDTA_AsImage, 0, new.attr_list) != 0;
             const wanted = Wanted{
                 .width = @truncate(ub.GetTagData(pic.PDTA_WantedWidth, 0, new.attr_list)),
                 .height = @truncate(ub.GetTagData(pic.PDTA_WantedHeight, 0, new.attr_list)),
-                .dark = darkGround(ib, screen),
+                // A page's picture is made on its layout's task, which a
+                // program may wait for with the screens held (an object
+                // disposed of in SetGadgetAttrsTagList): no public screen
+                // locked there.
+                .dark = if (as_image and screen == null) false else darkGround(ib, screen),
                 .viewport_width = @truncate(ub.GetTagData(pic.PDTA_ViewportWidth, 0, new.attr_list)),
                 .viewport_height = @truncate(ub.GetTagData(pic.PDTA_ViewportHeight, 0, new.attr_list)),
-                .as_image = ub.GetTagData(pic.PDTA_AsImage, 0, new.attr_list) != 0,
+                .as_image = as_image,
             };
             const made = ib.SendSuperMessage(cl, o, msg);
             if (made == 0) return 0;
