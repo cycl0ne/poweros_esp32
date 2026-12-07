@@ -24,7 +24,8 @@ const _page = @import("_page.zig");
 ///
 /// RESULT:
 /// `HTML_OK`, or `HTMLERR_NOMEM` - the page then has nothing to draw
-/// and nothing to ask of until it is laid out again.
+/// and nothing to ask of until it is laid out again; or, since 1.17,
+/// `HTMLERR_ABORTED` where `AbortLayout` stopped it, the page so too.
 ///
 /// BEHAVIOR:
 /// Every element is styled by the cascade, through css.library, and
@@ -205,6 +206,9 @@ const _page = @import("_page.zig");
 pub fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32 {
     _ = hb;
     const h = _page.heldOf(page);
-    h.page.layOutAsked(width, height) catch return html.HTMLERR_NOMEM;
+    h.page.layOutAsked(width, height) catch |e| return switch (e) {
+        error.OutOfMemory => html.HTMLERR_NOMEM,
+        error.Aborted => html.HTMLERR_ABORTED,
+    };
     return html.HTML_OK;
 }

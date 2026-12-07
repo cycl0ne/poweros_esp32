@@ -59,7 +59,7 @@ const animate = @import("animate.zig");
 const Box = box_mod.Box;
 const Node = tree.Node;
 const Page = page_mod.Page;
-const Error = memory_mod.Error;
+const Error = memory_mod.PageError;
 
 /// What an element was styled as when the page was last styled, and
 /// what the builder asked of it: what a restyle compares with.
@@ -218,6 +218,7 @@ pub fn moving(page: *Page, nodes: []const *const Node) Error!Outcome {
 /// them.
 fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
+    b.abort = &page.abort;
     b.describer.user = page.user;
     b.describer.forms = &page.forms;
     b.forms = &page.forms;

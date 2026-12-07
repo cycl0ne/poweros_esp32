@@ -93,7 +93,7 @@ const utf8 = @import("sdk").utility.utf8;
 const Box = box_mod.Box;
 const Node = tree.Node;
 
-pub const Error = memory_mod.Error;
+pub const Error = memory_mod.PageError;
 
 /// The deepest boxes nest. An element deeper has no box of its own,
 /// what it holds going into the box above, as if it were `display:
@@ -246,6 +246,9 @@ pub const Builder = struct {
     keep: bool = false,
     first: bool = false,
     motion_started: bool = false,
+    /// Set from another task where the page's styling is to stop
+    /// (`Page.abort`); none, and it goes on.
+    abort: ?*const std.atomic.Value(bool) = null,
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
@@ -369,6 +372,9 @@ pub const Builder = struct {
     /// caller's: the cascade reads it again for the element's first line
     /// while it is the one entered last.
     pub fn styled(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, element: *css.Element, parent: ?*const css.Style) Error!Styled {
+        // Stopped where the program asked (`AbortLayout`): before each
+        // element styled.
+        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
         const s = b.styler;
         element.* = try b.describer.describe(node, place, marks);
         var own: ?*css.Declarations = null;

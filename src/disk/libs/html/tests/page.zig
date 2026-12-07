@@ -1563,3 +1563,34 @@ test "html: a state that changes only what is drawn damages only where that chan
         _ = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, 0, 17);
     }
 }
+
+test "html: a layout stopped (1.17): AbortLayout stops every layout of the page at once while it is set, LayoutPage saying so and the page with nothing to ask of; let be again, the page is laid out as before" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 10px }</style>
+        \\<div id=a></div><div id=b></div><div id=c></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    const c = hb.FindHTMLElement(document, "c").?;
+    var box: graphics.Rect = .{};
+
+    // Laid out, then stopped: nothing laid out, nothing to ask of, and
+    // so for each layout asked for while it is set.
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    try testing.expect(hb.NodeBox(page, c, &box));
+    hb.AbortLayout(page, true);
+    try testing.expectEqual(html.HTMLERR_ABORTED, hb.LayoutPage(page, 100, 50));
+    try testing.expect(!hb.NodeBox(page, c, &box));
+    try testing.expectEqual(html.HTMLERR_ABORTED, hb.LayoutPage(page, 100, 50));
+
+    // Let be again: laid out as before.
+    hb.AbortLayout(page, false);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 50));
+    try testing.expect(hb.NodeBox(page, c, &box));
+    try testing.expectEqual(graphics.Rect{ .min_x = 0, .min_y = 20, .max_x = 100, .max_y = 30 }, box);
+}

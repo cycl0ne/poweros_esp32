@@ -59,7 +59,7 @@ pub const damage_mod = @import("damage.zig");
 const Box = box_mod.Box;
 const Node = tree.Node;
 
-pub const Error = memory_mod.Error;
+pub const Error = memory_mod.PageError;
 
 /// The system's look for documents (`Options.system`).
 pub const System = look.System;
@@ -130,6 +130,10 @@ pub const Page = struct {
     /// What layout leaves: given back before each layout.
     results: Pool,
     layout: flow.Layout,
+    /// Set from another task while the page's layouts are to stop
+    /// (`AbortLayout`): styling stops before an element, layout before a
+    /// block, with `error.Aborted`.
+    abort: std.atomic.Value(bool) = .init(false),
     root: ?*Box = null,
     display: List(paint.Item) = .{},
     /// What its display list's effects need beyond an item.
@@ -268,7 +272,7 @@ pub const Page = struct {
             .pictures = .{ .memory = memory, .seam = options.pictures },
             .forms = forms_mod.Forms.init(memory),
         };
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -416,6 +420,7 @@ pub const Page = struct {
         }
         var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
+        b.abort = &page.abort;
         b.describer.user = page.user;
         b.describer.forms = &page.forms;
         b.forms = &page.forms;
@@ -1535,6 +1540,7 @@ const Grown = struct { node: *const Node, height: i32 };
 fn forgetLaid(box: *Box) void {
     box.lines = null;
     box.laid = null;
+    box.heights = .unknown;
     box.grid = null;
     box.scroll = null;
     box.sticky = null;

@@ -66,7 +66,7 @@ const right = box_mod.right;
 const bottom = box_mod.bottom;
 const left = box_mod.left;
 
-pub const Error = memory_mod.Error;
+pub const Error = memory_mod.PageError;
 
 /// What a page is laid out with: its fonts, and memory for what layout
 /// leaves.
@@ -99,6 +99,15 @@ pub const Layout = struct {
     /// While a multi-column container's content is measured: the widths
     /// of the spanners in its flow, which are not a column's.
     spans: ?*Sizes = null,
+    /// How high the content of the block laid out last made it, with its
+    /// scroll bars, before its own height was applied (`Laid.natural`).
+    natural: i32 = 0,
+    /// Set from another task where the page's layouts are to stop
+    /// (`Page.abort`); none, and they go on.
+    abort: ?*const std.atomic.Value(bool) = null,
+    /// How many blocks were laid out afresh, not given again from their
+    /// `Laid`: what a page's layout costs, for the tests.
+    fresh: u32 = 0,
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
@@ -110,8 +119,15 @@ pub const Layout = struct {
         l.waiting.deinit(l.memory);
     }
 
+    /// Stopped where the program asked (`AbortLayout`): before each
+    /// block laid out.
+    pub fn stopped(l: *const Layout) Error!void {
+        const a = l.abort orelse return;
+        if (a.load(.monotonic)) return error.Aborted;
+    }
+
     /// The font of a font group, opened once.
-    pub fn face(l: *Layout, font: *const css.Font) Error!*const Face {
+    pub fn face(l: *Layout, font: *const css.Font) memory_mod.Error!*const Face {
         if (l.faces.get(font)) |f| return f.*;
         const f = l.memory.create(Face) orelse return error.OutOfMemory;
         errdefer l.memory.destroy(Face, f);
@@ -859,8 +875,9 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     // are deep (the html and css plan's row 12: GitHub's page was laid
     // out ten times for each of its boxes).
     if (box.laid) |was| {
-        if (was.holds(l, cb)) {
+        if (was.holds(l, cb) or was.holdsAs(l, box, cb)) {
             was.give(box);
+            try position.waitAgain(l, was.waiting);
             return was.outcome;
         }
     }
@@ -872,14 +889,95 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutFresh(l, box, cb);
     const waiting_mark = l.waiting.len;
     const out = try layoutFresh(l, box, cb);
-    // Not where it left boxes positioned for a containing block outside
-    // it: given again, they would not be laid out.
-    if (l.waiting.len == waiting_mark) {
-        const laid = box.laid orelse (l.pool.create(Laid) orelse return out);
-        laid.* = .{ .cb = cb, .outcome = out, .left = .of(box) };
-        box.laid = laid;
-    }
+    // The boxes in it positioned for a containing block outside it, which
+    // it left put aside: kept with it, and put aside again where it is
+    // given again - else they would not be laid out. GitHub's headings
+    // for screen readers (`.sr-only`, absolute in a box far above) kept
+    // every flex item around them from being given again, and the page
+    // was laid out 128 times over where they were deepest (html.library
+    // 1.17).
+    const left_waiting = l.waiting.items()[waiting_mark..];
+    const kept = l.pool.alloc(position.Waiting, left_waiting.len) orelse return out;
+    @memcpy(kept, left_waiting);
+    const laid = box.laid orelse (l.pool.create(Laid) orelse return out);
+    laid.* = .{ .cb = cb, .outcome = out, .left = .of(box), .waiting = kept, .natural = l.natural };
+    box.laid = laid;
     return out;
+}
+
+/// Whether two containing blocks are alike but for the height they give
+/// the box, or none, and what percentages of heights are of.
+fn alikeButHeight(a: Containing, b: Containing) bool {
+    var x = a;
+    var y = b;
+    x.height = null;
+    y.height = null;
+    x.forced_height = null;
+    y.forced_height = null;
+    x.forced_indefinite = false;
+    y.forced_indefinite = false;
+    x.unsized = false;
+    y.unsized = false;
+    return std.meta.eql(x, y);
+}
+
+/// Whether a size takes a percentage of a height, or fills it
+/// (`stretch`), where it is a height: an expression is taken for one.
+fn ofHeight(size: css.Size) bool {
+    return switch (size.kind) {
+        .length_percentage, .fit_content_of => size.value.kind != .length,
+        .stretch => true,
+        else => false,
+    };
+}
+
+/// Whether a box takes a percentage of the height of the block it is
+/// in, or fills it: its height, least or greatest height, inset down or
+/// up, or - a flex item (`item`) - its flex basis.
+fn takesHeight(b: *const Box, item: bool) bool {
+    const st = b.style;
+    if (ofHeight(st.box.height) or ofHeight(st.box.min_height) or ofHeight(st.box.max_height)) return true;
+    if (ofHeight(st.position.inset[top]) or ofHeight(st.position.inset[bottom])) return true;
+    return item and ofHeight(st.layout.flex_basis);
+}
+
+/// Whether a box, as high as it was, lays out as it was whatever height
+/// what it holds takes percentages of - its own, as a definite height,
+/// or none: nothing in its flow or on its lines takes one of it, and of
+/// a flex container's items - which take theirs of it, and are as
+/// definite as it is - neither those nor what they hold (as deep as
+/// items go). A block whose height is `auto` holds that off from what
+/// is in it. A grid, a table, columns and a row gap of a percentage are
+/// taken for such. Found once a styling, and kept on the box.
+pub fn heightsFree(box: *Box) bool {
+    switch (box.heights) {
+        .free => return true,
+        .taken => return false,
+        .unknown => {},
+    }
+    const gap = box.style.layout.row_gap;
+    var free = !box_mod.isGridContainer(box) and !box.flags.multicol and box.part == .none and
+        (gap.normal or gap.value.kind == .length);
+    if (free) free = childrenFree(box, box);
+    box.heights = if (free) .free else .taken;
+    return free;
+}
+
+/// Whether the children of `parent` - `holder`, or an inline box on its
+/// lines - take no percentage of `holder`'s height (`heightsFree`).
+fn childrenFree(holder: *Box, parent: *const Box) bool {
+    const items = box_mod.isFlexContainer(holder);
+    var child = parent.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .text or c.kind == .line_break or c.out.absolutely()) continue;
+        if (takesHeight(c, items)) return false;
+        if (c.kind == .@"inline") {
+            if (!childrenFree(holder, c)) return false;
+        } else if (items) {
+            if (c.part != .none or !heightsFree(c)) return false;
+        }
+    }
+    return true;
 }
 
 /// A box's last layout (`Box.laid`): what it was laid out within, what
@@ -888,6 +986,11 @@ pub const Laid = struct {
     cb: Containing,
     outcome: Outcome,
     left: Left,
+    /// The boxes positioned for a containing block outside it that it
+    /// put aside, as it left them.
+    waiting: []const position.Waiting = &.{},
+    /// How high its content made it, with its scroll bars (`Layout.natural`).
+    natural: i32 = 0,
     /// Nothing in it laid out since.
     valid: bool = true,
 
@@ -933,6 +1036,35 @@ pub const Laid = struct {
         return laid.valid and l.subgrid == null and std.meta.eql(laid.cb, cb);
     }
 
+    /// Whether laid out within `cb`, which gives it another height to be,
+    /// or none, it would be as it was all the same - as Blink's layout
+    /// cache passes by such a change: a flex item measured, then laid out
+    /// as high as it measured; laid out, then stretched as high as it
+    /// already is. So where its own height is its content's, it comes out
+    /// as high as it was, and nothing in it takes a percentage of a height
+    /// (`heightsFree`), which would be of another one now.
+    fn holdsAs(laid: *const Laid, l: *Layout, box: *Box, cb: Containing) bool {
+        if (!laid.valid or l.subgrid != null or !alikeButHeight(laid.cb, cb)) return false;
+        if (box.flags.replaced or box.part != .none or box.field != .none or box.flags.multicol) return false;
+        const st = box.style;
+        if ((!box.flags.anonymous and st.box.height.kind != .auto) or ratioOf(box) != null) return false;
+        const e = laid.left;
+        const bp = e.border[top] + e.border[bottom] + e.padding[top] + e.padding[bottom];
+        const now = cb.forced_height orelse laid.natural;
+        if (now != e.height - bp) return false;
+        // Its least and greatest heights leave it so.
+        if (!box.flags.anonymous and !cb.unsized) {
+            const least = specified(l, box, st.box.min_height, cb.height, bp, null, 0) orelse 0;
+            if (now < least) return false;
+            if (st.box.max_height.kind != .none) {
+                if (specified(l, box, st.box.max_height, cb.height, bp, null, 0)) |most| {
+                    if (now > most) return false;
+                }
+            }
+        }
+        return heightsFree(box);
+    }
+
     fn give(laid: *const Laid, b: *Box) void {
         const e = laid.left;
         b.width = e.width;
@@ -962,6 +1094,8 @@ fn isSubgrid(box: *const Box) bool {
 }
 
 fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    try l.stopped();
+    l.fresh +%= 1;
     if (box.part == .wrapper) {
         // The boxes positioned in the table laid out once it is.
         const waiting_mark = l.waiting.len;
@@ -1076,6 +1210,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     }
 
     var out = Outcome{};
+    var natural: i32 = 0;
     var tries: u32 = 0;
     while (true) : (tries += 1) {
         // The bars are laid out as more of its border: its border box is
@@ -1184,6 +1319,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         const flow_height = content;
         if (!replaced and box_mod.heightContained(box) and !(box_mod.isGridContainer(box) and st.containment.intrinsic_height.none))
             content = box_mod.intrinsicOf(box, true);
+        natural = content + bars.h;
         var used = height orelse content + bars.h;
         if (ratio_grows) used = @max(used, content + bars.h);
         if (most) |m| used = @min(used, m);
@@ -1257,6 +1393,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         out.bottom.add(box.margin[bottom]);
         out.through = false;
     }
+    l.natural = natural;
     return out;
 }
 

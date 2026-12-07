@@ -96,3 +96,7 @@ u32 AnimatePage(*html.Page page, *graphics.Rect damage)
 // A page drawn in parts (since 1.15)
 /// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts.
 bool DrawPageTagList(*html.Page page, *graphics.RastPort rp, i32 x, i32 y, *const graphics.Rect area, ?[*]const utility.TagItem tags)
+
+// A layout stopped (since 1.17)
+/// While abort is set, a layout of the page - LayoutPage, or a call that lays it out again - stops before the next element it styles or block it lays out, on whatever task it runs, and one asked for stops at once: LayoutPage returns HTMLERR_ABORTED, and the page has nothing to draw until laid out again. The one call that may be made while another task lays the page out.
+void AbortLayout(*html.Page page, bool abort)
