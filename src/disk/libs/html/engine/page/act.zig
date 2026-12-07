@@ -50,7 +50,7 @@ const Node = tree.Node;
 const List = memory_mod.List;
 const isHtml = tree.isHtml;
 
-pub const Error = memory_mod.Error;
+pub const Error = memory_mod.PageError;
 
 const NONE = sdk_html.HTMLACT_NONE;
 const CHANGED = sdk_html.HTMLACT_CHANGED;

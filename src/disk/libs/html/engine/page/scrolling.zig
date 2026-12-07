@@ -29,7 +29,7 @@ const Node = tree.Node;
 const Box = box_mod.Box;
 const List = memory_mod.List;
 
-pub const Error = memory_mod.Error;
+pub const Error = memory_mod.PageError;
 
 /// Where to scroll: the element whose box scrolls - null for the
 /// viewport -, to where, and whether smoothly; for `reveal`, where the

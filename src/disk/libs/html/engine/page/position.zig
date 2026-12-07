@@ -36,7 +36,7 @@ const memory_mod = @import("../memory.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
-const Error = memory_mod.Error;
+const Error = memory_mod.PageError;
 const top = box_mod.top;
 const right = box_mod.right;
 const bottom = box_mod.bottom;
@@ -159,6 +159,17 @@ pub fn wait(l: *Layout, box: *Box, container: *Box, x: i32, y: i32) Error!void {
     box.x = x;
     box.y = y;
     try l.waiting.append(l.memory, .{ .box = box, .container = container, .x = x, .y = y, .cb = containingBlockOf(box) });
+}
+
+/// The boxes a layout given again put aside (`flow.Laid`): put aside
+/// again as it left them, their static positions in the boxes they were
+/// met in.
+pub fn waitAgain(l: *Layout, kept: []const Waiting) Error!void {
+    for (kept) |w| {
+        w.box.x = w.x;
+        w.box.y = w.y;
+        try l.waiting.append(l.memory, w);
+    }
 }
 
 /// The box whose padding box is the containing block of a box

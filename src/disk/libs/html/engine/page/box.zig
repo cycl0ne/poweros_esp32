@@ -174,6 +174,11 @@ pub const Flags = packed struct(u32) {
     _: u9 = 0,
 };
 
+/// Whether a box and what it holds lay out the same whatever height
+/// percentages are of (`Box.heights`): `free` where nothing in them
+/// takes one, `taken` where something may, `unknown` not yet asked.
+pub const Heights = enum(u8) { unknown, free, taken };
+
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side
 /// of its containing block, or positioned absolutely - in the box it is
 /// positioned in, or in the viewport.
@@ -463,6 +468,9 @@ pub const Box = struct {
     /// out once more within the same before anything in it is laid out
     /// otherwise (`flow.layoutBlock`); in the layout's pool.
     laid: ?*@import("flow.zig").Laid = null,
+    /// Whether it, or anything in it, takes a percentage of a height or
+    /// fills one (`flow.heightsFree`): found the first time it is asked.
+    heights: Heights = .unknown,
     /// A multi-column container's columns as laid out (`columns.zig`):
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.

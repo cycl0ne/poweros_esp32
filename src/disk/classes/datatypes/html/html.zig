@@ -126,6 +126,13 @@
 //! followed then is told as any is, a field keeps the keyboard after
 //! it. Dragged before the page could be asked, it marks nothing.
 //!
+//! **A page given back while it is laid out** (since 2.9, with
+//! html.library 1.17) stops its layout first (`AbortLayout`): the task
+//! that gives the object back - intuition's input task, where MultiView
+//! replaces a layout.gadget's child for the next page, or for the one
+//! before - waits for an element or a block of the layout, not for the
+//! whole page, every window held meanwhile.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -200,8 +207,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 8,
-    .date = "07.12.2026",
+    .revision = 9,
+    .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -247,6 +254,9 @@ const ANIMATE_REVISION = 12;
 /// The first that draws a page in parts (`DrawPageTagList`): what
 /// scrolls with it kept in tiles.
 const PARTS_REVISION = 15;
+/// The first that stops a layout under way on another task
+/// (`AbortLayout`): a page given back mid-layout is not waited for.
+const ABORT_REVISION = 17;
 
 /// How long the layout process waits before a frame, in ticks of a
 /// fiftieth of a second: fifty frames a second at most.
@@ -409,6 +419,8 @@ pub const Data = extern struct {
     frame_asked: bool = false,
     /// Whether html.library draws a page in parts (1.15).
     parts: bool = false,
+    /// Whether html.library stops a layout under way (1.17).
+    aborts: bool = false,
     /// Counts the changes to what the page draws - laid out, worked,
     /// marked, a box in it scrolled, a frame shown -, all but the view
     /// scrolled: under `lock` held alone. A tile drawn at another count
@@ -493,6 +505,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.stales = hb.lib().revision >= STALE_REVISION or hb.lib().version > html.HTML_VERSION;
     own.animates = hb.lib().revision >= ANIMATE_REVISION or hb.lib().version > html.HTML_VERSION;
     own.parts = hb.lib().revision >= PARTS_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.aborts = hb.lib().revision >= ABORT_REVISION or hb.lib().version > html.HTML_VERSION;
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
     if (own.forms) {
@@ -597,6 +610,13 @@ fn reducedMotion(dl: *DosBase) bool {
 fn dispose(base: *Base, own: *Data) void {
     const sys = base.sys_base;
     const hb = htmlOf(base);
+    // A layout under way stopped first (html.library 1.17): it lets go of
+    // the page after an element or a block, not the whole of it. The page
+    // is the object's from its making to here, so it is had without the
+    // lock.
+    if (own.aborts) {
+        if (own.page) |page| hb.AbortLayout(page, true);
+    }
     // Nothing goes while the page is laid out.
     sys.ObtainSemaphore(&own.lock);
     defer sys.ReleaseSemaphore(&own.lock);

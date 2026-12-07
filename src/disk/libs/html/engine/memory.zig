@@ -39,6 +39,10 @@ pub const Memory = struct {
 
 pub const Error = error{OutOfMemory};
 
+/// What styling and laying out a page fail with: memory ran out, or the
+/// program stopped it (`AbortLayout`, html.library 1.17).
+pub const PageError = Error || error{Aborted};
+
 /// Items kept in a row, the room doubled each time it runs out, and kept
 /// when the list is emptied.
 pub fn List(comptime T: type) type {

@@ -599,6 +599,8 @@ pub const HTMLLOOK_STANDARD: u32 = 1;
 pub const HTML_OK: i32 = 0;
 /// There was not the memory.
 pub const HTMLERR_NOMEM: i32 = -1;
+/// The layout was stopped (`AbortLayout`, since 1.17).
+pub const HTMLERR_ABORTED: i32 = -2;
 
 // --- what a program gives the page (since 1.2) -------------------------------
 

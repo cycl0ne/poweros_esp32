@@ -54,6 +54,7 @@ pub const LVO = struct {
     pub const PageStale = libraries.lvo(38);
     pub const AnimatePage = libraries.lvo(39);
     pub const DrawPageTagList = libraries.lvo(40);
+    pub const AbortLayout = libraries.lvo(41);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -96,6 +97,7 @@ pub const Fn = struct {
     pub const PageStale = *const fn (*HTMLBase, *const html.Page) callconv(.c) bool;
     pub const AnimatePage = *const fn (*HTMLBase, *html.Page, *graphics.Rect) callconv(.c) u32;
     pub const DrawPageTagList = *const fn (*HTMLBase, *html.Page, *graphics.RastPort, i32, i32, *const graphics.Rect, ?[*]const utility.TagItem) callconv(.c) bool;
+    pub const AbortLayout = *const fn (*HTMLBase, *html.Page, bool) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -289,5 +291,10 @@ pub const HTMLBase = opaque {
     /// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts.
     pub fn DrawPageTagList(self: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect, tags: ?[*]const utility.TagItem) bool {
         return libraries.call(self, LVO.DrawPageTagList, Fn.DrawPageTagList, .{ page, rp, x, y, area, tags });
+    }
+
+    /// While abort is set, a layout of the page - LayoutPage, or a call that lays it out again - stops before the next element it styles or block it lays out, on whatever task it runs, and one asked for stops at once: LayoutPage returns HTMLERR_ABORTED, and the page has nothing to draw until laid out again. The one call that may be made while another task lays the page out.
+    pub fn AbortLayout(self: *HTMLBase, page: *html.Page, abort: bool) void {
+        return libraries.call(self, LVO.AbortLayout, Fn.AbortLayout, .{ page, abort });
     }
 };

@@ -3629,3 +3629,113 @@ test "dashed and dotted borders, outlines and rules (1.14): a border's sides dra
     // The solid border: four squares of red.
     try testing.expectEqual(@as(usize, 4), solid_red);
 }
+
+/// Fixed fonts that stop the page's layout as a text with "STOP" in it is
+/// measured, as a program's other task would (`Page.abort`): mid-layout.
+const Stopping = struct {
+    fixed: seam.Fixed = .{},
+    page: ?*page_mod.Page = null,
+    measured: u32 = 0,
+
+    fn fonts(s: *Stopping) seam.Fonts {
+        return .{ .context = s, .vtable = &.{ .open = open, .close = close, .width = width } };
+    }
+
+    fn open(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
+        const s: *Stopping = @ptrCast(@alignCast(context));
+        const f = s.fixed.fonts();
+        return f.vtable.open(f.context, font, metrics);
+    }
+
+    fn close(context: *anyopaque, font: *anyopaque) void {
+        const s: *Stopping = @ptrCast(@alignCast(context));
+        const f = s.fixed.fonts();
+        f.vtable.close(f.context, font);
+    }
+
+    fn width(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+        const s: *Stopping = @ptrCast(@alignCast(context));
+        s.measured += 1;
+        if (s.page) |page| {
+            if (mem.indexOf(u8, text, "STOP") != null) page.abort.store(true, .monotonic);
+        }
+        const f = s.fixed.fonts();
+        return f.vtable.width(f.context, font, text, spacing, rtl);
+    }
+};
+
+test "page: a layout stopped mid-way (html.library 1.17): the abort set as a text is measured stops it before the next block, error.Aborted, the page not laid; let be, it is laid out as before" {
+    var styler = HostStyler{};
+    var stopping = Stopping{};
+    const doc = (try parse.parse(memory_mod.test_memory,
+        \\<!DOCTYPE html><style>body { margin: 0 } p { margin: 0 } div { height: 10px }</style>
+        \\<p>one</p><p>STOP</p><div id=after></div><div id=last></div>
+    , .{})).doc;
+    defer doc.destroy();
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = stopping.fonts() });
+    defer page.destroy();
+    stopping.page = page;
+    try testing.expectError(error.Aborted, page.layOut(200, 100));
+    try testing.expect(stopping.measured > 0);
+    try testing.expect(!page.laid);
+    try testing.expect(page.nodeBox(tree.findId(doc.public.node, "last").?) == null);
+    // Set, the next stops at once: nothing measured.
+    const measured = stopping.measured;
+    try testing.expectError(error.Aborted, page.layOut(200, 100));
+    try testing.expectEqual(measured, stopping.measured);
+    // Let be: laid out as before.
+    stopping.page = null;
+    page.abort.store(false, .monotonic);
+    try page.layOut(200, 100);
+    try testing.expect(page.laid);
+    const r = page.nodeBox(tree.findId(doc.public.node, "last").?).?;
+    try testing.expectEqual(page.nodeBox(tree.findId(doc.public.node, "after").?).?.y + 10 * 64, r.y);
+}
+
+test "page: flex boxes nested deep, a heading for screen readers absolute in each (GitHub's `.sr-only`), laid out once each, not twice for each box around them (html.library 1.17): the headings where they stand, as again at another width" {
+    var styler = HostStyler{};
+    var fixed = seam.Fixed{};
+    const depth = 12;
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(testing.allocator);
+    try markup.appendSlice(testing.allocator,
+        \\<!DOCTYPE html><style>body { margin: 0 } .c { display: flex; flex-direction: column } .r { display: flex }
+        \\.s { position: absolute; width: 1px; height: 1px; overflow: hidden } .h { height: 10px; width: 50px }</style><div id=top style="position: relative">
+    );
+    for (0..depth) |k| {
+        try markup.print(testing.allocator, "<div class={s}><div><span class=s id=s{d}>{d}</span><div class=h id=h{d}></div>", .{ if (k % 2 == 0) "c" else "r", k, k, k });
+    }
+    try markup.appendSlice(testing.allocator, "<p style=\"margin: 0\">the end</p>");
+    for (0..depth) |_| try markup.appendSlice(testing.allocator, "</div></div>");
+    try markup.appendSlice(testing.allocator, "</div>");
+    const doc = (try parse.parse(memory_mod.test_memory, markup.items, .{})).doc;
+    defer doc.destroy();
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts() });
+    defer page.destroy();
+
+    var at_300: [depth][2]page_mod.Rect = undefined;
+    for ([_]u32{ 300, 200, 300 }, 0..) |width, round| {
+        const before = page.layout.fresh;
+        try page.layOut(width, 100);
+        const fresh = page.layout.fresh - before;
+        // Each box laid out a few times at most: twice for each box
+        // around it, it was 2^12 times for the deepest.
+        testing.expect(fresh < 20 * depth) catch |e| {
+            std.debug.print("{d} wide: {d} blocks laid out afresh\n", .{ width, fresh });
+            return e;
+        };
+        for (0..depth) |k| {
+            var name: [8]u8 = undefined;
+            const s = page.nodeBox(tree.findId(doc.public.node, try std.fmt.bufPrint(&name, "s{d}", .{k})).?).?;
+            const h = page.nodeBox(tree.findId(doc.public.node, try std.fmt.bufPrint(&name, "h{d}", .{k})).?).?;
+            // The heading where it would stand, above the box after it.
+            try testing.expectEqual(@as(i32, @intCast(k * 10 * 64)), h.y);
+            try testing.expectEqual(page_mod.Rect{ .x = h.x, .y = h.y, .width = 64, .height = 64 }, s);
+            if (round == 0) at_300[k] = .{ s, h };
+            if (round == 2) {
+                try testing.expectEqual(at_300[k][0], s);
+                try testing.expectEqual(at_300[k][1], h);
+            }
+        }
+    }
+}
