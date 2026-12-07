@@ -34,7 +34,8 @@ const tcp_user = @import("../tcp/user.zig");
 /// BEHAVIOR:
 /// With no connection waiting, the call waits for one, for a break
 /// signal, or for `SO_RCVTIMEO`. The new socket is connected, bound to
-/// the listener's port, and waits in its calls as the listener does; the
+/// the listener's port, waits in its calls as the listener does, and has
+/// the listener's `SO_SNDBUF` and `SO_RCVBUF` and `TCP_NODELAY`; the
 /// listener goes on listening.
 ///
 /// CONTEXT:

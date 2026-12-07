@@ -76,7 +76,10 @@ const buffer_max: u32 = 256 * 1024;
 /// byte and 256 KiB. On a
 /// stream socket it and `SO_SNDBUF` are the sizes of its rings, from 1 KiB
 /// to 64 KiB - to 1 MiB on the 64-bit boards, whose windows are scaled -
-/// and change only while the ring is empty (`EINVAL` else).
+/// and change only while the ring is empty (`EINVAL` else). A connection
+/// a listener takes starts with the listener's sizes; set on a socket
+/// that listens already, they are only that, its own rings left as they
+/// are, so a server sets them after Listen.
 /// `SO_REUSEADDR` must be set before Bind to count; it shares a port
 /// between sockets that both set it, but a TCP port only with
 /// connections, never with a listener. `SO_SNDTIMEO` is kept
@@ -215,10 +218,11 @@ pub fn SetSockOpt(sb: *SocketBase, descriptor: i32, level: i32, option: i32, val
                     const bytes = bytesOf(number, if (socket.socket_type == bsd.SOCK_STREAM) _tcp.ring_max else buffer_max);
                     if (socket.socket_type == bsd.SOCK_STREAM) {
                         // A stream's buffer is its ring, made anew while
-                        // it is empty.
+                        // it is empty - but a listener's rings carry
+                        // nothing: its size is its connections'.
                         const tcb = _tcp.of(socket);
                         const ring = if (option == bsd.SO_RCVBUF) &tcb.receive else &tcb.send;
-                        if (!_tcp.resize(sb.stack, ring, bytes)) return _socket.fail(sb, bsd.EINVAL, "SetSockOpt");
+                        if (tcb.state != .listen and !_tcp.resize(sb.stack, ring, bytes)) return _socket.fail(sb, bsd.EINVAL, "SetSockOpt");
                     }
                     if (option == bsd.SO_RCVBUF) socket.receive_limit = bytes else socket.send_limit = bytes;
                 },

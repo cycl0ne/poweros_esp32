@@ -94,7 +94,8 @@ does not wait), `EINTR`.
 
 With no connection waiting, the call waits for one, for a break
 signal, or for `SO_RCVTIMEO`. The new socket is connected, bound to
-the listener's port, and waits in its calls as the listener does; the
+the listener's port, waits in its calls as the listener does, and has
+the listener's `SO_SNDBUF` and `SO_RCVBUF` and `TCP_NODELAY`; the
 listener goes on listening.
 
 **CONTEXT**
@@ -3291,7 +3292,10 @@ queue takes one datagram whatever the limit. It is held to between 1
 byte and 256 KiB. On a
 stream socket it and `SO_SNDBUF` are the sizes of its rings, from 1 KiB
 to 64 KiB - to 1 MiB on the 64-bit boards, whose windows are scaled -
-and change only while the ring is empty (`EINVAL` else).
+and change only while the ring is empty (`EINVAL` else). A connection
+a listener takes starts with the listener's sizes; set on a socket
+that listens already, they are only that, its own rings left as they
+are, so a server sets them after Listen.
 `SO_REUSEADDR` must be set before Bind to count; it shares a port
 between sockets that both set it, but a TCP port only with
 connections, never with a listener. `SO_SNDTIMEO` is kept

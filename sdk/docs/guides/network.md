@@ -121,6 +121,10 @@ const got = sb.Recv(fd, &reply, reply.len, 0);
   between sockets that both set it - a TCP port only with connections,
   which have their listener's: a server listens again where its last
   connections wait out TIME_WAIT, but never beside another listener.
+  `SO_SNDBUF` and `SO_RCVBUF` are a TCP connection's ring sizes, which
+  change only while the ring is empty, so they are set before the
+  connection carries data: before `Connect`, or on the listener after
+  `Listen` - every connection it takes has its sizes.
 
 Every call runs on the caller's own task; a call that waits (a `Recv` with
 nothing there, an `Accept` with no connection) waits there too.

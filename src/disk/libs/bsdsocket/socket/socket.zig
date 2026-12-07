@@ -100,7 +100,7 @@ pub fn Socket(sb: *SocketBase, domain: i32, socket_type: i32, protocol: i32) i32
         defer _lock.give(sb.stack, held);
         const socket = _socket.create(sb, socket_type, kind) orelse return _socket.fail(sb, sb.errno, "Socket");
         socket.family = @intCast(domain);
-        if (socket_type == bsd.SOCK_STREAM and !_tcp.create(sb.stack, socket)) {
+        if (socket_type == bsd.SOCK_STREAM and !_tcp.create(sb.stack, socket, sb.stack.tcp_send_space, sb.stack.tcp_recv_space)) {
             _socket.destroy(sb, socket);
             return _socket.fail(sb, bsd.ENOMEM, "Socket");
         }

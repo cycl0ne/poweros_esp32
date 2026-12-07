@@ -359,9 +359,10 @@ pub fn of(socket: *Socket) *Tcb {
     return @ptrCast(@alignCast(socket.tcb.?));
 }
 
-/// A connection block for a new stream socket, its rings allocated.
-/// False when there is no memory.
-pub fn create(stack: *StackBase, socket: *Socket) bool {
+/// A connection block for a new stream socket, its rings allocated
+/// `send_space` and `receive_space` long (held to `ring_min` and
+/// `ring_max`). False when there is no memory.
+pub fn create(stack: *StackBase, socket: *Socket, send_space: u32, receive_space: u32) bool {
     const sys = stack.sys_base;
     const memory = sys.AllocMem(@sizeOf(Tcb), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return false;
     const tcb: *Tcb = @ptrCast(@alignCast(memory));
@@ -371,8 +372,8 @@ pub fn create(stack: *StackBase, socket: *Socket) bool {
     tcb.timer_retransmit.fire = &timers.retransmitExpired;
     tcb.timer_delack.fire = &timers.delackExpired;
     tcb.timer_long.fire = &timers.longExpired;
-    const send_size = @max(ring_min, @min(stack.tcp_send_space, ring_max));
-    const receive_size = @max(ring_min, @min(stack.tcp_recv_space, ring_max));
+    const send_size = @max(ring_min, @min(send_space, ring_max));
+    const receive_size = @max(ring_min, @min(receive_space, ring_max));
     if (!tcb.send.allocate(sys, send_size) or !tcb.receive.allocate(sys, receive_size)) {
         tcb.send.free(sys);
         sys.FreeMem(memory, @sizeOf(Tcb));
