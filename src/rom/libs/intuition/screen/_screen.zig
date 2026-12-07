@@ -257,7 +257,18 @@ pub fn unlock(ib: *IntuitionBase) void {
     ib.sys_base.ReleaseSemaphore(&ib.screen_lock);
 }
 
-/// The public screen of that name, private or not, with the list held.
+/// The public screens held (`IntuitionBase.pub_lock`): after the screen
+/// list when both are, and nothing waited for meanwhile that takes it.
+pub fn pubLock(ib: *IntuitionBase) void {
+    ib.sys_base.ObtainSemaphore(&ib.pub_lock);
+}
+
+pub fn pubUnlock(ib: *IntuitionBase) void {
+    ib.sys_base.ReleaseSemaphore(&ib.pub_lock);
+}
+
+/// The public screen of that name, private or not, with the public
+/// screens or the screen list held.
 /// Names are told apart without regard to case.
 pub fn findPublic(ib: *IntuitionBase, name: [*:0]const u8) ?*Screen {
     var node = ib.pub_screens.head;
@@ -275,12 +286,12 @@ pub fn findVisitable(ib: *IntuitionBase, name: [*:0]const u8) ?*Screen {
     return if (s.pub_node.flags & sc.PSNF_PRIVATE != 0) null else s;
 }
 
-/// One visitor more, with the list held.
+/// One visitor more, with the public screens held.
 pub fn visit(s: *Screen) void {
     s.pub_node.visitor_count += 1;
 }
 
-/// One visitor fewer, with the list held. The last to go tells the owner,
+/// One visitor fewer, with the public screens held. The last to go tells the owner,
 /// if it asked to be told, so it can try to close the screen again.
 pub fn leave(ib: *IntuitionBase, s: *Screen) void {
     const psn = &s.pub_node;

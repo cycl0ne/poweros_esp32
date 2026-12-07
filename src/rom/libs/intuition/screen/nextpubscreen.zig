@@ -6,9 +6,9 @@ const sc = sdk.intuition.screens;
 const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
-const lock = _screen.lock;
+const pubLock = _screen.pubLock;
 const nameLen = _screen.nameLen;
-const unlock = _screen.unlock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Names the public screen after a given one, going round.
 ///
@@ -32,7 +32,7 @@ const unlock = _screen.unlock;
 /// first. Private screens are named too.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the public screens' semaphore, not the screen list's.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -57,8 +57,8 @@ const unlock = _screen.unlock;
 /// if (ib.NextPubScreen(current, &name)) |next| reopenOn(next);
 /// ```
 pub fn NextPubScreen(ib: *IntuitionBase, screen: ?*Screen, name_buffer: *[32]u8) ?[*:0]u8 {
-    lock(ib);
-    defer unlock(ib);
+    pubLock(ib);
+    defer pubUnlock(ib);
     const list = &ib.pub_screens;
     if (list.isEmpty()) return null;
     var node = list.head.?;

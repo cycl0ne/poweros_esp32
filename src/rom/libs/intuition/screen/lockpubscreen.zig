@@ -13,6 +13,8 @@ const findVisitable = _screen.findVisitable;
 const visit = _screen.visit;
 const lock = _screen.lock;
 const unlock = _screen.unlock;
+const pubLock = _screen.pubLock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Locks a public screen, opening the default one if needed.
 ///
@@ -40,7 +42,10 @@ const unlock = _screen.unlock;
 /// `PubScreenStatus` is not found.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the public screens' semaphore - not the screen list's,
+///   which is held while a gadget's class runs: a task a class may be
+///   waiting for, such as one laying out a datatype's object, can call it.
+///   Only to open the Workbench screen does it wait for the screen list's.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -64,27 +69,50 @@ const unlock = _screen.unlock;
 /// defer ib.UnlockPubScreen(null, screen);
 /// ```
 pub fn LockPubScreen(ib: *IntuitionBase, name: ?[*:0]const u8) ?*Screen {
+    {
+        pubLock(ib);
+        defer pubUnlock(ib);
+        if (found(ib, name)) |s| {
+            visit(s);
+            return s;
+        }
+        if (name != null) return null;
+    }
+    // No Workbench screen: opened with the screen list held - taken
+    // before the public screens -, so that no other screen opens or
+    // closes meanwhile; looked for again first, as another task may have
+    // opened it since.
     lock(ib);
     defer unlock(ib);
-    const s: *Screen = if (name) |wanted|
-        (findVisitable(ib, wanted) orelse return null)
-    else if (ib.default_pub) |default|
-        default
-    else
-        findVisitable(ib, sc.WBENCHNAME) orelse blk: {
-            // Only the Workbench screen is opened on demand; any other is
-            // a screen its owner opens. It is public from the start: it
-            // belongs to nobody who would open it later.
-            const open = [_]TagItem{
-                .{ .tag = sc.SA_PubName, .data = @intFromPtr(sc.WBENCHNAME) },
-                .{ .tag = sc.SA_Title, .data = @intFromPtr(sdk.release.NAME ++ " Screen") },
-                .{},
-            };
-            const opened = ib.iface().OpenScreenTagList(&open) orelse return null;
-            const wb: *Screen = @ptrCast(@alignCast(opened));
-            wb.pub_node.flags &= ~sc.PSNF_PRIVATE;
-            break :blk wb;
-        };
-    visit(s);
-    return s;
+    {
+        pubLock(ib);
+        defer pubUnlock(ib);
+        if (found(ib, null)) |s| {
+            visit(s);
+            return s;
+        }
+    }
+    // Only the Workbench screen is opened on demand; any other is a screen
+    // its owner opens. It is public from the start: it belongs to nobody
+    // who would open it later.
+    const open = [_]TagItem{
+        .{ .tag = sc.SA_PubName, .data = @intFromPtr(sc.WBENCHNAME) },
+        .{ .tag = sc.SA_Title, .data = @intFromPtr(sdk.release.NAME ++ " Screen") },
+        .{},
+    };
+    const opened = ib.iface().OpenScreenTagList(&open) orelse return null;
+    const wb: *Screen = @ptrCast(@alignCast(opened));
+    pubLock(ib);
+    defer pubUnlock(ib);
+    wb.pub_node.flags &= ~sc.PSNF_PRIVATE;
+    visit(wb);
+    return wb;
+}
+
+/// The public screen `name` names, open to visitors, or for null the
+/// default one or else the Workbench screen; with the public screens held.
+fn found(ib: *IntuitionBase, name: ?[*:0]const u8) ?*Screen {
+    if (name) |wanted| return findVisitable(ib, wanted);
+    if (ib.default_pub) |default| return default;
+    return findVisitable(ib, sc.WBENCHNAME);
 }

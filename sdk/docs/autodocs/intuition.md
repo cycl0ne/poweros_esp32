@@ -1273,7 +1273,7 @@ it.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the screen list's semaphore, then the public screens'.
 - Interrupts: no; it frees memory.
 - Locks: none needed.
 - Process: a Task will do.
@@ -1343,7 +1343,8 @@ screen's windows.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore, and the layers' locks.
+- Waits: for the screen list's semaphore, the layers' locks, and for a
+  visitor the public screens' semaphore.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.
@@ -3397,7 +3398,7 @@ holds, to tell whether that one is the default.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the public screens' semaphore, not the screen list's.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.
@@ -4781,7 +4782,10 @@ nothing. A screen its owner has not yet opened to visitors with
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the public screens' semaphore - not the screen list's,
+  which is held while a gadget's class runs: a task a class may be
+  waiting for, such as one laying out a datatype's object, can call it.
+  Only to open the Workbench screen does it wait for the screen list's.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.
@@ -4840,7 +4844,7 @@ and how many visitors it has.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the screen list's semaphore, then the public screens'.
 - Interrupts: no.
 - Locks: no spinlock may be held.
 - Process: a Task will do; while it holds the list it must not wait for
@@ -5362,7 +5366,7 @@ first. Private screens are named too.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the public screens' semaphore, not the screen list's.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.
@@ -6206,7 +6210,7 @@ the default public screen.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the public screens' semaphore, not the screen list's.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.
@@ -7662,7 +7666,7 @@ being the default when it closes or goes private.
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the public screens' semaphore, not the screen list's.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.
@@ -9088,7 +9092,7 @@ One lock fewer. A screen with none can close, and its owner is sent
 
 **CONTEXT**
 
-- Waits: for the screen list's semaphore.
+- Waits: for the public screens' semaphore, not the screen list's.
 - Interrupts: no.
 - Locks: none needed.
 - Process: a Task will do.

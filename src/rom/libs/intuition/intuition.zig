@@ -14470,3 +14470,55 @@ test "the desk as the settings lines place the displays: one below, crossed at t
     here.down(ib);
     try tearDown(ib);
 }
+
+test "public screens: under a semaphore of their own (1.125) - the list held takes both, the screen list's first; locked, let go and looked at while another task holds the screen list" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const it = ib.iface();
+    const sc = intuition.screens;
+    const display = try Display.up(ib);
+    const me = ib.sys_base.FindTask(null);
+
+    const wb = it.LockPubScreen(null).?;
+    it.UnlockPubScreen(null, wb);
+
+    _ = it.LockPubScreenList();
+    try testing.expectEqual(me, ib.screen_lock.owner);
+    try testing.expectEqual(me, ib.pub_lock.owner);
+    it.UnlockPubScreenList();
+    try testing.expectEqual(@as(?*exec.Task, null), ib.screen_lock.owner);
+    try testing.expectEqual(@as(?*exec.Task, null), ib.pub_lock.owner);
+
+    // Another task holds the screen list - as a program does whose
+    // SetGadgetAttrsTagList disposes of an object whose layout is making
+    // an SVG picture, which looks up the default public screen. A call
+    // here that waited for the screen list would wait for good on the
+    // machine; in a host test, where nothing else runs, its Wait fails.
+    var other: exec.Task = .{};
+    ib.screen_lock.owner = &other;
+    ib.screen_lock.state = exec.semaphores.SEMF_EXCLUSIVE | 1;
+    const again = it.LockPubScreen(null).?;
+    try testing.expectEqual(wb, again);
+    try testing.expectEqual(wb, it.LockPubScreen(sc.WBENCHNAME).?);
+    var name: [32]u8 = undefined;
+    try testing.expect(it.GetDefaultPubScreen(&name) == null);
+    try testing.expectEqualStrings(sc.WBENCHNAME, std.mem.sliceTo(&name, 0));
+    try testing.expect(it.NextPubScreen(null, &name) != null);
+    it.SetDefaultPubScreen(sc.WBENCHNAME);
+    try testing.expect(it.GetDefaultPubScreen(null) == wb);
+    it.SetDefaultPubScreen(null);
+    // Not private while it has visitors.
+    try testing.expectEqual(@as(u32, 0), it.PubScreenStatus(wb, sc.PSNF_PRIVATE));
+    it.UnlockPubScreen(null, again);
+    it.UnlockPubScreen(sc.WBENCHNAME, null);
+    const kept: *_kscreen.Screen = @ptrCast(@alignCast(wb));
+    try testing.expectEqual(@as(u32, 0), kept.pub_node.visitor_count);
+    try testing.expectEqual(@as(u16, 1), ib.screen_lock.nestCount());
+    try testing.expectEqual(@as(?*exec.Task, &other), ib.screen_lock.owner);
+    ib.screen_lock.owner = null;
+    ib.screen_lock.state = 0;
+
+    try testing.expect(it.CloseScreen(wb));
+    display.down(ib);
+    try tearDown(ib);
+}

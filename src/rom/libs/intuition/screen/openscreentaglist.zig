@@ -328,8 +328,14 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
         ib.sys_base.AddHead(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
     }
     showFront(ib, s.display);
-    // On the public list, private until its owner says otherwise.
-    if (s.public) ib.sys_base.AddTail(&ib.pub_screens, &s.pub_node.node);
+    // On the public list, private until its owner says otherwise: with
+    // the public screens held too, as `LockPubScreen` reads it under them
+    // alone.
+    if (s.public) {
+        _screen.pubLock(ib);
+        defer _screen.pubUnlock(ib);
+        ib.sys_base.AddTail(&ib.pub_screens, &s.pub_node.node);
+    }
     // The first screen puts intuition on input.device's chain.
     @import("../input/_input.zig").start(ib);
     return s;

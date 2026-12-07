@@ -5,6 +5,7 @@ const sdk = @import("sdk");
 const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const unlock = _screen.unlock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Lets the list of public screens go.
 ///
@@ -48,5 +49,6 @@ const unlock = _screen.unlock;
 /// ib.UnlockPubScreenList();
 /// ```
 pub fn UnlockPubScreenList(ib: *IntuitionBase) void {
+    pubUnlock(ib);
     unlock(ib);
 }

@@ -6,8 +6,8 @@ const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
 const findVisitable = _screen.findVisitable;
-const lock = _screen.lock;
-const unlock = _screen.unlock;
+const pubLock = _screen.pubLock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Chooses the public screen windows open on by default.
 ///
@@ -32,7 +32,7 @@ const unlock = _screen.unlock;
 /// being the default when it closes or goes private.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the public screens' semaphore, not the screen list's.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -54,8 +54,8 @@ const unlock = _screen.unlock;
 /// ib.SetDefaultPubScreen("PAINT");
 /// ```
 pub fn SetDefaultPubScreen(ib: *IntuitionBase, name: ?[*:0]const u8) void {
-    lock(ib);
-    defer unlock(ib);
+    pubLock(ib);
+    defer pubUnlock(ib);
     const wanted = name orelse {
         ib.default_pub = null;
         return;

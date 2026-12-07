@@ -1023,7 +1023,7 @@ intuition.library/ZipWindow
 	it.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the screen list's semaphore, then the public screens'.
 	- Interrupts: no; it frees memory.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -1078,7 +1078,8 @@ intuition.library/ZipWindow
 	screen's windows.
 
    CONTEXT
-	- Waits: for the screen list's semaphore, and the layers' locks.
+	- Waits: for the screen list's semaphore, the layers' locks, and for a
+	  visitor the public screens' semaphore.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -2670,7 +2671,7 @@ intuition.library/ZipWindow
 	holds, to tell whether that one is the default.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the public screens' semaphore, not the screen list's.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -3756,7 +3757,10 @@ intuition.library/ZipWindow
 	`PubScreenStatus` is not found.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the public screens' semaphore - not the screen list's,
+	  which is held while a gadget's class runs: a task a class may be
+	  waiting for, such as one laying out a datatype's object, can call it.
+	  Only to open the Workbench screen does it wait for the screen list's.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -3800,7 +3804,7 @@ intuition.library/ZipWindow
 	and how many visitors it has.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the screen list's semaphore, then the public screens'.
 	- Interrupts: no.
 	- Locks: no spinlock may be held.
 	- Process: a Task will do; while it holds the list it must not wait for
@@ -4202,7 +4206,7 @@ intuition.library/ZipWindow
 	first. Private screens are named too.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the public screens' semaphore, not the screen list's.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -4867,7 +4871,7 @@ intuition.library/ZipWindow
 	the default public screen.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the public screens' semaphore, not the screen list's.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -5995,7 +5999,7 @@ intuition.library/ZipWindow
 	being the default when it closes or goes private.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the public screens' semaphore, not the screen list's.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
@@ -7122,7 +7126,7 @@ intuition.library/ZipWindow
 	`SA_PubSig` if it asked for it.
 
    CONTEXT
-	- Waits: for the screen list's semaphore.
+	- Waits: for the public screens' semaphore, not the screen list's.
 	- Interrupts: no.
 	- Locks: none needed.
 	- Process: a Task will do.
