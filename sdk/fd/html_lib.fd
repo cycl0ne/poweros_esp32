@@ -92,3 +92,7 @@ bool PageStale(*const html.Page page)
 // Animations and transitions (since 1.12)
 /// A frame of the page's CSS animations and transitions at the time now (timer.device's E-clock): the elements they move styled again - painted again where only what is drawn changed, else laid out again -, what must be drawn again into `damage`. How long until the next frame is due, in microseconds; 0 where nothing runs.
 u32 AnimatePage(*html.Page page, *graphics.Rect damage)
+
+// A page drawn in parts (since 1.15)
+/// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts.
+bool DrawPageTagList(*html.Page page, *graphics.RastPort rp, i32 x, i32 y, *const graphics.Rect area, ?[*]const utility.TagItem tags)

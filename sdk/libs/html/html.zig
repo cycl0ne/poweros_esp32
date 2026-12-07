@@ -570,6 +570,21 @@ pub const HPA_Look = HPA_Dummy + 4;
 /// holds in the page's style sheets (since 1.12). Default false.
 pub const HPA_ReducedMotion = HPA_Dummy + 5;
 
+/// `DrawPageTagList`'s tags (since 1.15).
+pub const HDPA_Dummy = utility.TAG_USER + 0x61780;
+/// `HDPL_*`: which part of the page is drawn. Default `HDPL_ALL`.
+pub const HDPA_Layer = HDPA_Dummy + 1;
+
+/// `HDPA_Layer`: the whole page, as `DrawPage` draws it.
+pub const HDPL_ALL: u32 = 0;
+/// `HDPA_Layer`: what scrolls with the page - all of it but what is
+/// bound to the viewport (`fixed` to it, `sticky` in it, a background
+/// fixed to it).
+pub const HDPL_PAGE: u32 = 1;
+/// `HDPA_Layer`: what is bound to the viewport alone, where it is now,
+/// over what is in the RastPort.
+pub const HDPL_VIEWPORT: u32 = 2;
+
 /// `HPA_Look`: a page with no look of its own - no style sheet, no
 /// `style` attribute, no colour attribute - in the system's look for
 /// documents: GitHub's, as text.datatype draws a Markdown file, in the

@@ -133,6 +133,12 @@ pub const Page = struct {
     display: List(paint.Item) = .{},
     /// What its display list's effects need beyond an item.
     fx: fx_mod.Store = .{},
+    /// What the display list draws bound to the viewport - a box `fixed`
+    /// to it or `sticky` in it, a background fixed to it -, and whether
+    /// that may be drawn apart from the rest and laid over it
+    /// (`paint.layersOf`, `DrawPageTagList`'s layers): set as the list
+    /// is made.
+    layers: paint.Layers = .{},
     /// Whether the last layout was finished: false before the first, and
     /// after one that ran out of memory, whose boxes are not to be asked.
     laid: bool = false,
@@ -747,6 +753,8 @@ pub const Page = struct {
         try p.page(root, page.width, page.height, ground);
         page.reachOfDisplay();
         page.inkOfGroups();
+        const v = page.viewportRect();
+        page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] });
     }
 
     /// The viewport held to the page as large as it is now.

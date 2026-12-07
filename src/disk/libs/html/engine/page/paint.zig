@@ -258,6 +258,225 @@ pub const Shifts = struct {
     }
 };
 
+/// What a display list draws bound to the viewport, and whether that may
+/// be drawn apart from the rest (`DrawPageTagList`'s layers).
+pub const Layers = struct {
+    /// Anything at all: a `fixed` shift, or a `sticky` one whose box
+    /// keeps to the viewport rather than to a box that scrolls.
+    bound: bool = false,
+    /// The page may be drawn in parts, each on its own: what is bound
+    /// on its own over the rest, and the rest without it, in pieces as
+    /// small as the caller likes. What is drawn after what is bound
+    /// reaches nowhere it may be, at any scroll; what is bound is in no
+    /// group but a bare one (`fx.isBare`); and nothing on the page reads
+    /// what is under it (`fx.Store.backdrops`) - a filter of the backdrop
+    /// near a piece's edge would read past it.
+    apart: bool = true,
+    /// Where the viewport's part may start in the list: its first bound
+    /// shift, where nothing is open before it - no shift, clip or group;
+    /// 0 else.
+    from: u32 = 0,
+};
+
+/// Whether a shift's item keeps what it holds to the viewport: `fixed`,
+/// or `sticky` in no box that scrolls.
+pub fn boundToViewport(item: *const Item) bool {
+    return switch (item.kind) {
+        .fixed => true,
+        .sticky => if (item.box.sticky) |s| s.scroller == null else false,
+        else => false,
+    };
+}
+
+/// Whether an item draws: not a clip, a shift or a group's start or end.
+pub fn draws(kind: Kind) bool {
+    return switch (kind) {
+        .clip, .unclip, .scroll, .fixed, .sticky, .unshift, .group, .ungroup => false,
+        else => true,
+    };
+}
+
+/// A rectangle of the page in 64ths - left, top, right, bottom -; null
+/// for one with no bounds.
+const Reach = ?[4]i32;
+
+/// Where a drawing item draws, at its place in the list, in 64ths: its
+/// box, and a glyph's ink past its line, as `DrawPage` finds it.
+fn inkOf(item: *const Item) [4]i32 {
+    const past: i32 = switch (item.kind) {
+        .text => @divTrunc(item.height, 2) +| 2 * seam.unit,
+        .stroke => (@divTrunc(item.height, 2) +| 2 * seam.unit) +| item.stroke,
+        else => 0,
+    };
+    return .{ item.x -| past, item.y -| past, (item.x +| item.width) +| past, (item.y +| item.height) +| past };
+}
+
+/// `r` wherever a move within `range` - least and most across, least
+/// and most down - takes it.
+fn movedBy(r: [4]i32, range: ?[4]i32) Reach {
+    const m = range orelse return null;
+    return .{ r[0] +| m[0], r[1] +| m[1], r[2] +| m[2], r[3] +| m[3] };
+}
+
+fn meet(a: Reach, b: Reach) Reach {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    return .{ @max(x[0], y[0]), @max(x[1], y[1]), @min(x[2], y[2]), @min(x[3], y[3]) };
+}
+
+/// How far a sticky box moves, either way, as what it keeps to scrolls:
+/// within its containing block.
+fn stickyRange(box: *const Box) [4]i32 {
+    const s = box.sticky orelse return .{ 0, 0, 0, 0 };
+    return .{
+        @min(0, s.cb_x -| s.x),
+        @min(0, s.cb_y -| s.y),
+        @max(0, (s.cb_x +| s.cb_width) -| (s.x +| s.width)),
+        @max(0, (s.cb_y +| s.cb_height) -| (s.y +| s.height)),
+    };
+}
+
+/// A display list's `Layers`: read through once as it is made, for a
+/// page `size` large in 64ths and a viewport `port` large.
+pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32) Layers {
+    var layers: Layers = .{};
+    // The shifts open, as deep as they are kept: whether what they hold
+    // is bound, and how far it may move from where the list has it -
+    // null for as far as a box that scrolls takes it.
+    const Level = struct { bound: bool, range: ?[4]i32 };
+    var levels: [most_shifts + 1]Level = undefined;
+    levels[0] = .{ .bound = false, .range = .{ 0, 0, 0, 0 } };
+    var depth: usize = 0;
+    var beyond: usize = 0;
+    // The clips open: what each lets through at most.
+    var clips: [most_shifts + 1]Reach = undefined;
+    clips[0] = null;
+    var clip_depth: usize = 0;
+    var clip_beyond: usize = 0;
+    // The page's groups open around what comes, outside what is bound:
+    // those that do something to what they hold - a bare one
+    // (`fx.isBare`) is drawn as if it were none -, and of them those
+    // that draw past it, moved or filtered.
+    const Open = struct { doing: bool, spreading: bool };
+    var group_stack: [most_shifts]Open = undefined;
+    var group_depth: usize = 0;
+    var group_beyond: usize = 0;
+    var groups: usize = 0;
+    var spreading: usize = 0;
+    // Where what is bound may be, at any scroll, so far.
+    var bound_reach: ?[4]i32 = null;
+    var bound_anywhere = false;
+    var first_bound = true;
+    for (items, 0..) |*item, index| {
+        const level = levels[depth];
+        switch (item.kind) {
+            .scroll, .fixed, .sticky => {
+                const binds = boundToViewport(item);
+                if (binds and !level.bound) {
+                    // In a group of the page's: its opacity, filter or
+                    // blend is of the whole group.
+                    if (groups > 0) layers.apart = false;
+                    layers.bound = true;
+                    if (first_bound) {
+                        first_bound = false;
+                        if (depth == 0 and beyond == 0 and clip_depth == 0 and clip_beyond == 0 and group_depth == 0 and group_beyond == 0)
+                            layers.from = @intCast(index);
+                    }
+                }
+                if (depth == most_shifts) {
+                    beyond += 1;
+                    continue;
+                }
+                depth += 1;
+                levels[depth] = .{
+                    .bound = level.bound or binds,
+                    .range = switch (item.kind) {
+                        .fixed => .{ 0, 0, @max(0, size[0] -| port[0]), @max(0, size[1] -| port[1]) },
+                        .sticky => if (level.range) |r| sticky: {
+                            const m = stickyRange(item.box);
+                            break :sticky .{ r[0] +| m[0], r[1] +| m[1], r[2] +| m[2], r[3] +| m[3] };
+                        } else null,
+                        else => null,
+                    },
+                };
+            },
+            .unshift => {
+                if (beyond > 0) {
+                    beyond -= 1;
+                } else if (depth > 0) depth -= 1;
+            },
+            .clip => {
+                if (clip_depth == most_shifts) {
+                    clip_beyond += 1;
+                    continue;
+                }
+                const r = [4]i32{ item.x, item.y, item.x +| item.width, item.y +| item.height };
+                clip_depth += 1;
+                clips[clip_depth] = meet(clips[clip_depth - 1], movedBy(r, level.range));
+            },
+            .unclip => {
+                if (clip_beyond > 0) {
+                    clip_beyond -= 1;
+                } else if (clip_depth > 0) clip_depth -= 1;
+            },
+            .group => {
+                const open: Open = switch (fx.effects.items()[item.effect]) {
+                    .group => |g| .{ .doing = !fx_mod.isBare(g), .spreading = g.matrix != null or g.filters[1] > 0 },
+                    else => .{ .doing = true, .spreading = true },
+                };
+                // In what is bound, a group that moves or filters what it
+                // holds - the bound box's own transform, a blurred
+                // shadow - draws past the items in it: what is bound may
+                // then be anywhere.
+                if (level.bound) {
+                    if (open.spreading) bound_anywhere = true;
+                    continue;
+                }
+                if (group_depth < most_shifts) {
+                    group_stack[group_depth] = open;
+                    group_depth += 1;
+                } else group_beyond += 1;
+                if (open.doing) groups += 1;
+                if (open.spreading) spreading += 1;
+            },
+            .ungroup => if (!level.bound) {
+                if (group_beyond > 0) {
+                    group_beyond -= 1;
+                } else if (group_depth > 0) {
+                    group_depth -= 1;
+                    if (group_stack[group_depth].doing) groups -= 1;
+                    if (group_stack[group_depth].spreading) spreading -= 1;
+                }
+            },
+            else => {
+                if (!draws(item.kind)) continue;
+                const reach = meet(movedBy(inkOf(item), level.range), clips[clip_depth]);
+                if (level.bound) {
+                    if (reach) |r| {
+                        bound_reach = if (bound_reach) |b| .{ @min(b[0], r[0]), @min(b[1], r[1]), @max(b[2], r[2]), @max(b[3], r[3]) } else r;
+                    } else bound_anywhere = true;
+                    continue;
+                }
+                if (first_bound) continue;
+                // Drawn after what is bound and where it may be: over it.
+                if (spreading > 0 or bound_anywhere) {
+                    layers.apart = false;
+                    continue;
+                }
+                const b = bound_reach orelse continue;
+                const r = reach orelse {
+                    layers.apart = false;
+                    continue;
+                };
+                if (r[0] < b[2] and b[0] < r[2] and r[1] < b[3] and b[1] < r[3]) layers.apart = false;
+            },
+        }
+    }
+    if (fx.backdrops) layers.apart = false;
+    if (!layers.apart) layers.from = 0;
+    return layers;
+}
+
 /// How far a shift moves what it holds as the page is now scrolled.
 pub fn shiftOf(kind: Kind, box: *const Box, viewport: [4]i32) [2]i32 {
     return switch (kind) {
