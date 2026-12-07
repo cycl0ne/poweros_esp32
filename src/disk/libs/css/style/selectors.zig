@@ -582,13 +582,16 @@ pub fn usesLookAhead(list: *const SelectorList) bool {
 // --- the rule index ----------------------------------------------------------------
 
 /// What a rule is filed under: its subject's id, else a class, else its
-/// name, else nothing. A tag is as written: the cascade lower-cases it,
-/// and the names of HTML elements, to look them up; classes and ids too
-/// in quirks mode.
+/// name, else `:root`, else an attribute's name, else nothing. A tag
+/// and an attribute's name are as written: the cascade lower-cases
+/// them, and the names of HTML elements and their attributes, to look
+/// them up; classes and ids too in quirks mode.
 pub const Key = union(enum) {
     id: []const u8,
     class: []const u8,
     tag: []const u8,
+    root,
+    attribute: []const u8,
     universal,
 };
 
@@ -597,16 +600,21 @@ pub fn key(list: *const SelectorList, complex: *const Complex) Key {
     if (found.id) |id| return .{ .id = id };
     if (found.class) |class| return .{ .class = class };
     if (found.tag) |tag| return .{ .tag = tag };
+    if (found.root) return .root;
+    if (found.attribute) |name| return .{ .attribute = name };
     return .universal;
 }
 
 /// All a rule may be filed under: its subject's first id, its first
-/// class and its name, each null when it has none - for an index that
-/// passes over some, as one in quirks mode may pass over ids and classes.
+/// class, its name, whether it is `:root` and its first attribute's
+/// name, each null when it has none - for an index that passes over
+/// some, as one in quirks mode may pass over ids and classes.
 pub const Keys = struct {
     id: ?[]const u8 = null,
     class: ?[]const u8 = null,
     tag: ?[]const u8 = null,
+    root: bool = false,
+    attribute: ?[]const u8 = null,
 };
 
 pub fn keys(list: *const SelectorList, complex: *const Complex) Keys {
@@ -621,10 +629,43 @@ pub fn keys(list: *const SelectorList, complex: *const Complex) Keys {
             if (found.class == null) found.class = list.string(piece);
         },
         .type => |t| found.tag = list.string(t.name),
+        .pseudo_class => |pc| {
+            if (pc.class == .root) found.root = true;
+        },
+        .attribute => |a| {
+            if (found.attribute == null) found.attribute = list.string(a.name);
+        },
         .pseudo_element => break,
         else => {},
     };
     return found;
+}
+
+/// What a subject that has nothing to be filed under of its own
+/// (`keys`) may be filed under: the keys of each selector of an `:is()`
+/// or `:where()` of it, in `room`, where each that can match has one - it
+/// matches one of them. Null where none is so, or `room` is too small.
+pub fn branchKeys(list: *const SelectorList, complex: *const Complex, room: []Keys) ?[]Keys {
+    if (complex.invalid or complex.compounds.count == 0) return null;
+    const compounds = list.compoundsOf(complex);
+    for (list.simplesOf(&compounds[compounds.len - 1])) |simple| switch (simple) {
+        .pseudo_class => |pc| if (pc.class == .is or pc.class == .where) {
+            var n: usize = 0;
+            const all = for (list.listOf(pc.list)) |*branch| {
+                // One that is invalid matches nothing.
+                if (branch.invalid or branch.compounds.count == 0) continue;
+                const found = keys(list, branch);
+                if (found.id == null and found.class == null and found.tag == null and !found.root and found.attribute == null) break false;
+                if (n == room.len) break false;
+                room[n] = found;
+                n += 1;
+            } else true;
+            if (all and n > 0) return room[0..n];
+        },
+        .pseudo_element => break,
+        else => {},
+    };
+    return null;
 }
 
 /// `@supports selector(...)`: whether `range` is one complex selector,
@@ -1321,6 +1362,28 @@ test "selectors: rule keys, pseudo-elements and ancestor hashes" {
     try testing.expectEqualStrings("b", all.class.?);
     try testing.expectEqualStrings("div", all.tag.?);
     try testing.expectEqual(Keys{}, keys(&list, &items[4]));
+    var more = try syntax.read(test_memory, ":root, [data-mode=dark][lang], :root[data-mode], a[href]", .{});
+    defer more.deinit(test_memory);
+    var others = (try parse(test_memory, &more, more.all(), .{})).?;
+    defer others.deinit(test_memory);
+    const kinds = others.items();
+    try testing.expect(key(&others, &kinds[0]) == .root);
+    try testing.expectEqualStrings("data-mode", key(&others, &kinds[1]).attribute);
+    try testing.expect(key(&others, &kinds[2]) == .root);
+    try testing.expectEqualStrings("a", key(&others, &kinds[3]).tag);
+    var forms = try syntax.read(test_memory, ":is(ul, .x, [y]):hover, :where(.a) :is(ol, *)", .{});
+    defer forms.deinit(test_memory);
+    var branched = (try parse(test_memory, &forms, forms.all(), .{})).?;
+    defer branched.deinit(test_memory);
+    const two = branched.items();
+    var room: [4]Keys = undefined;
+    const found = branchKeys(&branched, &two[0], &room).?;
+    try testing.expectEqual(@as(usize, 3), found.len);
+    try testing.expectEqualStrings("ul", found[0].tag.?);
+    try testing.expectEqualStrings("x", found[1].class.?);
+    try testing.expectEqualStrings("y", found[2].attribute.?);
+    // `*` has nothing: the selector is filed under nothing.
+    try testing.expectEqual(null, branchKeys(&branched, &two[1], &room));
     try testing.expectEqual(null, subjectPseudo(&list, &items[0]));
     try testing.expectEqual(PseudoElement.before, subjectPseudo(&list, &items[5]).?);
     try testing.expect(!usesLookAhead(&list));
