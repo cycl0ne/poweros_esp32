@@ -110,6 +110,12 @@
 //! The tiles are as many as the view shows and a row above and below
 //! it, 64 at most.
 //!
+//! **Drawn again where changed** (since 2.7, with html.library 1.16). A
+//! `:hover` or `:active` that changes only what is drawn, and a frame of
+//! the page's motion that does, damage only where that changed: only the
+//! tiles there are drawn again, the view not drawn whole. A press, a
+//! key, a layout and the rest still count as a change of all of it.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -184,7 +190,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 6,
+    .revision = 7,
     .date = "06.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -655,10 +661,11 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         measure(htmlOf(base), own, page);
     }
     if (work.any() and own.laid_width != 0) {
-        own.painted +%= 1;
+        const size = [2]i32{ own.width, own.height };
         work.page = page;
         _ = sys.NewStackRun(&workOn, &work, layout_stack);
         measure(htmlOf(base), own, page);
+        changedAt(sys, own, work.damage, work.whole, size);
     }
     // The page's animations and transitions at the time now, and
     // whether the drawing asks for the next frame.
@@ -667,8 +674,9 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         _ = sys.NewStackRun(&frameOn, &frame, layout_stack);
         own.moving = frame.next != 0;
         if (frame.redrawn) {
-            own.painted +%= 1;
+            const size = [2]i32{ own.width, own.height };
             measure(htmlOf(base), own, page);
+            changedAt(sys, own, frame.damage, false, size);
         }
     }
     var total_w = own.width;
@@ -693,15 +701,16 @@ const FrameJob = struct {
     page: *html.Page,
     next: u32 = 0,
     redrawn: bool = false,
+    /// Where it drew otherwise, in the page's pixels.
+    damage: graphics.Rect = .{},
 };
 
 /// A frame of the page's animations and transitions (`AnimatePage`), on
 /// a stack as large as a layout needs: it may lay the page out again.
 fn frameOn(arg: ?*anyopaque) callconv(.c) i32 {
     const job: *FrameJob = @ptrCast(@alignCast(arg.?));
-    var damage: graphics.Rect = .{};
-    job.next = job.hb.AnimatePage(job.page, &damage);
-    job.redrawn = damage.max_x > damage.min_x and damage.max_y > damage.min_y;
+    job.next = job.hb.AnimatePage(job.page, &job.damage);
+    job.redrawn = job.damage.max_x > job.damage.min_x and job.damage.max_y > job.damage.min_y;
     return 0;
 }
 
@@ -1132,6 +1141,10 @@ const WorkJob = struct {
     /// it, the link kept; and a file field that wants files.
     outcome: u32 = html.HTMLACT_NONE,
     file_field: ?*const html.Node = null,
+    /// Where what is drawn changed, in the page's pixels; all of it
+    /// where `whole` - after a press or a key, which may change anything.
+    damage: graphics.Rect = .{},
+    whole: bool = false,
 
     fn any(job: *const WorkJob) bool {
         return job.hover_new or job.active_new or job.press or job.key_count > 0;
@@ -1185,6 +1198,7 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         } else if (own.hovered) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_HOVER, 0, &damage);
         }
+        job.damage = joined(job.damage, damage);
         own.hovered = job.hover;
     }
     if (job.active_new and job.active != own.activated) {
@@ -1193,11 +1207,45 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         } else if (own.activated) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_ACTIVE, 0, &damage);
         }
+        job.damage = joined(job.damage, damage);
         own.activated = job.active;
     }
+    if (job.press or job.key_count > 0) job.whole = true;
     if (job.press) acted(job, page, hb.ActivateNode(page, job.press_node, job.press_x, job.press_y, &damage));
     for (job.keys[0..job.key_count]) |k| acted(job, page, hb.PageKey(page, k, &damage));
     return 0;
+}
+
+/// The least rectangle holding both; an empty one holds nothing.
+fn joined(a: graphics.Rect, b: graphics.Rect) graphics.Rect {
+    if (b.max_x <= b.min_x or b.max_y <= b.min_y) return a;
+    if (a.max_x <= a.min_x or a.max_y <= a.min_y) return b;
+    return .{ .min_x = @min(a.min_x, b.min_x), .min_y = @min(a.min_y, b.min_y), .max_x = @max(a.max_x, b.max_x), .max_y = @max(a.max_y, b.max_y) };
+}
+
+/// What a piece of work or a frame drew otherwise - `damage`, in the
+/// page's pixels, or all of it where `whole` -, the page `size` before
+/// it, taken to the tiles: those it touches are drawn again as they come
+/// into view (html.library 1.16 damages no more than what changed). The
+/// whole page damaged, or the page grown or shrunk, counts as a change
+/// of all of it (`painted`): the view drawn whole once, then every tile
+/// again. Under `lock`, held alone.
+fn changedAt(sys: *sdk.interface.exec.ExecBase, own: *Data, damage: graphics.Rect, whole: bool, size: [2]i32) void {
+    const empty = damage.max_x <= damage.min_x or damage.max_y <= damage.min_y;
+    const all = damage.min_x <= 0 and damage.min_y <= 0 and damage.max_x >= own.width and damage.max_y >= own.height;
+    if (whole or (!empty and all) or own.width != size[0] or own.height != size[1]) {
+        own.painted +%= 1;
+        return;
+    }
+    if (empty) return;
+    sys.ObtainSemaphore(&own.shown_lock);
+    defer sys.ReleaseSemaphore(&own.shown_lock);
+    const tiles = own.tiles orelse return;
+    for (tiles.at[0..tiles.count]) |*t| {
+        const left = t.column * tiles.width;
+        const top = t.row * tile_side;
+        if (damage.max_x > left and damage.min_x < left + tiles.width and damage.max_y > top and damage.min_y < top + tile_side) t.drawn = false;
+    }
 }
 
 /// What a press or a key came to: a link or a form kept to be told the
