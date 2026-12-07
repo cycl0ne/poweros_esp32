@@ -1207,3 +1207,359 @@ test "html: animations (1.12): AnimatePage asks for the next frame while one run
         try testing.expectEqual(@as(i32, if (reduce) 50 else 100), box.max_x - box.min_x);
     }
 }
+
+/// Where two pictures of `count` pixels first differ, or null.
+fn firstDifference(a: []const u32, b: []const u32) ?usize {
+    for (a, b, 0..) |p, q, i| {
+        if (p != q) return i;
+    }
+    return null;
+}
+
+test "html: a page drawn in parts (1.15): what scrolls with it in pieces, kept, and what is bound to the viewport over them make the page drawn whole, wherever it is scrolled" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } .s { height: 30px } #a { background: #FF0000 } #b { background: #0000FF }
+        \\#c { background: #00FF00 } #r { position: relative; left: 5px; height: 20px; background: #800080 }
+        \\#st { position: sticky; top: 20px; height: 10px; background: #00FFFF; z-index: 1 }
+        \\#fix { position: fixed; left: 10px; top: 0; width: 60px; height: 15px; background: #FFFF00; z-index: 2 }</style>
+        \\<div class=s id=a>ABCABC</div><div id=st>AB</div><div class=s id=b>CAB</div><div id=r>A</div>
+        \\<div class=s id=c></div><div style="height: 200px">BBB</div><div id=fix>CC</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(page, &width, &height);
+    try testing.expectEqual(@as(u32, 320), height);
+    var damage: graphics.Rect = .{};
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+
+    // The page's part in pieces of 24 by 24, drawn with the viewport
+    // scrolled somewhere, and kept.
+    _ = hb.ScrollNode(page, null, 0, 50, &damage);
+    var kept: Canvas(100, 320) = .{};
+    try kept.up(gb, 0xFF000000);
+    defer kept.down(gb);
+    var piece: Canvas(24, 24) = .{};
+    try piece.up(gb, 0xFF123456);
+    defer piece.down(gb);
+    var py: i32 = 0;
+    while (py < 320) : (py += 24) {
+        var px: i32 = 0;
+        while (px < 100) : (px += 24) {
+            piece.fill(gb, 0xFF123456);
+            const area = graphics.Rect{ .min_x = px, .min_y = py, .max_x = px + 24, .max_y = py + 24 };
+            try testing.expect(hb.DrawPageTagList(page, piece.rp, -px, -py, &area, &page_part));
+            for (0..24) |row| {
+                const y: usize = @as(usize, @intCast(py)) + row;
+                if (y >= 320) break;
+                for (0..24) |col| {
+                    const x: usize = @as(usize, @intCast(px)) + col;
+                    if (x >= 100) break;
+                    kept.pixels[y * 100 + x] = piece.pixels[row * 24 + col];
+                }
+            }
+        }
+    }
+
+    // Wherever the viewport is, the kept pieces and the viewport's part
+    // over them are the page drawn whole: the header fixed at the top,
+    // the strip stuck under it once it is reached.
+    var view: Canvas(100, 100) = .{};
+    try view.up(gb, 0xFF000000);
+    defer view.down(gb);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    for ([_]i32{ 0, 13, 37, 80, 220 }) |at| {
+        _ = hb.ScrollNode(page, null, 0, at, &damage);
+        const area = graphics.Rect{ .min_y = at, .max_x = 100, .max_y = at + 100 };
+        hb.DrawPage(page, whole.rp, 0, -at, &area);
+        const from: usize = @intCast(at);
+        @memcpy(view.pixels[0..], kept.pixels[from * 100 ..][0 .. 100 * 100]);
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, -at, &area, &viewport_part));
+        if (firstDifference(&whole.pixels, &view.pixels)) |i| {
+            std.debug.print("scrolled {d}: pixel ({d}, {d}) is {x} drawn whole, {x} in parts\n", .{ at, i % 100, i / 100, whole.pixels[i], view.pixels[i] });
+            return error.TestUnexpectedResult;
+        }
+        try testing.expectEqual(@as(Pen, 0xFFFFFF00), whole.at(gb, 65, 5));
+    }
+    // The strip stuck under the header: 20 pixels down, scrolled past.
+    try testing.expectEqual(@as(Pen, 0xFF00FFFF), whole.at(gb, 90, 25));
+    // With no tags, the whole page.
+    whole.fill(gb, 0xFF000000);
+    try testing.expect(hb.DrawPageTagList(page, whole.rp, 0, -220, &.{ .min_y = 220, .max_x = 100, .max_y = 320 }, null));
+    try testing.expectEqual(@as(Pen, 0xFFFFFF00), whole.at(gb, 65, 5));
+
+    // A box drawn after the sticky one and over it, as a box positioned
+    // later with no z-index is: the page is not drawn in parts, and
+    // nothing is drawn of it.
+    const over = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #st { position: sticky; top: 0; height: 10px; background: #00FFFF }
+        \\#r { position: relative; height: 20px; background: #800080 }</style>
+        \\<div id=st></div><div id=r></div><div style="height: 300px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(over);
+    const over_page = hb.CreatePageTagList(over, null) orelse return error.NoPage;
+    defer hb.DisposePage(over_page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(over_page, 100, 100));
+    whole.fill(gb, 0xFF000000);
+    const top = graphics.Rect{ .max_x = 100, .max_y = 100 };
+    try testing.expect(!hb.DrawPageTagList(over_page, whole.rp, 0, 0, &top, &page_part));
+    try testing.expect(!hb.DrawPageTagList(over_page, whole.rp, 0, 0, &top, &viewport_part));
+    try testing.expectEqual(@as(Pen, 0xFF000000), whole.at(gb, 50, 5));
+    try testing.expect(hb.DrawPageTagList(over_page, whole.rp, 0, 0, &top, null));
+    try testing.expectEqual(@as(Pen, 0xFF00FFFF), whole.at(gb, 50, 5));
+
+    // Nothing bound: the page's part is the page, the viewport's nothing.
+    const plain = try rig.parse(markup, null);
+    defer hb.DisposeHTMLDocument(plain);
+    const plain_page = hb.CreatePageTagList(plain, null) orelse return error.NoPage;
+    defer hb.DisposePage(plain_page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(plain_page, 100, 100));
+    hb.DrawPage(plain_page, whole.rp, 0, 0, &top);
+    view.fill(gb, 0xFF000000);
+    try testing.expect(hb.DrawPageTagList(plain_page, view.rp, 0, 0, &top, &viewport_part));
+    try testing.expectEqual(@as(Pen, 0xFF000000), view.at(gb, 50, 50));
+    try testing.expect(hb.DrawPageTagList(plain_page, view.rp, 0, 0, &top, &page_part));
+    try testing.expect(firstDifference(&whole.pixels, &view.pixels) == null);
+}
+
+/// Whether `page`, laid out 100 by 100 and `page_h` high, drawn in parts
+/// - its page's part in bands of 100 by 64, kept, the viewport's part
+/// over them - is drawn as whole at each of `places`.
+fn drawnInParts(rig: *Rig, page: *html.Page, page_h: usize, places: []const i32) !void {
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, 17, &damage);
+    var kept: Canvas(100, 600) = .{};
+    try kept.up(gb, 0xFF000000);
+    defer kept.down(gb);
+    var band: Canvas(100, 64) = .{};
+    try band.up(gb, 0xFF123456);
+    defer band.down(gb);
+    var py: usize = 0;
+    while (py < page_h) : (py += 64) {
+        band.fill(gb, 0xFF123456);
+        const top: i32 = @intCast(py);
+        const area = graphics.Rect{ .min_y = top, .max_x = 100, .max_y = top + 64 };
+        try testing.expect(hb.DrawPageTagList(page, band.rp, 0, -top, &area, &page_part));
+        const rows: usize = @min(64, page_h - py);
+        @memcpy(kept.pixels[py * 100 ..][0 .. rows * 100], band.pixels[0 .. rows * 100]);
+    }
+    var view: Canvas(100, 100) = .{};
+    try view.up(gb, 0xFF000000);
+    defer view.down(gb);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    for (places) |at| {
+        _ = hb.ScrollNode(page, null, 0, at, &damage);
+        const area = graphics.Rect{ .min_y = at, .max_x = 100, .max_y = at + 100 };
+        hb.DrawPage(page, whole.rp, 0, -at, &area);
+        const from: usize = @intCast(at);
+        @memcpy(view.pixels[0..], kept.pixels[from * 100 ..][0 .. 100 * 100]);
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, -at, &area, &viewport_part));
+        if (firstDifference(&whole.pixels, &view.pixels)) |i| {
+            std.debug.print("scrolled {d}: pixel ({d}, {d}) is {x} drawn whole, {x} in parts\n", .{ at, i % 100, i / 100, whole.pixels[i], view.pixels[i] });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "html: a page drawn in parts (1.15) where what is drawn after what is bound never reaches it: a sticky contents beside the text, drawn before it, as Wikipedia's is" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #side { position: absolute; left: 0; top: 0; width: 30px; height: 400px }
+        \\#toc { position: sticky; top: 5px; height: 40px; background: #0000FF } #main { margin-left: 40px }
+        \\.b { height: 50px; background: #FF0000 } .c { position: relative; left: 3px; height: 20px; background: #00FF00 }
+        \\#fix { position: fixed; right: 0; bottom: 0; width: 20px; height: 10px; background: #FFFF00 }</style>
+        \\<div id=side><div id=toc>A</div></div><div id=main><div class=b>ABC</div><div class=c>B</div><div class=b></div>
+        \\<div class=c></div><div style="height: 300px">CC</div></div><div id=fix></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(page, &width, &height);
+    try testing.expectEqual(@as(u32, 440), height);
+    try drawnInParts(&rig, page, height, &.{ 0, 12, 45, 120, 300, 340 });
+    // The contents stuck 5 pixels down, the box fixed at the corner.
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, 300, &damage);
+    hb.DrawPage(page, whole.rp, 0, -300, &.{ .min_y = 300, .max_x = 100, .max_y = 400 });
+    try testing.expectEqual(@as(Pen, 0xFF0000FF), whole.at(gb, 10, 20));
+    try testing.expectEqual(@as(Pen, 0xFFFFFF00), whole.at(gb, 90, 95));
+
+    // The text's relative box moved over the contents' column: drawn
+    // after it, where it may be - not drawn in parts.
+    const over = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #side { position: absolute; left: 0; top: 0; width: 30px; height: 400px }
+        \\#toc { position: sticky; top: 5px; height: 40px; background: #0000FF } #main { margin-left: 40px }
+        \\.c { position: relative; left: -30px; height: 20px; background: #00FF00 }</style>
+        \\<div id=side><div id=toc></div></div><div id=main><div style="height: 200px"></div><div class=c></div><div style="height: 300px"></div></div>
+    , null);
+    defer hb.DisposeHTMLDocument(over);
+    const over_page = hb.CreatePageTagList(over, null) orelse return error.NoPage;
+    defer hb.DisposePage(over_page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(over_page, 100, 100));
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    try testing.expect(!hb.DrawPageTagList(over_page, whole.rp, 0, 0, &.{ .max_x = 100, .max_y = 100 }, &page_part));
+}
+
+test "html: a page drawn in parts (1.15): a box fixed to the viewport moved by its own transform is where it is drawn, not where its box is - something drawn after it there keeps the page whole; a turned and scaled group across the pieces' edges draws as the page drawn whole" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    // The header's box at 50 to 90 across, drawn at 20 to 60; the box
+    // drawn after it at 0 to 40, 200 down, meets it scrolled there.
+    const moved = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #fix { position: fixed; left: 50px; top: 0; width: 40px; height: 15px; background: #FFFF00; transform: translateX(-30px) }
+        \\#r { position: relative; margin-top: 200px; width: 40px; height: 20px; background: #800080 }</style>
+        \\<div id=fix></div><div id=r></div><div style="height: 300px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(moved);
+    const moved_page = hb.CreatePageTagList(moved, null) orelse return error.NoPage;
+    defer hb.DisposePage(moved_page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(moved_page, 100, 100));
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    try testing.expect(!hb.DrawPageTagList(moved_page, whole.rp, 0, 0, &.{ .max_x = 100, .max_y = 100 }, &page_part));
+
+    // Nothing bound: a group turned and scaled, its gradient across the
+    // edges of the 64-pixel pieces, drawn in them as whole.
+    const turned = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } .t { margin: 30px 20px; width: 50px; height: 70px; transform: rotate(9deg) scale(1.7);
+        \\background: linear-gradient(35deg, #FF0000, #00AA00 40%, #0000FF); border-radius: 6px; box-shadow: 0 0 7px #333; opacity: 0.8 }</style>
+        \\<div class=t></div><div class=t style="filter: blur(2px)"></div><div class=t></div><div style="height: 100px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(turned);
+    const turned_page = hb.CreatePageTagList(turned, null) orelse return error.NoPage;
+    defer hb.DisposePage(turned_page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(turned_page, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(turned_page, &width, &height);
+    try drawnInParts(&rig, turned_page, @min(height, 600), &.{ 0, 33, 100, 170 });
+}
+
+/// The page drawn whole at `at`, `node` given (or taken) `which`, only the
+/// damage drawn again over it, against the page drawn whole afresh: the
+/// same. The damage.
+fn drawnWhereDamaged(rig: *Rig, page: *html.Page, node: *const html.Node, which: u32, set: u32, at: i32) !graphics.Rect {
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, at, &damage);
+    const view = graphics.Rect{ .min_y = at, .max_x = 100, .max_y = at + 100 };
+    var kept: Canvas(100, 100) = .{};
+    try kept.up(gb, 0xFF000000);
+    defer kept.down(gb);
+    hb.DrawPage(page, kept.rp, 0, -at, &view);
+    try testing.expect(hb.SetNodeState(page, node, which, set, &damage));
+    const part = graphics.Rect{
+        .min_x = @max(damage.min_x, view.min_x),
+        .min_y = @max(damage.min_y, view.min_y),
+        .max_x = @min(damage.max_x, view.max_x),
+        .max_y = @min(damage.max_y, view.max_y),
+    };
+    if (part.max_x > part.min_x and part.max_y > part.min_y) hb.DrawPage(page, kept.rp, 0, -at, &part);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    hb.DrawPage(page, whole.rp, 0, -at, &view);
+    if (firstDifference(&whole.pixels, &kept.pixels)) |i| {
+        std.debug.print("damage {d},{d} to {d},{d}: pixel ({d}, {d}) is {x} drawn whole, {x} drawn again where damaged\n", .{ damage.min_x, damage.min_y, damage.max_x, damage.max_y, i % 100, i / 100 + @as(usize, @intCast(at)), whole.pixels[i], kept.pixels[i] });
+        return error.TestUnexpectedResult;
+    }
+    return damage;
+}
+
+test "html: a state that changes only what is drawn damages only where that changed (1.16): a colour, a shadow, an underline, an opacity, a turn, in a box fixed to the viewport - each drawn again where damaged is the page drawn whole; on a page that blends, the whole page" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px } #c:hover { color: #FF0000; background: #FFFF00 }
+        \\#s:hover { box-shadow: 0 0 6px 3px #000000 } #u:hover { text-decoration: underline }
+        \\#o { opacity: 0.9; background: #0000FF } #o:hover { opacity: 0.4 }
+        \\#t { transform: rotate(0deg); background: #00AA00; width: 40px; margin-left: 30px } #t:hover { transform: rotate(25deg) }
+        \\#fix { position: fixed; right: 0; top: 0; width: 30px; height: 15px; background: #CCCCCC } #fix:hover { background: #FF00FF }</style>
+        \\<div id=c>ABC</div><div id=s>CAB</div><div style="overflow: auto; height: 12px"><div style="height: 30px">B</div></div>
+        \\<div id=u>BCA</div><div id=o>ABC</div><div id=t>CA</div><div style="height: 200px"></div><div id=fix>A</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(page, &width, &height);
+    const names = [_][:0]const u8{ "c", "s", "u", "o", "t", "fix" };
+    for (names) |name| {
+        const node = hb.FindHTMLElement(document, name.ptr) orelse return error.NoElement;
+        for ([_]i32{ 0, 17 }) |at| {
+            const on = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, at);
+            const off = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, 0, at);
+            // Each less than the page: a box's rows, its shadow, its turn.
+            for ([_]graphics.Rect{ on, off }) |d| {
+                testing.expect(d.max_y > d.min_y and d.max_y - d.min_y < @divTrunc(@as(i32, @intCast(height)), 2)) catch |e| {
+                    std.debug.print("#{s} scrolled {d}: damage {d},{d} to {d},{d} of a page {d} by {d}\n", .{ name, at, d.min_x, d.min_y, d.max_x, d.max_y, width, height });
+                    return e;
+                };
+            }
+        }
+    }
+    // The pointer from one to the next, as over a page's links: two
+    // places changed, a box that scrolls or one fixed between them.
+    for (names) |name| {
+        const node = hb.FindHTMLElement(document, name.ptr) orelse return error.NoElement;
+        const d = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 17);
+        testing.expect(d.max_y > d.min_y and d.max_y - d.min_y < @divTrunc(@as(i32, @intCast(height)), 2)) catch |e| {
+            std.debug.print("to #{s}: damage {d},{d} to {d},{d} of a page {d} by {d}\n", .{ name, d.min_x, d.min_y, d.max_x, d.max_y, width, height });
+            return e;
+        };
+    }
+
+    // What blends reads what is under it: the whole page damaged, and
+    // drawn again so.
+    const blending = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px } #m { mix-blend-mode: multiply; background: #FF8800 }
+        \\#m:hover { background: #88FF00 } #k:hover { color: #FF0000 }</style><div id=k>ABC</div><div id=m>BB</div><div style="height: 200px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(blending);
+    const blended = hb.CreatePageTagList(blending, null) orelse return error.NoPage;
+    defer hb.DisposePage(blended);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(blended, 100, 100));
+    for ([_][:0]const u8{ "m", "k" }) |name| {
+        const node = hb.FindHTMLElement(blending, name.ptr) orelse return error.NoElement;
+        const on = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 17);
+        try testing.expectEqual(@as(i32, 0), on.min_y);
+        _ = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, 0, 17);
+    }
+}

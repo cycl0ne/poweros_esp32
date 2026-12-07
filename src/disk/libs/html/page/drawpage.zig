@@ -181,8 +181,23 @@ comptime {
 /// ```
 pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect) void {
     _ = hb;
+    _ = drawPart(page, rp, x, y, area, .all);
+}
+
+/// Which of a page's parts is drawn (`DrawPageTagList`'s `HDPA_Layer`):
+/// all of it; what scrolls with the page, without what is bound to the
+/// viewport; or that alone, over what is there.
+pub const Part = enum { all, page, viewport };
+
+/// The part `part` of a page drawn into `rp` within `area`, as
+/// `DrawPage` draws it. False, and nothing drawn, where the page's parts
+/// may not be drawn apart (`paint.Layers.apart`); `all` always is.
+pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect, part: Part) bool {
     const h = _page.heldOf(page);
-    if (!h.page.laid) return;
+    if (!h.page.laid) return true;
+    if (part != .all and !h.page.layers.apart) return false;
+    // Nothing bound to the viewport: nothing to draw of it.
+    if (part == .viewport and !h.page.layers.bound) return true;
     const gb = h.gb;
     // What the RastPort had, to give back.
     var pen: u32 = 0;
@@ -229,7 +244,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
         .max_x = @min(clip.max_x, x + area.max_x),
         .max_y = @min(clip.max_y, y + area.max_y),
     };
-    if (within.max_x <= within.min_x or within.max_y <= within.min_y) return;
+    if (within.max_x <= within.min_x or within.max_y <= within.min_y) return true;
     const set = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&within) },
         .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 },
@@ -314,8 +329,56 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
         });
     }
 
-    for (h.page.display.items(), 0..) |*listed, index| {
+    // Which of the shifts open keep what they hold to the viewport, and
+    // how many of those are open: drawn by the part `viewport`, passed by
+    // in the part `page`.
+    var bound_stack: [paint.most_shifts]bool = undefined;
+    var bound_top: usize = 0;
+    var bound_beyond: usize = 0;
+    var bound_depth: usize = 0;
+
+    // The viewport's part from its first bound shift, where nothing is
+    // open before it (`paint.Layers.from`).
+    const start: usize = if (part == .viewport) h.page.layers.from else 0;
+    for (h.page.display.items()[start..], start..) |*listed, index| {
+        if (part != .all) switch (listed.kind) {
+            .scroll, .fixed, .sticky => {
+                // One past the most kept is passed by, as `Shifts` passes
+                // it by, and bound to nothing.
+                const bound = paint.boundToViewport(listed);
+                if (bound_top < paint.most_shifts) {
+                    bound_stack[bound_top] = bound;
+                    bound_top += 1;
+                    if (bound) bound_depth += 1;
+                } else bound_beyond += 1;
+            },
+            .unshift => {
+                if (bound_beyond > 0) {
+                    bound_beyond -= 1;
+                } else if (bound_top > 0) {
+                    bound_top -= 1;
+                    if (bound_stack[bound_top]) bound_depth -= 1;
+                }
+            },
+            else => {},
+        };
         if (shifts.take(listed)) continue;
+        switch (part) {
+            .all => {},
+            // What is bound, groups and clips in it with it, passed by.
+            .page => if (bound_depth > 0) continue,
+            // What is not bound passed by, its clips kept - what is bound
+            // is cut by them as it is when the page is drawn whole - and
+            // the groups it is in that are none (`fx.isBare`): what is
+            // bound is in no other (`paint.layersOf`).
+            .viewport => if (bound_depth == 0 and hidden == 0) {
+                if (paint.draws(listed.kind)) continue;
+                if (listed.kind == .group and !bareGroup(h, listed)) {
+                    hidden += 1;
+                    continue;
+                }
+            },
+        }
         // In a group of which nothing shows: passed by, but for the
         // groups in it.
         if (hidden > 0) {
@@ -323,6 +386,9 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
             if (listed.kind == .ungroup) hidden -= 1;
             continue;
         }
+        // Beyond what is drawn: passed by before it is copied - a long
+        // page's list holds tens of thousands.
+        if (beyondCull(listed, shifts.x, shifts.y, cull)) continue;
         var item = listed.*;
         item.x +|= shifts.x;
         item.y +|= shifts.y;
@@ -766,9 +832,39 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
             .scroll, .fixed, .sticky, .unshift => {},
         }
     }
+    return true;
 }
 
 /// How deep the clips of a page's boxes are kept in each other.
+/// Whether a drawing item, moved by (`sx`, `sy`), lies beyond `cull`, as
+/// the loop finds it for each kind: false for those it does not cull
+/// there.
+fn beyondCull(item: *const paint.Item, sx: i32, sy: i32, cull: graphics.Rect) bool {
+    const x = item.x +| sx;
+    const y = item.y +| sy;
+    const left = pixels(x);
+    const top = pixels(y);
+    const right = pixels(x + item.width);
+    const bottom = pixels(y + item.height);
+    const reach: i32 = switch (item.kind) {
+        .rect, .picture, .tiles, .effect => 0,
+        .text => @divTrunc(bottom - top, 2) + 1,
+        .stroke => @divTrunc(bottom - top, 2) + 1 + pixels(item.stroke),
+        else => return false,
+    };
+    return right + reach <= cull.min_x or left - reach >= cull.max_x or bottom + reach <= cull.min_y or top - reach >= cull.max_y;
+}
+
+/// Whether a `group` item's group is drawn as if it were none: it does
+/// nothing to what it holds, and nothing on the page blends.
+fn bareGroup(h: *const _page.Held, item: *const paint.Item) bool {
+    if (h.page.fx.backdrops) return false;
+    return switch (h.page.fx.effects.items()[item.effect]) {
+        .group => |g| fx.isBare(g),
+        else => false,
+    };
+}
+
 const most_clips = 64;
 
 /// The most marks a run of text is drawn with; more are left out.

@@ -121,7 +121,8 @@
 //!   its boxes, what layout leaves, its display list, its pictures - and
 //!   how long each step takes, laid out once and again, and its first
 //!   thirty links hovered one after another (`Page.setState`): the html
-//!   and css plan's row 12.
+//!   and css plan's row 12; of those painted again, how many damaged
+//!   only a part (`Page.changed`, the tiled compositor's second step).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -4672,6 +4673,10 @@ fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
     const most = 30;
     var counts = [3]usize{ 0, 0, 0 };
     var took = [3]u64{ 0, 0, 0 };
+    // Of those painted again, how many damaged a part, and how high.
+    var parts: usize = 0;
+    var unchanged: usize = 0;
+    var rows: i64 = 0;
     var last: ?*const html.tree.Node = null;
     var hovered: usize = 0;
     var at: ?*const html.tree.Node = document.node;
@@ -4683,6 +4688,14 @@ fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
         const i = @intFromEnum(page.redrawn);
         counts[i] += 1;
         took[i] += hostClock() - t;
+        if (page.redrawn == .painted) switch (page.changed) {
+            .part => |p| {
+                parts += 1;
+                rows += p[3] - p[1];
+            },
+            .nothing => unchanged += 1,
+            .all => {},
+        };
         hovered += 1;
         last = n;
     }
@@ -4697,6 +4710,7 @@ fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
         counts[2],
         ms(took[2]) / @as(f64, @floatFromInt(@max(counts[2], 1))),
     });
+    if (counts[1] > 0) std.debug.print("      of those painted again, {d} damaged a part, {d} pixels high on average, {d} drew the same after all, {d} the whole page\n", .{ parts, @divTrunc(rows, @as(i64, @intCast(@max(parts, 1)))), unchanged, counts[1] - parts - unchanged });
 }
 
 fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {

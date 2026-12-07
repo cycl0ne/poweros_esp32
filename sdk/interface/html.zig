@@ -53,6 +53,7 @@ pub const LVO = struct {
     pub const RevealNode = libraries.lvo(37);
     pub const PageStale = libraries.lvo(38);
     pub const AnimatePage = libraries.lvo(39);
+    pub const DrawPageTagList = libraries.lvo(40);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -94,6 +95,7 @@ pub const Fn = struct {
     pub const RevealNode = *const fn (*HTMLBase, *html.Page, *const html.Node, *html.ScrollTo) callconv(.c) bool;
     pub const PageStale = *const fn (*HTMLBase, *const html.Page) callconv(.c) bool;
     pub const AnimatePage = *const fn (*HTMLBase, *html.Page, *graphics.Rect) callconv(.c) u32;
+    pub const DrawPageTagList = *const fn (*HTMLBase, *html.Page, *graphics.RastPort, i32, i32, *const graphics.Rect, ?[*]const utility.TagItem) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -282,5 +284,10 @@ pub const HTMLBase = opaque {
     /// A frame of the page's CSS animations and transitions at the time now (timer.device's E-clock): the elements they move styled again - painted again where only what is drawn changed, else laid out again -, what must be drawn again into `damage`. How long until the next frame is due, in microseconds; 0 where nothing runs.
     pub fn AnimatePage(self: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32 {
         return libraries.call(self, LVO.AnimatePage, Fn.AnimatePage, .{ page, damage });
+    }
+
+    /// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts.
+    pub fn DrawPageTagList(self: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect, tags: ?[*]const utility.TagItem) bool {
+        return libraries.call(self, LVO.DrawPageTagList, Fn.DrawPageTagList, .{ page, rp, x, y, area, tags });
     }
 };

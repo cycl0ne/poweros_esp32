@@ -45,11 +45,15 @@ const _page = @import("_page.zig");
 /// that test the states say. Where only what is drawn changed - colours,
 /// backgrounds, borders' colours and corners, shadows, outlines,
 /// decorations, a transform or a filter for another, the caret, the
-/// pointer -, the page is painted again, not laid out; else - a box's
-/// size, a pseudo-element that comes or goes, a state in `:has()` - it
-/// is styled and laid out again whole for the viewport `LayoutPage` last
-/// laid it out for. `damage` is then the whole page. Before the first
-/// `LayoutPage` the states are kept for it.
+/// pointer -, the page is painted again, not laid out, and `damage` is
+/// where what is drawn changed: since 1.16 the display list painted
+/// before and after are compared - where what changed moves with a
+/// scroll, or something reads what is drawn under it (`backdrop-filter`),
+/// it is the whole page. Else - a box's size, a pseudo-element that
+/// comes or goes, a state in `:has()` - it is styled and laid out again
+/// whole for the viewport `LayoutPage` last laid it out for, and
+/// `damage` is the whole page. Before the first `LayoutPage` the states
+/// are kept for it.
 ///
 /// CONTEXT:
 /// - Waits: as `LayoutPage` waits, where it lays the page out.
@@ -91,7 +95,7 @@ pub fn SetNodeState(hb: *HTMLBase, page: *html.Page, node: *const html.Node, whi
         return true;
     };
     if (!changed) return false;
-    if (h.page.redrawn != .nothing) damage.* = whole(h);
+    damage.* = _page.redrawnPart(h);
     return true;
 }
 

@@ -42,7 +42,8 @@ const _page = @import("_page.zig");
 /// Each call styles again the elements whose animations or transitions
 /// ran at the last frame, at the time now, as a state given each would:
 /// where only what is drawn changed - a colour, an opacity, a transform
-/// -, their boxes are painted again, and the damage is the page; where a
+/// -, their boxes are painted again, and the damage is where what is
+/// drawn changed (since 1.16, as `SetNodeState` finds it); where a
 /// size or a place changed, the page is laid out again at the size it
 /// has, and the program reads `PageSize` again. A transition a state
 /// started is shown at once, from where it starts, by the call that
@@ -72,7 +73,10 @@ const _page = @import("_page.zig");
 /// scroll()`, `view()`) are not run: they stand at their start.
 ///
 /// BUGS:
-/// The damage is the whole page, even where one box moved.
+/// Where what moved is moved by a scroll - in a box that scrolls, fixed
+/// to the viewport or sticky -, or where something on the page reads
+/// what is drawn under it, the damage is the whole page, even where one
+/// box moved; before 1.16 it always was.
 ///
 /// SEE ALSO:
 /// `LayoutPage`, `DrawPage`, `SetNodeState`, `PageSize`
@@ -92,7 +96,7 @@ pub fn AnimatePage(hb: *HTMLBase, page: *html.Page, damage: *graphics.Rect) u32 
         damage.* = whole(h);
         return 0;
     };
-    if (h.page.redrawn != .nothing) damage.* = whole(h);
+    damage.* = _page.redrawnPart(h);
     return @intCast(@min(next, std.math.maxInt(u32)));
 }
 

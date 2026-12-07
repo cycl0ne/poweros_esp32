@@ -93,6 +93,39 @@
 //! the screen's grey ground there till the layout was done. Without
 //! memory for the picture the page is drawn on the window as before.
 //!
+//! **Kept in tiles** (since 2.6, with html.library 1.15). What scrolls
+//! with the page is kept in tiles 256 pixels high and as wide as the
+//! page, 2048 at most (`DrawPageTagList`'s `HDPL_PAGE`): as the view is
+//! scrolled, the tiles in it are laid into the picture, only those that
+//! come into it drawn, and what is bound to the viewport - a header
+//! fixed at the top, a sticky contents - drawn over them
+//! (`HDPL_VIEWPORT`). A wheel's notch down Zig's language reference
+//! takes half the time it took (1.3 ms against 2.6 on the NUC, 7.8
+//! against 20.4 in q35). A tile is drawn again once the page changed -
+//! laid out, worked, marked, a box in it scrolled, a frame shown -; the
+//! first drawing after a change draws the view whole, as before, so a
+//! page that moves, which changes with each frame, is drawn as 2.5 drew
+//! it. A page that may not be drawn in parts - something drawn after
+//! what is bound where that may be, a backdrop filter - is drawn whole.
+//! The tiles are as many as the view shows and a row above and below
+//! it, 64 at most.
+//!
+//! **Drawn again where changed** (since 2.7, with html.library 1.16). A
+//! `:hover` or `:active` that changes only what is drawn, and a frame of
+//! the page's motion that does, damage only where that changed: only the
+//! tiles there are drawn again, the view not drawn whole. A press, a
+//! key, a layout and the rest still count as a change of all of it.
+//!
+//! **A press while the page is laid out** (since 2.8, with html.library
+//! 1.6) is not waited for on intuition's input task, which holds every
+//! window meanwhile - a long page's layout, after a `:hover` that moved
+//! boxes, takes seconds. The press is kept where it was made: done once
+//! the page can be asked, the button still held; let go before, it is
+//! handed to the layout process as a press let go there, which finds
+//! what was pressed once the page is laid out and does it - a link
+//! followed then is told as any is, a field keeps the keyboard after
+//! it. Dragged before the page could be asked, it marks nothing.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -167,8 +200,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 5,
-    .date = "06.12.2026",
+    .revision = 8,
+    .date = "07.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -211,6 +244,9 @@ const STALE_REVISION = 10;
 /// The first that runs a page's animations and transitions
 /// (`AnimatePage`, `HPA_ReducedMotion`).
 const ANIMATE_REVISION = 12;
+/// The first that draws a page in parts (`DrawPageTagList`): what
+/// scrolls with it kept in tiles.
+const PARTS_REVISION = 15;
 
 /// How long the layout process waits before a frame, in ticks of a
 /// fiftieth of a second: fifty frames a second at most.
@@ -371,11 +407,23 @@ pub const Data = extern struct {
     /// The next frame was handed to the layout process, which has not
     /// yet shown it.
     frame_asked: bool = false,
+    /// Whether html.library draws a page in parts (1.15).
+    parts: bool = false,
+    /// Counts the changes to what the page draws - laid out, worked,
+    /// marked, a box in it scrolled, a frame shown -, all but the view
+    /// scrolled: under `lock` held alone. A tile drawn at another count
+    /// is drawn again.
+    painted: u32 = 0,
+    /// What scrolls with the page, kept in tiles (since 2.6); made as it
+    /// is first drawn in them. Kept by `shown_lock`.
+    tiles: ?*Tiles = null,
 };
 
 /// What the gadget is doing while it is active: a press held, a box's
-/// thumb dragged, a press let go being done, the keyboard kept.
-const Mode = enum(u8) { none, pressing, thumb, waiting, keys };
+/// thumb dragged, a press let go being done, the keyboard kept; a press
+/// made while the page was laid out, held until it can be asked
+/// (`deferredInput`).
+const Mode = enum(u8) { none, pressing, thumb, waiting, keys, deferred };
 
 /// What the reader did that html.library does on a Process - a press, a
 /// key, `:hover` and `:active` -, handed by the input task to the layout
@@ -388,9 +436,12 @@ const Work = extern struct {
     hover_new: bool = false,
     active: ?*const html.Node = null,
     active_new: bool = false,
-    /// A press let go: on what, where on the page.
+    /// A press let go: on what, where on the page; or, where `press_find`,
+    /// on what the layout process finds there - one made while the page
+    /// was laid out.
     press: bool = false,
     press_node: ?*const html.Node = null,
+    press_find: bool = false,
     press_x: i32 = 0,
     press_y: i32 = 0,
     /// The keys typed, in order.
@@ -402,6 +453,11 @@ const Work = extern struct {
     /// `HTMLACT_SUBMIT` or `HTMLACT_LINK`, the link kept to be told;
     /// `HTMLACT_NONE`.
     outcome: u32 = html.HTMLACT_NONE,
+    /// A press found by the layout process (`press_find`) was done, and
+    /// whether it was on what takes keys: for the gadget to keep the
+    /// keyboard after it.
+    found: bool = false,
+    found_field: bool = false,
 };
 
 fn htmlOf(base: *Base) *HTMLBase {
@@ -436,6 +492,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.restyles = hb.lib().revision >= RESTYLE_REVISION or hb.lib().version > html.HTML_VERSION;
     own.stales = hb.lib().revision >= STALE_REVISION or hb.lib().version > html.HTML_VERSION;
     own.animates = hb.lib().revision >= ANIMATE_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.parts = hb.lib().revision >= PARTS_REVISION or hb.lib().version > html.HTML_VERSION;
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
     if (own.forms) {
@@ -556,6 +613,11 @@ fn dispose(base: *Base, own: *Data) void {
     sys.ObtainSemaphore(&own.shown_lock);
     defer sys.ReleaseSemaphore(&own.shown_lock);
     forgetShown(base.graphics_base, own);
+    if (own.tiles) |tiles| {
+        forgetTiles(base.graphics_base, tiles);
+        sys.FreeVec(tiles);
+        own.tiles = null;
+    }
 }
 
 // --- laid out -----------------------------------------------------------------
@@ -604,6 +666,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
     own.stale_asked = false;
     var kept_view: ?[2]i32 = null;
     if (width != own.laid_width or height != own.laid_height or stale) {
+        own.painted +%= 1;
         var job = LayoutJob{ .hb = htmlOf(base), .page = page, .width = @intCast(width), .height = @intCast(height) };
         if (sys.NewStackRun(&layOutOn, &job, layout_stack) == html.HTML_OK) {
             own.laid_width = width;
@@ -618,9 +681,11 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         measure(htmlOf(base), own, page);
     }
     if (work.any() and own.laid_width != 0) {
+        const size = [2]i32{ own.width, own.height };
         work.page = page;
         _ = sys.NewStackRun(&workOn, &work, layout_stack);
         measure(htmlOf(base), own, page);
+        changedAt(sys, own, work.damage, work.whole, size);
     }
     // The page's animations and transitions at the time now, and
     // whether the drawing asks for the next frame.
@@ -628,7 +693,11 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         var frame = FrameJob{ .hb = htmlOf(base), .page = page };
         _ = sys.NewStackRun(&frameOn, &frame, layout_stack);
         own.moving = frame.next != 0;
-        if (frame.redrawn) measure(htmlOf(base), own, page);
+        if (frame.redrawn) {
+            const size = [2]i32{ own.width, own.height };
+            measure(htmlOf(base), own, page);
+            changedAt(sys, own, frame.damage, false, size);
+        }
     }
     var total_w = own.width;
     var total_h = own.height;
@@ -652,15 +721,16 @@ const FrameJob = struct {
     page: *html.Page,
     next: u32 = 0,
     redrawn: bool = false,
+    /// Where it drew otherwise, in the page's pixels.
+    damage: graphics.Rect = .{},
 };
 
 /// A frame of the page's animations and transitions (`AnimatePage`), on
 /// a stack as large as a layout needs: it may lay the page out again.
 fn frameOn(arg: ?*anyopaque) callconv(.c) i32 {
     const job: *FrameJob = @ptrCast(@alignCast(arg.?));
-    var damage: graphics.Rect = .{};
-    job.next = job.hb.AnimatePage(job.page, &damage);
-    job.redrawn = damage.max_x > damage.min_x and damage.max_y > damage.min_y;
+    job.next = job.hb.AnimatePage(job.page, &job.damage);
+    job.redrawn = job.damage.max_x > job.damage.min_x and job.damage.max_y > job.damage.min_y;
     return 0;
 }
 
@@ -750,7 +820,7 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
     gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&part) }, .{} });
     // The ground where the page does not reach.
     groundBeyond(gb, to, .{ .left = at[0], .top = at[1], .width = box.width, .height = box.height }, own.width - top_horiz, own.height - top_vert, own.screen.ground);
-    htmlOf(base).DrawPage(page, to, at[0] - top_horiz, at[1] - top_vert, &area);
+    if (into == null or !drawTiled(base, own, page, rp, to, part, area)) htmlOf(base).DrawPage(page, to, at[0] - top_horiz, at[1] - top_vert, &area);
     gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&was) }, .{} });
     if (into != null) gb.BltBitMapRastPort(own.shown.?, part.min_x, part.min_y, rp, within.min_x, within.min_y, within.max_x - within.min_x, within.max_y - within.min_y);
     sys.ReleaseSemaphore(&own.shown_lock);
@@ -816,6 +886,231 @@ fn forgetShown(gb: *sdk.interface.graphics.GraphicsBase, own: *Data) void {
     own.shown_height = 0;
 }
 
+// --- kept in tiles ------------------------------------------------------------
+
+/// A tile's height, in pixels; it is as wide as the page, up to
+/// `most_width`: each tile drawn walks the page's whole display list,
+/// which on a long page takes longer than drawing a tile's pixels.
+const tile_side = 256;
+const most_width = 2048;
+/// The most tiles kept.
+const most_tiles = 64;
+
+const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+
+/// A piece of the page, `Tiles.width` pixels wide and `tile_side` high,
+/// at (`column`, `row`) of them, drawn as it scrolls with the page
+/// (`HDPL_PAGE`) in the window's format.
+const Tile = struct {
+    surface: ?*rtg.Surface = null,
+    rp: ?*graphics.RastPort = null,
+    column: i32 = 0,
+    row: i32 = 0,
+    /// Drawn, at `Data.painted`'s count `painted`.
+    drawn: bool = false,
+    painted: u32 = 0,
+    /// The drawing it was last shown in (`Tiles.stamp`).
+    used: u32 = 0,
+};
+
+/// The page's tiles, and what it is known to be.
+const Tiles = struct {
+    at: [most_tiles]Tile = @splat(.{}),
+    count: u32 = 0,
+    /// The window's format, the tiles'; how wide they are.
+    format: u32 = 0,
+    width: i32 = 0,
+    /// Counts the drawings in tiles.
+    stamp: u32 = 0,
+    /// The count of changes the page was last drawn at (`Data.painted`).
+    seen: u32 = 0,
+    /// A count of changes the page may not be drawn in parts at.
+    whole_at: ?u32 = null,
+};
+
+/// The view of the page, `area` of it, put together in `to` from its
+/// tiles - those not yet drawn, or drawn before the page changed, drawn
+/// -, then what is bound to the viewport drawn over them, within `part`
+/// of `to`. Under `shown_lock`, the page held shared. False, nothing
+/// drawn, where it is drawn whole: html.library older than 1.15, a page
+/// that may not be drawn in parts, too large a view or no memory for its
+/// tiles; and in the first drawing after each change, which would draw
+/// every tile in view, more than the view is - a page that moves changes
+/// with each frame. From the next on, the view scrolled draws only the
+/// tiles that come into it.
+fn drawTiled(base: *Base, own: *Data, page: *html.Page, window: *graphics.RastPort, to: *graphics.RastPort, part: graphics.Rect, area: graphics.Rect) bool {
+    if (!own.parts) return false;
+    const gb = base.graphics_base;
+    const hb = htmlOf(base);
+    const tiles = tilesFor(base, own, window) orelse return false;
+    if (tiles.seen != own.painted) {
+        tiles.seen = own.painted;
+        return false;
+    }
+    if (tiles.whole_at) |count| if (count == own.painted) return false;
+    // Whether the page may be drawn in parts: asked once for each change.
+    const none: graphics.Rect = .{};
+    if (!hb.DrawPageTagList(page, to, 0, 0, &none, &page_part)) {
+        tiles.whole_at = own.painted;
+        forgetTiles(gb, tiles);
+        return false;
+    }
+    // As wide as the page, up to `most_width`: a page laid out at
+    // another width has tiles of another.
+    const width = std.math.clamp(@divFloor(own.width + 63, 64) * 64, 64, most_width);
+    if (tiles.width != width) {
+        forgetTiles(gb, tiles);
+        tiles.width = width;
+    }
+    const left = area.min_x;
+    const top = area.min_y;
+    // What shows of the page, in its pixels; the tiles it is in.
+    const want = graphics.Rect{ .min_x = part.min_x + left, .min_y = part.min_y + top, .max_x = part.max_x + left, .max_y = part.max_y + top };
+    const reach_x = @min(want.max_x, own.width);
+    const reach_y = @min(want.max_y, own.height);
+    if (reach_x > want.min_x and reach_y > want.min_y and want.min_x >= 0 and want.min_y >= 0) {
+        const first_column = @divFloor(want.min_x, width);
+        const last_column = @divFloor(reach_x - 1, width);
+        const first_row = @divFloor(want.min_y, tile_side);
+        const last_row = @divFloor(reach_y - 1, tile_side);
+        const needed: u32 = @intCast((last_column - first_column + 1) * (last_row - first_row + 1));
+        // As many as the view can show and a row above and below it.
+        const columns = @divFloor(own.width + width - 1, width);
+        const across: u32 = @intCast(@min(columns, @divFloor(area.max_x - area.min_x + width - 1, width) + 1));
+        const down: u32 = @intCast(@divFloor(area.max_y - area.min_y + tile_side - 1, tile_side) + 1);
+        const budget = @min(most_tiles, @max(needed, across * (down + 2)));
+        if (needed > most_tiles) return false;
+        tiles.stamp +%= 1;
+        // Those there already kept from being taken for others.
+        for (tiles.at[0..tiles.count]) |*t| {
+            if (t.column >= first_column and t.column <= last_column and t.row >= first_row and t.row <= last_row) t.used = tiles.stamp;
+        }
+        var row = first_row;
+        while (row <= last_row) : (row += 1) {
+            var column = first_column;
+            while (column <= last_column) : (column += 1) {
+                const tile = tileAt(gb, tiles, column, row, budget) orelse {
+                    forgetTiles(gb, tiles);
+                    return false;
+                };
+                tile.used = tiles.stamp;
+                const square = graphics.Rect{ .min_x = column * width, .min_y = row * tile_side, .max_x = (column + 1) * width, .max_y = (row + 1) * tile_side };
+                if (!tile.drawn or tile.painted != own.painted) {
+                    support.fill(gb, tile.rp.?, .{ .left = 0, .top = 0, .width = width, .height = tile_side }, own.screen.ground);
+                    if (!hb.DrawPageTagList(page, tile.rp.?, -square.min_x, -square.min_y, &square, &page_part)) {
+                        tiles.whole_at = own.painted;
+                        forgetTiles(gb, tiles);
+                        return false;
+                    }
+                    tile.drawn = true;
+                    tile.painted = own.painted;
+                }
+                const from = graphics.Rect{
+                    .min_x = @max(square.min_x, want.min_x),
+                    .min_y = @max(square.min_y, want.min_y),
+                    .max_x = @min(square.max_x, want.max_x),
+                    .max_y = @min(square.max_y, want.max_y),
+                };
+                gb.BltBitMapRastPort(tile.surface.?, from.min_x - square.min_x, from.min_y - square.min_y, to, from.min_x - left, from.min_y - top, from.max_x - from.min_x, from.max_y - from.min_y);
+            }
+        }
+        trimTiles(gb, tiles, budget);
+    }
+    _ = hb.DrawPageTagList(page, to, -left, -top, &area, &viewport_part);
+    return true;
+}
+
+/// The page's tiles, made at first; those there given back where the
+/// window's format is no longer theirs. Null without memory for them.
+fn tilesFor(base: *Base, own: *Data, window: *graphics.RastPort) ?*Tiles {
+    const gb = base.graphics_base;
+    var format: u32 = @intFromEnum(rtg.PixelFormat.bgra32);
+    gb.GetRPAttrs(window, &[_]TagItem{ .{ .tag = graphics.RPTAG_Format, .data = @intFromPtr(&format) }, .{} });
+    const tiles = own.tiles orelse made: {
+        const memory = base.sys_base.AllocVec(@sizeOf(Tiles), exec.MEMF_ANY) orelse return null;
+        const made: *Tiles = @ptrCast(@alignCast(memory));
+        made.* = .{ .format = format, .seen = own.painted };
+        own.tiles = made;
+        break :made made;
+    };
+    if (tiles.format != format) {
+        forgetTiles(gb, tiles);
+        tiles.format = format;
+    }
+    return tiles;
+}
+
+/// The tile at (`column`, `row`): the one kept, else one made while
+/// fewer than `budget` are, else the one shown longest ago and not in
+/// this drawing, taken for it. Null where there is none to take.
+fn tileAt(gb: *sdk.interface.graphics.GraphicsBase, tiles: *Tiles, column: i32, row: i32, budget: u32) ?*Tile {
+    for (tiles.at[0..tiles.count]) |*t| {
+        if (t.column == column and t.row == row) return t;
+    }
+    if (tiles.count < budget) made: {
+        const t = &tiles.at[tiles.count];
+        const surface = gb.AllocBitMapTagList(&[_]TagItem{
+            .{ .tag = graphics.BMTAG_Width, .data = @intCast(tiles.width) },
+            .{ .tag = graphics.BMTAG_Height, .data = tile_side },
+            .{ .tag = graphics.BMTAG_Format, .data = tiles.format },
+            .{},
+        }) orelse break :made;
+        const rp = gb.CreateRastPortTagList(&[_]TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(surface) }, .{} }) orelse {
+            gb.FreeBitMap(surface);
+            break :made;
+        };
+        t.* = .{ .surface = surface, .rp = rp, .column = column, .row = row };
+        tiles.count += 1;
+        return t;
+    }
+    var oldest: ?*Tile = null;
+    for (tiles.at[0..tiles.count]) |*t| {
+        if (t.used == tiles.stamp) continue;
+        if (oldest) |o| {
+            if (tiles.stamp -% t.used <= tiles.stamp -% o.used) continue;
+        }
+        oldest = t;
+    }
+    const t = oldest orelse return null;
+    t.column = column;
+    t.row = row;
+    t.drawn = false;
+    return t;
+}
+
+/// The tiles kept beyond `budget` given back, those shown longest ago
+/// first; none in this drawing.
+fn trimTiles(gb: *sdk.interface.graphics.GraphicsBase, tiles: *Tiles, budget: u32) void {
+    while (tiles.count > budget) {
+        var oldest: ?usize = null;
+        for (tiles.at[0..tiles.count], 0..) |*t, i| {
+            if (t.used == tiles.stamp) continue;
+            if (oldest) |o| {
+                if (tiles.stamp -% t.used <= tiles.stamp -% tiles.at[o].used) continue;
+            }
+            oldest = i;
+        }
+        const i = oldest orelse return;
+        forgetTile(gb, &tiles.at[i]);
+        tiles.count -= 1;
+        tiles.at[i] = tiles.at[tiles.count];
+        tiles.at[tiles.count] = .{};
+    }
+}
+
+fn forgetTile(gb: *sdk.interface.graphics.GraphicsBase, tile: *Tile) void {
+    if (tile.rp) |made| gb.FreeRastPort(made);
+    if (tile.surface) |surface| gb.FreeBitMap(surface);
+    tile.* = .{};
+}
+
+/// Every tile given back. Under `shown_lock`.
+fn forgetTiles(gb: *sdk.interface.graphics.GraphicsBase, tiles: *Tiles) void {
+    for (tiles.at[0..tiles.count]) |*t| forgetTile(gb, t);
+    tiles.count = 0;
+}
+
 /// The ground in `box` right of `across` and below `down` pixels from
 /// its corner: where the page does not reach.
 fn groundBeyond(gb: *sdk.interface.graphics.GraphicsBase, rp: *graphics.RastPort, box: gc.Box, across: i32, down: i32, ground: u32) void {
@@ -856,6 +1151,7 @@ const WorkJob = struct {
     active_new: bool = false,
     press: bool = false,
     press_node: ?*const html.Node = null,
+    press_find: bool = false,
     press_x: i32 = 0,
     press_y: i32 = 0,
     keys: [key_most]u32 = @splat(0),
@@ -866,6 +1162,13 @@ const WorkJob = struct {
     /// it, the link kept; and a file field that wants files.
     outcome: u32 = html.HTMLACT_NONE,
     file_field: ?*const html.Node = null,
+    /// A press found (`press_find`): whether it was on what takes keys.
+    found: bool = false,
+    found_field: bool = false,
+    /// Where what is drawn changed, in the page's pixels; all of it
+    /// where `whole` - after a press or a key, which may change anything.
+    damage: graphics.Rect = .{},
+    whole: bool = false,
 
     fn any(job: *const WorkJob) bool {
         return job.hover_new or job.active_new or job.press or job.key_count > 0;
@@ -884,6 +1187,7 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.active_new = work.active_new;
     job.press = work.press;
     job.press_node = work.press_node;
+    job.press_find = work.press_find;
     job.press_x = work.press_x;
     job.press_y = work.press_y;
     job.keys = work.keys;
@@ -903,6 +1207,10 @@ fn workDone(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *const WorkJob) 
     defer sys.ReleaseSemaphore(&work.lock);
     work.pending -|= job.took;
     if (job.outcome != html.HTMLACT_NONE) work.outcome = job.outcome;
+    if (job.found) {
+        work.found = true;
+        work.found_field = job.found_field;
+    }
 }
 
 /// The work done on the page, on a stack as large as a layout needs:
@@ -919,6 +1227,7 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         } else if (own.hovered) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_HOVER, 0, &damage);
         }
+        job.damage = joined(job.damage, damage);
         own.hovered = job.hover;
     }
     if (job.active_new and job.active != own.activated) {
@@ -927,11 +1236,57 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         } else if (own.activated) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_ACTIVE, 0, &damage);
         }
+        job.damage = joined(job.damage, damage);
         own.activated = job.active;
     }
-    if (job.press) acted(job, page, hb.ActivateNode(page, job.press_node, job.press_x, job.press_y, &damage));
+    if (job.press or job.key_count > 0) job.whole = true;
+    if (job.press) {
+        // A press made while the page was laid out: on what is there now.
+        var pressed = job.press_node;
+        var found = true;
+        if (job.press_find) {
+            var hit: html.Hit = .{};
+            found = hb.HitPage(page, job.press_x, job.press_y, &hit) and hit.part == html.HTMLHP_CONTENT;
+            pressed = hit.node;
+            job.found = true;
+            job.found_field = found and takesKeys(hb, pressed);
+        }
+        if (found) acted(job, page, hb.ActivateNode(page, pressed, job.press_x, job.press_y, &damage));
+    }
     for (job.keys[0..job.key_count]) |k| acted(job, page, hb.PageKey(page, k, &damage));
     return 0;
+}
+
+/// The least rectangle holding both; an empty one holds nothing.
+fn joined(a: graphics.Rect, b: graphics.Rect) graphics.Rect {
+    if (b.max_x <= b.min_x or b.max_y <= b.min_y) return a;
+    if (a.max_x <= a.min_x or a.max_y <= a.min_y) return b;
+    return .{ .min_x = @min(a.min_x, b.min_x), .min_y = @min(a.min_y, b.min_y), .max_x = @max(a.max_x, b.max_x), .max_y = @max(a.max_y, b.max_y) };
+}
+
+/// What a piece of work or a frame drew otherwise - `damage`, in the
+/// page's pixels, or all of it where `whole` -, the page `size` before
+/// it, taken to the tiles: those it touches are drawn again as they come
+/// into view (html.library 1.16 damages no more than what changed). The
+/// whole page damaged, or the page grown or shrunk, counts as a change
+/// of all of it (`painted`): the view drawn whole once, then every tile
+/// again. Under `lock`, held alone.
+fn changedAt(sys: *sdk.interface.exec.ExecBase, own: *Data, damage: graphics.Rect, whole: bool, size: [2]i32) void {
+    const empty = damage.max_x <= damage.min_x or damage.max_y <= damage.min_y;
+    const all = damage.min_x <= 0 and damage.min_y <= 0 and damage.max_x >= own.width and damage.max_y >= own.height;
+    if (whole or (!empty and all) or own.width != size[0] or own.height != size[1]) {
+        own.painted +%= 1;
+        return;
+    }
+    if (empty) return;
+    sys.ObtainSemaphore(&own.shown_lock);
+    defer sys.ReleaseSemaphore(&own.shown_lock);
+    const tiles = own.tiles orelse return;
+    for (tiles.at[0..tiles.count]) |*t| {
+        const left = t.column * tiles.width;
+        const top = t.row * tile_side;
+        if (damage.max_x > left and damage.min_x < left + tiles.width and damage.max_y > top and damage.min_y < top + tile_side) t.drawn = false;
+    }
 }
 
 /// What a press or a key came to: a link or a form kept to be told the
@@ -1076,6 +1431,7 @@ fn pickFiles(base: *Base, own: *Data, field: *const html.Node, info: *classusr.G
     const page = own.page orelse return false;
     var job = FieldJob{ .hb = hb, .page = page, .node = field, .value = @ptrCast(value) };
     if (sys.NewStackRun(&fieldOn, &job, layout_stack) != 1) return false;
+    own.painted +%= 1;
     measure(hb, own, page);
     return true;
 }
@@ -1115,13 +1471,23 @@ fn askActive(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, info:
 }
 
 /// A press let go, to be done: the last one where one is still waiting.
-fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+/// Where `find`, on what the layout process finds at `x`, `y` once the
+/// page is laid out, `node` unused. With nothing else waiting, what came
+/// of work before and was not told is forgotten: the gadget stopped
+/// waiting for it - a press beside the page while a press made during a
+/// layout was still being done -, and it is not told with this press.
+fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, find: bool, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
     const sys = base.sys_base;
     const work = &own.work;
     sys.ObtainSemaphore(&work.lock);
+    if (work.pending == 0) {
+        work.outcome = html.HTMLACT_NONE;
+        work.found = false;
+    }
     if (!work.press) work.pending += 1;
     work.press = true;
     work.press_node = node;
+    work.press_find = find;
     work.press_x = x;
     work.press_y = y;
     sys.ReleaseSemaphore(&work.lock);
@@ -1144,13 +1510,17 @@ fn askKey(base: *Base, o: *Object, own: *Data, k: u32, info: ?*classusr.GadgetIn
 }
 
 /// What the work given came to, once all of it is done - `HTMLACT_NONE`
-/// where it asks the program nothing -; null while any is waiting.
+/// where it asks the program nothing -; null while any is waiting. A
+/// press the layout process found tells whether the gadget keeps the
+/// keyboard after it (`field`).
 fn taken(base: *Base, own: *Data) ?u32 {
     const sys = base.sys_base;
     const work = &own.work;
     sys.ObtainSemaphore(&work.lock);
     defer sys.ReleaseSemaphore(&work.lock);
     if (work.pending != 0) return null;
+    if (work.found) own.field = work.found_field;
+    work.found = false;
     const outcome = work.outcome;
     work.outcome = html.HTMLACT_NONE;
     return outcome;
@@ -1337,6 +1707,24 @@ fn hitAt(base: *Base, own: *Data, x: i32, y: i32, wait: bool) ?html.Hit {
         sys.ObtainSemaphoreShared(&own.lock);
     } else if (!sys.AttemptSemaphoreShared(&own.lock)) return null;
     defer sys.ReleaseSemaphore(&own.lock);
+    return hitHeld(base, own, x, y);
+}
+
+/// The hit at (`x`, `y`) if the page can be asked at once: `.busy` while
+/// it is laid out, `.none` where there is nothing to hit. Asked on
+/// intuition's input task alone.
+const Asked = union(enum) { busy, none, hit: html.Hit };
+
+fn hitNow(base: *Base, own: *Data, x: i32, y: i32) Asked {
+    const sys = base.sys_base;
+    if (!sys.AttemptSemaphoreShared(&own.lock)) return .busy;
+    defer sys.ReleaseSemaphore(&own.lock);
+    return if (hitHeld(base, own, x, y)) |hit| .{ .hit = hit } else .none;
+}
+
+/// The hit at (`x`, `y`), the page held.
+fn hitHeld(base: *Base, own: *Data, x: i32, y: i32) ?html.Hit {
+    const sys = base.sys_base;
     const page = own.page orelse return null;
     const stack = own.input_stack orelse return null;
     if (own.laid_width == 0) return null;
@@ -1376,7 +1764,11 @@ fn markTo(base: *Base, own: *Data, to: ?html.Place) bool {
     } else {
         own.marked = false;
     }
-    return sys.StackRun(&markOn, &job, stack, input_stack_size) == 1;
+    // Counted as a change either way: a mark that ran out of memory has
+    // taken the last one away.
+    const marked = sys.StackRun(&markOn, &job, stack, input_stack_size) == 1;
+    own.painted +%= 1;
+    return marked;
 }
 
 /// What `scrollOn` is handed on the input stack: a box that scrolls
@@ -1422,7 +1814,9 @@ fn scrollTo(base: *Base, own: *Data, node: *const html.Node, x: i32, y: i32) boo
     const stack = own.input_stack orelse return false;
     if (own.laid_width == 0) return false;
     var job = ScrollJob{ .hb = htmlOf(base), .page = page, .node = node, .x = x, .y = y };
-    return sys.StackRun(&scrollOn, &job, stack, input_stack_size) == 1;
+    if (sys.StackRun(&scrollOn, &job, stack, input_stack_size) != 1) return false;
+    own.painted +%= 1;
+    return true;
 }
 
 /// A box's thumb along one of its bars, in pixels, as html.library
@@ -1588,9 +1982,24 @@ fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.Gadget
     own.mode = .none;
     own.press_x = at.x;
     own.press_y = at.y;
-    const hit = hitAt(base, own, at.x, at.y, true) orelse return gc.GMR_NOREUSE;
+    // With html.library 1.6 and on, a press while the page is laid out
+    // is kept, not waited for: the input task holds every window.
+    const hit = if (own.forms) switch (hitNow(base, own, at.x, at.y)) {
+        .hit => |h| h,
+        .none => return gc.GMR_NOREUSE,
+        .busy => {
+            own.field = false;
+            own.mode = .deferred;
+            return gc.GMR_MEACTIVE;
+        },
+    } else hitAt(base, own, at.x, at.y, true) orelse return gc.GMR_NOREUSE;
+    return pressOn(base, o, own, info, hit, at.x, at.y);
+}
+
+/// A press on what `hit` is at (`x`, `y`) in the page.
+fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit: html.Hit, x: i32, y: i32) u32 {
     if (hit.part != html.HTMLHP_CONTENT) {
-        const answer = pressBar(base, o, own, info, hit, at.x, at.y);
+        const answer = pressBar(base, o, own, info, hit, x, y);
         if (answer == gc.GMR_MEACTIVE) own.mode = .thumb;
         return answer;
     }
@@ -1619,8 +2028,46 @@ fn handleInput(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
         .thumb => thumbInput(base, cl, o, own, input, info, event),
         .pressing => pressInput(base, cl, o, own, input, info, event),
         .waiting, .keys => keysInput(base, cl, o, own, input, info, event),
+        .deferred => deferredInput(base, cl, o, own, input, info, event),
         .none => gc.GMR_NOREUSE,
     };
+}
+
+/// A press made while the page was laid out (`press`), the button held:
+/// done where it was made once the page can be asked, and this event
+/// handled as the press's; let go first, handed to the layout process
+/// as a press let go where it was made, which finds what is there once
+/// the page is laid out - the gadget waiting for what came of it, as
+/// after any press let go. Dragged beyond the slack first, nothing.
+fn deferredInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (isPointer(event)) {
+        const at = placeIn(base, cl, o, input.mouse);
+        if (@abs(at.x - own.press_x) > drag_slack or @abs(at.y - own.press_y) > drag_slack) own.dragging = true;
+    }
+    switch (hitNow(base, own, own.press_x, own.press_y)) {
+        .busy => {},
+        .none => {
+            own.mode = .none;
+            input.termination.* = 0;
+            return gc.GMR_NOREUSE;
+        },
+        .hit => |hit| {
+            const dragged = own.dragging;
+            const answer = pressOn(base, o, own, info, hit, own.press_x, own.press_y);
+            own.dragging = dragged;
+            if (answer != gc.GMR_MEACTIVE) return answer;
+            return handleInput(base, cl, o, input);
+        },
+    }
+    if (!isPointer(event) or event.code != ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) return gc.GMR_MEACTIVE;
+    input.termination.* = 0;
+    if (own.dragging) {
+        own.mode = .none;
+        return gc.GMR_NOREUSE;
+    }
+    askPress(base, o, own, null, true, own.press_x, own.press_y, info);
+    own.mode = .waiting;
+    return gc.GMR_MEACTIVE;
 }
 
 /// A thumb held: dragged until the button is let go.
@@ -1665,7 +2112,7 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
         if (hitAt(base, own, at.x, at.y, false)) |hit| {
             if (hit.node != own.press_node) return gc.GMR_NOREUSE;
         }
-        askPress(base, o, own, own.press_node, at.x, at.y, info);
+        askPress(base, o, own, own.press_node, false, at.x, at.y, info);
         own.mode = .waiting;
         return gc.GMR_MEACTIVE;
     }
@@ -1920,12 +2367,14 @@ fn goTo(base: *Base, cl: *Class, o: *Object, msg: *dtc.DtGoto) usize {
         if (changes) |t| {
             var job = TargetJob{ .hb = hb, .page = page, .node = t, .set = if (node != null) html.HTMLSTATE_TARGET else 0 };
             _ = sys.NewStackRun(&targetOn, &job, layout_stack);
+            own.painted +%= 1;
             own.target = node;
             measure(hb, own, page);
         }
         if (own.forms) {
             var job = FragmentJob{ .hb = hb, .page = page, .directives = directives, .node = node };
             _ = sys.NewStackRun(&fragmentOn, &job, layout_stack);
+            own.painted +%= 1;
             if (node != null) {
                 if (!job.revealed) return 0;
                 top = job.reveal.y;
