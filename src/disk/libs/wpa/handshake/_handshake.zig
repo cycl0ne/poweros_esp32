@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The key handshake as a library object: what CreateHandshake makes, the
-//! machine (eapol.zig) inside it, and its Env - the calls the machine
+//! machines inside it - SAE's (sae.zig) for a WPA3 network, then the key
+//! handshake's (eapol.zig) - and the key handshake's Env, the calls it
 //! makes outside itself, which become the maker's hook.
 //!
-//! **One object per join.** It holds what the machine needs and keeps for
-//! the join's length: the network's key, both addresses, the station's
-//! element and the access point's, the hook, and crypto.library. The
+//! **One object per join.** It holds what the machines need and keep for
+//! the join's length: the network's key (from the passphrase, or from
+//! SAE once it is through), both addresses, the station's elements and
+//! the access point's, the hook, and crypto.library. The key handshake's
 //! machine is the object's own field and points back at it, so the object
 //! is made in place (`AllocVec`) and never moved.
 //!
@@ -24,12 +26,15 @@ const UtilityBase = sdk.interface.utility.UtilityBase;
 const WPABase = @import("../wpa_base.zig").WPABase;
 const keys = @import("../key/keys.zig");
 const eapol = @import("eapol.zig");
+const sae = @import("sae.zig");
 
 pub const Machine = eapol.Handshake(Session);
 
 /// The longest access point's element kept. One longer can't be held to
 /// compare with what message 3 repeats, so the handshake isn't made.
 pub const network_max = 96;
+/// The longest RSN extension element of the access point's kept.
+pub const extension_max = 16;
 
 pub const Session = struct {
     crypto_base: *CryptoBase,
@@ -42,6 +47,14 @@ pub const Session = struct {
     own_len: usize = 0,
     network: [network_max]u8 = @splat(0),
     network_len: usize = 0,
+    extension: [extension_max]u8 = @splat(0),
+    extension_len: usize = 0,
+    /// The key management is SAE, and SAE's exchange, until it is
+    /// through.
+    uses_sae: bool = false,
+    exchange: sae.Sae = .{},
+    /// Both sides offered protected management frames.
+    protected: bool = false,
     /// The frames asked to be sent so far, and the number of message 4's
     /// - the one whose going lets the keys in.
     sent: u32 = 0,
@@ -78,6 +91,18 @@ pub const Session = struct {
         return session.network[0..session.network_len];
     }
 
+    pub fn apExtension(session: *Session) []const u8 {
+        return session.extension[0..session.extension_len];
+    }
+
+    pub fn usesSae(session: *Session) bool {
+        return session.uses_sae;
+    }
+
+    pub fn managementProtected(session: *Session) bool {
+        return session.protected;
+    }
+
     /// A frame to send, numbered. Message 4 is the one sent while keys
     /// wait to go in (`pending`): the machine holds message 3's from just
     /// before it builds message 4 until it has gone.
@@ -111,6 +136,32 @@ pub const Session = struct {
 
     pub fn leave(session: *Session, reason: u8) void {
         session.tell(.{ .kind = wpa.WPAHM_LEAVE, .reason = reason });
+    }
+
+    // --- SAE ---------------------------------------------------------------
+
+    /// The frame SAE's exchange is at, to the access point.
+    pub fn sendAuthentication(session: *Session) void {
+        const body = session.exchange.frame[0..session.exchange.frame_len];
+        session.tell(.{ .kind = wpa.WPAHM_AUTHENTICATE, .data = body.ptr, .length = @intCast(body.len) });
+    }
+
+    /// What a frame of SAE's exchange led to, done: the answer sent, the
+    /// PMK taken once it is through, or the join given up.
+    pub fn authenticationOutcome(session: *Session, outcome: sae.Outcome) void {
+        switch (outcome) {
+            .none => {},
+            .send => session.sendAuthentication(),
+            .accepted => {
+                session.key = session.exchange.pmk;
+                session.exchange.clear();
+                session.tell(.{ .kind = wpa.WPAHM_AUTHENTICATED });
+            },
+            .failed => |status| {
+                session.exchange.clear();
+                session.tell(.{ .kind = wpa.WPAHM_LEAVE, .reason = status });
+            },
+        }
     }
 
     /// The maker's hook called with `message`.

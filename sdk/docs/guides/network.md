@@ -928,37 +928,57 @@ pause when the station comes off it, and when the stick is plugged in
 again. It picks a network's access point as `mt7922.device` does. It
 does not answer `S2_GETCRYPTTYPES`.
 
-### WPA2-Personal for a radio that leaves it to the host: wpa.library
+### WPA2- and WPA3-Personal for a radio that leaves it to the host: wpa.library
 
 A radio that associates by itself but leaves the keys to the host - the
 ESP32-S3's and the AIC8800 do - takes WPA2-Personal from `LIBS:wpa.library`
-([autodocs](../autodocs/wpa.md), structures in `sdk.wpa`). A join, in
-order:
+([autodocs](../autodocs/wpa.md), structures in `sdk.wpa`), and a radio
+whose driver also sends and receives authentication frames takes
+WPA3-Personal (SAE) from it. A join, in order:
 
-1. `PassphraseKey`: the network's key from its passphrase and name -
-   PBKDF2's 8192 hashes, so a driver keeps it for the next join.
-2. `StationElement`: the RSN element to associate with, made from the
-   access point's; 0 for a network that asks for more than WPA2-Personal
-   with CCMP (SAE, 802.1X, TKIP alone, protected management frames
-   required), so a driver knows before it tries.
-3. The radio associates, with that element in its request.
-4. `CreateHandshake` with both elements, both addresses, the key and a
-   utility Hook; every EAPOL frame from the access point to
-   `HandshakeFrame`. The hook is called with a `HandshakeMessage`:
-   `WPAHM_SEND` a frame to send at once, `WPAHM_PAIRWISEKEY` and
-   `WPAHM_GROUPKEY` a key to install, `WPAHM_AUTHORIZED` the port may
-   open, `WPAHM_LEAVE` the handshake gives up.
-5. `HandshakeSent` with each frame's number (the `WPAHM_SEND` message's)
+1. `StationElement`: the elements to associate with, made from the
+   access point's RSN element and its RSN extension element (or null),
+   and the key managements the driver can carry (`WPA_AKM_PSK`, and
+   `WPA_AKM_SAE`). SAE where the network offers it and the driver can,
+   with protected management frames (required where the access point
+   requires them, its management cipher BIP-CMAC-128), and H2E's
+   extension element after the RSN element where the access point has
+   H2E; else the pre-shared key. 0 for a network that asks for more than
+   that (802.1X, TKIP alone, protected management frames without SAE),
+   so a driver knows before it tries.
+2. With the pre-shared key, `PassphraseKey`: the network's key from its
+   passphrase and name - PBKDF2's 8192 hashes, so a driver keeps it for
+   the next join. SAE makes its own key.
+3. `CreateHandshake` with both sides' elements, both addresses, a
+   utility Hook, and the key - or, for SAE, the passphrase, the network's
+   name and, for a passphrase that goes by one, its identifier.
+4. For SAE, `StartAuthentication`: the hook is asked to send the commit
+   (`WPAHM_AUTHENTICATE`, an authentication frame's body from the
+   algorithm number on), and every authentication frame from the access
+   point goes to `AuthenticationFrame`, which answers with the confirm;
+   once the access point's confirm checks, `WPAHM_AUTHENTICATED` says to
+   associate. With no answer for a while, `StartAuthentication` again
+   sends the frame the exchange is at once more. A refusal gives up
+   with `WPAHM_LEAVE`, its `reason` the access point's status. Without
+   SAE the radio authenticates with the open system.
+5. The radio associates, with the station's elements in its request;
+   every EAPOL frame from the access point goes to `HandshakeFrame`. The
+   hook is called with a `HandshakeMessage`: `WPAHM_SEND` a frame to send
+   at once, `WPAHM_PAIRWISEKEY` and `WPAHM_GROUPKEY` a key to install
+   (with protected management frames, the integrity group key too, number
+   4 or 5 with the cipher `WPA_CIPHER_AES_128_CMAC`), `WPAHM_AUTHORIZED`
+   the port may open, `WPAHM_LEAVE` the handshake gives up.
+6. `HandshakeSent` with each frame's number (the `WPAHM_SEND` message's)
    once it has gone over the air: after message 4's the keys come, then
    the port - message 4 itself has to leave unencrypted, and a late
    confirmation of message 2 lets nothing in.
-6. `DeleteHandshake` when the station leaves; it wipes the keys.
+7. `DeleteHandshake` when the station leaves; it wipes the keys.
 
-The hook runs inside `HandshakeFrame` and `HandshakeSent`, on the
-caller's task: a driver that must not send a request to its radio from
-there notes the keys and installs them once the call has returned.
-`ParseSecurity` reads what any RSN or WPA element offers, for a scan's
-list.
+The hook runs inside `StartAuthentication`, `AuthenticationFrame`,
+`HandshakeFrame` and `HandshakeSent`, on the caller's task: a driver that
+must not send a request to its radio from there notes what it is asked
+and does it once the call has returned. `ParseSecurity` reads what any
+RSN or WPA element offers, for a scan's list.
 
 ## A serial line: slip.device
 

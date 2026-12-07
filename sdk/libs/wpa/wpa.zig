@@ -3,30 +3,45 @@
 //! element offers, the station's key handshake and what it asks of its
 //! driver, the tags it is made with. The calls are in `sdk.interface.wpa`.
 //!
-//! **What it is for.** A Wi-Fi driver whose radio leaves WPA2-Personal to
-//! the host: the radio authenticates and associates, and the host derives
-//! the keys, answers the access point's EAPOL-Key frames and hands the
-//! keys back to the radio. The library does the host's part; the driver
-//! carries frames and installs keys.
+//! **What it is for.** A Wi-Fi driver whose radio leaves WPA2-Personal, or
+//! WPA3-Personal, to the host: the radio sends and receives the frames,
+//! and the host runs SAE's authentication (WPA3), derives the keys,
+//! answers the access point's EAPOL-Key frames and hands the keys back to
+//! the radio. The library does the host's part; the driver carries frames
+//! and installs keys.
 //!
 //! **A join, in order:**
 //!
-//! 1. `PassphraseKey`: the network's key, from its passphrase and name.
-//!    PBKDF2's rounds take a while; a driver keeps the key and makes it
-//!    again only for another network or passphrase.
-//! 2. `StationElement`: the RSN element the station associates with,
-//!    made from the access point's (CCMP for its traffic, the access
-//!    point's cipher for the group's).
-//! 3. The radio associates, with that element.
-//! 4. `CreateHandshake`, with both elements, both addresses, the key and
-//!    the driver's hook; every EAPOL frame from the access point to
-//!    `HandshakeFrame`. The hook is asked to send the replies.
-//! 5. `HandshakeSent` with each reply's number once it has gone over the
+//! 1. `StationElement`: the elements the station associates with, made
+//!    from the access point's - CCMP for its traffic, the access point's
+//!    cipher for the group's, and SAE where the network offers it and the
+//!    driver says it can carry it (with protected management frames, and
+//!    H2E's RSN extension element where the access point has H2E), else
+//!    the pre-shared key.
+//! 2. With the pre-shared key, `PassphraseKey`: the network's key, from
+//!    its passphrase and name. PBKDF2's rounds take a while; a driver
+//!    keeps the key and makes it again only for another network or
+//!    passphrase. SAE makes its own key from the passphrase.
+//! 3. `CreateHandshake`, with both sides' elements, both addresses, the
+//!    key (or, for SAE, the passphrase and the network's name) and the
+//!    driver's hook.
+//! 4. The radio authenticates. For SAE, `StartAuthentication` sends the
+//!    commit through the hook (WPAHM_AUTHENTICATE), every authentication
+//!    frame from the access point goes to `AuthenticationFrame`, and once
+//!    the exchange is through the hook is told (WPAHM_AUTHENTICATED); a
+//!    driver with no answer for a while calls `StartAuthentication` again,
+//!    which sends the frame the exchange is at once more. Without SAE the
+//!    radio authenticates with the open system on its own.
+//! 5. The radio associates, with the station's elements; every EAPOL frame
+//!    from the access point goes to `HandshakeFrame`. The hook is asked to
+//!    send the replies.
+//! 6. `HandshakeSent` with each reply's number once it has gone over the
 //!    air. After message 4's the hook is handed the pairwise key, the
-//!    group key, and told the port may open (`WPAHM_AUTHORIZED`).
-//! 6. A group rekey later comes the same way: a frame in, the group key
+//!    group key - and, with protected management frames, the integrity
+//!    group key - and told the port may open (`WPAHM_AUTHORIZED`).
+//! 7. A group rekey later comes the same way: a frame in, the group keys
 //!    out through the hook, a reply sent.
-//! 7. `DeleteHandshake` when the station leaves.
+//! 8. `DeleteHandshake` when the station leaves.
 
 const utility = @import("../utility/utility.zig");
 
@@ -38,8 +53,11 @@ pub const WPA_KEY_BYTES = 32;
 /// A passphrase: 8 to 63 characters, or the key itself in 64 hex digits.
 pub const WPA_PASSPHRASE_MIN = 8;
 pub const WPA_PASSPHRASE_MAX = 64;
-/// The longest element StationElement makes.
-pub const WPA_ELEMENT_MAX = 22;
+/// The most StationElement makes: the RSN element and the RSN extension
+/// element after it.
+pub const WPA_ELEMENT_MAX = 25;
+/// The longest passphrase identifier SAE takes (WPAH_PasswordId).
+pub const WPA_IDENTIFIER_MAX = 32;
 
 /// A key handshake: what CreateHandshake makes. Only wpa.library knows
 /// what is in it.
@@ -114,12 +132,20 @@ pub const Security = extern struct {
 /// - WPAHM_AUTHORIZED: the keys are in: open the port for the station's
 ///   traffic.
 /// - WPAHM_LEAVE: the handshake gives up: leave the network, with
-///   `reason`.
+///   `reason` - or, while SAE's exchange runs, give the join up, `reason`
+///   being the status the exchange failed with.
+/// - WPAHM_AUTHENTICATE: send an authentication frame to the access point
+///   whose body - from the authentication algorithm number on - is `data`
+///   (`length` bytes). SAE's commit and confirm (since 1.2).
+/// - WPAHM_AUTHENTICATED: SAE's exchange is through: associate now (since
+///   1.2).
 pub const WPAHM_SEND: u32 = 1;
 pub const WPAHM_PAIRWISEKEY: u32 = 2;
 pub const WPAHM_GROUPKEY: u32 = 3;
 pub const WPAHM_AUTHORIZED: u32 = 4;
 pub const WPAHM_LEAVE: u32 = 5;
+pub const WPAHM_AUTHENTICATE: u32 = 6;
+pub const WPAHM_AUTHENTICATED: u32 = 7;
 
 /// The message the handshake's hook is called with; the object is the
 /// Handshake. Valid only during the call: a driver copies what it keeps.
@@ -129,13 +155,15 @@ pub const HandshakeMessage = extern struct {
     /// The frame or the key.
     data: ?[*]const u8 = null,
     length: u32 = 0,
-    /// The group key's number, 1 to 3.
+    /// The group key's number: 1 to 3 for the group's traffic, 4 or 5 for
+    /// the integrity group key of protected management frames.
     index: u32 = 0,
-    /// The key's cipher: WPA_CIPHER_CCMP, or WPA_CIPHER_TKIP for a group
-    /// key of 32 bytes.
+    /// The key's cipher: WPA_CIPHER_CCMP, WPA_CIPHER_TKIP for a group key
+    /// of 32 bytes, or WPA_CIPHER_AES_128_CMAC for the integrity group key
+    /// (BIP-CMAC-128).
     cipher: u32 = 0,
-    /// The group key's receive sequence counter, low byte first: six
-    /// bytes, the rest zero.
+    /// The group key's receive sequence counter - the integrity group
+    /// key's packet number - low byte first: six bytes, the rest zero.
     rsc: [8]u8 = @splat(0),
     /// The access point marked the group key to send with as well. A
     /// station with a pairwise key sends with that, never with this.
@@ -159,14 +187,15 @@ pub const WPAHS_DONE: u32 = 2;
 
 pub const WPAH_Dummy = utility.TAG_USER + 0x60700;
 /// `*const [WPA_KEY_BYTES]u8`: the network's key (PassphraseKey).
-/// Required.
+/// Required for the pre-shared key.
 pub const WPAH_Key = WPAH_Dummy + 0x01;
 /// `*const [6]u8`: the access point's address. Required.
 pub const WPAH_Authenticator = WPAH_Dummy + 0x02;
 /// `*const [6]u8`: the station's own address. Required.
 pub const WPAH_Supplicant = WPAH_Dummy + 0x03;
-/// `[*]const u8`: the element the station associated with, from its id
-/// on (its length is its second byte). Required.
+/// `[*]const u8`: the elements the station associates with, as
+/// StationElement made them: the RSN element from its id on, and the RSN
+/// extension element straight after it where there is one. Required.
 pub const WPAH_StationElement = WPAH_Dummy + 0x04;
 /// `[*]const u8`: the access point's element, from its beacon or probe
 /// response, from its id on. Message 3 must repeat it. Required.
@@ -174,3 +203,18 @@ pub const WPAH_NetworkElement = WPAH_Dummy + 0x05;
 /// `*utility.Hook`: what the handshake asks its driver through
 /// (WPAHM_*). Required.
 pub const WPAH_Hook = WPAH_Dummy + 0x06;
+/// `[*:0]const u8`: the passphrase, as the user gave it. Required for
+/// SAE (since 1.2).
+pub const WPAH_Password = WPAH_Dummy + 0x07;
+/// `[*]const u8` and `u32`: the network's name and its length. Required
+/// for SAE (since 1.2).
+pub const WPAH_Ssid = WPAH_Dummy + 0x08;
+pub const WPAH_SsidLength = WPAH_Dummy + 0x09;
+/// `[*:0]const u8`: the identifier the passphrase goes by, for a network
+/// with several, up to WPA_IDENTIFIER_MAX bytes. SAE only; none by
+/// default (since 1.2).
+pub const WPAH_PasswordId = WPAH_Dummy + 0x0A;
+/// `[*]const u8`: the access point's RSN extension element (244), from
+/// its beacon or probe response, from its id on. Message 3 must repeat
+/// it. None by default (since 1.2).
+pub const WPAH_NetworkExtension = WPAH_Dummy + 0x0B;

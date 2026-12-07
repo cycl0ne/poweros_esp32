@@ -1,7 +1,7 @@
-//! wpa.library's functions: a Wi-Fi station's WPA2-Personal side for a
-//! driver whose radio leaves it to the host - the network's key from its
-//! passphrase, the station's RSN element, and the 4-way and group key
-//! handshakes. Open it with OpenLibrary("wpa.library", 1); the structures
+//! wpa.library's functions: a Wi-Fi station's WPA2- and WPA3-Personal
+//! side for a driver whose radio leaves it to the host - the network's
+//! key from its passphrase, the station's RSN element, SAE's
+//! authentication, and the 4-way and group key handshakes. Open it with OpenLibrary("wpa.library", 1); the structures
 //! are in sdk.wpa.
 ##include libs/wpa/wpa as wpa
 ##include libs/utility/utility as utility
@@ -16,10 +16,11 @@ bool PassphraseKey([*:0]const u8 passphrase, [*]const u8 ssid, u32 ssid_length, 
 /// What the RSN or WPA element at `element` (from its id on) offers, into
 /// `security`: false for one that makes no sense.
 bool ParseSecurity([*]const u8 element, *wpa.Security security)
-/// The RSN element a station joins the access point's (`element`) with,
-/// into `into` (`size` bytes): its length, 0 when the network asks for
-/// what the library does not do.
-u32 StationElement([*]const u8 element, [*]u8 into, u32 size)
+/// The elements a station joins the access point's (`element`, and its
+/// RSN extension `extension` or null) with, of the key managements
+/// `managements` (WPA_AKM_*) the driver can, into `into` (`size` bytes):
+/// their length, 0 when the network asks for what neither does.
+u32 StationElement([*]const u8 element, ?[*]const u8 extension, u32 managements, [*]u8 into, u32 size)
 /// A key handshake, as the tags say (WPAH_*): null when one is missing
 /// or there is no memory.
 ?*wpa.Handshake CreateHandshake(?[*]const utility.TagItem tags)
@@ -33,4 +34,10 @@ void HandshakeFrame(*wpa.Handshake handshake, [*]const u8 frame, u32 length)
 void HandshakeSent(*wpa.Handshake handshake, u32 frame)
 /// Where the handshake stands: WPAHS_*.
 u32 HandshakeStatus(*wpa.Handshake handshake)
+/// SAE's commit sent through the hook, or the frame the exchange is at
+/// sent again: false for a handshake that is not SAE's.
+bool StartAuthentication(*wpa.Handshake handshake)
+/// An authentication frame from the access point, its body from the
+/// algorithm number on (`length` bytes), into SAE's exchange.
+void AuthenticationFrame(*wpa.Handshake handshake, [*]const u8 body, u32 length)
 ##end

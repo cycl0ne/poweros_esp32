@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Host tests of wpa.library's WPA2 key handshake (`handshake/eapol.zig`) on crypto.library
-//! made on the host. A mock access point plays the other side: it derives
+//! Host tests of wpa.library's key handshakes (`handshake/eapol.zig`) on
+//! crypto.library made on the host. A mock access point plays the other side: it derives
 //! the same pairwise key, sends message 1 and message 3 (the group key
 //! wrapped under the key encryption key), and checks the station's
 //! message 2 and message 4 - their nonce, their replay counter, and their
@@ -13,7 +13,10 @@
 //! later tests are the awkward frames: key data too long to fit an
 //! outgoing frame, bytes past the length the 802.1X header declares, a
 //! forged replay counter, a handshake the access point starts over, and a
-//! group rekey.
+//! group rekey. The last ones are the handshake after SAE, the access
+//! point's keys and MICs made with std's HMAC-SHA-256 and AES-CMAC: key
+//! descriptor version 0 or 3, the integrity group key, and the RSN
+//! extension element message 3 must repeat.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -40,6 +43,20 @@ const Ap = struct {
     ap_rsn_len: usize = 0,
     sta_rsn: [24]u8 = undefined,
     sta_rsn_len: usize = 0,
+    /// The beacon's RSN extension element, if it had one.
+    ap_rsnxe: [3]u8 = .{ 244, 1, 0x20 },
+    ap_rsnxe_len: usize = 0,
+    /// The key management is SAE's, with this key descriptor version (0
+    /// or 3); management frames are protected.
+    sae: bool = false,
+    sae_version: u16 = 0,
+    protected: bool = false,
+    /// The integrity group key, its number and its packet number.
+    igtk: [16]u8 = @splat(0x49),
+    ipn: [6]u8 = .{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 },
+    installed_igtk: ?[16]u8 = null,
+    installed_igtk_index: u8 = 0,
+    installed_ipn: [6]u8 = @splat(0),
     gtk: [16]u8 = @splat(0x6C),
     /// The group key's receive sequence counter as the access point sends
     /// it; the station installs the first six bytes.
@@ -80,6 +97,15 @@ const Ap = struct {
     pub fn apIe(ap: *Ap) []const u8 {
         return ap.ap_rsn[0..ap.ap_rsn_len];
     }
+    pub fn apExtension(ap: *Ap) []const u8 {
+        return ap.ap_rsnxe[0..ap.ap_rsnxe_len];
+    }
+    pub fn usesSae(ap: *Ap) bool {
+        return ap.sae;
+    }
+    pub fn managementProtected(ap: *Ap) bool {
+        return ap.protected;
+    }
     pub fn send(ap: *Ap, frame: []const u8) void {
         @memcpy(ap.last[0..frame.len], frame);
         ap.last_len = frame.len;
@@ -89,7 +115,12 @@ const Ap = struct {
         ap.installed_ptk = tk[0..16].*;
     }
     pub fn installGroup(ap: *Ap, cipher: u32, index: u8, tx: bool, rsc: []const u8, gtk: []const u8) void {
-        _ = cipher;
+        if (cipher == sdk.wpa.WPA_CIPHER_AES_128_CMAC) {
+            ap.installed_igtk = gtk[0..16].*;
+            ap.installed_igtk_index = index;
+            ap.installed_ipn = rsc[0..6].*;
+            return;
+        }
         ap.installed_gtk = gtk[0..16].*;
         ap.installed_index = index;
         ap.installed_tx = tx;
@@ -190,7 +221,9 @@ const gtk_kde = [_]u8{ 0xDD, 0x16, 0x00, 0x0F, 0xAC, 0x01, 0x05, 0x00 } ++ [_]u8
 /// An EAPOL-Key frame the access point sends with the replay counter
 /// `counter`, and its MIC (where `mic`) under the KCK. `key_data` is
 /// already in the clear or wrapped as the key information says.
-fn apFrameAt(ap: *Ap, out: []u8, key_info: u16, mic: bool, key_data: []const u8, counter: u64) usize {
+fn apFrameAt(ap: *Ap, out: []u8, key_info_v2: u16, mic: bool, key_data: []const u8, counter: u64) usize {
+    // After SAE, the key management's version in place of 2.
+    const key_info = if (ap.sae) key_info_v2 & ~@as(u16, 7) | ap.sae_version else key_info_v2;
     const total = header_bytes + key_data.len;
     @memset(out[0..total], 0);
     out[0] = 1; // version
@@ -205,10 +238,43 @@ fn apFrameAt(ap: *Ap, out: []u8, key_info: u16, mic: bool, key_data: []const u8,
     if (key_data.len != 0) @memcpy(out[header_bytes .. header_bytes + key_data.len], key_data);
     if (mic) {
         var made: [16]u8 = undefined;
-        _ = keys.mic(ap.cb, &ap.ptk.kck, out[0..total], &made);
+        apMic(ap, out[0..total], &made);
         @memcpy(out[off_mic .. off_mic + 16], &made);
     }
     return total;
+}
+
+/// The MIC the access point makes, or checks: HMAC-SHA1's first 16
+/// bytes, or after SAE std's AES-128-CMAC.
+fn apMic(ap: *Ap, frame: []const u8, out: *[16]u8) void {
+    if (ap.sae) {
+        std.crypto.auth.cmac.CmacAes128.create(out, frame, &ap.ptk.kck);
+    } else {
+        _ = keys.mic(ap.cb, &ap.ptk.kck, frame, out);
+    }
+}
+
+/// After SAE, the pairwise key as the access point derives it with std:
+/// 802.11's KDF on HMAC-SHA-256 under the PMK, "Pairwise key expansion",
+/// the addresses and the nonces each smaller first, 384 bits.
+fn saePtk(ap: *Ap) keys.Ptk {
+    const order = std.mem.order;
+    const addresses = if (order(u8, &ap.aa, &ap.spa) == .lt) ap.aa ++ ap.spa else ap.spa ++ ap.aa;
+    const nonces = if (order(u8, &ap.anonce, &ap.snonce_given) == .lt) ap.anonce ++ ap.snonce_given else ap.snonce_given ++ ap.anonce;
+    var out: [48]u8 = undefined;
+    for (0..2) |block| {
+        var mac = std.crypto.auth.hmac.sha2.HmacSha256.init(&ap.pmk_key);
+        mac.update(&[_]u8{ @intCast(block + 1), 0 });
+        mac.update("Pairwise key expansion");
+        mac.update(&addresses);
+        mac.update(&nonces);
+        mac.update(&[_]u8{ 0x80, 0x01 }); // 384 bits
+        var hash: [32]u8 = undefined;
+        mac.final(&hash);
+        const take = @min(32, out.len - 32 * block);
+        @memcpy(out[32 * block ..][0..take], hash[0..take]);
+    }
+    return .{ .kck = out[0..16].*, .kek = out[16..32].*, .tk = out[32..48].* };
 }
 
 /// The same, with the access point's next counter.
@@ -256,16 +322,41 @@ const Joined = struct {
     }
 };
 
+/// How an access point is set up: after SAE (key descriptor version 0
+/// or 3), with protected management frames, with an RSN extension
+/// element in its beacon.
+const Setup = struct {
+    sae: bool = false,
+    sae_version: u16 = 0,
+    protected: bool = false,
+    extension: bool = false,
+};
+
 /// A fresh rig through message 1, message 2 checked.
 fn upToMessage2(joined: *Joined) !void {
+    return upToMessage2With(joined, .{});
+}
+
+fn upToMessage2With(joined: *Joined, setup: Setup) !void {
     joined.rig = try Rig.init();
-    joined.ap = .{ .cb = joined.rig.cb, .pmk_key = undefined };
+    joined.ap = .{
+        .cb = joined.rig.cb,
+        .pmk_key = undefined,
+        .sae = setup.sae,
+        .sae_version = setup.sae_version,
+        .protected = setup.protected,
+        .ap_rsnxe_len = if (setup.extension) 3 else 0,
+    };
     const ap = &joined.ap;
     try testing.expect(keys.pairwiseMaster(ap.cb, "swordfish123", "Hortensienweg", &ap.pmk_key));
     ap.ap_rsn_len = rsnElement(&ap.ap_rsn);
     ap.sta_rsn_len = rsnElement(&ap.sta_rsn);
     // The access point derives the same PTK.
-    try testing.expect(keys.pairwiseTransient(ap.cb, &ap.pmk_key, &ap.aa, &ap.spa, &ap.anonce, &ap.snonce_given, &ap.ptk));
+    if (setup.sae) {
+        ap.ptk = saePtk(ap);
+    } else {
+        try testing.expect(keys.pairwiseTransient(ap.cb, &ap.pmk_key, &ap.aa, &ap.spa, &ap.anonce, &ap.snonce_given, &ap.ptk));
+    }
     joined.hs = eapol.Handshake(Ap).init(ap);
 
     var msg: [rx_max]u8 = undefined;
@@ -291,7 +382,7 @@ fn checkReply(joined: *Joined, length: usize) !void {
     @memcpy(copy[0..reply.len], reply);
     @memset(copy[off_mic .. off_mic + 16], 0);
     var want: [16]u8 = undefined;
-    _ = keys.mic(ap.cb, &ap.ptk.kck, copy[0..reply.len], &want);
+    apMic(ap, copy[0..reply.len], &want);
     try testing.expectEqualSlices(u8, &want, reply[off_mic .. off_mic + 16]);
 }
 
@@ -469,6 +560,115 @@ test "a group rekey installs the new key and is answered" {
     try checkReply(&joined, 14 + header_bytes);
 
     try joined.rig.deinit();
+}
+
+// --- after SAE ------------------------------------------------------------------
+
+/// The IGTK KDE: OUI 00-0F-AC type 9, the key's number in two bytes, its
+/// packet number in six, the key.
+fn igtkKde(ap: *Ap, index: u8) [2 + 4 + 2 + 6 + 16]u8 {
+    return [_]u8{ 0xDD, 28, 0x00, 0x0F, 0xAC, 0x09, index, 0x00 } ++ ap.ipn ++ ap.igtk;
+}
+
+/// The key information of the station's last reply.
+fn replyInfo(ap: *Ap) u16 {
+    return @as(u16, ap.last[14 + off_info]) << 8 | ap.last[14 + off_info + 1];
+}
+
+test "after SAE: KDF-SHA-256's keys, AES-CMAC's MICs, version 0, and the integrity group key after message 4" {
+    var joined: Joined = undefined;
+    try upToMessage2With(&joined, .{ .sae = true, .protected = true, .extension = true });
+    const ap = &joined.ap;
+    // Message 2 under AES-CMAC (checked in upToMessage2With), version 0.
+    try testing.expectEqual(@as(u16, key_pairwise | key_mic), replyInfo(ap));
+
+    var msg: [rx_max]u8 = undefined;
+    const extras = ap.ap_rsnxe ++ igtkKde(ap, 4);
+    const length = try joined.message3(&msg, &extras);
+    joined.hs.rx(msg[0..length]);
+    try testing.expect(ap.left == null);
+    try checkReply(&joined, 14 + header_bytes);
+    try testing.expectEqual(@as(u16, key_pairwise | key_mic | key_secure), replyInfo(ap));
+    try testing.expect(ap.installed_igtk == null);
+
+    joined.hs.confirmSent();
+    try testing.expectEqualSlices(u8, &ap.ptk.tk, &ap.installed_ptk.?);
+    try testing.expectEqualSlices(u8, &ap.gtk, &ap.installed_gtk.?);
+    try testing.expectEqualSlices(u8, &ap.igtk, &ap.installed_igtk.?);
+    try testing.expectEqual(@as(u8, 4), ap.installed_igtk_index);
+    try testing.expectEqualSlices(u8, &ap.ipn, &ap.installed_ipn);
+    try testing.expect(ap.is_authorized);
+
+    // A rekey brings both group keys again.
+    ap.gtk = @splat(0x7E);
+    ap.igtk = @splat(0x5E);
+    ap.ipn = .{ 0x10, 0, 0, 0, 0, 0 };
+    var wrapped: [key_data_max]u8 = undefined;
+    const kde = igtkKde(ap, 5);
+    const wrapped_length = try wrappedKeyData(ap, &.{}, &kde, &wrapped);
+    const rekey_length = apFrame(ap, &msg, group1_info, true, wrapped[0..wrapped_length]);
+    joined.hs.rx(msg[0..rekey_length]);
+    try testing.expectEqualSlices(u8, &ap.gtk, &ap.installed_gtk.?);
+    try testing.expectEqualSlices(u8, &ap.igtk, &ap.installed_igtk.?);
+    try testing.expectEqual(@as(u8, 5), ap.installed_igtk_index);
+    try testing.expectEqualSlices(u8, &ap.ipn, &ap.installed_ipn);
+    try checkReply(&joined, 14 + header_bytes);
+    try joined.rig.deinit();
+}
+
+test "after SAE: version 3 taken and echoed, version 2 dropped" {
+    var joined: Joined = undefined;
+    try upToMessage2With(&joined, .{ .sae = true, .sae_version = 3 });
+    const ap = &joined.ap;
+    try testing.expectEqual(@as(u16, 3 | key_pairwise | key_mic), replyInfo(ap));
+    // Message 3 under version 2's bits: dropped, nothing sent.
+    ap.sae_version = 2;
+    ap.last_len = 0;
+    var msg: [rx_max]u8 = undefined;
+    var length = try joined.message3(&msg, &.{});
+    joined.hs.rx(msg[0..length]);
+    try testing.expectEqual(@as(usize, 0), ap.last_len);
+    // The same as version 3 is answered.
+    ap.sae_version = 3;
+    length = try joined.message3(&msg, &.{});
+    joined.hs.rx(msg[0..length]);
+    try checkReply(&joined, 14 + header_bytes);
+    try testing.expectEqual(@as(u16, 3 | key_pairwise | key_mic | key_secure), replyInfo(ap));
+    joined.hs.confirmSent();
+    try testing.expect(ap.is_authorized);
+    // No protection agreed: no integrity group key asked for.
+    try testing.expect(ap.installed_igtk == null);
+    try joined.rig.deinit();
+}
+
+test "after SAE: message 3 without the integrity group key, or with another RSN extension element, is refused" {
+    var msg: [rx_max]u8 = undefined;
+    {
+        var joined: Joined = undefined;
+        try upToMessage2With(&joined, .{ .sae = true, .protected = true });
+        const length = try joined.message3(&msg, &.{});
+        joined.hs.rx(msg[0..length]);
+        try testing.expectEqual(@as(?u8, 1), joined.ap.left);
+        try joined.rig.deinit();
+    }
+    {
+        // The beacon said H2E; message 3 does not.
+        var joined: Joined = undefined;
+        try upToMessage2With(&joined, .{ .sae = true, .extension = true });
+        const other = [_]u8{ 244, 1, 0x00 };
+        const length = try joined.message3(&msg, &other);
+        joined.hs.rx(msg[0..length]);
+        try testing.expectEqual(@as(?u8, 17), joined.ap.left);
+        try joined.rig.deinit();
+    }
+    {
+        var joined: Joined = undefined;
+        try upToMessage2With(&joined, .{ .sae = true, .extension = true });
+        const length = try joined.message3(&msg, &.{});
+        joined.hs.rx(msg[0..length]);
+        try testing.expectEqual(@as(?u8, 17), joined.ap.left);
+        try joined.rig.deinit();
+    }
 }
 
 /// RFC 3394 key wrap under `kek`, the test's own (the station only ever

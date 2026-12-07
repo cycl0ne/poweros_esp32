@@ -119,7 +119,7 @@ test "same tells a repeated element from a downgraded one" {
 
 test "the element the station builds parses back to what it asked for" {
     var out: [ie.rsn_max]u8 = @splat(0);
-    const length = ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, 0);
+    const length = ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_PSK, 0);
     try testing.expectEqual(@as(usize, ie.rsn_max), length);
     try testing.expectEqualSlices(u8, &rsn_ccmp_psk, out[0..length]);
 
@@ -129,14 +129,31 @@ test "the element the station builds parses back to what it asked for" {
     try testing.expectEqual(wpa.WPA_AKM_PSK, f.key_mgmt);
 
     // The capabilities go through as given.
-    const with_spp = ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, ie.capability_spp_capable);
+    const with_spp = ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_PSK, ie.capability_spp_capable);
     try testing.expectEqual(ie.capability_spp_capable, ie.fields(out[0..with_spp]).?.capabilities);
+}
+
+test "SAE's element: its key management, and the extension element saying hash to element" {
+    var out: [ie.rsn_max + 3]u8 = @splat(0);
+    const length = ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_SAE, ie.capability_mfp_capable);
+    try testing.expectEqual(@as(usize, ie.rsn_max), length);
+    const f = ie.fields(out[0..length]).?;
+    try testing.expectEqual(wpa.WPA_AKM_SAE, f.key_mgmt);
+    try testing.expectEqual(ie.capability_mfp_capable, f.capabilities);
+    try testing.expectEqual(@as(usize, 3), ie.buildExtension(out[length..]));
+    try testing.expect(ie.offersH2e(out[length..]));
+    try testing.expectEqualSlices(u8, &.{ 244, 1, 0x20 }, out[length..]);
+    try testing.expect(!ie.offersH2e(&.{ 244, 1, 0x10 }));
+    try testing.expect(!ie.offersH2e(&.{ 244, 0 }));
+    try testing.expectEqual(@as(usize, 0), ie.buildExtension(out[0..2]));
+    // A key management with no suite.
+    try testing.expectEqual(@as(usize, 0), ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_OWE, 0));
 }
 
 test "buildRsn refuses what it cannot write" {
     var out: [ie.rsn_max]u8 = @splat(0);
     // A cipher with no RSN suite.
-    try testing.expectEqual(@as(usize, 0), ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_AES_128_CMAC, 0));
+    try testing.expectEqual(@as(usize, 0), ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_AES_128_CMAC, wpa.WPA_AKM_PSK, 0));
     // Not room enough for the whole element.
-    try testing.expectEqual(@as(usize, 0), ie.buildRsn(out[0..21], wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, 0));
+    try testing.expectEqual(@as(usize, 0), ie.buildRsn(out[0..21], wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_PSK, 0));
 }

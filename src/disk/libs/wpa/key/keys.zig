@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: MIT
-//! The keys of WPA2-Personal (IEEE 802.11-2020, 12.7), on crypto.library:
+//! The keys of WPA2- and WPA3-Personal (IEEE 802.11-2020, 12.7), on
+//! crypto.library:
 //!
 //! - the PMK, from the passphrase and the network's name by PBKDF2 with
-//!   HMAC-SHA1, 4096 rounds (`pairwiseMaster`);
+//!   HMAC-SHA1, 4096 rounds (`pairwiseMaster`) - WPA3's comes from SAE's
+//!   exchange instead;
 //! - the PRF that stretches a key over a label and some data, HMAC-SHA1
-//!   in counter mode (`prf`);
-//! - the PTK, the PRF over the PMK, both stations' addresses and both
-//!   nonces, cut into the key confirmation key (KCK), the key encryption
-//!   key (KEK) and the temporal key (TK) (`pairwiseTransient`);
-//! - the MIC of an EAPOL-Key frame, HMAC-SHA1 under the KCK, cut to 16
-//!   bytes (`mic`, or `micParts` over a frame in pieces);
-//! - AES key unwrap (RFC 3394) under the KEK, for the group key the
+//!   in counter mode (`prf`), and 802.11's KDF, HMAC-SHA-256 in counter
+//!   mode with the length in bits at the end (`kdf`), which SAE and the
+//!   handshake after it use;
+//! - the PTK, the PRF (or after SAE the KDF) over the PMK, both stations'
+//!   addresses and both nonces, cut into the key confirmation key (KCK),
+//!   the key encryption key (KEK) and the temporal key (TK)
+//!   (`pairwiseTransient`, `pairwiseTransientSha256`);
+//! - the MIC of an EAPOL-Key frame under the KCK: HMAC-SHA1 cut to 16
+//!   bytes (`mic`, or `micParts` over a frame in pieces), or after SAE
+//!   AES-128-CMAC (`micPartsCmac`);
+//! - AES key unwrap (RFC 3394) under the KEK, for the group keys the
 //!   access point sends (`unwrap`).
 //!
 //! **PBKDF2's rounds** are 8192 HMACs over 20 bytes. The passphrase's
@@ -28,6 +34,7 @@ pub const kek_bytes = 16;
 pub const tk_bytes = 16;
 pub const mic_bytes = 16;
 const sha1_bytes = 20;
+const sha256_bytes = 32;
 
 /// PTK for CCMP: 48 bytes.
 pub const Ptk = struct {
@@ -87,10 +94,9 @@ fn lessThan(a: []const u8, b: []const u8) bool {
     return false;
 }
 
-/// The PTK (12.7.1.3): PRF-384 over "Pairwise key expansion" and the
-/// smaller then the larger of the two addresses and of the two nonces.
-pub fn pairwiseTransient(cb: *CryptoBase, pmk: *const [pmk_bytes]u8, authenticator: *const [6]u8, supplicant: *const [6]u8, anonce: *const [nonce_bytes]u8, snonce: *const [nonce_bytes]u8, out: *Ptk) bool {
-    var data: [6 + 6 + nonce_bytes + nonce_bytes]u8 = undefined;
+/// The smaller then the larger of the two addresses, and of the two
+/// nonces: what the PTK is made over.
+fn ordered(authenticator: *const [6]u8, supplicant: *const [6]u8, anonce: *const [nonce_bytes]u8, snonce: *const [nonce_bytes]u8, data: *[6 + 6 + nonce_bytes + nonce_bytes]u8) void {
     const first_address = if (lessThan(authenticator, supplicant)) authenticator else supplicant;
     const second_address = if (first_address == authenticator) supplicant else authenticator;
     const first_nonce = if (lessThan(anonce, snonce)) anonce else snonce;
@@ -99,10 +105,61 @@ pub fn pairwiseTransient(cb: *CryptoBase, pmk: *const [pmk_bytes]u8, authenticat
     @memcpy(data[6..12], second_address);
     @memcpy(data[12..44], first_nonce);
     @memcpy(data[44..76], second_nonce);
+}
+
+/// The PTK (12.7.1.3): PRF-384 over "Pairwise key expansion" and the
+/// smaller then the larger of the two addresses and of the two nonces.
+pub fn pairwiseTransient(cb: *CryptoBase, pmk: *const [pmk_bytes]u8, authenticator: *const [6]u8, supplicant: *const [6]u8, anonce: *const [nonce_bytes]u8, snonce: *const [nonce_bytes]u8, out: *Ptk) bool {
+    var data: [6 + 6 + nonce_bytes + nonce_bytes]u8 = undefined;
+    ordered(authenticator, supplicant, anonce, snonce, &data);
     var bytes: [kck_bytes + kek_bytes + tk_bytes]u8 = undefined;
     if (!prf(cb, pmk, "Pairwise key expansion", &data, &bytes)) return false;
     out.* = .{ .kck = bytes[0..16].*, .kek = bytes[16..32].*, .tk = bytes[32..48].* };
     return true;
+}
+
+/// 802.11's KDF-SHA-256 (12.7.1.6.2): HMAC-SHA-256 under `key` of a
+/// 16-bit counter from 1, the label, the context and the length in bits,
+/// both numbers least significant byte first, as often as `out` needs.
+/// False if crypto.library refuses the key.
+pub fn kdf(cb: *CryptoBase, key: []const u8, label: []const u8, context: []const u8, out: []u8) bool {
+    const bits: u16 = @intCast(out.len * 8);
+    const length = [2]u8{ @truncate(bits), @truncate(bits >> 8) };
+    var counter: u16 = 1;
+    var done: usize = 0;
+    while (done < out.len) : (counter += 1) {
+        const number = [2]u8{ @truncate(counter), @truncate(counter >> 8) };
+        const pieces = [_]crypto.Bytes{ .of(&number), .of(label), .of(context), .of(&length) };
+        var block: [sha256_bytes]u8 = undefined;
+        defer wipe(&block);
+        if (cb.HmacPieces(crypto.HASH_SHA256, key.ptr, @intCast(key.len), &pieces, pieces.len, &block) != sha256_bytes) return false;
+        const take = @min(sha256_bytes, out.len - done);
+        @memcpy(out[done..][0..take], block[0..take]);
+        done += take;
+    }
+    return true;
+}
+
+/// The PTK of a key management on SHA-256 (SAE, 12.7.1.3): KDF-SHA-256's
+/// 384 bits over "Pairwise key expansion" and the same addresses and
+/// nonces as `pairwiseTransient`'s.
+pub fn pairwiseTransientSha256(cb: *CryptoBase, pmk: *const [pmk_bytes]u8, authenticator: *const [6]u8, supplicant: *const [6]u8, anonce: *const [nonce_bytes]u8, snonce: *const [nonce_bytes]u8, out: *Ptk) bool {
+    var data: [6 + 6 + nonce_bytes + nonce_bytes]u8 = undefined;
+    ordered(authenticator, supplicant, anonce, snonce, &data);
+    var bytes: [kck_bytes + kek_bytes + tk_bytes]u8 = undefined;
+    defer wipe(&bytes);
+    if (!kdf(cb, pmk, "Pairwise key expansion", &data, &bytes)) return false;
+    out.* = .{ .kck = bytes[0..16].*, .kek = bytes[16..32].*, .tk = bytes[32..48].* };
+    return true;
+}
+
+/// The MIC of an EAPOL-Key frame given in parts, its MIC field zero, as
+/// SAE's key management makes it: AES-128-CMAC under the KCK.
+pub fn micPartsCmac(cb: *CryptoBase, kck: *const [kck_bytes]u8, parts: []const []const u8, out: *[mic_bytes]u8) bool {
+    var pieces: [4]crypto.Bytes = undefined;
+    if (parts.len > pieces.len) return false;
+    for (parts, 0..) |part, index| pieces[index] = .of(part);
+    return cb.CmacPieces(kck, kck_bytes, &pieces, @intCast(parts.len), out) == crypto.CRYPTOERR_OK;
 }
 
 /// The MIC of an EAPOL-Key frame given in parts, its MIC field zero:
@@ -150,4 +207,8 @@ pub fn unwrap(cb: *CryptoBase, kek: *const [kek_bytes]u8, wrapped: []const u8, o
     var check: u8 = 0;
     for (a) |byte| check |= byte ^ 0xA6;
     return check == 0;
+}
+
+fn wipe(bytes: []u8) void {
+    for (bytes) |*byte| @as(*volatile u8, byte).* = 0;
 }

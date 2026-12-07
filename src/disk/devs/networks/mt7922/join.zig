@@ -815,7 +815,7 @@ fn prepareKeys(work: *Work) ?usize {
         say(sys, "the network is WEP or WPA: only WPA2 is joined", .{});
         return null;
     }
-    const own_length = wb.StationElement(&found.rsn, &join.own_element, join.own_element.len);
+    const own_length = wb.StationElement(&found.rsn, null, wpa.WPA_AKM_PSK, &join.own_element, join.own_element.len);
     if (own_length == 0) {
         say(sys, "the network asks for a security this station can't do (WPA2-Personal with CCMP is)", .{});
         return null;
