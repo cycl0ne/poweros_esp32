@@ -116,6 +116,16 @@
 //! tiles there are drawn again, the view not drawn whole. A press, a
 //! key, a layout and the rest still count as a change of all of it.
 //!
+//! **A press while the page is laid out** (since 2.8, with html.library
+//! 1.6) is not waited for on intuition's input task, which holds every
+//! window meanwhile - a long page's layout, after a `:hover` that moved
+//! boxes, takes seconds. The press is kept where it was made: done once
+//! the page can be asked, the button still held; let go before, it is
+//! handed to the layout process as a press let go there, which finds
+//! what was pressed once the page is laid out and does it - a link
+//! followed then is told as any is, a field keeps the keyboard after
+//! it. Dragged before the page could be asked, it marks nothing.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -190,8 +200,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 7,
-    .date = "06.12.2026",
+    .revision = 8,
+    .date = "07.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -410,8 +420,10 @@ pub const Data = extern struct {
 };
 
 /// What the gadget is doing while it is active: a press held, a box's
-/// thumb dragged, a press let go being done, the keyboard kept.
-const Mode = enum(u8) { none, pressing, thumb, waiting, keys };
+/// thumb dragged, a press let go being done, the keyboard kept; a press
+/// made while the page was laid out, held until it can be asked
+/// (`deferredInput`).
+const Mode = enum(u8) { none, pressing, thumb, waiting, keys, deferred };
 
 /// What the reader did that html.library does on a Process - a press, a
 /// key, `:hover` and `:active` -, handed by the input task to the layout
@@ -424,9 +436,12 @@ const Work = extern struct {
     hover_new: bool = false,
     active: ?*const html.Node = null,
     active_new: bool = false,
-    /// A press let go: on what, where on the page.
+    /// A press let go: on what, where on the page; or, where `press_find`,
+    /// on what the layout process finds there - one made while the page
+    /// was laid out.
     press: bool = false,
     press_node: ?*const html.Node = null,
+    press_find: bool = false,
     press_x: i32 = 0,
     press_y: i32 = 0,
     /// The keys typed, in order.
@@ -438,6 +453,11 @@ const Work = extern struct {
     /// `HTMLACT_SUBMIT` or `HTMLACT_LINK`, the link kept to be told;
     /// `HTMLACT_NONE`.
     outcome: u32 = html.HTMLACT_NONE,
+    /// A press found by the layout process (`press_find`) was done, and
+    /// whether it was on what takes keys: for the gadget to keep the
+    /// keyboard after it.
+    found: bool = false,
+    found_field: bool = false,
 };
 
 fn htmlOf(base: *Base) *HTMLBase {
@@ -1131,6 +1151,7 @@ const WorkJob = struct {
     active_new: bool = false,
     press: bool = false,
     press_node: ?*const html.Node = null,
+    press_find: bool = false,
     press_x: i32 = 0,
     press_y: i32 = 0,
     keys: [key_most]u32 = @splat(0),
@@ -1141,6 +1162,9 @@ const WorkJob = struct {
     /// it, the link kept; and a file field that wants files.
     outcome: u32 = html.HTMLACT_NONE,
     file_field: ?*const html.Node = null,
+    /// A press found (`press_find`): whether it was on what takes keys.
+    found: bool = false,
+    found_field: bool = false,
     /// Where what is drawn changed, in the page's pixels; all of it
     /// where `whole` - after a press or a key, which may change anything.
     damage: graphics.Rect = .{},
@@ -1163,6 +1187,7 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.active_new = work.active_new;
     job.press = work.press;
     job.press_node = work.press_node;
+    job.press_find = work.press_find;
     job.press_x = work.press_x;
     job.press_y = work.press_y;
     job.keys = work.keys;
@@ -1182,6 +1207,10 @@ fn workDone(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *const WorkJob) 
     defer sys.ReleaseSemaphore(&work.lock);
     work.pending -|= job.took;
     if (job.outcome != html.HTMLACT_NONE) work.outcome = job.outcome;
+    if (job.found) {
+        work.found = true;
+        work.found_field = job.found_field;
+    }
 }
 
 /// The work done on the page, on a stack as large as a layout needs:
@@ -1211,7 +1240,19 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         own.activated = job.active;
     }
     if (job.press or job.key_count > 0) job.whole = true;
-    if (job.press) acted(job, page, hb.ActivateNode(page, job.press_node, job.press_x, job.press_y, &damage));
+    if (job.press) {
+        // A press made while the page was laid out: on what is there now.
+        var pressed = job.press_node;
+        var found = true;
+        if (job.press_find) {
+            var hit: html.Hit = .{};
+            found = hb.HitPage(page, job.press_x, job.press_y, &hit) and hit.part == html.HTMLHP_CONTENT;
+            pressed = hit.node;
+            job.found = true;
+            job.found_field = found and takesKeys(hb, pressed);
+        }
+        if (found) acted(job, page, hb.ActivateNode(page, pressed, job.press_x, job.press_y, &damage));
+    }
     for (job.keys[0..job.key_count]) |k| acted(job, page, hb.PageKey(page, k, &damage));
     return 0;
 }
@@ -1430,13 +1471,23 @@ fn askActive(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, info:
 }
 
 /// A press let go, to be done: the last one where one is still waiting.
-fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+/// Where `find`, on what the layout process finds at `x`, `y` once the
+/// page is laid out, `node` unused. With nothing else waiting, what came
+/// of work before and was not told is forgotten: the gadget stopped
+/// waiting for it - a press beside the page while a press made during a
+/// layout was still being done -, and it is not told with this press.
+fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, find: bool, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
     const sys = base.sys_base;
     const work = &own.work;
     sys.ObtainSemaphore(&work.lock);
+    if (work.pending == 0) {
+        work.outcome = html.HTMLACT_NONE;
+        work.found = false;
+    }
     if (!work.press) work.pending += 1;
     work.press = true;
     work.press_node = node;
+    work.press_find = find;
     work.press_x = x;
     work.press_y = y;
     sys.ReleaseSemaphore(&work.lock);
@@ -1459,13 +1510,17 @@ fn askKey(base: *Base, o: *Object, own: *Data, k: u32, info: ?*classusr.GadgetIn
 }
 
 /// What the work given came to, once all of it is done - `HTMLACT_NONE`
-/// where it asks the program nothing -; null while any is waiting.
+/// where it asks the program nothing -; null while any is waiting. A
+/// press the layout process found tells whether the gadget keeps the
+/// keyboard after it (`field`).
 fn taken(base: *Base, own: *Data) ?u32 {
     const sys = base.sys_base;
     const work = &own.work;
     sys.ObtainSemaphore(&work.lock);
     defer sys.ReleaseSemaphore(&work.lock);
     if (work.pending != 0) return null;
+    if (work.found) own.field = work.found_field;
+    work.found = false;
     const outcome = work.outcome;
     work.outcome = html.HTMLACT_NONE;
     return outcome;
@@ -1652,6 +1707,24 @@ fn hitAt(base: *Base, own: *Data, x: i32, y: i32, wait: bool) ?html.Hit {
         sys.ObtainSemaphoreShared(&own.lock);
     } else if (!sys.AttemptSemaphoreShared(&own.lock)) return null;
     defer sys.ReleaseSemaphore(&own.lock);
+    return hitHeld(base, own, x, y);
+}
+
+/// The hit at (`x`, `y`) if the page can be asked at once: `.busy` while
+/// it is laid out, `.none` where there is nothing to hit. Asked on
+/// intuition's input task alone.
+const Asked = union(enum) { busy, none, hit: html.Hit };
+
+fn hitNow(base: *Base, own: *Data, x: i32, y: i32) Asked {
+    const sys = base.sys_base;
+    if (!sys.AttemptSemaphoreShared(&own.lock)) return .busy;
+    defer sys.ReleaseSemaphore(&own.lock);
+    return if (hitHeld(base, own, x, y)) |hit| .{ .hit = hit } else .none;
+}
+
+/// The hit at (`x`, `y`), the page held.
+fn hitHeld(base: *Base, own: *Data, x: i32, y: i32) ?html.Hit {
+    const sys = base.sys_base;
     const page = own.page orelse return null;
     const stack = own.input_stack orelse return null;
     if (own.laid_width == 0) return null;
@@ -1909,9 +1982,24 @@ fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.Gadget
     own.mode = .none;
     own.press_x = at.x;
     own.press_y = at.y;
-    const hit = hitAt(base, own, at.x, at.y, true) orelse return gc.GMR_NOREUSE;
+    // With html.library 1.6 and on, a press while the page is laid out
+    // is kept, not waited for: the input task holds every window.
+    const hit = if (own.forms) switch (hitNow(base, own, at.x, at.y)) {
+        .hit => |h| h,
+        .none => return gc.GMR_NOREUSE,
+        .busy => {
+            own.field = false;
+            own.mode = .deferred;
+            return gc.GMR_MEACTIVE;
+        },
+    } else hitAt(base, own, at.x, at.y, true) orelse return gc.GMR_NOREUSE;
+    return pressOn(base, o, own, info, hit, at.x, at.y);
+}
+
+/// A press on what `hit` is at (`x`, `y`) in the page.
+fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit: html.Hit, x: i32, y: i32) u32 {
     if (hit.part != html.HTMLHP_CONTENT) {
-        const answer = pressBar(base, o, own, info, hit, at.x, at.y);
+        const answer = pressBar(base, o, own, info, hit, x, y);
         if (answer == gc.GMR_MEACTIVE) own.mode = .thumb;
         return answer;
     }
@@ -1940,8 +2028,46 @@ fn handleInput(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
         .thumb => thumbInput(base, cl, o, own, input, info, event),
         .pressing => pressInput(base, cl, o, own, input, info, event),
         .waiting, .keys => keysInput(base, cl, o, own, input, info, event),
+        .deferred => deferredInput(base, cl, o, own, input, info, event),
         .none => gc.GMR_NOREUSE,
     };
+}
+
+/// A press made while the page was laid out (`press`), the button held:
+/// done where it was made once the page can be asked, and this event
+/// handled as the press's; let go first, handed to the layout process
+/// as a press let go where it was made, which finds what is there once
+/// the page is laid out - the gadget waiting for what came of it, as
+/// after any press let go. Dragged beyond the slack first, nothing.
+fn deferredInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (isPointer(event)) {
+        const at = placeIn(base, cl, o, input.mouse);
+        if (@abs(at.x - own.press_x) > drag_slack or @abs(at.y - own.press_y) > drag_slack) own.dragging = true;
+    }
+    switch (hitNow(base, own, own.press_x, own.press_y)) {
+        .busy => {},
+        .none => {
+            own.mode = .none;
+            input.termination.* = 0;
+            return gc.GMR_NOREUSE;
+        },
+        .hit => |hit| {
+            const dragged = own.dragging;
+            const answer = pressOn(base, o, own, info, hit, own.press_x, own.press_y);
+            own.dragging = dragged;
+            if (answer != gc.GMR_MEACTIVE) return answer;
+            return handleInput(base, cl, o, input);
+        },
+    }
+    if (!isPointer(event) or event.code != ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) return gc.GMR_MEACTIVE;
+    input.termination.* = 0;
+    if (own.dragging) {
+        own.mode = .none;
+        return gc.GMR_NOREUSE;
+    }
+    askPress(base, o, own, null, true, own.press_x, own.press_y, info);
+    own.mode = .waiting;
+    return gc.GMR_MEACTIVE;
 }
 
 /// A thumb held: dragged until the button is let go.
@@ -1986,7 +2112,7 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
         if (hitAt(base, own, at.x, at.y, false)) |hit| {
             if (hit.node != own.press_node) return gc.GMR_NOREUSE;
         }
-        askPress(base, o, own, own.press_node, at.x, at.y, info);
+        askPress(base, o, own, own.press_node, false, at.x, at.y, info);
         own.mode = .waiting;
         return gc.GMR_MEACTIVE;
     }
