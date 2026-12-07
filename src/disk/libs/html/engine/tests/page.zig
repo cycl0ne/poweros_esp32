@@ -3739,3 +3739,41 @@ test "page: flex boxes nested deep, a heading for screen readers absolute in eac
         }
     }
 }
+
+test "a page painted again (html.library 1.19): what changed found from the items of the boxes given new styles - a block in an inline box faded, a stacking context drawn in the inline box's group of its own, all of it in what changed" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #sp { opacity: 0.8 } #sp:hover { opacity: 0.3 }</style>
+        \\<span id=sp>A<div style="height: 8px; background: #0000FF; position: relative; z-index: 1"></div>C</span><div style="height: 2000px"></div>
+    , 100, 100);
+    defer laid.deinit();
+    // The block across the page, not the inline box's letters alone.
+    try expectChanged(&laid, "sp", .{ 0, 100 });
+}
+
+test "a page painted again (html.library 1.19): a box turned that had no turn - drawn in a group of its own only then -, what it holds as far as it reaches unturned in what changed, as the group comes and as it goes" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #bar { width: 90px; height: 6px; margin: 30px 5px; transform: rotate(0deg) } #bar:hover { transform: rotate(45deg) }</style>
+        \\<div id=bar><div style="height: 6px; background: #AA00AA"></div></div><div style="height: 2000px"></div>
+    , 100, 100);
+    defer laid.deinit();
+    try expectChanged(&laid, "bar", .{ 5, 95 });
+}
+
+/// `id` hovered and left, each painted again: what changed a part
+/// reaching across from `across[0]` to `across[1]` at least.
+fn expectChanged(laid: *Laid, id: []const u8, across: [2]i32) !void {
+    for ([_]u32{ state_bits.HTMLSTATE_HOVER, 0 }) |set| {
+        try testing.expect(try laid.page.setState(byId(laid, id), state_bits.HTMLSTATE_HOVER, set));
+        try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+        const part = switch (laid.page.changed) {
+            .part => |p| p,
+            else => return error.TestUnexpectedResult,
+        };
+        testing.expect(part[0] <= across[0] and part[2] >= across[1]) catch |e| {
+            std.debug.print("#{s} hovered {d}: damaged {any}\n", .{ id, set, part });
+            return e;
+        };
+    }
+}

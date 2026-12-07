@@ -1671,3 +1671,73 @@ test "html: a page drawn in parts (1.18): two sticky columns and a box drawn aft
     const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
     try testing.expect(!hb.DrawPageTagList(by_glass, view.rp, 0, 0, &.{ .max_x = 100, .max_y = 100 }, &page_part));
 }
+
+test "html: a page painted again compares only what the boxes given new styles draw (1.19): a box turned that had no turn, with what it holds; a shadow on a box fixed to the viewport; a table's row; only the pointer, nothing - each drawn again where damaged is the page drawn whole; the caret gone with the focus, the body's background on the canvas, compared whole" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #bar { width: 90px; height: 6px; margin: 30px 5px; transform: rotate(0deg) } #bar:hover { transform: rotate(45deg) }
+        \\#fx { position: fixed; left: 50px; top: 40px; width: 30px; height: 10px; background: #888888 } #fx:hover { box-shadow: 0 0 4px 2px #000000 }
+        \\#row:hover { background: #FF0000 } table { border-spacing: 0 }
+        \\#cur:hover { cursor: pointer } #f:focus { background: #EEEEEE }</style>
+        \\<div id=bar><div style="height: 6px; background: #AA00AA"></div></div>
+        \\<table><tr id=row><td>AB</td><td>C</td></tr></table>
+        \\<div id=cur>BA</div><input id=f value=AB style="width: 40px"><div style="height: 200px"></div><div id=fx>A</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(page, &width, &height);
+    for ([_][:0]const u8{ "bar", "fx", "row" }) |name| {
+        const node = hb.FindHTMLElement(document, name.ptr) orelse return error.NoElement;
+        for ([_]i32{ 0, 13 }) |at| {
+            const on = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, at);
+            const off = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, 0, at);
+            for ([_]graphics.Rect{ on, off }) |d| {
+                testing.expect(d.max_y > d.min_y and d.max_y - d.min_y < @divTrunc(@as(i32, @intCast(height)), 2)) catch |e| {
+                    std.debug.print("#{s} scrolled {d}: damage {d},{d} to {d},{d} of a page {d} by {d}\n", .{ name, at, d.min_x, d.min_y, d.max_x, d.max_y, width, height });
+                    return e;
+                };
+            }
+        }
+    }
+    // Only the pointer: a style given, nothing drawn otherwise.
+    const cur = hb.FindHTMLElement(document, "cur") orelse return error.NoElement;
+    const pointed = try drawnWhereDamaged(&rig, page, cur, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 0);
+    try testing.expect(pointed.max_y <= pointed.min_y);
+    _ = try drawnWhereDamaged(&rig, page, cur, html.HTMLSTATE_HOVER, 0, 0);
+
+    // The field pressed: the focus and the caret in it, laid out again.
+    // The focus taken away by a state: the caret goes, which no style
+    // says - the lists compared whole.
+    const field = hb.FindHTMLElement(document, "f") orelse return error.NoElement;
+    var box: graphics.Rect = .{};
+    try testing.expect(hb.NodeBox(page, field, &box));
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, 0, &damage);
+    _ = hb.ActivateNode(page, field, @divTrunc(box.min_x + box.max_x, 2), @divTrunc(box.min_y + box.max_y, 2), &damage);
+    _ = try drawnWhereDamaged(&rig, page, field, html.HTMLSTATE_FOCUS, 0, 0);
+    _ = try drawnWhereDamaged(&rig, page, field, html.HTMLSTATE_FOCUS, html.HTMLSTATE_FOCUS, 0);
+
+    // The body's background on the canvas, as the pointer comes into
+    // the page: what the canvas draws, the root's, compared whole.
+    const canvas = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0; background: #FFFFFF } body:hover { background: #00FF00 } div { height: 20px }</style>
+        \\<div id=a>AB</div><div style="height: 200px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(canvas);
+    const on_canvas = hb.CreatePageTagList(canvas, null) orelse return error.NoPage;
+    defer hb.DisposePage(on_canvas);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(on_canvas, 100, 100));
+    const a = hb.FindHTMLElement(canvas, "a") orelse return error.NoElement;
+    for ([_]i32{ 0, 13 }) |at| {
+        const on = try drawnWhereDamaged(&rig, on_canvas, a, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, at);
+        try testing.expect(on.min_y <= at and on.max_y >= at + 100);
+        _ = try drawnWhereDamaged(&rig, on_canvas, a, html.HTMLSTATE_HOVER, 0, at);
+    }
+}

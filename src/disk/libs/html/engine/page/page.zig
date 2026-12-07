@@ -232,9 +232,19 @@ pub const Page = struct {
     /// drawn, or the last `animate`.
     redrawn: Redrawn = .nothing,
     /// Where what is drawn changed, the last time the page was painted
-    /// again without a layout (`repaint`): its display list before and
-    /// after compared. All of it after a layout.
+    /// again without a layout (`repaint`): the items of the boxes given
+    /// new styles before and after compared (`damage.ofBoxes`), or the
+    /// lists whole. All of it after a layout.
     changed: damage_mod.Changed = .all,
+    /// The boxes the last restyle gave new styles or pictures
+    /// (`restyle.zig`): what alone may draw otherwise when the page is
+    /// painted again.
+    restyled: List(*const Box) = .{},
+    /// The caret as the page was painted last (`caretOf`), and the box
+    /// whose background the canvas took: where either is another now,
+    /// what was drawn and what is drawn are compared whole.
+    painted_caret: ?paint.Caret = null,
+    canvas_from: ?*const Box = null,
     /// The display list and effects before the last `repaint`, kept for
     /// the next to paint into - a page hovered over is painted again
     /// often, and memory of its own each time costs more than comparing
@@ -285,6 +295,7 @@ pub const Page = struct {
         page.fx.deinit(page.memory);
         page.spare.deinit(page.memory);
         page.spare_fx.deinit(page.memory);
+        page.restyled.deinit(page.memory);
         page.marks.deinit(page.memory);
         page.targets.deinit(page.memory);
         page.target_marks.deinit(page.memory);
@@ -749,6 +760,8 @@ pub const Page = struct {
         try page.display.reserve(page.memory, before.len);
         try page.fx.effects.reserve(page.memory, before_fx.effects.len);
         const size = [2]i32{ page.width, page.height };
+        const caret = page.painted_caret;
+        const canvas = page.canvas_from;
         page.laid = false;
         page.marks.clear();
         page.target_marks.clear();
@@ -764,8 +777,18 @@ pub const Page = struct {
         page.laid = true;
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
         try page.findTargetMarks();
-        if (page.width == size[0] and page.height == size[1])
-            page.changed = damage_mod.between(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect());
+        if (page.width != size[0] or page.height != size[1]) return;
+        // Where the caret went, or what the canvas draws may have
+        // changed, the lists compared whole.
+        const boxes = page.restyled.items();
+        const whole = !std.meta.eql(caret, page.painted_caret) or canvas != page.canvas_from or
+            for (boxes) |b| {
+                if (b == root or b == canvas) break true;
+            } else false;
+        page.changed = if (whole)
+            damage_mod.between(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect())
+        else
+            damage_mod.ofBoxes(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect(), boxes);
     }
 
     /// The boxes laid out painted into the display list, for a viewport
@@ -793,6 +816,8 @@ pub const Page = struct {
         if (page.cascade) |c| p.accent = s.vtable.systemColour(s.context, c, root.style, .accent_color);
         defer p.deinit();
         try p.page(root, page.width, page.height, ground);
+        page.painted_caret = p.caret;
+        page.canvas_from = p.canvas_from;
         page.reachOfDisplay();
         page.inkOfGroups();
         const v = page.viewportRect();

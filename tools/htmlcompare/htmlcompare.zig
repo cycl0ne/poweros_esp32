@@ -122,7 +122,12 @@
 //!   how long each step takes, laid out once and again, and its first
 //!   thirty links hovered one after another (`Page.setState`): the html
 //!   and css plan's row 12; of those painted again, how many damaged
-//!   only a part (`Page.changed`, the tiled compositor's second step).
+//!   only a part (`Page.changed`, the tiled compositor's second step),
+//!   and that part held against the display lists compared whole; where
+//!   it is less than theirs, the viewport drawn before and after, and a
+//!   pixel that changed outside it named. With `--hover-all`, every
+//!   element of the page hovered so, the viewport scrolled to each, not
+//!   its first links.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -4571,6 +4576,8 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
 /// `--memory`: what a page holds and how long it takes, part by part,
 /// and its first links hovered, in place of its boxes against Chrome's.
 var corpus_memory = false;
+/// `--hover-all`: with `--memory`, every element hovered.
+var hover_all = false;
 
 /// The time for the engine's `Options.clock`.
 var clock_io: Io = undefined;
@@ -4662,47 +4669,78 @@ fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []co
         ms(parse_ns), ms(create_ns), ms(first_ns), ms(first[0]), ms(first[1]), ms(first[2]),
         ms(again_ns), ms(again[0]),  ms(again[1]), ms(again[2]),
     });
-    try hoverLinks(page, &doc.public);
+    try hoverLinks(ctx, page, &doc.public);
 }
 
 /// The first links of a page hovered one after another, as a reader's
 /// pointer goes over them, and left: how long each took, and how many
 /// were painted again, laid out again, or changed nothing drawn
-/// (`Page.setState`).
-fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
-    const most = 30;
+/// (`Page.setState`). Each part damaged held against the display lists
+/// before and after compared whole, and where it is less than theirs,
+/// against the viewport drawn before and after.
+fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Document) !void {
+    const most: usize = if (hover_all) std.math.maxInt(usize) else 30;
     var counts = [3]usize{ 0, 0, 0 };
     var took = [3]u64{ 0, 0, 0 };
     // Of those painted again, how many damaged a part, and how high.
     var parts: usize = 0;
     var unchanged: usize = 0;
     var rows: i64 = 0;
+    // The lists compared whole: as large, larger than they say, what
+    // they cannot say, and less; how long they took. Of those less or
+    // not said, the pixels drawn: as they were outside, or not.
+    var held = [4]usize{ 0, 0, 0, 0 };
+    var whole_ns: u64 = 0;
+    var drawn = [2]usize{ 0, 0 };
+    const v = page.viewport orelse return;
+    var rasters = [2]Raster{ try Raster.init(v[0], v[1]), try Raster.init(v[0], v[1]) };
+    defer for (&rasters) |*r| r.deinit();
     var last: ?*const html.tree.Node = null;
     var hovered: usize = 0;
     var at: ?*const html.tree.Node = document.node;
     while (at) |n| : (at = tree.nextInTree(n, document.node)) {
         if (hovered == most) break;
-        if (n.kind != tree.ELEMENT or tree.tagIn(n) != .a or tree.attributeValue(n, "href") == null) continue;
+        if (n.kind != tree.ELEMENT) continue;
+        if (!hover_all and (tree.tagIn(n) != .a or tree.attributeValue(n, "href") == null)) continue;
+        // Every element: the viewport scrolled to it, its pixels drawn.
+        if (hover_all) if (page.nodeBox(n)) |r| {
+            _ = try page.scrollNode(null, 0, @max(0, r.y - 100 * 64) & ~@as(i32, 63));
+        };
         const t = hostClock();
         _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, sdk.html.HTMLSTATE_HOVER);
         const i = @intFromEnum(page.redrawn);
         counts[i] += 1;
         took[i] += hostClock() - t;
-        if (page.redrawn == .painted) switch (page.changed) {
-            .part => |p| {
-                parts += 1;
-                rows += p[3] - p[1];
-            },
-            .nothing => unchanged += 1,
-            .all => {},
-        };
+        if (page.redrawn == .painted) {
+            switch (page.changed) {
+                .part => |p| {
+                    parts += 1;
+                    rows += p[3] - p[1];
+                },
+                .nothing => unchanged += 1,
+                .all => {},
+            }
+            const w = hostClock();
+            const whole = page_mod.damage_mod.between(page.spare.items(), &page.spare_fx, page.display.items(), &page.fx, page.viewportRect());
+            whole_ns += hostClock() - w;
+            const k = heldAgainst(page.changed, whole);
+            held[k] += 1;
+            if (k >= 2) {
+                const outside = changedOutside(ctx, page, &rasters);
+                drawn[@intFromBool(outside != null)] += 1;
+                if (outside) |o| std.debug.print("      MISSED hovering <{s} id={s} class={s}> {d}: {any}, the lists whole {any}; a pixel changed at {d},{d}, {d} in all\n", .{
+                    tree.nameOf(n), tree.attributeValue(n, "id") orelse "", tree.attributeValue(n, "class") orelse "", hovered, page.changed, whole, o[0], o[1], o[2],
+                });
+            }
+        }
         hovered += 1;
         last = n;
     }
     if (last) |n| _ = try page.setState(n, sdk.html.HTMLSTATE_HOVER, 0);
     if (hovered == 0) return;
-    std.debug.print("    {d} links hovered: {d} changed nothing drawn ({d:.2} ms each), {d} painted again ({d:.2} ms), {d} laid out again ({d:.1} ms)\n", .{
+    std.debug.print("    {d} {s} hovered: {d} changed nothing drawn ({d:.2} ms each), {d} painted again ({d:.2} ms), {d} laid out again ({d:.1} ms)\n", .{
         hovered,
+        if (hover_all) "elements" else "links",
         counts[0],
         ms(took[0]) / @as(f64, @floatFromInt(@max(counts[0], 1))),
         counts[1],
@@ -4711,6 +4749,60 @@ fn hoverLinks(page: *page_mod.Page, document: *const html.tree.Document) !void {
         ms(took[2]) / @as(f64, @floatFromInt(@max(counts[2], 1))),
     });
     if (counts[1] > 0) std.debug.print("      of those painted again, {d} damaged a part, {d} pixels high on average, {d} drew the same after all, {d} the whole page\n", .{ parts, @divTrunc(rows, @as(i64, @intCast(@max(parts, 1)))), unchanged, counts[1] - parts - unchanged });
+    if (counts[1] > 0) std.debug.print("      held against the lists compared whole ({d:.2} ms each): {d} as large, {d} larger, {d} where they cannot say, {d} less; of those two, drawn: {d} as they were outside, {d} MISSED\n", .{
+        ms(whole_ns) / @as(f64, @floatFromInt(counts[1])), held[0], held[1], held[2], held[3], drawn[0], drawn[1],
+    });
+}
+
+/// The viewport drawn as the page's display list before its last
+/// `repaint` drew it (`Page.spare`) and as it draws it now: the first
+/// pixel that changed outside the part it damaged, in the page's
+/// pixels, and how many did; null where none.
+fn changedOutside(ctx: *Context, page: *const page_mod.Page, rasters: *[2]Raster) ?[3]i32 {
+    const lists = [2][]const paint.Item{ page.spare.items(), page.display.items() };
+    const stores = [2]*const effects.Store{ &page.spare_fx, &page.fx };
+    for (rasters, lists, stores) |*r, list, store| {
+        @memset(r.pens, 0xFFFFFFFF);
+        drawList(r, &ctx.fonts, list, store, page.view, .{ &.{}, &.{} });
+    }
+    const part: [4]i32 = switch (page.changed) {
+        .all => return null,
+        .nothing => .{ 0, 0, 0, 0 },
+        .part => |p| p,
+    };
+    const vx = @divFloor(page.view[0], 64);
+    const vy = @divFloor(page.view[1], 64);
+    var first: ?[3]i32 = null;
+    var count: i32 = 0;
+    const w = rasters[0].width;
+    for (0..rasters[0].height) |y| {
+        for (0..w) |x| {
+            const i = y * w + x;
+            if (rasters[0].pens[i] == rasters[1].pens[i]) continue;
+            const px = vx + @as(i32, @intCast(x));
+            const py = vy + @as(i32, @intCast(y));
+            if (px >= part[0] and px < part[2] and py >= part[1] and py < part[3]) continue;
+            if (first == null) first = .{ px, py, 0 };
+            count += 1;
+        }
+    }
+    if (first) |*f| f[2] = count;
+    return first;
+}
+
+/// What a page painted again damaged (`Page.changed`) held against what
+/// its display lists compared whole say (`damage.between`): 0 as large,
+/// 1 larger, 2 where they say all of it, 3 where it misses some.
+fn heldAgainst(got: page_mod.damage_mod.Changed, whole: page_mod.damage_mod.Changed) usize {
+    return switch (whole) {
+        .nothing => if (got == .nothing) 0 else 1,
+        .all => if (got == .all) 0 else 2,
+        .part => |w| switch (got) {
+            .all => 1,
+            .nothing => 3,
+            .part => |g| if (g[0] > w[0] or g[1] > w[1] or g[2] < w[2] or g[3] < w[3]) 3 else if (std.meta.eql(g, w)) 0 else 1,
+        },
+    };
 }
 
 fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {
@@ -4802,6 +4894,8 @@ pub fn main(init: std.process.Init) !void {
             detail_sizes = true;
         } else if (mem.eql(u8, arg, "--memory")) {
             corpus_memory = true;
+        } else if (mem.eql(u8, arg, "--hover-all")) {
+            hover_all = true;
         } else if (mem.eql(u8, arg, "--boxes")) {
             ctx.boxes = true;
         } else if (mem.eql(u8, arg, "--write")) {

@@ -29,7 +29,8 @@
 //! (`paintOnly`) - each box of an element that changed, and each item
 //! of its lines, is given the new style for the old one, an inline
 //! `<svg>` its picture made again, and the page is painted again, not
-//! laid out. Anything else - a box's size or kind, a pseudo-element
+//! laid out; those boxes kept (`Page.restyled`), what they drew is what
+//! is compared with what they draw (`damage.ofBoxes`). Anything else - a box's size or kind, a pseudo-element
 //! that comes or goes, a box in a style the builder made of the
 //! element's (a field's, a marker's picture's), a first line's style -
 //! and the page is styled and laid out again whole.
@@ -377,6 +378,9 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     defer hides.deinit(m);
     var stack: List(*Box) = .{};
     defer stack.deinit(m);
+    // Those given new styles or pictures kept for the page painted
+    // again: what alone may be drawn otherwise (`damage.ofBoxes`).
+    page.restyled.clear();
     try stack.append(m, page.root.?);
     while (stack.pop()) |box| {
         if (box.next) |n| try stack.append(m, n);
@@ -389,6 +393,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             const to = c.newOf(box.style) orelse return .whole;
             if (to != box.style) {
                 try slots.append(m, .{ .at = &box.style, .to = to });
+                try page.restyled.append(page.memory, box);
                 if (hiddenByStyle(box)) try hides.append(m, box);
             }
             if (c.picture) |picture| {
@@ -396,6 +401,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                     if (had != picture) {
                         if (had.width != picture.width or had.height != picture.height or !std.meta.eql(had.ratio, picture.ratio)) return .whole;
                         try pictures.append(m, .{ .box = box, .to = picture });
+                        try page.restyled.append(page.memory, box);
                     }
                 }
             }
@@ -409,7 +415,10 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             const o = ownerOf(item.box) orelse continue;
             const i = index.get(o) orelse continue;
             const to = changes.items()[i.*].newOf(item.style) orelse return .whole;
-            if (to != item.style) try slots.append(m, .{ .at = &item.style, .to = to });
+            if (to != item.style) {
+                try slots.append(m, .{ .at = &item.style, .to = to });
+                try page.restyled.append(page.memory, item.box);
+            }
         }
     }
     for (slots.items()) |slot| slot.at.* = slot.to;

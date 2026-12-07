@@ -3,14 +3,19 @@
 //! list before and after compared, item by item (the tiled compositor's
 //! second step). A state or a frame that changes only what is drawn of a
 //! few boxes then draws again only where those are, not the whole page.
+//! Where a restyle says which boxes it gave new styles, only their items
+//! are compared (`ofBoxes`): what else is drawn is drawn as it was, and
+//! the lists are walked for those items, not compared whole.
 
 const std = @import("std");
 const vector = @import("sdk").vector;
 const seam = @import("seam.zig");
 const paint = @import("paint.zig");
 const fx = @import("fx.zig");
+const box_mod = @import("box.zig");
 
 const Item = paint.Item;
+const Box = box_mod.Box;
 const unit = seam.unit;
 
 /// In the page's pixels: least across, least down, most across, most
@@ -56,12 +61,176 @@ pub fn between(before: []const Item, before_fx: *const fx.Store, after: []const 
     return .{ .part = s };
 }
 
+/// Where `after` draws otherwise than `before` drew, where only the
+/// boxes in `boxes` were given new styles or pictures since (a
+/// restyle's, `Page.restyled`; sorted here): of all else drawn, every
+/// item is drawn as it was, in the same order. The items of those boxes
+/// are found in each list, and each box's compared: where it has as
+/// many in both, each with the one in its place in the other, and where
+/// those that differ are drawn, before and after, is what changed;
+/// where it has not, where all it draws is, its clips and shifts - a
+/// layout's alone - as they were. A group that does something counts
+/// as far as it lands and as far as what it holds reaches unmoved: the
+/// other list may draw that without it. Where more are found than are
+/// kept, the lists are compared whole (`between`).
+pub fn ofBoxes(before: []const Item, before_fx: *const fx.Store, after: []const Item, after_fx: *const fx.Store, viewport: [4]i32, boxes: []*const Box) Changed {
+    if (before_fx.backdrops or after_fx.backdrops) return .all;
+    std.mem.sort(*const Box, boxes, {}, lower);
+    const set = Boxes{ .sorted = boxes };
+    var found = [2]Found{ .{}, .{} };
+    if (!found[0].scan(before, before_fx, viewport, set) or !found[1].scan(after, after_fx, viewport, set))
+        return between(before, before_fx, after, after_fx, viewport);
+    const was = found[0].byBox();
+    const now = found[1].byBox();
+    const lists = Lists{ .before = before, .before_fx = before_fx, .after = after, .after_fx = after_fx };
+    var out = Union{};
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < was.len or j < now.len) {
+        // The next box, in either list or both.
+        const box = if (j == now.len or (i < was.len and @intFromPtr(was[i].box) <= @intFromPtr(now[j].box))) was[i].box else now[j].box;
+        var i_end = i;
+        while (i_end < was.len and was[i_end].box == box) i_end += 1;
+        var j_end = j;
+        while (j_end < now.len and now[j_end].box == box) j_end += 1;
+        if (!lists.ofBox(was[i..i_end], now[j..j_end], &out)) return .all;
+        i = i_end;
+        j = j_end;
+    }
+    const s = out.span orelse return .nothing;
+    return .{ .part = s };
+}
+
+fn lower(_: void, a: *const Box, b: *const Box) bool {
+    return @intFromPtr(a) < @intFromPtr(b);
+}
+
+/// The boxes given new styles, by where they are in memory.
+const Boxes = struct {
+    sorted: []const *const Box,
+
+    fn holds(s: Boxes, box: *const Box) bool {
+        const n = s.sorted.len;
+        if (n == 0) return false;
+        const at = @intFromPtr(box);
+        if (at < @intFromPtr(s.sorted[0]) or at > @intFromPtr(s.sorted[n - 1])) return false;
+        var low: usize = 0;
+        var high = n;
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            const v = @intFromPtr(s.sorted[mid]);
+            if (v == at) return true;
+            if (v < at) low = mid + 1 else high = mid;
+        }
+        return false;
+    }
+};
+
+/// An item of a list a box of the set drew: where it is in the list,
+/// and where it draws - a group's as far as it lands, and as far as
+/// what it holds reaches unmoved (`plain`) -, null where not known.
+const Seen = struct {
+    index: usize,
+    box: *const Box,
+    reach: ?Span,
+    plain: ?Span,
+
+    /// Where it draws added to `out`; false where that is not known.
+    fn addTo(s: Seen, out: *Union) bool {
+        out.add(s.reach orelse return false);
+        out.add(s.plain orelse return false);
+        return true;
+    }
+
+    fn earlier(_: void, a: Seen, b: Seen) bool {
+        if (a.box != b.box) return @intFromPtr(a.box) < @intFromPtr(b.box);
+        return a.index < b.index;
+    }
+};
+
+/// Whether `box` is a block in an inline box of the set, cut by it: the
+/// groups it is drawn in are the inline boxes' too (`openSplitGroups`).
+fn splitFrom(box: *const Box, set: Boxes) bool {
+    var at: ?*const Box = box.split_from;
+    while (at) |c| : (at = c.parent) {
+        if (c.kind != .@"inline") return false;
+        if (set.holds(c)) return true;
+    }
+    return false;
+}
+
+/// The items of a list the boxes of a set drew.
+const Found = struct {
+    at: [most_found]Seen = undefined,
+    count: usize = 0,
+
+    const most_found = 256;
+
+    /// Those of `list` found, walked whole; false where there are more
+    /// than are kept.
+    fn scan(f: *Found, list: []const Item, store: *const fx.Store, viewport: [4]i32, set: Boxes) bool {
+        var w = Walk{ .shifts = .{ .viewport = viewport }, .effects = store.effects.items() };
+        for (list, 0..) |*item, index| {
+            // What closes has no box of its own.
+            const owned = switch (item.kind) {
+                .unclip, .unshift, .ungroup => false,
+                else => true,
+            };
+            if (owned and (set.holds(item.box) or (item.kind == .group and splitFrom(item.box, set)))) {
+                if (f.count == most_found) return false;
+                const reach = w.reach(item);
+                const plain = if (item.kind == .group) (if (w.inkOf(item)) |ink| w.within(ink) else null) else reach;
+                f.at[f.count] = .{ .index = index, .box = item.box, .reach = reach, .plain = plain };
+                f.count += 1;
+            }
+            w.take(item);
+        }
+        return true;
+    }
+
+    /// Those found, box by box, each box's in the list's order.
+    fn byBox(f: *Found) []const Seen {
+        const all = f.at[0..f.count];
+        std.mem.sort(Seen, all, {}, Seen.earlier);
+        return all;
+    }
+};
+
 /// The two lists compared.
 const Lists = struct {
     before: []const Item,
     before_fx: *const fx.Store,
     after: []const Item,
     after_fx: *const fx.Store,
+
+    /// What one box drew before (`was`) and draws now, where it differs,
+    /// added to `out` (`ofBoxes`). False where that is not known.
+    fn ofBox(l: Lists, was: []const Seen, now: []const Seen, out: *Union) bool {
+        if (was.len == now.len) {
+            for (was, now) |x, y| {
+                if (l.alike(x.index, y.index)) continue;
+                if (!x.addTo(out) or !y.addTo(out)) return false;
+            }
+            return true;
+        }
+        // Not as many: its clips and shifts as they were, one by one.
+        var p: usize = 0;
+        var q: usize = 0;
+        while (true) {
+            while (p < was.len and !holding(l.before[was[p].index].kind)) p += 1;
+            while (q < now.len and !holding(l.after[now[q].index].kind)) q += 1;
+            if (p == was.len or q == now.len) {
+                if (p != was.len or q != now.len) return false;
+                break;
+            }
+            if (!l.alike(was[p].index, now[q].index)) return false;
+            p += 1;
+            q += 1;
+        }
+        for (was) |x| if (!holding(l.before[x.index].kind) and !x.addTo(out)) return false;
+        for (now) |y| if (!holding(l.after[y.index].kind) and !y.addTo(out)) return false;
+        return true;
+    }
 
     fn alike(l: Lists, i: usize, j: usize) bool {
         return same(&l.before[i], l.before_fx, &l.after[j], l.after_fx);
@@ -111,6 +280,15 @@ const Lists = struct {
         marks[1].add(a[0], a[1]);
     }
 };
+
+/// What a box holds what it draws in, and only a layout changes: its
+/// clips and shifts.
+fn holding(kind: paint.Kind) bool {
+    return switch (kind) {
+        .clip, .scroll, .fixed, .sticky => true,
+        else => false,
+    };
+}
 
 /// Where a list is lined up with the other: its clips and shifts.
 fn bracket(kind: paint.Kind) bool {
@@ -164,93 +342,146 @@ const far = std.math.maxInt(i32) / 4;
 /// `out`. False where it is not known.
 fn reachOf(list: []const Item, store: *const fx.Store, viewport: [4]i32, marks: *const Marks, out: *Union) bool {
     var mark: usize = 0;
-    var shifts = paint.Shifts{ .viewport = viewport };
-    var clips: [most_depth]Span = undefined;
-    var clip_depth: usize = 0;
-    var current = Span{ -far, -far, far, far };
-    // The groups open, whether each does something; where the outermost
-    // of those that do lands.
-    var groups: [most_depth]bool = undefined;
-    var group_depth: usize = 0;
-    var doing: usize = 0;
-    var lands: ?Span = null;
-    const effects = store.effects.items();
+    var w = Walk{ .shifts = .{ .viewport = viewport }, .effects = store.effects.items() };
     // Nothing after the last that differs to look at.
     const last = if (marks.count > 0) marks.at[marks.count - 1][1] else 0;
     for (list[0..@min(last, list.len)], 0..) |*item, index| {
         while (mark < marks.count and marks.at[mark][1] <= index) mark += 1;
-        const differs = mark < marks.count and marks.at[mark][0] <= index;
-        switch (item.kind) {
-            .scroll, .fixed, .sticky, .unshift => {
-                // What it moves moved otherwise, or held otherwise.
-                if (differs) return false;
-                _ = shifts.take(item);
-                if (shifts.beyond > 0) return false;
-            },
-            .clip => {
-                if (clip_depth == most_depth) return false;
-                const r = pixelsOf(.{ item.x +| shifts.x, item.y +| shifts.y, (item.x +| item.width) +| shifts.x, (item.y +| item.height) +| shifts.y }, 0);
-                if (differs) add(out, doing, lands, meet(r, current)) orelse return false;
-                clips[clip_depth] = current;
-                clip_depth += 1;
-                current = meet(current, r);
-            },
-            .unclip => {
-                if (clip_depth == 0) return false;
-                clip_depth -= 1;
-                current = clips[clip_depth];
-            },
-            .group => {
-                if (group_depth == most_depth) return false;
-                const g = effects[item.effect].group;
-                // Where it lands: what it holds from its corner, moved.
-                const landed: ?Span = if (g.ink) |ink| landing: {
-                    var at = ink;
-                    if (g.matrix) |m| at = fx.outward(fx.transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
-                    const cx = fx.pixels(item.x +| shifts.x);
-                    const cy = fx.pixels(item.y +| shifts.y);
-                    break :landing meet(.{ cx +| at[0] -| 2, cy +| at[1] -| 2, cx +| at[2] +| 2, cy +| at[3] +| 2 }, current);
-                } else null;
-                if (differs) add(out, doing, lands, landed orelse return false) orelse return false;
-                const does = !fx.isBare(g);
-                groups[group_depth] = does;
-                group_depth += 1;
-                if (does) {
-                    if (doing == 0) lands = landed;
-                    doing += 1;
-                }
-            },
-            .ungroup => {
-                if (group_depth == 0) return false;
-                group_depth -= 1;
-                if (groups[group_depth]) {
-                    doing -= 1;
-                    if (doing == 0) lands = null;
-                }
-            },
-            .rect, .text, .stroke, .picture, .tiles, .thumb, .effect => if (differs) {
+        if (mark < marks.count and marks.at[mark][0] <= index) out.add(w.reach(item) orelse return false);
+        w.take(item);
+        if (w.lost) return false;
+    }
+    return true;
+}
+
+/// The clips, shifts and groups open at an item of a list walked from
+/// its start: where the items there draw.
+const Walk = struct {
+    shifts: paint.Shifts,
+    effects: []const fx.Effect,
+    clips: [most_depth]Span = undefined,
+    clip_depth: usize = 0,
+    current: Span = .{ -far, -far, far, far },
+    // The groups open, whether each does something; where the outermost
+    // of those that do lands.
+    groups: [most_depth]bool = undefined,
+    group_depth: usize = 0,
+    doing: usize = 0,
+    lands: ?Span = null,
+    /// Deeper than is followed, or shifted past what is kept: where
+    /// anything from here on is drawn is not known.
+    lost: bool = false,
+
+    /// Where `item` draws as what is open stands - inside a group that
+    /// does something, as far as the outermost such lands -, nothing for
+    /// one that closes; null where it is not known: a shift, which moves
+    /// what it holds otherwise.
+    fn reach(w: *const Walk, item: *const Item) ?Span {
+        if (w.lost) return null;
+        return switch (item.kind) {
+            .scroll, .fixed, .sticky, .unshift => null,
+            .unclip, .ungroup => none,
+            .clip => w.within(meet(w.clipOf(item), w.current)),
+            .group => w.within(w.landing(item) orelse return null),
+            .rect, .text, .stroke, .picture, .tiles, .thumb, .effect => {
                 const past: i32 = switch (item.kind) {
                     .text => @divTrunc(item.height, 2) +| 2 * unit,
                     .stroke => (@divTrunc(item.height, 2) +| 2 * unit) +| @max(item.stroke, 0),
                     else => 0,
                 };
-                const r = pixelsOf(.{ (item.x -| past) +| shifts.x, (item.y -| past) +| shifts.y, (item.x +| item.width +| past) +| shifts.x, (item.y +| item.height +| past) +| shifts.y }, 1);
-                add(out, doing, lands, meet(r, current)) orelse return false;
+                const r = pixelsOf(.{ (item.x -| past) +| w.shifts.x, (item.y -| past) +| w.shifts.y, (item.x +| item.width +| past) +| w.shifts.x, (item.y +| item.height +| past) +| w.shifts.y }, 1);
+                return w.within(meet(r, w.current));
             },
+        };
+    }
+
+    /// `s`, or where what holds it lands inside a group that does
+    /// something; null where that is not known.
+    fn within(w: *const Walk, s: Span) ?Span {
+        return if (w.doing > 0) w.lands else s;
+    }
+
+    fn clipOf(w: *const Walk, item: *const Item) Span {
+        return pixelsOf(.{ item.x +| w.shifts.x, item.y +| w.shifts.y, (item.x +| item.width) +| w.shifts.x, (item.y +| item.height) +| w.shifts.y }, 0);
+    }
+
+    /// Where a group lands: what it holds from its corner, moved; null
+    /// where what it holds is not known.
+    fn landing(w: *const Walk, item: *const Item) ?Span {
+        const g = w.effects[item.effect].group;
+        const ink = g.ink orelse return null;
+        var at = ink;
+        if (g.matrix) |m| at = fx.outward(fx.transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
+        const cx = fx.pixels(item.x +| w.shifts.x);
+        const cy = fx.pixels(item.y +| w.shifts.y);
+        return meet(.{ cx +| at[0] -| 2, cy +| at[1] -| 2, cx +| at[2] +| 2, cy +| at[3] +| 2 }, w.current);
+    }
+
+    /// Where what a group holds reaches unmoved: its ink from its corner,
+    /// without its transform; null where that is not known.
+    fn inkOf(w: *const Walk, item: *const Item) ?Span {
+        if (w.lost) return null;
+        const ink = w.effects[item.effect].group.ink orelse return null;
+        const cx = fx.pixels(item.x +| w.shifts.x);
+        const cy = fx.pixels(item.y +| w.shifts.y);
+        return meet(.{ cx +| ink[0] -| 2, cy +| ink[1] -| 2, cx +| ink[2] +| 2, cy +| ink[3] +| 2 }, w.current);
+    }
+
+    /// `item` passed: what it opens or closes.
+    fn take(w: *Walk, item: *const Item) void {
+        switch (item.kind) {
+            .scroll, .fixed, .sticky, .unshift => {
+                _ = w.shifts.take(item);
+                if (w.shifts.beyond > 0) w.lost = true;
+            },
+            .clip => {
+                if (w.clip_depth == most_depth) {
+                    w.lost = true;
+                    return;
+                }
+                w.clips[w.clip_depth] = w.current;
+                w.clip_depth += 1;
+                w.current = meet(w.current, w.clipOf(item));
+            },
+            .unclip => {
+                if (w.clip_depth == 0) {
+                    w.lost = true;
+                    return;
+                }
+                w.clip_depth -= 1;
+                w.current = w.clips[w.clip_depth];
+            },
+            .group => {
+                if (w.group_depth == most_depth) {
+                    w.lost = true;
+                    return;
+                }
+                const does = !fx.isBare(w.effects[item.effect].group);
+                w.groups[w.group_depth] = does;
+                w.group_depth += 1;
+                if (does) {
+                    if (w.doing == 0) w.lands = w.landing(item);
+                    w.doing += 1;
+                }
+            },
+            .ungroup => {
+                if (w.group_depth == 0) {
+                    w.lost = true;
+                    return;
+                }
+                w.group_depth -= 1;
+                if (w.groups[w.group_depth]) {
+                    w.doing -= 1;
+                    if (w.doing == 0) w.lands = null;
+                }
+            },
+            .rect, .text, .stroke, .picture, .tiles, .thumb, .effect => {},
         }
     }
-    return true;
-}
+};
 
-/// `s` added to `out`, or where what holds it lands, inside a group that
-/// does something; null where that is not known.
-fn add(out: *Union, doing: usize, lands: ?Span, s: Span) ?void {
-    if (doing > 0) {
-        out.add(lands orelse return null);
-        return;
-    }
-    out.add(s);
-}
+/// Where nothing is drawn.
+const none = Span{ 0, 0, 0, 0 };
 
 /// A span in 64ths as the whole pixels it touches, `margin` more round.
 fn pixelsOf(s: [4]i32, margin: i32) Span {

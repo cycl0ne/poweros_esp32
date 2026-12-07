@@ -2532,10 +2532,13 @@ html.library/TargetText
 	where what is drawn changed: since 1.16 the display list painted
 	before and after are compared - where what changed moves with a
 	scroll, or something reads what is drawn under it (`backdrop-filter`),
-	it is the whole page. Else - a box's size, a pseudo-element that
-	comes or goes, a state in `:has()` - it is styled and laid out again
-	whole for the viewport `LayoutPage` last laid it out for, and
-	`damage` is the whole page. Before the first `LayoutPage` the states
+	it is the whole page. Since 1.19 only what the elements given new
+	styles draw is compared, found in each list, not the lists whole;
+	those are compared whole where the caret moved, or where the root's
+	or the body's style changed, whose background the canvas may take.
+	Else - a box's size, a pseudo-element that comes or goes, a state in
+	`:has()` - it is styled and laid out again whole for the viewport
+	`LayoutPage` last laid it out for, and `damage` is the whole page. Before the first `LayoutPage` the states
 	are kept for it.
 
    CONTEXT
