@@ -1084,6 +1084,31 @@ pub fn whole(h: *const Held) graphics.Rect {
     };
 }
 
+/// What the last change drew otherwise, in pixels, as `redrawn` says:
+/// nothing, where only what is drawn changed what of it changed (since
+/// 1.16), else the whole page.
+pub fn redrawnPart(h: *const Held) graphics.Rect {
+    const all = whole(h);
+    switch (h.page.redrawn) {
+        .nothing => return .{},
+        .laid_out => return all,
+        .painted => switch (h.page.changed) {
+            .nothing => return .{},
+            .all => return all,
+            .part => |s| {
+                const r = graphics.Rect{
+                    .min_x = @max(s[0], 0),
+                    .min_y = @max(s[1], 0),
+                    .max_x = @min(s[2], all.max_x),
+                    .max_y = @min(s[3], all.max_y),
+                };
+                if (r.max_x <= r.min_x or r.max_y <= r.min_y) return .{};
+                return r;
+            },
+        },
+    }
+}
+
 /// What reads the files a file field holds for a form sent as
 /// `multipart/form-data`: dos.library's `ReadFile`, the whole of each.
 pub fn files(h: *Held) engine.page.Files {

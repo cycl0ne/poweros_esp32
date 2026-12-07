@@ -209,7 +209,8 @@ values; an older one runs none.
 Each call styles again the elements whose animations or transitions
 ran at the last frame, at the time now, as a state given each would:
 where only what is drawn changed - a colour, an opacity, a transform
--, their boxes are painted again, and the damage is the page; where a
+-, their boxes are painted again, and the damage is where what is
+drawn changed (since 1.16, as `SetNodeState` finds it); where a
 size or a place changed, the page is laid out again at the size it
 has, and the program reads `PageSize` again. A transition a state
 started is shown at once, from where it starts, by the call that
@@ -243,7 +244,10 @@ scroll()`, `view()`) are not run: they stand at their start.
 
 **BUGS**
 
-The damage is the whole page, even where one box moved.
+Where what moved is moved by a scroll - in a box that scrolls, fixed
+to the viewport or sticky -, or where something on the page reads
+what is drawn under it, the damage is the whole page, even where one
+box moved; before 1.16 it always was.
 
 **SEE ALSO**
 
@@ -2977,11 +2981,15 @@ states changed, what they hold, the siblings after them, as the rules
 that test the states say. Where only what is drawn changed - colours,
 backgrounds, borders' colours and corners, shadows, outlines,
 decorations, a transform or a filter for another, the caret, the
-pointer -, the page is painted again, not laid out; else - a box's
-size, a pseudo-element that comes or goes, a state in `:has()` - it
-is styled and laid out again whole for the viewport `LayoutPage` last
-laid it out for. `damage` is then the whole page. Before the first
-`LayoutPage` the states are kept for it.
+pointer -, the page is painted again, not laid out, and `damage` is
+where what is drawn changed: since 1.16 the display list painted
+before and after are compared - where what changed moves with a
+scroll, or something reads what is drawn under it (`backdrop-filter`),
+it is the whole page. Else - a box's size, a pseudo-element that
+comes or goes, a state in `:has()` - it is styled and laid out again
+whole for the viewport `LayoutPage` last laid it out for, and
+`damage` is the whole page. Before the first `LayoutPage` the states
+are kept for it.
 
 **CONTEXT**
 

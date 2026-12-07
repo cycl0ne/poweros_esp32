@@ -54,6 +54,7 @@ const position = @import("position.zig");
 const restyle = @import("restyle.zig");
 const animate_mod = @import("animate.zig");
 const timelines = @import("timelines.zig");
+pub const damage_mod = @import("damage.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -226,6 +227,16 @@ pub const Page = struct {
     /// What the last `setState` that changed a state did to what is
     /// drawn, or the last `animate`.
     redrawn: Redrawn = .nothing,
+    /// Where what is drawn changed, the last time the page was painted
+    /// again without a layout (`repaint`): its display list before and
+    /// after compared. All of it after a layout.
+    changed: damage_mod.Changed = .all,
+    /// The display list and effects before the last `repaint`, kept for
+    /// the next to paint into - a page hovered over is painted again
+    /// often, and memory of its own each time costs more than comparing
+    /// the lists does -; given back as the page is laid out.
+    spare: List(paint.Item) = .{},
+    spare_fx: fx_mod.Store = .{},
     /// Its time, in seconds, as `Options.seconds` told it last, and its
     /// elements' animations and transitions (`animate.zig`).
     time: f64 = 0,
@@ -268,6 +279,8 @@ pub const Page = struct {
         page.layout.deinit();
         page.display.deinit(page.memory);
         page.fx.deinit(page.memory);
+        page.spare.deinit(page.memory);
+        page.spare_fx.deinit(page.memory);
         page.marks.deinit(page.memory);
         page.targets.deinit(page.memory);
         page.target_marks.deinit(page.memory);
@@ -477,6 +490,10 @@ pub const Page = struct {
         page.laid = false;
         page.display.clear();
         page.fx.clear();
+        page.spare.deinit(page.memory);
+        page.spare_fx.deinit(page.memory);
+        page.spare = .{};
+        page.spare_fx = .{};
         page.marks.clear();
         page.target_marks.clear();
         page.units.clear();
@@ -707,9 +724,27 @@ pub const Page = struct {
     fn repaint(page: *Page) Error!void {
         const root = page.root orelse return;
         const v = page.viewport orelse return;
-        page.laid = false;
+        page.changed = .all;
+        // What was drawn, kept to be compared with what is drawn now,
+        // and painted into next time; the list kept from the last time
+        // painted into now.
+        const before = page.display;
+        const before_fx = page.fx;
+        page.display = page.spare;
+        page.fx = page.spare_fx;
+        page.spare = .{};
+        page.spare_fx = .{};
         page.display.clear();
         page.fx.clear();
+        defer {
+            page.spare = before;
+            page.spare_fx = before_fx;
+        }
+        // As large as it was: not grown item by item.
+        try page.display.reserve(page.memory, before.len);
+        try page.fx.effects.reserve(page.memory, before_fx.effects.len);
+        const size = [2]i32{ page.width, page.height };
+        page.laid = false;
         page.marks.clear();
         page.target_marks.clear();
         page.units.clear();
@@ -724,6 +759,8 @@ pub const Page = struct {
         page.laid = true;
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
         try page.findTargetMarks();
+        if (page.width == size[0] and page.height == size[1])
+            page.changed = damage_mod.between(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect());
     }
 
     /// The boxes laid out painted into the display list, for a viewport

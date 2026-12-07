@@ -1466,3 +1466,100 @@ test "html: a page drawn in parts (1.15): a box fixed to the viewport moved by i
     hb.PageSize(turned_page, &width, &height);
     try drawnInParts(&rig, turned_page, @min(height, 600), &.{ 0, 33, 100, 170 });
 }
+
+/// The page drawn whole at `at`, `node` given (or taken) `which`, only the
+/// damage drawn again over it, against the page drawn whole afresh: the
+/// same. The damage.
+fn drawnWhereDamaged(rig: *Rig, page: *html.Page, node: *const html.Node, which: u32, set: u32, at: i32) !graphics.Rect {
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, at, &damage);
+    const view = graphics.Rect{ .min_y = at, .max_x = 100, .max_y = at + 100 };
+    var kept: Canvas(100, 100) = .{};
+    try kept.up(gb, 0xFF000000);
+    defer kept.down(gb);
+    hb.DrawPage(page, kept.rp, 0, -at, &view);
+    try testing.expect(hb.SetNodeState(page, node, which, set, &damage));
+    const part = graphics.Rect{
+        .min_x = @max(damage.min_x, view.min_x),
+        .min_y = @max(damage.min_y, view.min_y),
+        .max_x = @min(damage.max_x, view.max_x),
+        .max_y = @min(damage.max_y, view.max_y),
+    };
+    if (part.max_x > part.min_x and part.max_y > part.min_y) hb.DrawPage(page, kept.rp, 0, -at, &part);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    hb.DrawPage(page, whole.rp, 0, -at, &view);
+    if (firstDifference(&whole.pixels, &kept.pixels)) |i| {
+        std.debug.print("damage {d},{d} to {d},{d}: pixel ({d}, {d}) is {x} drawn whole, {x} drawn again where damaged\n", .{ damage.min_x, damage.min_y, damage.max_x, damage.max_y, i % 100, i / 100 + @as(usize, @intCast(at)), whole.pixels[i], kept.pixels[i] });
+        return error.TestUnexpectedResult;
+    }
+    return damage;
+}
+
+test "html: a state that changes only what is drawn damages only where that changed (1.16): a colour, a shadow, an underline, an opacity, a turn, in a box fixed to the viewport - each drawn again where damaged is the page drawn whole; on a page that blends, the whole page" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px } #c:hover { color: #FF0000; background: #FFFF00 }
+        \\#s:hover { box-shadow: 0 0 6px 3px #000000 } #u:hover { text-decoration: underline }
+        \\#o { opacity: 0.9; background: #0000FF } #o:hover { opacity: 0.4 }
+        \\#t { transform: rotate(0deg); background: #00AA00; width: 40px; margin-left: 30px } #t:hover { transform: rotate(25deg) }
+        \\#fix { position: fixed; right: 0; top: 0; width: 30px; height: 15px; background: #CCCCCC } #fix:hover { background: #FF00FF }</style>
+        \\<div id=c>ABC</div><div id=s>CAB</div><div style="overflow: auto; height: 12px"><div style="height: 30px">B</div></div>
+        \\<div id=u>BCA</div><div id=o>ABC</div><div id=t>CA</div><div style="height: 200px"></div><div id=fix>A</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(page, &width, &height);
+    const names = [_][:0]const u8{ "c", "s", "u", "o", "t", "fix" };
+    for (names) |name| {
+        const node = hb.FindHTMLElement(document, name.ptr) orelse return error.NoElement;
+        for ([_]i32{ 0, 17 }) |at| {
+            const on = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, at);
+            const off = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, 0, at);
+            // Each less than the page: a box's rows, its shadow, its turn.
+            for ([_]graphics.Rect{ on, off }) |d| {
+                testing.expect(d.max_y > d.min_y and d.max_y - d.min_y < @divTrunc(@as(i32, @intCast(height)), 2)) catch |e| {
+                    std.debug.print("#{s} scrolled {d}: damage {d},{d} to {d},{d} of a page {d} by {d}\n", .{ name, at, d.min_x, d.min_y, d.max_x, d.max_y, width, height });
+                    return e;
+                };
+            }
+        }
+    }
+    // The pointer from one to the next, as over a page's links: two
+    // places changed, a box that scrolls or one fixed between them.
+    for (names) |name| {
+        const node = hb.FindHTMLElement(document, name.ptr) orelse return error.NoElement;
+        const d = try drawnWhereDamaged(&rig, page, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 17);
+        testing.expect(d.max_y > d.min_y and d.max_y - d.min_y < @divTrunc(@as(i32, @intCast(height)), 2)) catch |e| {
+            std.debug.print("to #{s}: damage {d},{d} to {d},{d} of a page {d} by {d}\n", .{ name, d.min_x, d.min_y, d.max_x, d.max_y, width, height });
+            return e;
+        };
+    }
+
+    // What blends reads what is under it: the whole page damaged, and
+    // drawn again so.
+    const blending = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px } #m { mix-blend-mode: multiply; background: #FF8800 }
+        \\#m:hover { background: #88FF00 } #k:hover { color: #FF0000 }</style><div id=k>ABC</div><div id=m>BB</div><div style="height: 200px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(blending);
+    const blended = hb.CreatePageTagList(blending, null) orelse return error.NoPage;
+    defer hb.DisposePage(blended);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(blended, 100, 100));
+    for ([_][:0]const u8{ "m", "k" }) |name| {
+        const node = hb.FindHTMLElement(blending, name.ptr) orelse return error.NoElement;
+        const on = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 17);
+        try testing.expectEqual(@as(i32, 0), on.min_y);
+        _ = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, 0, 17);
+    }
+}
