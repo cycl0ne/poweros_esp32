@@ -1138,8 +1138,14 @@ the connection is encrypted, and nobody gets in without logging in.
 - **What it speaks**: key exchange mlkem768x25519-sha256 - ML-KEM-768
   and X25519 together, which a quantum computer cannot undo, what OpenSSH
   10 asks for - or curve25519-sha256 for a client without it, each with
-  OpenSSH's strict exchange; the host key ssh-ed25519, aes256-gcm or
-  aes128-gcm, no compression.
+  OpenSSH's strict exchange; the host key ssh-ed25519,
+  chacha20-poly1305@openssh.com, aes256-gcm or aes128-gcm, no
+  compression.
+- **Its speed**: the channel's window is 1 MiB (64 KiB on the 32-bit
+  chips) in packets of 32 KiB, the connection's TCP rings are as long
+  (`SSH_SOCKET_BUFFER`), and its small packets go at once
+  (`TCP_NODELAY`), so a copy goes as fast as the link: 107 MiB/s each
+  way over gigabit Ethernet on the NucBox, with any of the ciphers.
 - **The terminal's size**: what the client's window is, it tells, and
   tells again when the window changes; the console lists Tab's names as
   wide as it is.

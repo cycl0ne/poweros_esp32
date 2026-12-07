@@ -31,8 +31,6 @@ pub const SshBase = extern struct {
 
 /// How long a client has to log in and ask for a session.
 pub const login_grace_us: u64 = 120 * 1_000_000;
-/// What one Recv takes at most.
-pub const receive_chunk = 4096;
 
 /// Which end of the connection a unit is; none until its first command.
 pub const Role = enum(u8) { none, server, client };

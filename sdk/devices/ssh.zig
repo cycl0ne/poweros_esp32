@@ -10,7 +10,10 @@
 //! under with bsdsocket.library's ReleaseSocket(fd, UNIQUE_ID) - one the
 //! server accepted, or one the client connected. The first OpenDevice
 //! takes the socket with ObtainSocket; later ones - the console's - share
-//! the unit, and the last CloseDevice closes the connection. The first
+//! the unit, and the last CloseDevice closes the connection. The socket
+//! is given `SSH_SOCKET_BUFFER` for SO_RCVBUF and SO_SNDBUF before it
+//! carries anything - on the listener after Listen, or before Connect -
+//! since its rings can no longer change once data has come. The first
 //! command decides which end the unit is: SSHCMD_ACCEPT the server's,
 //! SSHCMD_CONNECT the client's. Requests are IOStdReqs (an IOExtSer,
 //! which a console opens with, is one too); the device's own commands are
@@ -91,6 +94,12 @@
 const exec = @import("../libs/exec/exec.zig");
 
 pub const SSHNAME = "ssh.device";
+
+/// The length of a connection's TCP rings, both ways: what keeps the
+/// device's channel window full at a gigabit link's speed - 1 MiB where
+/// TCP windows scale (the 64-bit chips), 64 KiB, TCP's largest unscaled
+/// window, on the others.
+pub const SSH_SOCKET_BUFFER: i32 = if (@sizeOf(usize) == 8) 1 << 20 else 64 * 1024;
 
 /// The device's own commands, past serial.device's.
 pub const SSHCMD_ACCEPT: u16 = exec.CMD_NONSTD + 16;

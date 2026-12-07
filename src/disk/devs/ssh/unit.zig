@@ -288,15 +288,16 @@ fn flush(unit: *Unit) void {
 fn receive(unit: *Unit) void {
     const t = _ssh.transport(unit);
     const sb = unit.socket_base.?;
-    var bytes: [_ssh.receive_chunk]u8 = undefined;
-    const room = @min(bytes.len, t.inRoom());
-    const got = sb.Recv(unit.socket, &bytes, @intCast(room), bsd.MSG_DONTWAIT);
+    // Straight into the protocol's input, as much as it has room for: a
+    // whole packet in one call.
+    const room = t.inFree();
+    const got = sb.Recv(unit.socket, room.ptr, @intCast(room.len), bsd.MSG_DONTWAIT);
     if (got < 0) {
         if (sb.Errno() != bsd.EWOULDBLOCK) t.lose();
         return;
     }
     if (got == 0) return t.lose();
-    t.feed(bytes[0..@intCast(got)]);
+    t.received(@intCast(got));
 }
 
 /// The command waiting answered, once its step is over or the

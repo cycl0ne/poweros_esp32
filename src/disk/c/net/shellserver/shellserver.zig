@@ -59,7 +59,7 @@ const CryptoBase = sdk.interface.crypto.CryptoBase;
 const sftp = @import("sftp.zig");
 
 pub const COMMAND_NAME = "ShellServer";
-const VERSION_STRING = "\x00$VER: ShellServer 1.12 (09.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: ShellServer 1.13 (07.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "PORT/K/N,QUIET/S,SSH/S";
@@ -169,6 +169,14 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         const result = failed(dl, sb, "Bind");
         _ = sb.CloseSocket(listener);
         return result;
+    }
+    if (secure) {
+        // Each connection taken gets rings as long as ssh.device keeps
+        // full; set once it listens, they are the listener's for its
+        // connections alone.
+        const ring: i32 = ssh.SSH_SOCKET_BUFFER;
+        _ = sb.SetSockOpt(listener, bsd.SOL_SOCKET, bsd.SO_RCVBUF, &ring, @sizeOf(i32));
+        _ = sb.SetSockOpt(listener, bsd.SOL_SOCKET, bsd.SO_SNDBUF, &ring, @sizeOf(i32));
     }
     if (!quiet) _ = Printf(dl, MSG_LISTENING, .{ COMMAND_NAME, @as(u32, port) });
 
