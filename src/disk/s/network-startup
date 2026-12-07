@@ -12,8 +12,10 @@ If EXISTS ENVARC:Sys/net/filter
   C:net/Filter LOAD QUIET
 EndIf
 
-; Every interface in DEVS:NetInterfaces/, its link waited for (fifteen
-; seconds at the most), then a DHCP address (ten), then a router's IPv6
+; Every interface in DEVS:NetInterfaces/, all added at once and waited
+; for together: its link (fifteen seconds at the most, and not at all
+; once another has its address - a socket without a cable, a radio
+; without a network), then a DHCP address (ten), then a router's IPv6
 ; prefix (until twelve seconds after the link): a share that is only
 ; reached by IPv6 is mounted below.
 C:net/AddNetInterface ALL QUIET

@@ -12,10 +12,16 @@
 //! with the file's device, address or DHCP, routes and name servers. With
 //! DHCP it waits for the link, then up to TIMEOUT seconds (10) for an
 //! address, and says which it got, unless NOWAIT: then DHCP goes on
-//! without it. An interface whose link has not come within fifteen
-//! seconds - no cable in its socket - is not waited for; DHCP starts when
-//! the link comes. (A gigabit link takes seconds to agree on its speed:
-//! the VisionFive 2's takes five or six after a reset.) With IPv6 AUTO
+//! without it. The interfaces named - every file, with ALL - are all
+//! added first and then waited for together, so the wait is the slowest
+//! one's, not theirs added up. An interface whose link has not come
+//! within fifteen seconds - no cable in its socket - is not waited for,
+//! nor one without a link once another of them has an address the
+//! network is reached by (DHCP's, not link-local, or a fixed one's on a link that is
+//! up): DHCP starts on it when its link comes. One joining a Wi-Fi
+//! network is waited for all the same. (A gigabit link takes seconds to
+//! agree on its speed: the VisionFive 2's takes five or six after a
+//! reset.) With IPv6 AUTO
 //! it waits on for a router's prefix too - a preferred address that is
 //! not link-local - until twelve seconds after the link came, the span of
 //! the stack's three router solicitations: a server that is only reached
@@ -54,7 +60,7 @@ const config_file = @import("config.zig");
 const Config = config_file.Config;
 
 pub const COMMAND_NAME = "AddNetInterface";
-const VERSION_STRING = "\x00$VER: AddNetInterface 1.10 (07.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: AddNetInterface 1.11 (07.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "NAME/M,ALL/S,QUIET/S,TIMEOUT/K/N,NOWAIT/S";
@@ -96,6 +102,44 @@ const Options = struct {
     timeout_ticks: u32,
 };
 
+/// An interface added, as the wait sees it: one with DHCP looked at
+/// until it is settled, a fixed one only asked whether its link is up.
+const Pending = struct {
+    interface: [bsd.IFNAMSIZ:0]u8,
+    device: @FieldType(Config, "device"),
+    dhcp: bool,
+    /// A Wi-Fi network being joined: its link comes once it is joined.
+    coming: bool,
+    /// A router's prefix waited for after the address (IPv6 AUTO).
+    router: bool,
+    /// DHCP's time while the link was up, and from the address on the
+    /// time since the link came; how long the link has been down. Ticks.
+    waited: u32 = 0,
+    down: u32 = 0,
+    phase: Phase = .address,
+    /// An address from DHCP that is not link-local.
+    addressed: bool = false,
+    ended: Ended = .bound,
+
+    const Phase = enum(u8) { address, router, done };
+    const Ended = enum(u8) { bound, no_link, no_answer };
+
+    fn end(pending: *Pending, how: Ended) void {
+        pending.ended = how;
+        pending.phase = .done;
+    }
+};
+
+/// The most interfaces waited for together; the stack has room for four.
+/// One past them is waited for as it is added.
+const pending_max = 8;
+
+/// The interfaces added so far, kept in memory of their own.
+const Waiting = struct {
+    list: [pending_max]Pending,
+    count: usize,
+};
+
 export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
     _ = args;
     _ = len;
@@ -122,22 +166,29 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(socket_lib);
     const sb: *SocketBase = @ptrCast(socket_lib);
 
+    const memory = sys.AllocVec(@sizeOf(Waiting), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
+        _ = dl.PrintFault(dos.ERROR_NO_FREE_STORE, COMMAND_NAME);
+        return dos.RETURN_FAIL;
+    };
+    defer sys.FreeVec(memory);
+    const waiting: *Waiting = @ptrCast(@alignCast(memory));
+
     var result: i32 = dos.RETURN_OK;
     if (argv[arg_all] != 0) {
-        result = addAll(sys, dl, sb, options);
+        result = addAll(sys, dl, sb, options, waiting);
     } else if (argv[arg_name] != 0) {
         const names: [*]const ?[*:0]const u8 = @ptrFromInt(argv[arg_name]);
         var index: usize = 0;
-        while (names[index]) |name| : (index += 1) result = @max(result, addOne(sys, dl, sb, name, options, false));
+        while (names[index]) |name| : (index += 1) result = @max(result, addOne(sys, dl, sb, name, options, false, waiting));
     } else {
         _ = dl.PrintFault(dos.ERROR_REQUIRED_ARG_MISSING, COMMAND_NAME);
         return dos.RETURN_FAIL;
     }
-    return result;
+    return @max(result, waitAll(dl, sb, waiting.list[0..waiting.count], options));
 }
 
 /// Every file in DEVS:NetInterfaces/.
-fn addAll(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, options: Options) i32 {
+fn addAll(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, options: Options, waiting: *Waiting) i32 {
     const lock = dl.Lock(directory, dos.ACCESS_READ) orelse return dos.RETURN_OK;
     defer dl.UnLock(lock);
     const fib: *dos.FileInfoBlock = @ptrCast(@alignCast(dl.AllocDosObject(dos.DOS_FIB, null) orelse return dos.RETURN_FAIL));
@@ -146,14 +197,15 @@ fn addAll(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, options: Options) i32 {
     var result: i32 = dos.RETURN_OK;
     while (dl.ExNext(lock, fib)) {
         if (dos.isDirectory(fib.dir_entry_type)) continue;
-        result = @max(result, addOne(sys, dl, sb, @ptrCast(&fib.file_name), options, true));
+        result = @max(result, addOne(sys, dl, sb, @ptrCast(&fib.file_name), options, true, waiting));
     }
     return result;
 }
 
 /// The interface one file describes - one its device brings up is not
-/// for `all`.
-fn addOne(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, name: [*:0]const u8, options: Options, all: bool) i32 {
+/// for `all` - added, and put on `waiting`'s list to be waited for with
+/// the others.
+fn addOne(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, name: [*:0]const u8, options: Options, all: bool, waiting: *Waiting) i32 {
     var path: [128:0]u8 = @splat(0);
     var interface_name: [bsd.IFNAMSIZ:0]u8 = @splat(0);
     const path_text = join(&path, directory, name);
@@ -246,24 +298,84 @@ fn addOne(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, name: [*:0]const u8, op
         if (!options.quiet) _ = Printf(dl, MSG_FAILED, .{ COMMAND_NAME, interface, bsd.errnoText(sb, sb.Errno()), sb.Errno() });
         return dos.RETURN_WARN;
     }
-    if (config.dhcp) {
-        if (!options.wait) return dos.RETURN_OK;
-        if (!options.quiet) _ = Printf(dl, MSG_WAITING, .{interface});
+    if (!options.wait) {
+        if (!config.dhcp and !options.quiet) report(dl, sb, interface, @ptrCast(&config.device));
+        return dos.RETURN_OK;
+    }
+    var pending: Pending = .{
+        .interface = interface_name,
+        .device = config.device,
+        .dhcp = config.dhcp,
         // A network being joined brings its link only once it is joined.
-        switch (waitForAddress(dl, sb, interface, options.timeout_ticks, config.network[0] != 0)) {
-            .bound => |linked| if (config.ipv6 == bsd.IFIPV6_AUTO) waitForRouter(dl, sb, interface, linked),
-            .no_link => {
-                if (!options.quiet) _ = Printf(dl, MSG_NOLINK, .{interface});
-                return dos.RETURN_OK;
+        .coming = config.network[0] != 0,
+        .router = config.ipv6 == bsd.IFIPV6_AUTO,
+    };
+    if (config.dhcp) {
+        if (!options.quiet) _ = Printf(dl, MSG_WAITING, .{interface});
+    } else {
+        if (!options.quiet) report(dl, sb, interface, @ptrCast(&config.device));
+        pending.phase = .done;
+    }
+    if (waiting.count < pending_max) {
+        waiting.list[waiting.count] = pending;
+        waiting.count += 1;
+        return dos.RETURN_OK;
+    }
+    return waitAll(dl, sb, @as(*[1]Pending, &pending), options);
+}
+
+/// The interfaces with DHCP waited for together, each until it is
+/// settled, and then said in the order they were added; the worst
+/// return code.
+fn waitAll(dl: *DosBase, sb: *SocketBase, list: []Pending, options: Options) i32 {
+    while (true) {
+        const network = anyAddressed(sb, list);
+        var open = false;
+        for (list) |*pending| {
+            step(sb, pending, options.timeout_ticks, network);
+            if (pending.phase != .done) open = true;
+        }
+        if (!open) break;
+        dl.Delay(10);
+    }
+    var result: i32 = dos.RETURN_OK;
+    for (list) |*pending| {
+        if (!pending.dhcp) continue;
+        const interface: [*:0]const u8 = @ptrCast(&pending.interface);
+        switch (pending.ended) {
+            .bound => if (!options.quiet) report(dl, sb, interface, @ptrCast(&pending.device)),
+            .no_link => if (!options.quiet) {
+                _ = Printf(dl, MSG_NOLINK, .{interface});
             },
             .no_answer => {
                 if (!options.quiet) _ = Printf(dl, MSG_NOANSWER, .{interface});
-                return dos.RETURN_WARN;
+                result = dos.RETURN_WARN;
             },
         }
     }
-    if (!options.quiet) report(dl, sb, interface, &config);
-    return dos.RETURN_OK;
+    return result;
+}
+
+/// Whether one of the interfaces has an address the network is reached
+/// by: DHCP's, not link-local, or a fixed one's on a link that is up.
+fn anyAddressed(sb: *SocketBase, list: []const Pending) bool {
+    for (list) |*pending| {
+        if (pending.dhcp) {
+            if (pending.addressed) return true;
+        } else if (stateOf(sb, @ptrCast(&pending.interface))) |state| {
+            if (state & bsd.IFSTATE_UP != 0) return true;
+        }
+    }
+    return false;
+}
+
+/// The interface's IFSTATE_ bits; null when the stack has no such
+/// interface.
+fn stateOf(sb: *SocketBase, interface: [*:0]const u8) ?u32 {
+    var state: u32 = 0;
+    const tags = [_]TagItem{ .{ .tag = bsd.IFQ_State, .data = @intFromPtr(&state) }, .{} };
+    if (sb.QueryInterfaceTagList(interface, &tags) < 0) return null;
+    return state;
 }
 
 /// The Wi-Fi network the file names, joined through its device, with the
@@ -285,42 +397,50 @@ fn joinNetwork(sys: *ExecBase, dl: *DosBase, config: *const Config, options: Opt
     return true;
 }
 
-const Waited = union(enum) {
-    /// An address, the link up for so many ticks by then.
-    bound: u32,
-    no_link,
-    no_answer,
-};
-
 /// How long a link may be down before it is not waited for: long
 /// enough for a gigabit link to have agreed on its speed, three times
 /// what the VisionFive 2's takes. Only the network behind the boot waits.
 const no_link_ticks = 750;
 
-/// Until DHCP has an address for the interface, or a link-local one
-/// stands in, or its link has been down fifteen seconds, or the link has
-/// been up `ticks` without an address. A link that is `coming` - a
-/// network being joined - not there by then is no answer rather than no
-/// link.
-fn waitForAddress(dl: *DosBase, sb: *SocketBase, interface: [*:0]const u8, ticks: u32, coming: bool) Waited {
-    var waited: u32 = 0;
-    var down: u32 = 0;
-    while (waited <= ticks) {
-        var state: u32 = 0;
-        const tags = [_]TagItem{ .{ .tag = bsd.IFQ_State, .data = @intFromPtr(&state) }, .{} };
-        if (sb.QueryInterfaceTagList(interface, &tags) < 0) return .no_answer;
-        if (state & (bsd.IFSTATE_BOUND | bsd.IFSTATE_LINKLOCAL) != 0) return .{ .bound = waited };
-        // DHCP's time counts while the link is up.
-        if (state & bsd.IFSTATE_UP != 0) {
-            down = 0;
-            waited += 10;
-        } else {
-            down += 10;
-            if (down >= no_link_ticks) return if (coming) .no_answer else .no_link;
-        }
-        dl.Delay(10);
+/// One look, every fifth of a second, at an interface being waited for;
+/// `network` says whether another has an address the network is reached
+/// by. Its address is waited for until DHCP has one for it or a
+/// link-local one stands in; or its link has been down fifteen seconds,
+/// or is down while another has an address; or the link has been up
+/// `ticks` without an address. One that is `coming` - a network being
+/// joined - is waited for its fifteen seconds whatever the others have,
+/// and is then no answer rather than no link. With IPv6 AUTO its
+/// router's prefix is waited for after the address, until `router_ticks`
+/// have gone since the link came.
+fn step(sb: *SocketBase, pending: *Pending, ticks: u32, network: bool) void {
+    const interface: [*:0]const u8 = @ptrCast(&pending.interface);
+    switch (pending.phase) {
+        .done => {},
+        .router => {
+            if (pending.waited >= router_ticks or hasGlobal6(sb, interface)) return pending.end(.bound);
+            pending.waited += 10;
+        },
+        .address => {
+            const state = stateOf(sb, interface) orelse return pending.end(.no_answer);
+            if (state & (bsd.IFSTATE_BOUND | bsd.IFSTATE_LINKLOCAL) != 0) {
+                pending.addressed = state & bsd.IFSTATE_BOUND != 0;
+                // The prefix's time goes on from the DHCP time.
+                if (pending.router) pending.phase = .router else pending.end(.bound);
+                return;
+            }
+            // DHCP's time counts while the link is up.
+            if (state & bsd.IFSTATE_UP != 0) {
+                pending.down = 0;
+                pending.waited += 10;
+                if (pending.waited > ticks) pending.end(.no_answer);
+                return;
+            }
+            pending.down += 10;
+            if (pending.coming) {
+                if (pending.down >= no_link_ticks) pending.end(.no_answer);
+            } else if (pending.down >= no_link_ticks or network) pending.end(.no_link);
+        },
     }
-    return .no_answer;
 }
 
 /// How long after the link came a router's prefix is waited for: the
@@ -328,17 +448,6 @@ fn waitForAddress(dl: *DosBase, sb: *SocketBase, interface: [*:0]const u8, ticks
 /// link-local address, the last eight seconds after, and the address made
 /// from the prefix is tried for a second before it is preferred.
 const router_ticks = 600;
-
-/// Until the interface has a preferred IPv6 address that is not
-/// link-local, or `router_ticks` have gone since its link came - `linked`
-/// of them already.
-fn waitForRouter(dl: *DosBase, sb: *SocketBase, interface: [*:0]const u8, linked: u32) void {
-    var waited = linked;
-    while (waited < router_ticks) : (waited += 10) {
-        if (hasGlobal6(sb, interface)) return;
-        dl.Delay(10);
-    }
-}
 
 /// Whether the interface has a preferred IPv6 address outside fe80::/10.
 fn hasGlobal6(sb: *SocketBase, interface: [*:0]const u8) bool {
@@ -364,7 +473,7 @@ fn sameName(own: *const [bsd.IFNAMSIZ]u8, interface: [*:0]const u8) bool {
 }
 
 /// The address the interface has, as it has it now.
-fn report(dl: *DosBase, sb: *SocketBase, interface: [*:0]const u8, config: *const Config) void {
+fn report(dl: *DosBase, sb: *SocketBase, interface: [*:0]const u8, device: [*:0]const u8) void {
     var address: u32 = 0;
     var netmask: u32 = 0;
     var state: u32 = 0;
@@ -380,7 +489,7 @@ fn report(dl: *DosBase, sb: *SocketBase, interface: [*:0]const u8, config: *cons
         return;
     }
     const bits: u32 = @popCount(netmask);
-    _ = Printf(dl, MSG_UP, .{ interface, sb.Inet_NtoA(address), bits, @as([*:0]const u8, @ptrCast(&config.device)) });
+    _ = Printf(dl, MSG_UP, .{ interface, sb.Inet_NtoA(address), bits, device });
 }
 
 fn say(dl: *DosBase, found: config_file.Problem, file: [*:0]const u8) void {

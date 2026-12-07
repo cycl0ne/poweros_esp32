@@ -620,7 +620,13 @@ add and ends with `WARN`). With DHCP, `AddNetInterface` waits for the
 link, then for the address up to `TIMEOUT` seconds, but not for an
 interface whose link stays down for fifteen seconds - no cable; a
 gigabit link takes seconds to agree on its speed, five or six on the
-VisionFive 2. An interface joining a Wi-Fi `Network` whose link has not
+VisionFive 2. Every interface it is given - every file, with `ALL` - is
+added first and they are waited for together, so the wait is the
+slowest one's, not theirs added up; and once one of them has an address
+the network is reached by (DHCP's, not link-local, or a fixed one's on
+a link that is up), one without a link is not waited for at all: an
+empty second socket or a radio with no network chosen costs the boot
+nothing, and DHCP starts on it when its link comes. An interface joining a Wi-Fi `Network` whose link has not
 come by then ends with `WARN`, as one without an address does. With
 `IPv6 = AUTO` it then waits for a router's prefix - a preferred address
 that is not link-local - until twelve seconds after the link came, the

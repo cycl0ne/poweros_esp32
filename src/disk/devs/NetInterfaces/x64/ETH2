@@ -4,8 +4,9 @@
  * This one is the second port of a machine whose Ethernet card has two
  * (Unit = 1, where ETH1 beside it is unit 0). A machine with one port
  * does not add it, and nothing is said; a port whose socket is empty
- * waits fifteen seconds for a link and is then left down, which costs
- * the boot nothing - the network comes up behind it. A fixed address
+ * is left down, not waited for once another interface has its address
+ * (fifteen seconds when none has), and takes its address when a cable
+ * is plugged in. A fixed address
  * instead would be, for example
  *   Configure = FIXED; Address = 192.168.1.51; NetMask = 255.255.255.0
  *   Gateway = 192.168.1.1; NameServer = 192.168.1.1
