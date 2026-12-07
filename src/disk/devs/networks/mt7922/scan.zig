@@ -31,9 +31,9 @@
 //! joining it needs - and what a join asks of it: its rates, whether it
 //! does HT and QoS, how often it beacons. `Heard` keeps each access
 //! point once, at the strongest it was heard, and picks a network's best
-//! for a join: the strongest, a 5 GHz one counted `five_bonus_db`
-//! stronger while it is heard well - it is the faster band, and the one a
-//! network with both steers its stations to.
+//! for a join among those on the bands asked for: the strongest, a 5 GHz
+//! one counted `five_bonus_db` stronger while it is heard well - it is the
+//! faster band, and the one a network with both steers its stations to.
 
 const sdk = @import("sdk");
 const wireless = sdk.devices.wireless;
@@ -190,6 +190,12 @@ pub const Network = struct {
 
     pub fn onFive(heard: *const Network) bool {
         return heard.channel > 14;
+    }
+
+    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any).
+    pub fn onBands(heard: *const Network, bands: u32) bool {
+        const band = if (heard.onFive()) wireless.S2BANDF_5GHZ else wireless.S2BANDF_2GHZ;
+        return bands == 0 or bands & band != 0;
     }
 
     pub fn rateList(heard: *const Network) []const u8 {
@@ -361,14 +367,15 @@ pub const Heard = struct {
         return heard.networks[0..heard.count];
     }
 
-    /// The access point of the network `name` to join: the one `bssid`
-    /// names, if it is that network's; else the best heard, `avoid` only
-    /// when it is the network's one access point.
-    pub fn strongest(heard: *const Heard, name: []const u8, bssid: ?*const [6]u8, avoid: ?*const [6]u8) ?*const Network {
+    /// The access point of the network `name` to join, on one of `bands`
+    /// (S2BANDF_*; 0 for any): the one `bssid` names, if it is that
+    /// network's; else the best heard, `avoid` only when it is the
+    /// network's one access point there.
+    pub fn strongest(heard: *const Heard, name: []const u8, bands: u32, bssid: ?*const [6]u8, avoid: ?*const [6]u8) ?*const Network {
         var best: ?*const Network = null;
         var avoided: ?*const Network = null;
         for (heard.list()) |*known| {
-            if (!sameBytes(known.name(), name)) continue;
+            if (!sameBytes(known.name(), name) or !known.onBands(bands)) continue;
             if (bssid) |wanted| {
                 if (sameBytes(&known.bssid, wanted)) return known;
                 continue;
@@ -384,11 +391,12 @@ pub const Heard = struct {
         return best orelse avoided;
     }
 
-    /// How many access points of the network `name` were heard.
-    pub fn countOf(heard: *const Heard, name: []const u8) u32 {
+    /// How many access points of the network `name` were heard on
+    /// `bands` (0 for any).
+    pub fn countOf(heard: *const Heard, name: []const u8, bands: u32) u32 {
         var count: u32 = 0;
         for (heard.list()) |*known| {
-            if (sameBytes(known.name(), name)) count += 1;
+            if (sameBytes(known.name(), name) and known.onBands(bands)) count += 1;
         }
         return count;
     }
@@ -478,16 +486,16 @@ test "the strongest access point of a network, or the one asked for" {
     again.signal = -90;
     heard.add(again);
     try testing.expectEqual(@as(usize, 3), heard.count);
-    try testing.expectEqual(@as(i8, -40), heard.strongest("net", null, null).?.signal);
+    try testing.expectEqual(@as(i8, -40), heard.strongest("net", 0, null, null).?.signal);
     const wanted = [6]u8{ 0, 0, 0, 0, 0, 2 };
-    try testing.expectEqual(@as(i8, -55), heard.strongest("net", &wanted, null).?.signal);
-    try testing.expect(heard.strongest("other", null, null) == null);
+    try testing.expectEqual(@as(i8, -55), heard.strongest("net", 0, &wanted, null).?.signal);
+    try testing.expect(heard.strongest("other", 0, null, null) == null);
     // One that refused is passed over, unless it is the only one.
     const refused = [6]u8{ 0, 0, 0, 0, 0, 1 };
-    try testing.expectEqual(@as(i8, -55), heard.strongest("net", null, &refused).?.signal);
+    try testing.expectEqual(@as(i8, -55), heard.strongest("net", 0, null, &refused).?.signal);
     var alone = Heard{};
     alone.add(heard.networks[1]);
-    try testing.expectEqual(@as(i8, -40), alone.strongest("net", null, &refused).?.signal);
+    try testing.expectEqual(@as(i8, -40), alone.strongest("net", 0, null, &refused).?.signal);
 }
 
 test "a 5 GHz access point counts stronger while it is heard well" {
@@ -499,10 +507,32 @@ test "a 5 GHz access point counts stronger while it is heard well" {
         found.ssid_len = 3;
         heard.add(found);
     }
-    try testing.expectEqual(@as(u8, 36), heard.strongest("net", null, null).?.channel);
+    try testing.expectEqual(@as(u8, 36), heard.strongest("net", 0, null, null).?.channel);
     heard.networks[0].signal = -35;
-    try testing.expectEqual(@as(u8, 6), heard.strongest("net", null, null).?.channel);
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", 0, null, null).?.channel);
     heard.networks[0].signal = -70;
     heard.networks[1].signal = -75;
-    try testing.expectEqual(@as(u8, 6), heard.strongest("net", null, null).?.channel);
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", 0, null, null).?.channel);
+}
+
+test "an access point only on the bands asked for" {
+    var heard = Heard{};
+    for ([_]i8{ -40, -75 }, [_]u8{ 6, 36 }, 0..) |signal, channel, index| {
+        var found = Network{ .signal = signal, .channel = channel };
+        found.bssid[5] = @intCast(index);
+        @memcpy(found.ssid[0..3], "net");
+        found.ssid_len = 3;
+        heard.add(found);
+    }
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", 0, null, null).?.channel);
+    try testing.expectEqual(@as(u8, 36), heard.strongest("net", wireless.S2BANDF_5GHZ, null, null).?.channel);
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", wireless.S2BANDF_2GHZ, null, null).?.channel);
+    try testing.expectEqual(@as(u32, 1), heard.countOf("net", wireless.S2BANDF_5GHZ));
+    try testing.expectEqual(@as(u32, 2), heard.countOf("net", wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ));
+    // The one asked for, only when it is on them; the one that refused,
+    // when it is the band's only one.
+    const wanted = [6]u8{ 0, 0, 0, 0, 0, 0 };
+    try testing.expect(heard.strongest("net", wireless.S2BANDF_5GHZ, &wanted, null) == null);
+    const refused = [6]u8{ 0, 0, 0, 0, 0, 1 };
+    try testing.expectEqual(@as(u8, 36), heard.strongest("net", wireless.S2BANDF_5GHZ, null, &refused).?.channel);
 }

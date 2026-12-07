@@ -20,6 +20,7 @@
 //! | `ReadRequests`, `WriteRequests` | how many requests the stack keeps with the device |
 //! | `TCPSendSpace`, `TCPRecvSpace` | the ring sizes of every TCP connection |
 //! | `Network` | the Wi-Fi network to join, for a Wi-Fi device |
+//! | `Band` | the bands its access point may be on: `2.4`, `5`, both as `2.4,5`, or `ALL` (the default); `GHz` may follow each |
 //! | `IPv6` | `AUTO` (the default: a link-local address, and addresses from the routers' prefixes), `FIXED` (the link-local one and `Address6` only) or `OFF` |
 //! | `InterfaceID` | how IPv6 addresses end: `STABLE` (the default, RFC 7217, with the secret in `ENVARC:Sys/net/ipv6-secret`) or `EUI64` (the link's address) |
 //! | `Address6`, `Prefix6`, `Gateway6` | an IPv6 address, its prefix length (64), and a router for the IPv6 default route |
@@ -33,9 +34,10 @@
 
 const sdk = @import("sdk");
 const bsd = sdk.bsdsocket;
+const wireless = sdk.devices.wireless;
 const Scanner = sdk.dos.keywords.Scanner;
 
-pub const Keyword = enum { device, unit, configure, address, netmask, gateway, nameserver, domain, mtu, read_requests, write_requests, tcp_send_space, tcp_recv_space, network, ipv6, interface_id, address6, prefix6, gateway6, privacy_addresses, serial_device, serial_unit, baud, start };
+pub const Keyword = enum { device, unit, configure, address, netmask, gateway, nameserver, domain, mtu, read_requests, write_requests, tcp_send_space, tcp_recv_space, network, band, ipv6, interface_id, address6, prefix6, gateway6, privacy_addresses, serial_device, serial_unit, baud, start };
 
 const names = [_]struct { name: []const u8, keyword: Keyword }{
     .{ .name = "DEVICE", .keyword = .device },
@@ -52,6 +54,7 @@ const names = [_]struct { name: []const u8, keyword: Keyword }{
     .{ .name = "TCPSENDSPACE", .keyword = .tcp_send_space },
     .{ .name = "TCPRECVSPACE", .keyword = .tcp_recv_space },
     .{ .name = "NETWORK", .keyword = .network },
+    .{ .name = "BAND", .keyword = .band },
     .{ .name = "IPV6", .keyword = .ipv6 },
     .{ .name = "INTERFACEID", .keyword = .interface_id },
     .{ .name = "ADDRESS6", .keyword = .address6 },
@@ -96,6 +99,8 @@ pub const Config = struct {
     tcp_send_space: u32 = 0,
     tcp_recv_space: u32 = 0,
     network: [33:0]u8 = @splat(0),
+    /// The bands its access point may be on (S2BANDF_*); 0 for any.
+    bands: u32 = 0,
     /// IFIPV6_*, IFID_*, and the IPv6 address, its prefix length (0 when
     /// not given) and router.
     ipv6: u32 = bsd.IFIPV6_AUTO,
@@ -116,7 +121,7 @@ pub const Config = struct {
 
 /// What is wrong, and where.
 pub const Problem = struct {
-    kind: enum { none, unknown, equal, number, text, address, configure, missing, ipv6, interface_id, yes_no, start } = .none,
+    kind: enum { none, unknown, equal, number, text, address, configure, missing, ipv6, interface_id, yes_no, start, band } = .none,
     /// The token it is about, and where it began.
     token: [sdk.dos.keywords.max_token:0]u8 = @splat(0),
     line: u32 = 0,
@@ -189,6 +194,7 @@ pub fn read(scanner: *Scanner, config: *Config) Problem {
             .serial_device => copyText(&config.serial_device, scanner),
             .domain => copyText(&config.domain, scanner),
             .network => copyText(&config.network, scanner),
+            .band => config.bands = parseBands(value) orelse return problem(scanner, .band),
             .ipv6 => config.ipv6 = if (keywordIs(value, "AUTO")) bsd.IFIPV6_AUTO else if (keywordIs(value, "FIXED")) bsd.IFIPV6_FIXED else if (keywordIs(value, "OFF")) bsd.IFIPV6_OFF else return problem(scanner, .ipv6),
             .interface_id => config.interface_id = if (keywordIs(value, "STABLE")) bsd.IFID_STABLE else if (keywordIs(value, "EUI64")) bsd.IFID_EUI64 else return problem(scanner, .interface_id),
             .privacy_addresses => config.privacy_addresses = if (keywordIs(value, "YES")) true else if (keywordIs(value, "NO")) false else return problem(scanner, .yes_no),
@@ -255,6 +261,26 @@ pub fn read(scanner: *Scanner, config: *Config) Problem {
     if (!config.dhcp and config.address == 0) return .{ .kind = .missing, .token = tokenOf("Address") };
     if (config.ipv6 == bsd.IFIPV6_FIXED and !config.address6.given()) return .{ .kind = .missing, .token = tokenOf("Address6") };
     return .{};
+}
+
+/// The bands `Band` names (S2BANDF_*): `2.4` and `5`, each with `GHz`
+/// after it or not, one or both with a comma between, or `ALL` - 0, any
+/// band. Null for anything else.
+pub fn parseBands(text: []const u8) ?u32 {
+    if (keywordIs(text, "ALL")) return 0;
+    var bands: u32 = 0;
+    var start: usize = 0;
+    for (0..text.len + 1) |at| {
+        if (at < text.len and text[at] != ',') continue;
+        const item = text[start..at];
+        if (keywordIs(item, "2.4") or keywordIs(item, "2.4GHZ")) {
+            bands |= wireless.S2BANDF_2GHZ;
+        } else if (keywordIs(item, "5") or keywordIs(item, "5GHZ")) {
+            bands |= wireless.S2BANDF_5GHZ;
+        } else return null;
+        start = at + 1;
+    }
+    return bands;
 }
 
 fn keywordIs(value: []const u8, want: []const u8) bool {
@@ -414,6 +440,24 @@ test "what is wrong is said, with its place" {
     const missing = readText("Device = x\n", &config);
     try testing.expectEqual(.missing, missing.kind);
     try testing.expectEqualStrings("Address", std.mem.sliceTo(&missing.token, 0));
+}
+
+test "the bands a Wi-Fi network is joined on" {
+    var config: Config = .{};
+    try testing.expectEqual(.none, readText("Device = x.device\nConfigure = DHCP\nNetwork = \"Home\"\nBand = 5\n", &config).kind);
+    try testing.expectEqual(wireless.S2BANDF_5GHZ, config.bands);
+    config = .{};
+    try testing.expectEqual(.none, readText("Device = x.device\nConfigure = DHCP\nBand = 2.4GHz\n", &config).kind);
+    try testing.expectEqual(wireless.S2BANDF_2GHZ, config.bands);
+    try testing.expectEqual(wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ, parseBands("2.4,5").?);
+    try testing.expectEqual(@as(?u32, 0), parseBands("all"));
+    for ([_][]const u8{ "", "6", "2.4,", ",5", "2,4", "5 GHz" }) |bad| {
+        try testing.expectEqual(@as(?u32, null), parseBands(bad));
+    }
+    config = .{};
+    const wrong = readText("Device = x.device\nConfigure = DHCP\nBand = 6\n", &config);
+    try testing.expectEqual(.band, wrong.kind);
+    try testing.expectEqual(@as(u32, 3), wrong.line);
 }
 
 test "addresses as text" {

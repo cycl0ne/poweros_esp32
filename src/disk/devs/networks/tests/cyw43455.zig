@@ -103,14 +103,19 @@ test "a scan's results: names, channels, signals, how each is joined" {
     var heard: scan.Heard = .{};
     try std.testing.expectEqual(@as(?u16, 3), scan.results(data[0..at], &heard));
     try std.testing.expectEqual(@as(usize, 2), heard.count);
-    const home = heard.strongest("Home").?;
+    const home = heard.strongest("Home", 0).?;
     try std.testing.expectEqual(@as(u8, 6), home.channel);
     try std.testing.expectEqual(@as(i8, -48), home.rssi);
     try std.testing.expectEqual(wireless.S2AUTH_WPA3_PSK, home.authMode());
     try std.testing.expectEqual(wireless.S2ENC_CCMP, home.encryption());
-    const cafe = heard.strongest("Cafe").?;
+    const cafe = heard.strongest("Cafe", 0).?;
     try std.testing.expectEqual(@as(u8, 40), cafe.channel);
     try std.testing.expectEqual(wireless.S2AUTH_WEP, cafe.authMode());
+    // Only on the bands asked for.
+    try std.testing.expect(heard.strongest("Home", wireless.S2BANDF_5GHZ) == null);
+    try std.testing.expectEqual(@as(u8, 6), heard.strongest("Home", wireless.S2BANDF_2GHZ).?.channel);
+    try std.testing.expectEqual(@as(u8, 40), heard.strongest("Cafe", wireless.S2BANDF_5GHZ).?.channel);
+    try std.testing.expect(heard.strongest("Cafe", wireless.S2BANDF_2GHZ) == null);
 }
 
 test "a join's parameters: the name, Linux's times, the access point on its channel" {

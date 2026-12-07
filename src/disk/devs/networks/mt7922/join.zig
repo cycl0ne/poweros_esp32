@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Joining a network, being on it and leaving it: the wireless requests
-//! S2_SETOPTIONS, S2_GETNETWORKINFO and S2_GETSIGNALQUALITY, and the
-//! frames to and from the access point.
+//! S2_SETOPTIONS, S2_GETNETWORKINFO, S2_GETSIGNALQUALITY and
+//! S2_GETRADIOBANDS, and the frames to and from the access point.
 //!
 //! **A join** (S2_SETOPTIONS) is answered at once and made after, on the
 //! worker, from start to end: a scan for the network, its best access
-//! point taken (or the one asked for; see scan.zig's `Heard`), one that
+//! point on the bands asked for taken (or the one asked for; see
+//! scan.zig's `Heard`), one that
 //! refused or did not answer the last try passed over if the network has
 //! another, its entry made in the chip's table (peer.zig); then its
 //! channel asked for, the station authenticated with the open system, the
@@ -35,6 +36,11 @@
 //! **What the frames' handlers find** - an answer, a key, a leave - is
 //! noted and done by `due` once the worker is back in its loop, as the
 //! handlers run inside the worker's waits for the firmware.
+//!
+//! **The bands** a join may use (S2INFO_Bands) stay with the network
+//! asked for, every join after it made on them; changed alone, they move a
+//! station on an access point of another band to one of them, joining the
+//! network again with what it was asked with.
 //!
 //! **A network asked for stays wanted** until it is left
 //! (S2INFO_Disassociate). Coming off it for any reason but its own leave -
@@ -109,6 +115,8 @@ pub const Join = struct {
     want_ssid: [scan.ssid_max]u8 = @splat(0),
     want_len: usize = 0,
     want_bssid: ?[6]u8 = null,
+    /// The bands its access point may be on (S2BANDF_*); 0 for any.
+    want_bands: u32 = 0,
     /// The access point that refused the last join, or did not answer.
     refused_by: ?[6]u8 = null,
     want_pass: [wpa.WPA_PASSPHRASE_MAX + 1]u8 = @splat(0),
@@ -226,6 +234,7 @@ pub fn request(work: *Work, req: *net.IOSana2Req) bool {
     switch (req.req.command) {
         wireless.S2_SETOPTIONS => req.req.err = setOptions(work, req),
         wireless.S2_GETNETWORKINFO => req.req.err = networkInfo(work, req),
+        wireless.S2_GETRADIOBANDS => req.req.err = radioBands(work, req),
         wireless.S2_GETSIGNALQUALITY => {
             const quality: ?*wireless.Sana2SignalQuality = @ptrCast(@alignCast(req.stat_data));
             if (quality == null) {
@@ -266,8 +275,12 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
         if (join.state != .idle) join.leave_due = REASON_LEAVING;
         return 0;
     }
+    const bands = bandsAsked(work, list) orelse return net.S2ERR_BAD_ARGUMENT;
     const ssid: ?[*:0]const u8 = @ptrFromInt(ub.GetTagData(wireless.S2INFO_SSID, 0, list));
-    const name = ssid orelse return net.S2ERR_BAD_ARGUMENT;
+    const name = ssid orelse {
+        if (ub.FindTagItem(wireless.S2INFO_Bands, list) == null) return net.S2ERR_BAD_ARGUMENT;
+        return changeBands(work, bands);
+    };
     var wanted: [scan.ssid_max]u8 = @splat(0);
     const length = copyString(&wanted, name) orelse return net.S2ERR_BAD_ARGUMENT;
     if (length == 0) return net.S2ERR_BAD_ARGUMENT;
@@ -282,11 +295,55 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
     join.want_pass = passphrase;
     const bssid: ?[*]const u8 = @ptrFromInt(ub.GetTagData(wireless.S2INFO_BSSID, 0, list));
     join.want_bssid = if (bssid) |address| address[0..6].* else null;
+    join.want_bands = bands;
     join.wanted = true;
     join.join_due = true;
     join.retry_waiting = false;
     join.pause_s = pause_first_s;
     join.refused_by = null;
+    return 0;
+}
+
+/// The bands the radio has (S2BANDF_*).
+fn bandsOfRadio(work: *const Work) u32 {
+    return wireless.S2BANDF_2GHZ | if (work.has_5g) wireless.S2BANDF_5GHZ else 0;
+}
+
+/// The bands a request's S2INFO_Bands asks for, as far as the radio has
+/// them: 0 for any - not given, given as 0, or every one the radio has -
+/// and null when it names none of the radio's.
+fn bandsAsked(work: *const Work, list: [*]const TagItem) ?u32 {
+    const tag = work.base.utility.?.FindTagItem(wireless.S2INFO_Bands, list) orelse return 0;
+    const asked: u32 = @truncate(tag.data);
+    if (asked == 0) return 0;
+    const usable = asked & bandsOfRadio(work);
+    if (usable == 0) return null;
+    return if (usable == bandsOfRadio(work)) 0 else usable;
+}
+
+/// S2INFO_Bands alone: the bands of the network asked for changed. A
+/// station on an access point of another band, or joining one, joins the
+/// network again; one waiting to join again joins on them when its pause
+/// is over.
+fn changeBands(work: *Work, bands: u32) i8 {
+    const join = &work.join;
+    join.want_bands = bands;
+    if (!join.wanted or join.state == .idle or join.target.onBands(bands)) return 0;
+    join.join_due = true;
+    join.retry_waiting = false;
+    join.pause_s = pause_first_s;
+    join.refused_by = null;
+    return 0;
+}
+
+/// S2_GETRADIOBANDS: the bands the radio has, as a tag list in the
+/// caller's pool.
+fn radioBands(work: *Work, req: *net.IOSana2Req) i8 {
+    const memory = work.sys.AllocPooled(req.data, 2 * @sizeOf(TagItem)) orelse return net.S2ERR_NO_RESOURCES;
+    const tags: [*]TagItem = @ptrCast(@alignCast(memory));
+    tags[0] = .{ .tag = wireless.S2INFO_Bands, .data = bandsOfRadio(work) };
+    tags[1] = .{};
+    req.stat_data = @ptrCast(tags);
     return 0;
 }
 
@@ -432,7 +489,7 @@ fn run(work: *Work) void {
     radio.scanFor(work, name);
     const wanted_bssid: ?*const [6]u8 = if (join.want_bssid) |*address| address else null;
     const avoided: ?*const [6]u8 = if (join.refused_by) |*address| address else null;
-    const found = work.heard.strongest(name, wanted_bssid, avoided) orelse {
+    const found = work.heard.strongest(name, join.want_bands, wanted_bssid, avoided) orelse {
         say(work.sys, "the network asked for was not found", .{});
         return cameOff(work);
     };
@@ -449,7 +506,7 @@ fn run(work: *Work) void {
     join.state = .joining;
     join.deadline = radio.elapsed(work) +% join_ms;
     radio.keepTime(work);
-    say(work.sys, "joining on channel %u, at %d dBm, the best of %u access points heard", .{ @as(u32, join.target.channel), @as(i32, join.target.signal), work.heard.countOf(name) });
+    say(work.sys, "joining on channel %u, at %d dBm, the best of %u access points heard", .{ @as(u32, join.target.channel), @as(i32, join.target.signal), work.heard.countOf(name, join.want_bands) });
     associate(work) catch |failure| {
         say(work.sys, "the network is not joined: %s", .{@as([*:0]const u8, @errorName(failure))});
         if (failure == error.Refused or failure == error.NoAnswer) join.refused_by = join.target.bssid;

@@ -19,7 +19,7 @@
 //! unit (sdk/devices/network/unit.zig), whose link (`link.zig`) has a
 //! carrier while the station is joined; it scans (S2_GETNETWORKS,
 //! `scan.zig`) and joins and leaves (S2_SETOPTIONS, S2_GETNETWORKINFO,
-//! `join.zig`), WPA2-Personal included: the key handshake is
+//! S2_GETRADIOBANDS, `join.zig`), WPA2-Personal included: the key handshake is
 //! wpa.library's, which the supplicant's table (`wpa/`) runs on the
 //! libraries' task.
 //!
@@ -61,8 +61,8 @@ pub const own_memory_calls = true;
 
 pub const DEVICE_NAME = _wifi.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 2;
-const BUILD_DATE = "22.11.2026";
+const DEVICE_REVISION = 3;
+const BUILD_DATE = "07.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -208,6 +208,7 @@ fn perform(base: *WifiBase, io: *exec.IORequest) void {
         },
         wireless.S2_SETOPTIONS => io.err = join.setOptions(base, req),
         wireless.S2_GETNETWORKINFO => io.err = join.networkInfo(base, req),
+        wireless.S2_GETRADIOBANDS => io.err = join.radioBands(base, req),
         else => return base.net.perform(req),
     }
     sys.ReplyMsg(&io.message);
@@ -238,6 +239,7 @@ fn queued(command: u16) bool {
         wireless.S2_GETNETWORKS,
         wireless.S2_SETOPTIONS,
         wireless.S2_GETNETWORKINFO,
+        wireless.S2_GETRADIOBANDS,
         => true,
         else => false,
     };

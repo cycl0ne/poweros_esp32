@@ -587,6 +587,7 @@ Configure  = DHCP
 | `ReadRequests`, `WriteRequests` | how many requests the stack keeps with the device |
 | `TCPSendSpace`, `TCPRecvSpace` | the ring sizes of every TCP connection |
 | `Network` | the Wi-Fi network to join as the interface comes up |
+| `Band` | the bands its access point may be on: `2.4`, `5`, both as `2.4,5`, or `ALL` (the default) |
 | `IPv6` | `AUTO` (the default), `FIXED` (link-local and `Address6` only) or `OFF` |
 | `InterfaceID` | `STABLE` (the default, from `ENVARC:Sys/net/ipv6-secret`) or `EUI64` |
 | `Address6`, `Prefix6`, `Gateway6` | a fixed IPv6 address, its prefix length, and an IPv6 router |
@@ -855,20 +856,23 @@ once by deleting the pool.
 | Request | Does |
 |---|---|
 | `S2_GETNETWORKS` | scans; answers an array of tag lists, one per network: `S2INFO_SSID`, `S2INFO_BSSID`, `S2INFO_Channel`, `S2INFO_Signal` (dBm), `S2INFO_Encryption`, `S2INFO_AuthMode` |
-| `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Disassociate` leaves |
+| `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Bands` the bands it may be on (`S2BANDF_2GHZ`, `S2BANDF_5GHZ`; every one when not given or 0), `S2INFO_Disassociate` leaves; `S2INFO_Bands` alone changes the bands of the network asked for, and a station on another band joins it again on one of them; bands that hold none of the radio's are refused |
 | `S2_GETNETWORKINFO` | the network joined, as a tag list |
+| `S2_GETRADIOBANDS` | the bands the radio has: a tag list with `S2INFO_Bands` |
 | `S2_GETSIGNALQUALITY` | the signal and noise now |
 | `S2_GETCRYPTTYPES` | the ciphers the device can use |
 
 `S2_SETOPTIONS` answers at once; whether the join worked comes as
 `S2EVENT_ONLINE` on `S2_ONEVENT` - the unit is online only while it has
 a carrier, so a program (and the stack) waits for the event rather than
-for the request. `C:net/Wireless` scans, joins and leaves by hand; a
-network in an interface file's `Network` keyword is joined at every boot,
-its passphrase read from `ENVARC:Sys/net/networks/<network>`.
+for the request. `C:net/Wireless` scans, joins and leaves by hand, and
+its `BAND` picks the bands; a network in an interface file's `Network`
+keyword is joined at every boot, its passphrase read from
+`ENVARC:Sys/net/networks/<network>`, on the bands its `Band` names.
 `SYS:System/WiFi` does all of that in a window: the networks in range, a
 join with the passphrase asked for and kept once it worked, a leave, a
-network forgotten, and the `Network` the radio joins at start
+network forgotten, the `Network` the radio joins at start, and the band
+it joins on - all, 2.4 GHz or 5 GHz, for a radio that has both
 (`SYS:System/Docs/WiFi.md`). It finds a radio whose interface is not up
 too - a device that lists `DEVIF_WIRELESS` among what it speaks, which
 `ShowConfig SPEAKS=wireless` shows - and brings its interface up as it
@@ -894,8 +898,8 @@ channel, the device authenticates and associates with the access point
 networks with wpa.library, as below, the card encrypting and decrypting
 with the keys the handshake hands over (CCMP, and TKIP for a network's
 group frames). An access point's offer of block acknowledgement is
-declined. Of a network's access points it joins the strongest, one on
-5 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
+declined. Of a network's access points on the bands asked for it joins
+the strongest, one on 5 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
 the faster band, and the one a network on both steers its stations to -
 and one that refused it or did not answer is passed over at the next
 try while the network has another. A scan stays a beacon interval on

@@ -20,8 +20,8 @@
 //! over the air; message 4's is what lets the keys be installed.
 //!
 //! **Joining** (S2_SETOPTIONS) is answered at once and done after: a scan
-//! for the network, its strongest access point taken, and the firmware
-//! told to connect. The firmware authenticates and associates by itself
+//! for the network, its strongest access point on the bands asked for
+//! taken (or the one asked for), and the firmware told to connect. The firmware authenticates and associates by itself
 //! and says so (`SM_CONNECT_IND`); an open network is then joined, and the
 //! unit has its carrier.
 //!
@@ -36,6 +36,11 @@
 //! its hook are installed (`MM_KEY_ADD_REQ`) and the port opened
 //! (`ME_SET_CONTROL_PORT_REQ`) by `due`: only then has the unit its
 //! carrier.
+//!
+//! **The bands** a join may use (S2INFO_Bands) stay with the network
+//! asked for; changed alone, they move a station on an access point of
+//! another band to one of them. S2_GETRADIOBANDS says which bands the
+//! stick has: 5 GHz where its firmware says so.
 //!
 //! **A network asked for stays wanted** until it is left
 //! (S2INFO_Disassociate). Coming off it for any reason but its own leave -
@@ -122,6 +127,8 @@ pub const Work = struct {
     want_ssid: [scan.ssid_max]u8 = @splat(0),
     want_len: usize = 0,
     want_bssid: ?[6]u8 = null,
+    /// The bands its access point may be on (S2BANDF_*); 0 for any.
+    want_bands: u32 = 0,
     want_pass: [wpa.WPA_PASSPHRASE_MAX + 1]u8 = @splat(0),
     protected: bool = false,
     /// The network's key, and the name and passphrase it was made from.
@@ -674,6 +681,10 @@ pub fn request(work: *Work, req: *net.IOSana2Req) void {
             req.req.err = networkInfo(work, req);
             sys.ReplyMsg(&req.req.message);
         },
+        wireless.S2_GETRADIOBANDS => {
+            req.req.err = radioBands(work, req);
+            sys.ReplyMsg(&req.req.message);
+        },
         wireless.S2_GETSIGNALQUALITY => {
             const quality: ?*wireless.Sana2SignalQuality = @ptrCast(@alignCast(req.stat_data));
             if (quality == null) {
@@ -693,7 +704,7 @@ pub fn request(work: *Work, req: *net.IOSana2Req) void {
 /// Whether a request is one of the wireless ones the worker answers.
 pub fn isWireless(command: u16) bool {
     return switch (command) {
-        wireless.S2_GETNETWORKS, wireless.S2_SETOPTIONS, wireless.S2_GETNETWORKINFO, wireless.S2_GETSIGNALQUALITY => true,
+        wireless.S2_GETNETWORKS, wireless.S2_SETOPTIONS, wireless.S2_GETNETWORKINFO, wireless.S2_GETSIGNALQUALITY, wireless.S2_GETRADIOBANDS => true,
         else => false,
     };
 }
@@ -790,8 +801,12 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
         if (work.state != .idle) work.leave_due = 3;
         return 0;
     }
+    const bands = bandsAsked(work, list) orelse return net.S2ERR_BAD_ARGUMENT;
     const ssid: ?[*:0]const u8 = @ptrFromInt(ub.GetTagData(wireless.S2INFO_SSID, 0, list));
-    const name = ssid orelse return net.S2ERR_BAD_ARGUMENT;
+    const name = ssid orelse {
+        if (ub.FindTagItem(wireless.S2INFO_Bands, list) == null) return net.S2ERR_BAD_ARGUMENT;
+        return changeBands(work, bands);
+    };
     var wanted: [scan.ssid_max]u8 = @splat(0);
     const length = copyString(&wanted, name) orelse return net.S2ERR_BAD_ARGUMENT;
     if (length == 0) return net.S2ERR_BAD_ARGUMENT;
@@ -806,6 +821,7 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
     work.want_pass = passphrase;
     const bssid: ?[*]const u8 = @ptrFromInt(ub.GetTagData(wireless.S2INFO_BSSID, 0, list));
     work.want_bssid = if (bssid) |address| address[0..6].* else null;
+    work.want_bands = bands;
     work.wanted = true;
     work.join_due = true;
     work.pause_s = pause_first_s;
@@ -813,8 +829,54 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
     return 0;
 }
 
+/// The bands the stick has (S2BANDF_*): 5 GHz where its firmware says so.
+fn bandsOfRadio(work: *const Work) u32 {
+    return wireless.S2BANDF_2GHZ | if (work.station.has_5g) wireless.S2BANDF_5GHZ else 0;
+}
+
+/// The bands a request's S2INFO_Bands asks for, as far as the radio has
+/// them: 0 for any - not given, given as 0, or every one the radio has -
+/// and null when it names none of the radio's.
+fn bandsAsked(work: *const Work, list: [*]const TagItem) ?u32 {
+    const tag = work.base.utility.?.FindTagItem(wireless.S2INFO_Bands, list) orelse return 0;
+    const asked: u32 = @truncate(tag.data);
+    if (asked == 0) return 0;
+    const usable = asked & bandsOfRadio(work);
+    if (usable == 0) return null;
+    return if (usable == bandsOfRadio(work)) 0 else usable;
+}
+
+/// S2INFO_Bands alone: the bands of the network asked for changed. A
+/// station on an access point of another band, or joining one, joins the
+/// network again; one waiting to join again joins on them when its pause
+/// is over.
+fn changeBands(work: *Work, bands: u32) i8 {
+    work.want_bands = bands;
+    if (!work.wanted or work.state == .idle or work.target.onBands(bands)) return 0;
+    work.join_due = true;
+    work.pause_s = pause_first_s;
+    work.leave_due = 3;
+    return 0;
+}
+
+/// S2_GETRADIOBANDS: the bands the stick has, as a tag list in the
+/// caller's pool; S2ERR_OUTOFSERVICE before its firmware has said.
+fn radioBands(work: *Work, req: *net.IOSana2Req) i8 {
+    if (!work.up) {
+        req.wire_error = net.S2WERR_UNIT_OFFLINE;
+        return net.S2ERR_OUTOFSERVICE;
+    }
+    const memory = work.base.sys_base.AllocPooled(req.data, 2 * @sizeOf(TagItem)) orelse return net.S2ERR_NO_RESOURCES;
+    const tags: [*]TagItem = @ptrCast(@alignCast(memory));
+    tags[0] = .{ .tag = wireless.S2INFO_Bands, .data = bandsOfRadio(work) };
+    tags[1] = .{};
+    req.stat_data = @ptrCast(tags);
+    return 0;
+}
+
 /// The network asked for joined: found by a scan, its strongest access
-/// point (or the one asked for) told the firmware to connect to.
+/// point on the bands asked for (or the one asked for) told the firmware
+/// to connect to.
 fn join(work: *Work) void {
     const sys = work.base.sys_base;
     const name = work.want_ssid[0..work.want_len];
@@ -822,11 +884,11 @@ fn join(work: *Work) void {
     const found = blk: {
         if (work.want_bssid) |bssid| {
             for (work.heard.list()) |*each| {
-                if (sameAddress(&each.bssid, &bssid)) break :blk each;
+                if (sameAddress(&each.bssid, &bssid) and each.onBands(work.want_bands)) break :blk each;
             }
             break :blk null;
         }
-        break :blk work.heard.strongest(name);
+        break :blk work.heard.strongest(name, work.want_bands);
     } orelse {
         say(sys, "the network asked for was not found");
         return cameOff(work);

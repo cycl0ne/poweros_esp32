@@ -24,6 +24,19 @@ is there without its hardware - a USB stick's before the stick comes - is
 no radio yet. With one radio the chooser only says which it is; with
 more, it picks the one the window works on.
 
+**Band.** Beside the radio, the bands a network is joined on: **All
+bands**, **2.4 GHz** or **5 GHz**. A network with access points on both
+is joined on the band picked - the radio takes its strongest access point
+there - and so is the one joined at start: the choice is written into the
+radio's interface file as it is picked (a radio without one has it
+written with the file its first join makes). Picking a band while the
+station is on the other moves it: the radio joins the same network again,
+on the band picked, and the line under the chooser follows the move -
+once it has not come off after twenty seconds, it says so and the radio
+goes on trying. A network not heard on the band picked is not joined;
+the list's **Band** column says where each one is heard. A radio with one
+band - the ESP32-S3's has 2.4 GHz alone - has the chooser dimmed.
+
 The line under it says where the station is: the network it is on, the
 channel, the band and the signal, and the address the interface has - or
 that it is on no network, or the join under way. It is asked again every
@@ -91,17 +104,19 @@ at start only once its passphrase is kept.
 ## The files
 
 What is joined at start is the `Network` of the radio's interface file,
-`DEVS:NetInterfaces/WLAN0` for `wlan0`:
+`DEVS:NetInterfaces/WLAN0` for `wlan0`, on the bands its `Band` names -
+every band without it:
 
 ```
 Device    = networks/cyw43455.device
 Unit      = 0
 Configure = DHCP
 Network   = "Home"
+Band      = 5
 ```
 
-The window changes that line only - written over, added at the end, or
-taken out - and leaves the rest of the file as it is, comments and all.
+The window changes those two lines only - written over, added at the end,
+or taken out - and leaves the rest of the file as it is, comments and all.
 A radio without an interface file has the box dimmed.
 
 A passphrase is kept as the first line of `ENVARC:Sys/net/networks/<name>`,

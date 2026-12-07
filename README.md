@@ -164,7 +164,8 @@ The programs on the disk:
   now and for three days at any address - and Boing and Cobra, a bouncing
   ball and a ship in space
 - **`SYS:System`** - Shell, HDToolBox, Shares, WiFi - the networks in
-  range, joined and left, and the one joined at start - Network - an
+  range, joined and left, the one joined at start, and the band - all,
+  2.4 or 5 GHz - they are joined on - Network - an
   interface's addresses, DHCP or fixed, its name servers and IPv6 -
   Bluetooth - the controllers set, the devices around found, paired
   with and linked to - Update, CPULoad, NetLoad, MemMap, Clock,

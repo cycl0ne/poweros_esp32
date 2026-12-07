@@ -63,6 +63,13 @@ pub const Network = struct {
         return heard.ssid[0..heard.ssid_len];
     }
 
+    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any): channels
+    /// 1 to 14 are 2.4 GHz, the rest 5 GHz.
+    pub fn onBands(heard: *const Network, bands: u32) bool {
+        const band = if (heard.channel <= 14) wireless.S2BANDF_2GHZ else wireless.S2BANDF_5GHZ;
+        return bands == 0 or bands & band != 0;
+    }
+
     /// How a station proves it may join (`wireless.S2AUTH_*`).
     pub fn authMode(heard: *const Network) u32 {
         const suites = rsnSuites(heard.rsn[0..heard.rsn_len]) orelse {
@@ -249,11 +256,12 @@ pub const Heard = struct {
         return heard.networks[0..heard.count];
     }
 
-    /// The strongest access point of the network `ssid`.
-    pub fn strongest(heard: *const Heard, ssid: []const u8) ?*const Network {
+    /// The strongest access point of the network `ssid` on one of
+    /// `bands` (S2BANDF_*; 0 for any).
+    pub fn strongest(heard: *const Heard, ssid: []const u8, bands: u32) ?*const Network {
         var best: ?*const Network = null;
         for (heard.list()) |*known| {
-            if (!std.mem.eql(u8, known.name(), ssid)) continue;
+            if (!std.mem.eql(u8, known.name(), ssid) or !known.onBands(bands)) continue;
             if (best == null or known.rssi > best.?.rssi) best = known;
         }
         return best;

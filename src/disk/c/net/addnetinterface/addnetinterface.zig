@@ -27,7 +27,8 @@
 //!
 //! A file that names a Wi-Fi `Network` has it joined first, with the
 //! passphrase kept for it in ENVARC:Sys/net/networks/<network> if there
-//! is one; the address follows once the station is on it. When its
+//! is one, on an access point of the bands its `Band` names; the address
+//! follows once the station is on it. When its
 //! device cannot be opened, the interface is not added either: that
 //! would only load the device again to find the same.
 //!
@@ -53,7 +54,7 @@ const config_file = @import("config.zig");
 const Config = config_file.Config;
 
 pub const COMMAND_NAME = "AddNetInterface";
-const VERSION_STRING = "\x00$VER: AddNetInterface 1.9 (26.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: AddNetInterface 1.10 (07.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "NAME/M,ALL/S,QUIET/S,TIMEOUT/K/N,NOWAIT/S";
@@ -79,6 +80,7 @@ const MSG_IPV6 = "%s: IPv6 is AUTO, FIXED or OFF, not '%s', in %s, line %u colum
 const MSG_INTERFACEID = "%s: InterfaceID is STABLE or EUI64, not '%s', in %s, line %u column %u\n";
 const MSG_YESNO = "%s: PrivacyAddresses is YES or NO, not '%s', in %s, line %u column %u\n";
 const MSG_START = "%s: Start is BOOT or DEVICE, not '%s', in %s, line %u column %u\n";
+const MSG_BAND = "%s: Band is 2.4, 5, 2.4,5 or ALL, not '%s', in %s, line %u column %u\n";
 const MSG_MISSING = "%s: %s says nothing about its %s\n";
 const MSG_FAILED = "%s: %s could not be added: %s (errno %d)\n";
 const MSG_UP = "%s: %s/%u on %s\n";
@@ -265,7 +267,8 @@ fn addOne(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, name: [*:0]const u8, op
 }
 
 /// The Wi-Fi network the file names, joined through its device, with the
-/// passphrase kept for it if there is one. The join is taken at once and
+/// passphrase kept for it if there is one, on the bands the file names.
+/// The join is taken at once and
 /// finishes on its own; the interface's address comes after. The
 /// passphrase is cleared from the stack once the device has it.
 /// The file's network joined; false when its device could not be opened
@@ -276,7 +279,7 @@ fn joinNetwork(sys: *ExecBase, dl: *DosBase, config: *const Config, options: Opt
     var kept: [wireless.PASSPHRASE_MAX + 1]u8 = @splat(0);
     defer @memset(@as(*volatile [kept.len]u8, &kept), 0);
     const passphrase = wireless.knownPassphrase(dl, network, &kept);
-    const err = wireless.join(sys, @ptrCast(&config.device), config.unit, network, passphrase);
+    const err = wireless.join(sys, @ptrCast(&config.device), config.unit, network, passphrase, config.bands);
     if (err < 0) return false;
     if (err != 0 and !options.quiet) _ = Printf(dl, MSG_NOJOIN, .{ COMMAND_NAME, network, @as(i32, err) });
     return true;
@@ -393,6 +396,7 @@ fn say(dl: *DosBase, found: config_file.Problem, file: [*:0]const u8) void {
         .interface_id => Printf(dl, MSG_INTERFACEID, .{ COMMAND_NAME, token, file, found.line, found.column }),
         .yes_no => Printf(dl, MSG_YESNO, .{ COMMAND_NAME, token, file, found.line, found.column }),
         .start => Printf(dl, MSG_START, .{ COMMAND_NAME, token, file, found.line, found.column }),
+        .band => Printf(dl, MSG_BAND, .{ COMMAND_NAME, token, file, found.line, found.column }),
         .missing => Printf(dl, MSG_MISSING, .{ COMMAND_NAME, file, token }),
         .none => 0,
     };

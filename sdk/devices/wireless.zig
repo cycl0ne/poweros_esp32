@@ -20,11 +20,20 @@
 //!   S2_SETOPTIONS        ios2_Data: a tag list. S2INFO_SSID and
 //!                        S2INFO_Passphrase join that network (the device
 //!                        does the key handshake), S2INFO_BSSID picks one
-//!                        access point of it, S2INFO_Disassociate leaves.
+//!                        access point of it, S2INFO_Bands the bands its
+//!                        access point may be on - every band the radio
+//!                        has when not given, or given as 0. S2INFO_Bands
+//!                        alone changes the bands of the network asked
+//!                        for: a station on an access point of another
+//!                        band joins the network again, on one of them.
+//!                        S2INFO_Disassociate leaves. Bands that hold none
+//!                        of the radio's are refused (S2ERR_BAD_ARGUMENT).
 //!                        Answered at once; whether the join worked comes
 //!                        as S2EVENT_ONLINE (or its absence) on S2_ONEVENT.
 //!   S2_GETNETWORKINFO    ios2_Data: the pool. ios2_StatData: a tag list
 //!                        of the network joined. S2ERR_OUTOFSERVICE if none.
+//!   S2_GETRADIOBANDS     ios2_Data: the pool. ios2_StatData: a tag list:
+//!                        S2INFO_Bands, the bands the radio has.
 //!   S2_GETSIGNALQUALITY  ios2_StatData: a Sana2SignalQuality, filled.
 //!   S2_GETCRYPTTYPES     ios2_Data: the pool. ios2_StatData: an array of
 //!                        S2ENC_*, ios2_DataLength long.
@@ -35,7 +44,10 @@
 //! S2INFO_AuthMode (S2AUTH_*, how a station proves it may join).
 //! S2INFO_AuthMode is this system's: the extension has no tag for the key
 //! management a network asks for, and a list of networks is little use
-//! without it.
+//! without it. S2INFO_Bands is this system's too: S2INFO_Band names a
+//! radio mode (S2BAND_*), not the part of the spectrum a station may join
+//! on, which is what a choice between a network's 2.4 and 5 GHz access
+//! points needs.
 
 const tagitem = @import("../libs/utility/tagitem.zig");
 const TAG_USER = tagitem.TAG_USER;
@@ -85,10 +97,11 @@ fn noCopy(to: ?*anyopaque, from: ?*const anyopaque, length: u32) callconv(.c) bo
 }
 
 /// The network `ssid` joined through `device`'s `unit`, with `passphrase`
-/// for a protected one: the device opened, S2_SETOPTIONS sent, the device
-/// closed. Answers the request's error (0 when the join was taken; whether
-/// it worked comes as the link), or the open's.
-pub fn join(sys: *ExecBase, device: [*:0]const u8, unit: u32, ssid: [*:0]const u8, passphrase: ?[*:0]const u8) i32 {
+/// for a protected one, on an access point of `bands` (S2BANDF_*; 0 for
+/// any): the device opened, S2_SETOPTIONS sent, the device closed.
+/// Answers the request's error (0 when the join was taken; whether it
+/// worked comes as the link), or the open's.
+pub fn join(sys: *ExecBase, device: [*:0]const u8, unit: u32, ssid: [*:0]const u8, passphrase: ?[*:0]const u8, bands: u32) i32 {
     const port = sys.CreateMsgPort() orelse return network.S2ERR_NO_RESOURCES;
     defer sys.DeleteMsgPort(port);
     const buffers = [_]TagItem{
@@ -103,8 +116,13 @@ pub fn join(sys: *ExecBase, device: [*:0]const u8, unit: u32, ssid: [*:0]const u
     const opened = sys.OpenDevice(device, unit, &req.req, 0);
     if (opened != 0) return opened;
     defer sys.CloseDevice(&req.req);
-    var tags = [_]TagItem{ .{ .tag = S2INFO_SSID, .data = @intFromPtr(ssid) }, .{}, .{} };
-    if (passphrase) |text| tags[1] = .{ .tag = S2INFO_Passphrase, .data = @intFromPtr(text) };
+    var tags = [_]TagItem{ .{ .tag = S2INFO_SSID, .data = @intFromPtr(ssid) }, .{}, .{}, .{} };
+    var at: usize = 1;
+    if (passphrase) |text| {
+        tags[at] = .{ .tag = S2INFO_Passphrase, .data = @intFromPtr(text) };
+        at += 1;
+    }
+    if (bands != 0) tags[at] = .{ .tag = S2INFO_Bands, .data = bands };
     req.req.command = S2_SETOPTIONS;
     req.data = &tags;
     _ = sys.DoIO(&req.req);
@@ -134,6 +152,9 @@ pub const S2INFO_Passphrase: u32 = TAG_USER + 15;
 pub const S2INFO_Disassociate: u32 = TAG_USER + 16;
 /// How a station proves it may join (S2AUTH_*).
 pub const S2INFO_AuthMode: u32 = TAG_USER + 32;
+/// Bands of the spectrum (S2BANDF_*): those a join's access point may be
+/// on, or those a radio has.
+pub const S2INFO_Bands: u32 = TAG_USER + 33;
 
 // The commands.
 pub const S2_GETSIGNALQUALITY: u16 = 0xC010;
@@ -157,6 +178,11 @@ pub const S2BAND_A: u32 = 0;
 pub const S2BAND_B: u32 = 1;
 pub const S2BAND_G: u32 = 2;
 pub const S2BAND_N: u32 = 3;
+
+// Bands of the spectrum, for S2INFO_Bands: 2.4 GHz (channels 1 to 14)
+// and 5 GHz.
+pub const S2BANDF_2GHZ: u32 = 1 << 0;
+pub const S2BANDF_5GHZ: u32 = 1 << 1;
 
 // Network topologies.
 pub const S2PORT_MANAGED: u32 = 7;
