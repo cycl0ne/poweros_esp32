@@ -105,8 +105,12 @@
 //! laid out, worked, marked, a box in it scrolled, a frame shown -; the
 //! first drawing after a change draws the view whole, as before, so a
 //! page that moves, which changes with each frame, is drawn as 2.5 drew
-//! it. A page that may not be drawn in parts - something drawn after
-//! what is bound where that may be, a backdrop filter - is drawn whole.
+//! it. What is drawn over what is bound comes with it (html.library
+//! 1.18): Wikipedia's articles - a header sticky across the page,
+//! boxes drawn after it - scroll in tiles too, a notch in 10.6 ms
+//! against 20.4 drawn whole in q35. A page that may not be drawn in
+//! parts - one that blends or filters what is under a box, as GitHub's
+//! do - is drawn whole.
 //! The tiles are as many as the view shows and a row above and below
 //! it, 64 at most.
 //!

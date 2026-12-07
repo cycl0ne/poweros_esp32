@@ -579,10 +579,11 @@ pub const HDPA_Layer = HDPA_Dummy + 1;
 pub const HDPL_ALL: u32 = 0;
 /// `HDPA_Layer`: what scrolls with the page - all of it but what is
 /// bound to the viewport (`fixed` to it, `sticky` in it, a background
-/// fixed to it).
+/// fixed to it) and, since 1.18, what is drawn over that.
 pub const HDPL_PAGE: u32 = 1;
-/// `HDPA_Layer`: what is bound to the viewport alone, where it is now,
-/// over what is in the RastPort.
+/// `HDPA_Layer`: what is bound to the viewport, where it is now, and
+/// (since 1.18) what scrolls with the page but is drawn over it, over
+/// what is in the RastPort.
 pub const HDPL_VIEWPORT: u32 = 2;
 
 /// `HPA_Look`: a page with no look of its own - no style sheet, no

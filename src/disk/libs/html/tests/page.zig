@@ -1300,12 +1300,26 @@ test "html: a page drawn in parts (1.15): what scrolls with it in pieces, kept, 
     try testing.expectEqual(@as(Pen, 0xFFFFFF00), whole.at(gb, 65, 5));
 
     // A box drawn after the sticky one and over it, as a box positioned
-    // later with no z-index is: the page is not drawn in parts, and
-    // nothing is drawn of it.
-    const over = try rig.parse(
+    // later with no z-index is: drawn over it in the viewport's part
+    // (1.18), the page as whole.
+    const after = try rig.parse(
         \\<!DOCTYPE html><style>body { margin: 0 } #st { position: sticky; top: 0; height: 10px; background: #00FFFF }
         \\#r { position: relative; height: 20px; background: #800080 }</style>
         \\<div id=st></div><div id=r></div><div style="height: 300px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(after);
+    const after_page = hb.CreatePageTagList(after, null) orelse return error.NoPage;
+    defer hb.DisposePage(after_page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(after_page, 100, 100));
+    try drawnInParts(&rig, after_page, 330, &.{ 0, 5, 15, 200, 230 });
+
+    // The sticky box in a group of the page's that does something to it,
+    // a transform: the page is not drawn in parts, and nothing is drawn
+    // of it.
+    const over = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #st { position: sticky; top: 0; height: 10px; background: #00FFFF }
+        \\#r { position: relative; height: 20px; background: #800080 }</style>
+        \\<div style="transform: translateX(1px)"><div id=st></div><div id=r></div><div style="height: 300px"></div></div>
     , null);
     defer hb.DisposeHTMLDocument(over);
     const over_page = hb.CreatePageTagList(over, null) orelse return error.NoPage;
@@ -1412,7 +1426,8 @@ test "html: a page drawn in parts (1.15) where what is drawn after what is bound
     try testing.expectEqual(@as(Pen, 0xFFFFFF00), whole.at(gb, 90, 95));
 
     // The text's relative box moved over the contents' column: drawn
-    // after it, where it may be - not drawn in parts.
+    // after it, where it may be - drawn over it in the viewport's part
+    // (1.18), the page as whole.
     const over = try rig.parse(
         \\<!DOCTYPE html><style>body { margin: 0 } #side { position: absolute; left: 0; top: 0; width: 30px; height: 400px }
         \\#toc { position: sticky; top: 5px; height: 40px; background: #0000FF } #main { margin-left: 40px }
@@ -1423,19 +1438,19 @@ test "html: a page drawn in parts (1.15) where what is drawn after what is bound
     const over_page = hb.CreatePageTagList(over, null) orelse return error.NoPage;
     defer hb.DisposePage(over_page);
     try testing.expectEqual(html.HTML_OK, hb.LayoutPage(over_page, 100, 100));
-    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
-    try testing.expect(!hb.DrawPageTagList(over_page, whole.rp, 0, 0, &.{ .max_x = 100, .max_y = 100 }, &page_part));
+    hb.PageSize(over_page, &width, &height);
+    try drawnInParts(&rig, over_page, @min(height, 600), &.{ 0, 150, 195, 205, 230 });
 }
 
-test "html: a page drawn in parts (1.15): a box fixed to the viewport moved by its own transform is where it is drawn, not where its box is - something drawn after it there keeps the page whole; a turned and scaled group across the pieces' edges draws as the page drawn whole" {
+test "html: a page drawn in parts (1.15): a box fixed to the viewport moved by its own transform is where it is drawn, not where its box is - something drawn after it there is drawn over it with it (1.18); a turned and scaled group across the pieces' edges draws as the page drawn whole" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch unreachable;
     const hb = rig.hb;
-    const gb = rig.graphicsLib();
-    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
     // The header's box at 50 to 90 across, drawn at 20 to 60; the box
-    // drawn after it at 0 to 40, 200 down, meets it scrolled there.
+    // drawn after it at 0 to 40, 200 down, meets it scrolled there: drawn
+    // over it in the viewport's part, as the page drawn whole. Were the
+    // header taken where its box is, the box would be drawn under it.
     const moved = try rig.parse(
         \\<!DOCTYPE html><style>body { margin: 0 } #fix { position: fixed; left: 50px; top: 0; width: 40px; height: 15px; background: #FFFF00; transform: translateX(-30px) }
         \\#r { position: relative; margin-top: 200px; width: 40px; height: 20px; background: #800080 }</style>
@@ -1445,10 +1460,10 @@ test "html: a page drawn in parts (1.15): a box fixed to the viewport moved by i
     const moved_page = hb.CreatePageTagList(moved, null) orelse return error.NoPage;
     defer hb.DisposePage(moved_page);
     try testing.expectEqual(html.HTML_OK, hb.LayoutPage(moved_page, 100, 100));
-    var whole: Canvas(100, 100) = .{};
-    try whole.up(gb, 0xFF000000);
-    defer whole.down(gb);
-    try testing.expect(!hb.DrawPageTagList(moved_page, whole.rp, 0, 0, &.{ .max_x = 100, .max_y = 100 }, &page_part));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(moved_page, &width, &height);
+    try drawnInParts(&rig, moved_page, @min(height, 600), &.{ 0, 120, 190, 200, 210, 250 });
 
     // Nothing bound: a group turned and scaled, its gradient across the
     // edges of the 64-pixel pieces, drawn in them as whole.
@@ -1461,8 +1476,6 @@ test "html: a page drawn in parts (1.15): a box fixed to the viewport moved by i
     const turned_page = hb.CreatePageTagList(turned, null) orelse return error.NoPage;
     defer hb.DisposePage(turned_page);
     try testing.expectEqual(html.HTML_OK, hb.LayoutPage(turned_page, 100, 100));
-    var width: u32 = 0;
-    var height: u32 = 0;
     hb.PageSize(turned_page, &width, &height);
     try drawnInParts(&rig, turned_page, @min(height, 600), &.{ 0, 33, 100, 170 });
 }
@@ -1593,4 +1606,68 @@ test "html: a layout stopped (1.17): AbortLayout stops every layout of the page 
     try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 50));
     try testing.expect(hb.NodeBox(page, c, &box));
     try testing.expectEqual(graphics.Rect{ .min_x = 0, .min_y = 20, .max_x = 100, .max_y = 30 }, box);
+}
+
+test "html: a page drawn in parts (1.18): two sticky columns and a box drawn after them between them - apart; a page's own header drawn over a box fixed to the viewport, with a see-through box and a turned icon, and another fixed box over that header - drawn with what is bound, in the list's order; with a backdrop filter, drawn whole" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    // Each sticky column apart: the box between them, drawn after them,
+    // meets neither.
+    const columns = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0; display: flex } .side { width: 20px } .side div { position: sticky; top: 0; height: 30px; z-index: 1 }
+        \\#l div { background: #0000FF } #r div { background: #00AA00 } main { width: 60px } .b { height: 60px; background: #FFDDDD }
+        \\#foot { position: relative; z-index: 2; height: 20px; background: #800080 }</style>
+        \\<div class=side id=l><div>A</div></div><main><div class=b>AB</div><div class=b></div><div class=b>C</div><div id=foot>B</div>
+        \\<div style="height: 200px"></div></main><div class=side id=r><div>C</div></div>
+    , null);
+    defer hb.DisposeHTMLDocument(columns);
+    const by_columns = hb.CreatePageTagList(columns, null) orelse return error.NoPage;
+    defer hb.DisposePage(by_columns);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(by_columns, 100, 100));
+    var width: u32 = 0;
+    var height: u32 = 0;
+    hb.PageSize(by_columns, &width, &height);
+    try drawnInParts(&rig, by_columns, @min(height, 600), &.{ 0, 31, 100, 190, @intCast(height - 100) });
+
+    // A header of the page's own over the box fixed to the viewport: with
+    // it in the viewport's part; and what is drawn after it, where
+    // neither may be, in the page's.
+    const header = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #fix { position: fixed; left: 0; top: 5px; width: 20px; height: 40px; background: #FFFF00; z-index: 1 }
+        \\#hdr { position: relative; z-index: 2; height: 30px; background: #0000FF; color: #FFFFFF }
+        \\#glass { position: absolute; left: 30px; top: 5px; width: 30px; height: 15px; background: rgba(255,255,255,0.3) }
+        \\#icon { position: absolute; left: 70px; top: 8px; width: 10px; height: 10px; background: #FF0000; transform: rotate(30deg) }
+        \\#over { position: fixed; left: 10px; top: 20px; width: 30px; height: 10px; background: #00FFFF; z-index: 3 }
+        \\#late { position: relative; z-index: 4; margin: 200px 0 0 40px; width: 50px; height: 20px; background: #808000 }</style>
+        \\<div id=fix></div><div id=hdr>AB<div id=glass></div><div id=icon></div></div><div id=over></div><div id=late>C</div>
+        \\<div style="height: 300px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(header);
+    const by_header = hb.CreatePageTagList(header, null) orelse return error.NoPage;
+    defer hb.DisposePage(by_header);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(by_header, 100, 100));
+    hb.PageSize(by_header, &width, &height);
+    try drawnInParts(&rig, by_header, @min(height, 600), &.{ 0, 12, 33, 150, 210, @intCast(height - 100) });
+
+    // The see-through box filtering what is under it: in the viewport's
+    // part it would read a layer of its own, not the pieces under it -
+    // the page is drawn whole.
+    const glass = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } #fix { position: fixed; left: 0; top: 5px; width: 20px; height: 40px; background: #FFFF00; z-index: 1 }
+        \\#hdr { position: relative; z-index: 2; height: 30px; background: #0000FF }
+        \\#glass { position: absolute; left: 10px; top: 5px; width: 30px; height: 15px; backdrop-filter: blur(2px); background: rgba(255,255,255,0.3) }</style>
+        \\<div id=fix></div><div id=hdr><div id=glass></div></div><div style="height: 300px"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(glass);
+    const by_glass = hb.CreatePageTagList(glass, null) orelse return error.NoPage;
+    defer hb.DisposePage(by_glass);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(by_glass, 100, 100));
+    const gb = rig.graphicsLib();
+    var view: Canvas(100, 100) = .{};
+    try view.up(gb, 0xFF000000);
+    defer view.down(gb);
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    try testing.expect(!hb.DrawPageTagList(by_glass, view.rp, 0, 0, &.{ .max_x = 100, .max_y = 100 }, &page_part));
 }

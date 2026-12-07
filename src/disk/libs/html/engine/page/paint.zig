@@ -264,18 +264,57 @@ pub const Layers = struct {
     /// Anything at all: a `fixed` shift, or a `sticky` one whose box
     /// keeps to the viewport rather than to a box that scrolls.
     bound: bool = false,
-    /// The page may be drawn in parts, each on its own: what is bound
-    /// on its own over the rest, and the rest without it, in pieces as
-    /// small as the caller likes. What is drawn after what is bound
-    /// reaches nowhere it may be, at any scroll; what is bound is in no
-    /// group but a bare one (`fx.isBare`); and nothing on the page reads
-    /// what is under it (`fx.Store.backdrops`) - a filter of the backdrop
-    /// near a piece's edge would read past it.
+    /// The page may be drawn in parts, each on its own: what scrolls
+    /// with it in pieces as small as the caller likes, and over them the
+    /// viewport's part - what is bound, and what scrolls but is drawn
+    /// over it (`above`), in the list's order. What is drawn after what
+    /// is bound is either nowhere it may be, at any scroll, or drawn with
+    /// it; what is bound is in no group of the page's part but a bare one
+    /// (`fx.isBare`); and nothing on the page blends or reads what is
+    /// under it (`fx.Store.backdrops`) - in the viewport's part it would
+    /// read a layer of its own, not the pieces under it, and near a
+    /// piece's edge it would read past it.
     apart: bool = true,
     /// Where the viewport's part may start in the list: its first bound
     /// shift, where nothing is open before it - no shift, clip or group;
     /// 0 else.
     from: u32 = 0,
+    /// The stretches of the list - from, to - that scroll with the page
+    /// but are drawn after what is bound where that may be, or after what
+    /// is so: drawn in the viewport's part, not the page's. In order;
+    /// a group is in one whole.
+    above: [most_above][2]u32 = undefined,
+    above_count: u32 = 0,
+
+    pub const most_above = 64;
+
+    /// Whether a stretch from `from` goes on from the last.
+    fn joins(l: *const Layers, from: usize) bool {
+        return l.above_count > 0 and l.above[l.above_count - 1][1] == from;
+    }
+
+    fn addAbove(l: *Layers, from: usize, to: usize) bool {
+        if (l.above_count > 0 and l.above[l.above_count - 1][1] == from) {
+            l.above[l.above_count - 1][1] = @intCast(to);
+            return true;
+        }
+        if (l.above_count == most_above) return false;
+        l.above[l.above_count] = .{ @intCast(from), @intCast(to) };
+        l.above_count += 1;
+        return true;
+    }
+};
+
+/// The stretches above what is bound, `Layers.above`, taken in order of
+/// the list: whether each item is in one.
+pub const AboveWalk = struct {
+    layers: *const Layers,
+    at: u32 = 0,
+
+    pub fn holds(w: *AboveWalk, index: usize) bool {
+        while (w.at < w.layers.above_count and w.layers.above[w.at][1] <= index) w.at += 1;
+        return w.at < w.layers.above_count and w.layers.above[w.at][0] <= index;
+    }
 };
 
 /// Whether a shift's item keeps what it holds to the viewport: `fixed`,
@@ -336,6 +375,67 @@ fn stickyRange(box: *const Box) [4]i32 {
     };
 }
 
+/// Where several things may be: a rectangle for each, in 64ths; past
+/// the most kept, the last grows to hold what comes.
+const Rects = struct {
+    at: [most_rects][4]i32 = undefined,
+    count: usize = 0,
+    /// Anywhere at all.
+    anywhere: bool = false,
+
+    const most_rects = 32;
+
+    /// A new thing, from now on what is added.
+    fn begin(r: *Rects) void {
+        if (r.count > 0 and r.count < most_rects and r.at[r.count - 1][2] > r.at[r.count - 1][0]) {
+            r.at[r.count] = .{ 0, 0, 0, 0 };
+            r.count += 1;
+        }
+    }
+
+    fn add(r: *Rects, reach: Reach) void {
+        const b = reach orelse {
+            r.anywhere = true;
+            return;
+        };
+        if (b[2] <= b[0] or b[3] <= b[1]) return;
+        if (r.count == 0) {
+            r.at[0] = b;
+            r.count = 1;
+            return;
+        }
+        const last = &r.at[r.count - 1];
+        if (last[2] <= last[0]) {
+            last.* = b;
+            return;
+        }
+        last.* = .{ @min(last[0], b[0]), @min(last[1], b[1]), @max(last[2], b[2]), @max(last[3], b[3]) };
+    }
+
+    fn meets(r: *const Rects, reach: Reach) bool {
+        if (r.anywhere) return true;
+        if (r.count == 0) return false;
+        const b = reach orelse return true;
+        for (r.at[0..r.count]) |a| {
+            if (a[2] > a[0] and b[0] < a[2] and a[0] < b[2] and b[1] < a[3] and a[1] < b[3]) return true;
+        }
+        return false;
+    }
+};
+
+/// Where a group lands, at `item`, moved within `range` and within
+/// `clip`: what it holds from its corner (`fx.Group.ink`), transformed;
+/// null where not known.
+fn landingOf(g: fx_mod.Group, item: *const Item, range: ?[4]i32, clip: Reach) Reach {
+    const ink = g.ink orelse return null;
+    var at = ink;
+    if (g.matrix) |m| at = fx_mod.outward(fx_mod.transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
+    const cx = fx_mod.pixels(item.x);
+    const cy = fx_mod.pixels(item.y);
+    const r = [4]i32{ (cx +| at[0]) *| seam.unit, (cy +| at[1]) *| seam.unit, (cx +| at[2]) *| seam.unit, (cy +| at[3]) *| seam.unit };
+    return meet(movedBy(r, range), clip);
+}
+
 /// A display list's `Layers`: read through once as it is made, for a
 /// page `size` large in 64ths and a viewport `port` large.
 pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32) Layers {
@@ -354,18 +454,22 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
     var clip_depth: usize = 0;
     var clip_beyond: usize = 0;
     // The page's groups open around what comes, outside what is bound:
-    // those that do something to what they hold - a bare one
-    // (`fx.isBare`) is drawn as if it were none -, and of them those
-    // that draw past it, moved or filtered.
-    const Open = struct { doing: bool, spreading: bool };
+    // whether each does something to what it holds - a bare one
+    // (`fx.isBare`) is drawn as if it were none on a page drawn in parts,
+    // which blends nothing -, and whether it is drawn above what is
+    // bound, whole, and where it lands. Of those that do something, how many are open
+    // in the page's part; how deep in one above.
+    const Open = struct { doing: bool, above: bool, lands: Reach };
     var group_stack: [most_shifts]Open = undefined;
     var group_depth: usize = 0;
     var group_beyond: usize = 0;
-    var groups: usize = 0;
-    var spreading: usize = 0;
-    // Where what is bound may be, at any scroll, so far.
-    var bound_reach: ?[4]i32 = null;
-    var bound_anywhere = false;
+    var held: usize = 0;
+    var above_depth: usize = 0;
+    var above_from: usize = 0;
+    // Where what is bound may be, at any scroll - a rectangle for each
+    // box bound -; and what is drawn above it.
+    var bound = Rects{};
+    var above = Rects{};
     var first_bound = true;
     for (items, 0..) |*item, index| {
         const level = levels[depth];
@@ -373,10 +477,11 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
             .scroll, .fixed, .sticky => {
                 const binds = boundToViewport(item);
                 if (binds and !level.bound) {
-                    // In a group of the page's: its opacity, filter or
-                    // blend is of the whole group.
-                    if (groups > 0) layers.apart = false;
+                    // In a group of the page's part: its opacity, filter
+                    // or blend is of the whole group.
+                    if (held > 0) layers.apart = false;
                     layers.bound = true;
+                    bound.begin();
                     if (first_bound) {
                         first_bound = false;
                         if (depth == 0 and beyond == 0 and clip_depth == 0 and clip_beyond == 0 and group_depth == 0 and group_beyond == 0)
@@ -420,60 +525,88 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                 } else if (clip_depth > 0) clip_depth -= 1;
             },
             .group => {
-                const open: Open = switch (fx.effects.items()[item.effect]) {
-                    .group => |g| .{ .doing = !fx_mod.isBare(g), .spreading = g.matrix != null or g.filters[1] > 0 },
-                    else => .{ .doing = true, .spreading = true },
+                const g: fx_mod.Group = switch (fx.effects.items()[item.effect]) {
+                    .group => |it| it,
+                    else => .{ .ink = null, .opacity = 0 },
                 };
+                const spreading = g.matrix != null or g.filters[1] > 0;
                 // In what is bound, a group that moves or filters what it
                 // holds - the bound box's own transform, a blurred
                 // shadow - draws past the items in it: what is bound may
                 // then be anywhere.
                 if (level.bound) {
-                    if (open.spreading) bound_anywhere = true;
+                    if (spreading) bound.anywhere = true;
                     continue;
                 }
-                if (group_depth < most_shifts) {
-                    group_stack[group_depth] = open;
-                    group_depth += 1;
-                } else group_beyond += 1;
-                if (open.doing) groups += 1;
-                if (open.spreading) spreading += 1;
+                if (group_depth == most_shifts) {
+                    // Too deep to follow.
+                    layers.apart = false;
+                    group_beyond += 1;
+                    continue;
+                }
+                const doing = !fx_mod.isBare(g);
+                var open = Open{ .doing = doing, .above = false, .lands = null };
+                // After what is bound, one that does something is above
+                // it whole where it lands where that, or what is above
+                // it, may be.
+                if (above_depth == 0 and held == 0 and doing and !first_bound) {
+                    open.lands = landingOf(g, item, level.range, clips[clip_depth]);
+                    open.above = bound.meets(open.lands) or above.meets(open.lands);
+                }
+                group_stack[group_depth] = open;
+                group_depth += 1;
+                if (open.above) {
+                    above_from = index;
+                    above_depth = 1;
+                } else if (above_depth > 0) {
+                    above_depth += 1;
+                } else if (doing) held += 1;
             },
             .ungroup => if (!level.bound) {
                 if (group_beyond > 0) {
                     group_beyond -= 1;
-                } else if (group_depth > 0) {
-                    group_depth -= 1;
-                    if (group_stack[group_depth].doing) groups -= 1;
-                    if (group_stack[group_depth].spreading) spreading -= 1;
+                    continue;
                 }
+                if (group_depth == 0) continue;
+                group_depth -= 1;
+                const open = group_stack[group_depth];
+                if (above_depth > 0) {
+                    above_depth -= 1;
+                    if (above_depth == 0) {
+                        if (!layers.joins(above_from)) above.begin();
+                        above.add(open.lands);
+                        if (!layers.addAbove(above_from, index + 1)) layers.apart = false;
+                    }
+                } else if (open.doing) held -= 1;
             },
             else => {
                 if (!draws(item.kind)) continue;
                 const reach = meet(movedBy(inkOf(item), level.range), clips[clip_depth]);
                 if (level.bound) {
-                    if (reach) |r| {
-                        bound_reach = if (bound_reach) |b| .{ @min(b[0], r[0]), @min(b[1], r[1]), @max(b[2], r[2]), @max(b[3], r[3]) } else r;
-                    } else bound_anywhere = true;
+                    bound.add(reach);
                     continue;
                 }
-                if (first_bound) continue;
-                // Drawn after what is bound and where it may be: over it.
-                if (spreading > 0 or bound_anywhere) {
-                    layers.apart = false;
-                    continue;
+                // Before what is bound, in a group above it, or in one of
+                // the page's part that lands nowhere it may be.
+                if (first_bound or above_depth > 0 or held > 0) continue;
+                // Drawn after what is bound and where it, or what is
+                // drawn over it, may be: over it too.
+                if (bound.meets(reach) or above.meets(reach)) {
+                    if (!layers.joins(index)) above.begin();
+                    above.add(reach);
+                    if (!layers.addAbove(index, index + 1)) layers.apart = false;
                 }
-                const b = bound_reach orelse continue;
-                const r = reach orelse {
-                    layers.apart = false;
-                    continue;
-                };
-                if (r[0] < b[2] and b[0] < r[2] and r[1] < b[3] and b[1] < r[3]) layers.apart = false;
             },
         }
     }
+    // A page that blends, or reads what is under a box (GitHub's): drawn
+    // on a layer of its own (`drawpage.Whole`), a part of it would read
+    // that, not the pieces under it.
     if (fx.backdrops) layers.apart = false;
-    if (!layers.apart) layers.from = 0;
+    if (!layers.apart) {
+        layers.from = 0;
+        layers.above_count = 0;
+    }
     return layers;
 }
 

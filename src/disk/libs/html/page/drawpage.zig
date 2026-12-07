@@ -337,10 +337,15 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     var bound_beyond: usize = 0;
     var bound_depth: usize = 0;
 
+    // What scrolls with the page but is drawn over what is bound: in the
+    // viewport's part, not the page's (`paint.Layers.above`).
+    var above = paint.AboveWalk{ .layers = &h.page.layers };
+
     // The viewport's part from its first bound shift, where nothing is
     // open before it (`paint.Layers.from`).
     const start: usize = if (part == .viewport) h.page.layers.from else 0;
     for (h.page.display.items()[start..], start..) |*listed, index| {
+        const over = part != .all and above.holds(index);
         if (part != .all) switch (listed.kind) {
             .scroll, .fixed, .sticky => {
                 // One past the most kept is passed by, as `Shifts` passes
@@ -365,13 +370,14 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         if (shifts.take(listed)) continue;
         switch (part) {
             .all => {},
-            // What is bound, groups and clips in it with it, passed by.
-            .page => if (bound_depth > 0) continue,
+            // What is bound, groups and clips in it with it, passed by;
+            // and what is drawn over it - its clips and groups in it whole.
+            .page => if (bound_depth > 0 or over) continue,
             // What is not bound passed by, its clips kept - what is bound
             // is cut by them as it is when the page is drawn whole - and
             // the groups it is in that are none (`fx.isBare`): what is
             // bound is in no other (`paint.layersOf`).
-            .viewport => if (bound_depth == 0 and hidden == 0) {
+            .viewport => if (bound_depth == 0 and hidden == 0 and !over) {
                 if (paint.draws(listed.kind)) continue;
                 if (listed.kind == .group and !bareGroup(h, listed)) {
                     hidden += 1;

@@ -28,9 +28,10 @@ const drawpage = @import("drawpage.zig");
 ///     scrolls with the page: all of it but what is bound to the
 ///     viewport - a box `fixed` to it, a box `sticky` in it rather than
 ///     in a box that scrolls, a background fixed to it -, and what
-///     those hold. `HDPL_VIEWPORT` is what is bound alone, where the
-///     viewport is now (`ScrollNode` with a null node), drawn over what
-///     is in the RastPort.
+///     those hold, and what is drawn over them. `HDPL_VIEWPORT` is what
+///     is bound, where the viewport is now (`ScrollNode` with a null
+///     node), and since 1.18 what scrolls with the page but is drawn
+///     over it where it may be, drawn over what is in the RastPort.
 ///
 /// RESULT:
 /// True where it was drawn; false, and nothing drawn, where the page may
@@ -45,21 +46,31 @@ const drawpage = @import("drawpage.zig");
 /// and draws only those that come into view, then the viewport's part
 /// over them.
 ///
-/// A page may be drawn in parts where nothing drawn after what is bound
-/// to the viewport can be where that is, at any scroll - what is bound
-/// is drawn over the rest, as a page's header fixed at its top with a
-/// `z-index` is, or beside it, as a contents kept in its own column by
-/// `position: sticky` is: a box fixed to the viewport may be anywhere
-/// down the page, a sticky one anywhere in its containing block, and
-/// what a box that scrolls holds anywhere in that box -; where what is
-/// bound is in no group of the page's that does something to what it
-/// holds (an opacity, a filter, a transform, a clip path or a mask of a
-/// box it is in), and nothing drawn after it is in one that moves or
-/// filters what it holds; and where nothing on the page reads what is
-/// drawn under it (`backdrop-filter`, `mix-blend-mode`): such a filter
-/// near a piece's edge would read past it. A page with nothing bound to
-/// the viewport may be drawn in parts where nothing reads what is under
-/// it; its viewport part is nothing.
+/// What is drawn after what is bound to the viewport and can be where
+/// that is, at any scroll, is drawn over it: since 1.18 it goes with it
+/// into the viewport's part, in the order the page draws them, and so
+/// does what is drawn after that and can be where it is - a group, an
+/// opacity or a transform of the page's, whole. A box fixed to the
+/// viewport may be anywhere down the page, a sticky one anywhere in its
+/// containing block, and what a box that scrolls holds anywhere in that
+/// box; each is taken where it may be on its own. A page's header fixed
+/// at its top with a `z-index`, the page's own header drawn over a box
+/// fixed under it, a contents kept in its own column by `position:
+/// sticky` beside the text and a box moved over that column are each
+/// drawn in parts so. Before 1.18 a page with anything drawn over what
+/// is bound was drawn whole.
+///
+/// A page may not be drawn in parts where what is bound is in a group of
+/// the page's that does something to what it holds (an opacity, a
+/// filter, a transform, a clip path or a mask of a box it is in): that
+/// is of the whole group; and where anything on the page reads what is
+/// drawn under it (`backdrop-filter`, `mix-blend-mode`, as GitHub's
+/// pages do): near a piece's edge it would read past it, and in the
+/// viewport's part it would read that part, not what the RastPort holds
+/// under it. A page with nothing bound to the viewport may be drawn in
+/// parts where nothing reads what is under it; its viewport part is
+/// nothing. More than 64 stretches drawn over what is bound, or groups
+/// more than 64 deep, and the page is drawn whole.
 ///
 /// CONTEXT:
 /// - Waits: no, as `DrawPage`.
