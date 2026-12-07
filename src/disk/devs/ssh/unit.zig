@@ -14,6 +14,11 @@
 //! its request port and its quit signal, and while a server's login runs
 //! no longer than the login has left; otherwise in Wait for the two.
 //!
+//! **Small packets go at once** (TCP_NODELAY): what SSH sends between
+//! the data - a window given back, an SFTP reply - is often what the peer
+//! waits for before it sends more, and held back until the peer's delayed
+//! acknowledgement it would cost each round tens of milliseconds.
+//!
 //! **Nothing is read before the first command**: the server's end needs
 //! the host key before it can answer, and either end its role. A client
 //! that has not asked the server for its session within two minutes of
@@ -58,6 +63,12 @@ pub fn unitTask(sys: *ExecBase) callconv(.c) void {
         unit.socket_base = null;
         return;
     }
+    // A small packet - a window given back, a reply - goes at once rather
+    // than waiting behind one the peer has not acknowledged (Nagle): the
+    // peer may be waiting for it before it sends more, and acknowledge
+    // only when its own delayed acknowledgement is due.
+    const on: i32 = 1;
+    _ = sb.SetSockOpt(unit.socket, bsd.IPPROTO_TCP, bsd.TCP_NODELAY, &on, @sizeOf(i32));
     unit.timer_io = .{};
     unit.timer_io.node.message.length = @sizeOf(timer.TimeRequest);
     unit.timer_open = sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &unit.timer_io.node, 0) == 0;
