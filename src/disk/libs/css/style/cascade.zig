@@ -445,6 +445,82 @@ const CustomMap = struct {
 
 const empty_customs = CustomMap{};
 
+/// The maps whose groups were made, by their entries: where a map with
+/// the entries of one before it - its element styled again, which makes
+/// a map anew - finds that one's group (`Cascade.customGroup`). The maps
+/// are in the arena, as the groups are, and forgotten as it is emptied.
+const CustomGroups = struct {
+    const Slot = struct { hash: u64, map: *const CustomMap };
+
+    slots: []?Slot = &.{},
+    count: usize = 0,
+
+    fn deinit(set: *CustomGroups, table: Memory) void {
+        table.free(?Slot, set.slots);
+        set.* = .{};
+    }
+
+    fn clear(set: *CustomGroups) void {
+        @memset(set.slots, null);
+        set.count = 0;
+    }
+
+    /// The entries' numbers and texts hashed: what `sameEntries`
+    /// compares.
+    fn hashOf(entries: []const CustomEntry) u64 {
+        var h: u64 = entries.len;
+        for (entries) |e| h = std.hash.Wyhash.hash(h ^ e.number, e.value.text);
+        return h;
+    }
+
+    /// The group of a map kept with the entries of `map`.
+    fn find(set: *const CustomGroups, h: u64, map: *const CustomMap) ?*const css.Custom {
+        if (set.slots.len == 0) return null;
+        const mask = set.slots.len - 1;
+        var at: usize = @intCast(h & mask);
+        while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
+            if (slot.hash == h and sameEntries(slot.map.entries, map.entries)) return slot.map.group;
+        }
+        return null;
+    }
+
+    /// `map` kept, its group made.
+    fn put(set: *CustomGroups, table: Memory, h: u64, map: *const CustomMap) Error!void {
+        if ((set.count + 1) * 4 > set.slots.len * 3) {
+            const size = @max(set.slots.len * 2, 64);
+            const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
+            @memset(slots, null);
+            const old = set.slots;
+            set.slots = slots;
+            set.count = 0;
+            for (old) |slot| if (slot) |s| set.place(s);
+            table.free(?Slot, old);
+        }
+        set.place(.{ .hash = h, .map = map });
+    }
+
+    fn place(set: *CustomGroups, slot: Slot) void {
+        const mask = set.slots.len - 1;
+        var at: usize = @intCast(slot.hash & mask);
+        while (set.slots[at] != null) at = (at + 1) & mask;
+        set.slots[at] = slot;
+        set.count += 1;
+    }
+};
+
+/// Whether two maps' entries are the same properties with the same
+/// texts: what their groups are made of, besides the registered ones.
+fn sameEntries(a: []const CustomEntry, b: []const CustomEntry) bool {
+    if (a.len != b.len) return false;
+    if (a.ptr == b.ptr) return true;
+    for (a, b) |x, y| {
+        if (x.number != y.number) return false;
+        if (x.value.text.ptr == y.value.text.ptr and x.value.text.len == y.value.text.len) continue;
+        if (!std.mem.eql(u8, x.value.text, y.value.text)) return false;
+    }
+    return true;
+}
+
 /// Whether a container has the name `name` among its `container-name`s.
 fn containerNamed(box: *const css.Containment, name: []const u8) bool {
     const names = box.container_names orelse return false;
@@ -934,6 +1010,9 @@ pub const Cascade = struct {
     /// The custom group of an element that has no custom property but
     /// the registered ones' initial values.
     empty_group: ?*const css.Custom = null,
+    /// The maps whose groups were made, by their entries; until the
+    /// cascade is reset, or its sheets are put in order again.
+    custom_groups: CustomGroups = .{},
 
     pub fn init(m: Memory, settings: Settings) Error!*Cascade {
         const c = m.create(Cascade) orelse return error.OutOfMemory;
@@ -960,6 +1039,7 @@ pub const Cascade = struct {
         c.index.deinit(m);
         c.font_rules.clear();
         c.groups.deinit(m);
+        c.custom_groups.deinit(m);
         c.kept.deinit();
         c.arena.reset();
         c.sheets.deinit(m);
@@ -1024,6 +1104,7 @@ pub const Cascade = struct {
         c.arena.reset();
         c.initials.clear();
         c.empty_group = null;
+        c.custom_groups.clear();
         c.root_style = null;
         // What the media ask, and how the quirks file ids and classes,
         // are worked out again when they changed.
@@ -1591,6 +1672,7 @@ pub const Cascade = struct {
         const m = c.memory;
         c.initials.clear();
         c.empty_group = null;
+        c.custom_groups.clear();
         for (c.index.occurrences.items()) |occurrence| {
             for (occurrence.sheet.registrations.items()) |*r| {
                 const number = try c.names.intern(r.name);
@@ -2882,12 +2964,20 @@ pub const Cascade = struct {
 
     /// The custom properties as a style holds them: the map's, and the
     /// initial value of each registered property it has not, in the
-    /// order of their names; kept once, and made once for each map.
+    /// order of their names; kept once, and made once for each map and
+    /// for the maps with the same entries.
     fn customGroup(c: *Cascade, map: *const CustomMap) Error!*const css.Custom {
         const empty = map == &empty_customs;
         if (empty) {
             if (c.empty_group) |g| return g;
         } else if (map.group) |g| return g;
+        // A map with the entries of one made before, as an element is
+        // styled again: that one's group.
+        const h = CustomGroups.hashOf(map.entries);
+        if (!empty) if (c.custom_groups.find(h, map)) |g| {
+            @constCast(map).group = g;
+            return g;
+        };
         const m = c.memory;
         const values = c.arena.memory();
         const strings = &c.kept.strings;
@@ -2939,7 +3029,12 @@ pub const Cascade = struct {
             .count = @intCast(items.len),
             .properties = if (items.len == 0) null else items.ptr,
         });
-        if (empty) c.empty_group = group else @constCast(map).group = group;
+        if (empty) {
+            c.empty_group = group;
+        } else {
+            @constCast(map).group = group;
+            try c.custom_groups.put(m, h, map);
+        }
         return group;
     }
 
