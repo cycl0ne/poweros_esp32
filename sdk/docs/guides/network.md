@@ -884,7 +884,8 @@ unit; its build and inside are described in `docs/esp32s3wifi.md`.
 and 4 Model B, a CYW43455 on SDIO, as one: it loads the chip's firmware
 from `DEVS:networks/firmware/cyw43455/` (`scripts/fetch-cyw43455.sh`
 fetches it for a build), takes WPA2-Personal from wpa.library as below,
-and its interface is `DEVS:NetInterfaces/WLAN0`. `DEVS:networks/mt7922.device`
+picks a network's access point as `mt7922.device` does (below), and its
+interface is `DEVS:NetInterfaces/WLAN0`. `DEVS:networks/mt7922.device`
 is a MediaTek MT7922 card on PCI Express, the M.2 card of many x86-64
 PCs: it loads the card's firmware from `DEVS:networks/firmware/mt7922/`
 (`scripts/fetch-mt7922.sh` fetches it for a build), gives the unit the
@@ -914,7 +915,8 @@ an AIC8800 USB Wi-Fi stick as one, on the ESP32-P4's high-speed ports
 up by the device when the stick first comes (`Start = DEVICE`), and a
 network named there or joined by hand stays wanted - joined again after a
 pause when the station comes off it, and when the stick is plugged in
-again. It does not answer `S2_GETCRYPTTYPES`.
+again. It picks a network's access point as `mt7922.device` does. It
+does not answer `S2_GETCRYPTTYPES`.
 
 ### WPA2-Personal for a radio that leaves it to the host: wpa.library
 

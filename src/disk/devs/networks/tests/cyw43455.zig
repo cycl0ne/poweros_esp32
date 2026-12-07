@@ -118,6 +118,26 @@ test "a scan's results: names, channels, signals, how each is joined" {
     try std.testing.expect(heard.strongest("Cafe", wireless.S2BANDF_2GHZ) == null);
 }
 
+test "a 5 GHz access point counts stronger while it is heard well" {
+    var heard: scan.Heard = .{};
+    for ([_]i8{ -50, -58 }, [_]u8{ 6, 36 }, 0..) |rssi, channel, index| {
+        var found = scan.Network{ .rssi = rssi, .channel = channel };
+        found.bssid[5] = @intCast(index);
+        @memcpy(found.ssid[0..3], "net");
+        found.ssid_len = 3;
+        heard.add(found);
+    }
+    try std.testing.expectEqual(@as(u8, 36), heard.strongest("net", 0).?.channel);
+    heard.networks[0].rssi = -35;
+    try std.testing.expectEqual(@as(u8, 6), heard.strongest("net", 0).?.channel);
+    heard.networks[0].rssi = -70;
+    heard.networks[1].rssi = -75;
+    try std.testing.expectEqual(@as(u8, 6), heard.strongest("net", 0).?.channel);
+    // A band asked for is kept to, however the other is heard.
+    heard.networks[1].rssi = -40;
+    try std.testing.expectEqual(@as(u8, 6), heard.strongest("net", wireless.S2BANDF_2GHZ).?.channel);
+}
+
 test "a join's parameters: the name, Linux's times, the access point on its channel" {
     const bssid = [6]u8{ 0x9C, 0x05, 0xD6, 0x3C, 0xB7, 0x77 };
     const params = join.params("PowerOS test net", &bssid, 40);

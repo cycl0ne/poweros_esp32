@@ -27,7 +27,9 @@ more, it picks the one the window works on.
 **Band.** Beside the radio, the bands a network is joined on: **All
 bands**, **2.4 GHz** or **5 GHz**. A network with access points on both
 is joined on the band picked - the radio takes its strongest access point
-there - and so is the one joined at start: the choice is written into the
+there - and so is the one joined at start; with all bands, one on 5 GHz
+counts 10 dB stronger while it is heard at -70 dBm or better, so the
+faster band is taken while it is heard well. The choice is written into the
 radio's interface file as it is picked (a radio without one has it
 written with the file its first join makes). Picking a band while the
 station is on the other moves it: the radio joins the same network again,

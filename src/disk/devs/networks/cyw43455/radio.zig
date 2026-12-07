@@ -27,7 +27,8 @@
 //! the same networks.
 //!
 //! **Joining** (S2_SETOPTIONS) is answered at once and done after: a scan
-//! for the network, its strongest access point on the bands asked for
+//! for the network, its best access point on the bands asked for (the
+//! strongest, 5 GHz preferred while heard well: `scan.Heard.strongest`)
 //! taken (or the one asked for), and the firmware told the security and
 //! to join (join.zig). It
 //! authenticates and associates by itself, and says so (E_SET_SSID); an
@@ -641,7 +642,7 @@ fn joinStep(work: *Work) void {
     join(work);
 }
 
-/// The network asked for joined: found by the scan, its strongest access
+/// The network asked for joined: found by the scan, its best access
 /// point on the bands asked for (or the one asked for) given the firmware
 /// with the security it asks for.
 fn join(work: *Work) void {

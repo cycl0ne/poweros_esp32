@@ -20,7 +20,8 @@
 //! over the air; message 4's is what lets the keys be installed.
 //!
 //! **Joining** (S2_SETOPTIONS) is answered at once and done after: a scan
-//! for the network, its strongest access point on the bands asked for
+//! for the network, its best access point on the bands asked for (the
+//! strongest, 5 GHz preferred while heard well: `scan.Heard.strongest`)
 //! taken (or the one asked for), and the firmware told to connect. The firmware authenticates and associates by itself
 //! and says so (`SM_CONNECT_IND`); an open network is then joined, and the
 //! unit has its carrier.
@@ -874,7 +875,7 @@ fn radioBands(work: *Work, req: *net.IOSana2Req) i8 {
     return 0;
 }
 
-/// The network asked for joined: found by a scan, its strongest access
+/// The network asked for joined: found by a scan, its best access
 /// point on the bands asked for (or the one asked for) told the firmware
 /// to connect to.
 fn join(work: *Work) void {

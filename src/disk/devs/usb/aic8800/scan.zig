@@ -218,15 +218,24 @@ pub const Heard = struct {
         return heard.networks[0..heard.count];
     }
 
-    /// The strongest access point of the network `ssid` on one of
-    /// `bands` (S2BANDF_*; 0 for any).
+    /// The access point of the network `ssid` to join, on one of `bands`
+    /// (S2BANDF_*; 0 for any): the strongest, one on 5 GHz counted
+    /// `five_bonus_db` stronger while it is heard at `five_well_dbm` or
+    /// better - the faster band, and the one a network on both steers its
+    /// stations to.
     pub fn strongest(heard: *const Heard, ssid: []const u8, bands: u32) ?*const Network {
         var best: ?*const Network = null;
         for (heard.list()) |*known| {
             if (!sameName(known.name(), ssid) or !known.onBands(bands)) continue;
-            if (best == null or known.rssi > best.?.rssi) best = known;
+            if (best == null or rank(known) > rank(best.?)) best = known;
         }
         return best;
+    }
+
+    fn rank(known: *const Network) i32 {
+        const on_five = known.channel > 14;
+        const bonus: i32 = if (on_five and known.rssi >= five_well_dbm) five_bonus_db else 0;
+        return @as(i32, known.rssi) + bonus;
     }
 
     /// A result's record, as `lmac.Caller` hands on what is not the answer
@@ -243,6 +252,11 @@ pub const Heard = struct {
         if (heard.before) |other| other.handle(other.context, record);
     }
 };
+
+/// How much stronger a 5 GHz access point counts, while it is heard at
+/// least this well.
+const five_bonus_db = 10;
+const five_well_dbm = -70;
 
 /// A scan from the station `vif`, its networks into `heard`: the request,
 /// its prompt confirmation, the results until the scan is done. What is
@@ -348,6 +362,26 @@ test "the networks heard: each access point once, at its strongest" {
     heard.networks[1].channel = 6;
     try testing.expectEqual(@as(u8, 1), heard.strongest("Home", wireless.S2BANDF_5GHZ).?.bssid[5]);
     try testing.expectEqual(@as(u8, 2), heard.strongest("Home", wireless.S2BANDF_2GHZ).?.bssid[5]);
+}
+
+test "a 5 GHz access point counts stronger while it is heard well" {
+    var heard: Heard = .{};
+    for ([_]i8{ -50, -58 }, [_]u8{ 6, 36 }, 0..) |rssi, channel, index| {
+        var found = Network{ .rssi = rssi, .channel = channel };
+        found.bssid[5] = @intCast(index);
+        @memcpy(found.ssid[0..3], "net");
+        found.ssid_len = 3;
+        heard.add(found);
+    }
+    try testing.expectEqual(@as(u8, 36), heard.strongest("net", 0).?.channel);
+    heard.networks[0].rssi = -35;
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", 0).?.channel);
+    heard.networks[0].rssi = -70;
+    heard.networks[1].rssi = -75;
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", 0).?.channel);
+    // A band asked for is kept to, however the other is heard.
+    heard.networks[1].rssi = -40;
+    try testing.expectEqual(@as(u8, 6), heard.strongest("net", wireless.S2BANDF_2GHZ).?.channel);
 }
 
 test "channels from frequencies" {
