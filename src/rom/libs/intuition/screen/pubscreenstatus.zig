@@ -6,8 +6,8 @@ const sc = sdk.intuition.screens;
 const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
-const lock = _screen.lock;
-const unlock = _screen.unlock;
+const pubLock = _screen.pubLock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Opens a public screen to visitors, or closes it to them.
 ///
@@ -32,7 +32,7 @@ const unlock = _screen.unlock;
 /// the default public screen.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the public screens' semaphore, not the screen list's.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -57,8 +57,8 @@ const unlock = _screen.unlock;
 /// _ = ib.PubScreenStatus(screen, 0);
 /// ```
 pub fn PubScreenStatus(ib: *IntuitionBase, screen: *Screen, flags: u32) u32 {
-    lock(ib);
-    defer unlock(ib);
+    pubLock(ib);
+    defer pubUnlock(ib);
     if (!screen.public) return 0;
     const psn = &screen.pub_node;
     if (flags & sc.PSNF_PRIVATE == 0) {

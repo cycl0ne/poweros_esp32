@@ -6,9 +6,9 @@ const sc = sdk.intuition.screens;
 const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
-const lock = _screen.lock;
+const pubLock = _screen.pubLock;
 const nameLen = _screen.nameLen;
-const unlock = _screen.unlock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Names the default public screen.
 ///
@@ -32,7 +32,7 @@ const unlock = _screen.unlock;
 /// holds, to tell whether that one is the default.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the public screens' semaphore, not the screen list's.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -56,8 +56,8 @@ const unlock = _screen.unlock;
 /// const is_default = ib.GetDefaultPubScreen(&name) == my_screen;
 /// ```
 pub fn GetDefaultPubScreen(ib: *IntuitionBase, name_buffer: ?*[32]u8) ?*Screen {
-    lock(ib);
-    defer unlock(ib);
+    pubLock(ib);
+    defer pubUnlock(ib);
     const s = ib.default_pub;
     if (name_buffer) |buffer| {
         const name: [*:0]const u8 = if (s) |default| @ptrCast(&default.pub_name) else sc.WBENCHNAME;

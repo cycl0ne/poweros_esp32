@@ -372,8 +372,16 @@ pub const LIBRARY_VERSION = 1;
 /// answers is shown while the pointer is over it, before the active
 /// window's own but not its busy or hidden one. strgclass's gadgets are
 /// made with it and answer the text pointer.
-pub const LIBRARY_REVISION = 124;
-const BUILD_DATE = "06.12.2026";
+/// 125: the public screens under a semaphore of their own: LockPubScreen,
+/// UnlockPubScreen, GetDefaultPubScreen, SetDefaultPubScreen,
+/// PubScreenStatus and NextPubScreen no longer wait for the screen list's,
+/// which is held while a gadget's class runs. A task laying out a
+/// datatype's object - an SVG picture of a page, which looks up the
+/// default public screen as it is made - deadlocked against a program
+/// whose SetGadgetAttrsTagList disposed of the object, waiting for that
+/// layout, with the screens held.
+pub const LIBRARY_REVISION = 125;
+const BUILD_DATE = "07.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -455,6 +463,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.default_edit_hook = .{ .entry = &strgclass.defaultEdit };
     ib.edit_hook = &ib.default_edit_hook;
     sys_base.InitSemaphore(&ib.screen_lock);
+    sys_base.InitSemaphore(&ib.pub_lock);
 
     ib.class_list.init();
     ib.openers.init();
