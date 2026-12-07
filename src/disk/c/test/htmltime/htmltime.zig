@@ -37,7 +37,11 @@
 //! as 2.6 does, put together from tiles 256 pixels high and as wide as
 //! the page (2048 at most), kept as they come into view (`DrawPageTagList`'s `HDPL_PAGE`), what is bound
 //! to the viewport drawn over them (`HDPL_VIEWPORT`): the mean and the
-//! most of a notch, and how many tiles were drawn. With each the time, and
+//! most of a notch, and how many tiles were drawn. (1.4, with
+//! html.library 1.16) Of the thirty links, where each damaged - only
+//! what changed, where only what is drawn changed -: how large that was
+//! on average, how long it took to draw it again into the view, and how
+//! long the view drawn whole there. With each the time, and
 //! what the page keeps:
 //! the memory free before it was made less the memory free after - its
 //! sheets, styles, boxes, display list, fonts and pictures - and,
@@ -66,7 +70,7 @@ const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLTime";
-const VERSION_STRING = "\x00$VER: HTMLTime 1.3 (06.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLTime 1.4 (07.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N";
@@ -106,6 +110,7 @@ const MSG_AGAIN = "  laid out again in %lu us (mean %lu of %lu); %lu pixels narr
 const MSG_HOVER = "  a link hovered and left: in %lu and %lu us\n";
 const MSG_LINKS = "  %lu links hovered one after another: %lu changed nothing drawn, %lu drawn again; %lu us on average, %lu at most\n";
 const MSG_NOLINK = "  no link to hover\n";
+const MSG_REDRAWN = "    where they damaged: %lu by %lu pixels on average, drawn again in %lu us; the view drawn whole there in %lu us\n";
 const MSG_WHEEL = "  the wheel down the page, %lu notches: drawn whole %lu us a notch, %lu at most\n";
 const MSG_TILED = "    in tiles: %lu us a notch, %lu at most; %lu tiles drawn, %lu KB\n";
 const MSG_NOTILES = "    not in tiles: the page may not be drawn in parts\n";
@@ -150,7 +155,13 @@ const quirks_names = [_][*:0]const u8{ "no quirks", "limited quirks", "quirks" }
 /// The first thirty links of the page hovered one after another, as a
 /// pointer goes over them, and the last left: how many changed nothing
 /// drawn, how long each took.
-fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, page: *html.Page, top: *const html.Node) void {
+fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, stage: Stage, page: *html.Page, top: *const html.Node) void {
+    const view: i32 = @intCast(show.height);
+    const width: i32 = @intCast(show.width);
+    var across: u64 = 0;
+    var down: u64 = 0;
+    var part_us: u64 = 0;
+    var whole_us: u64 = 0;
     var links: [30]*html.Node = undefined;
     const count = hb.QueryHTMLAll(top, "a[href]", &links, links.len);
     if (count == 0) return;
@@ -164,12 +175,29 @@ fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, page: *html.Page, top
         const took = now(tb) - start;
         total += took;
         most = @max(most, took);
-        if (damage.width() <= 0 or damage.height() <= 0) nothing += 1;
+        if (damage.width() <= 0 or damage.height() <= 0) {
+            nothing += 1;
+            continue;
+        }
+        // The view with the damage at its top drawn whole, then the
+        // damage within it drawn again.
+        const y: i32 = @max(damage.min_y, 0);
+        var at = now(tb);
+        drawView(hb, show, stage, page, y, 0, view);
+        whole_us += now(tb) - at;
+        const part = graphics.Rect{ .min_x = @max(damage.min_x, 0), .min_y = y, .max_x = @min(damage.max_x, width), .max_y = @min(damage.max_y, y + view) };
+        at = now(tb);
+        if (part.max_x > part.min_x and part.max_y > part.min_y) hb.DrawPage(page, stage.rp, 0, -y, &part);
+        part_us += now(tb) - at;
+        across += @intCast(damage.width());
+        down += @intCast(damage.height());
     }
     var damage: graphics.Rect = .{};
     _ = hb.SetNodeState(page, links[@min(count, links.len) - 1], html.HTMLSTATE_HOVER, 0, &damage);
     const hovered: u64 = @min(count, links.len);
     _ = Printf(dl, MSG_LINKS, .{ hovered, nothing, hovered - nothing, total / hovered, most });
+    const drawn = hovered - nothing;
+    if (drawn > 0) _ = Printf(dl, MSG_REDRAWN, .{ across / drawn, down / drawn, part_us / drawn, whole_us / drawn });
 }
 
 /// The file's bytes in memory of their own, given back with FreeVec;
@@ -603,7 +631,7 @@ fn timePage(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, documen
         start = now(tb);
         _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, 0, &damage);
         _ = Printf(dl, MSG_HOVER, .{ over_us, now(tb) - start });
-        hoverLinks(hb, dl, tb, page, document.node);
+        hoverLinks(hb, dl, tb, show, stage, page, document.node);
     } else {
         _ = Printf(dl, MSG_NOLINK, .{});
     }
