@@ -79,6 +79,7 @@ test {
     _ = @import("libs/http/tests/icy.zig");
     _ = @import("libs/http/tests/address.zig");
     _ = @import("libs/crypto/tests/keys.zig");
+    _ = @import("libs/crypto/tests/points.zig");
     _ = @import("libs/tls/tests/x509.zig");
     _ = @import("libs/tls/tests/tls13.zig");
     _ = @import("libs/tls/tls_lvo.zig");

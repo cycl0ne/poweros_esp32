@@ -67,6 +67,8 @@ pub fn FieldIn(comptime Limb: type, comptime words: comptime_int, comptime modul
         pub const byte_count = (bitLength(modulus) + 7) / 8;
         pub const bit_count = bitLength(modulus);
 
+        /// The modulus, as the number it is.
+        pub const modulus_value = modulus;
         pub const m: Number = wordsOf(modulus, words);
         const m_limbs: Limbs = @bitCast(m);
         /// -m^-1 mod 2 to a limb's bits.
@@ -254,6 +256,69 @@ pub fn FieldIn(comptime Limb: type, comptime words: comptime_int, comptime modul
             }
             if (!below(&value)) return null;
             return toMontgomery(&value);
+        }
+
+        /// A number of up to twice the words' bytes, most significant
+        /// first, taken modulo the modulus, into Montgomery form. The
+        /// bytes are read as high * R + low, each half below R: the low
+        /// half goes into Montgomery form as it is, the high one twice -
+        /// once to make it high * R modulo m, once more for its form.
+        /// The steps follow the length alone.
+        pub fn fromBytesWide(bytes: []const u8) Number {
+            const half = 4 * words;
+            var low: Number = zero;
+            var high: Number = zero;
+            for (0..bytes.len) |index| {
+                const byte: u32 = bytes[bytes.len - 1 - index];
+                if (index < half) {
+                    low[index / 4] |= byte << @intCast(8 * (index % 4));
+                } else {
+                    high[(index - half) / 4] |= byte << @intCast(8 * ((index - half) % 4));
+                }
+            }
+            const low_form = toMontgomery(&low);
+            const high_reduced = toMontgomery(&high);
+            const high_form = toMontgomery(&high_reduced);
+            return add(&low_form, &high_form);
+        }
+
+        /// A number of at most `byte_count` bytes, most significant
+        /// first, modulo m - 1, plus one: a number from 1 to m - 1, into
+        /// Montgomery form. The modulus fills its words' top bit, so a
+        /// value below R is less than twice m - 1 and one subtraction,
+        /// kept by a mask, is all the reduction takes.
+        pub fn nonzeroFromBytes(bytes: []const u8) Number {
+            comptime {
+                if (modulus < 1 << (32 * words - 1)) @compileError("the modulus does not fill its words");
+            }
+            @setRuntimeSafety(false);
+            var value: Number = zero;
+            for (0..bytes.len) |index| value[index / 4] |= @as(u32, bytes[bytes.len - 1 - index]) << @intCast(8 * (index % 4));
+            const less_one: Number = comptime wordsOf(modulus - 1, words);
+            var less: Number = undefined;
+            var borrow: u32 = 0;
+            for (0..words) |j| {
+                const total = @as(u64, value[j]) -% less_one[j] -% borrow;
+                less[j] = @truncate(total);
+                borrow = @truncate((total >> 32) & 1);
+            }
+            // No borrow: the value was m - 1 or more, and the difference
+            // is kept.
+            value = select(borrow -% 1, &less, &value);
+            var carry: u32 = 1;
+            for (0..words) |j| {
+                const total = @as(u64, value[j]) + carry;
+                value[j] = @truncate(total);
+                carry = @truncate(total >> 32);
+            }
+            return toMontgomery(&value);
+        }
+
+        /// Whether a number in Montgomery form is odd once out of it: 1
+        /// or 0 (sgn0 for a prime field, RFC 9380 4.1).
+        pub fn isOdd(value: *const Number) u32 {
+            const plain = fromMontgomery(value);
+            return plain[0] & 1;
         }
 
         /// The same, least significant byte first.

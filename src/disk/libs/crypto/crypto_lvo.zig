@@ -42,6 +42,14 @@ const SealChaChaPoly = @import("chacha/sealchachapoly.zig").SealChaChaPoly;
 const OpenChaChaPoly = @import("chacha/openchachapoly.zig").OpenChaChaPoly;
 const Poly1305Pieces = @import("chacha/poly1305pieces.zig").Poly1305Pieces;
 const CryptoEngines = @import("engine/cryptoengines.zig").CryptoEngines;
+const DecodePoint = @import("curve/decodepoint.zig").DecodePoint;
+const MultiplyPoint = @import("curve/multiplypoint.zig").MultiplyPoint;
+const AddPoints = @import("curve/addpoints.zig").AddPoints;
+const NegatePoint = @import("curve/negatepoint.zig").NegatePoint;
+const MapToCurve = @import("curve/maptocurve.zig").MapToCurve;
+const ReduceScalar = @import("curve/reducescalar.zig").ReduceScalar;
+const AddScalars = @import("curve/addscalars.zig").AddScalars;
+const CmacPieces = @import("cmac/cmacpieces.zig").CmacPieces;
 
 /// crypto.library's interface, as the SDK generates it from
 /// sdk/fd/crypto_lib.fd.
@@ -96,6 +104,14 @@ const contract_files = [_][]const u8{
     @embedFile("chacha/openchachapoly.zig"),
     @embedFile("chacha/poly1305pieces.zig"),
     @embedFile("engine/cryptoengines.zig"),
+    @embedFile("curve/decodepoint.zig"),
+    @embedFile("curve/multiplypoint.zig"),
+    @embedFile("curve/addpoints.zig"),
+    @embedFile("curve/negatepoint.zig"),
+    @embedFile("curve/maptocurve.zig"),
+    @embedFile("curve/reducescalar.zig"),
+    @embedFile("curve/addscalars.zig"),
+    @embedFile("cmac/cmacpieces.zig"),
 };
 
 fn lvoRandomBytes(cb: *CryptoBase, buffer: *anyopaque, length: u32) callconv(.c) void {
@@ -189,6 +205,38 @@ fn lvoCryptoEngines(cb: *CryptoBase) callconv(.c) u32 {
     return CryptoEngines(cb);
 }
 
+fn lvoDecodePoint(cb: *CryptoBase, curve: u32, encoded: *const crypto.Bytes, point: *anyopaque) callconv(.c) i32 {
+    return DecodePoint(cb, curve, encoded, point);
+}
+
+fn lvoMultiplyPoint(cb: *CryptoBase, curve: u32, scalar: *const anyopaque, point: ?*const anyopaque, result: *anyopaque) callconv(.c) i32 {
+    return MultiplyPoint(cb, curve, scalar, point, result);
+}
+
+fn lvoAddPoints(cb: *CryptoBase, curve: u32, first: *const anyopaque, second: *const anyopaque, result: *anyopaque) callconv(.c) i32 {
+    return AddPoints(cb, curve, first, second, result);
+}
+
+fn lvoNegatePoint(cb: *CryptoBase, curve: u32, point: *const anyopaque, result: *anyopaque) callconv(.c) i32 {
+    return NegatePoint(cb, curve, point, result);
+}
+
+fn lvoMapToCurve(cb: *CryptoBase, curve: u32, value: *const crypto.Bytes, point: *anyopaque) callconv(.c) i32 {
+    return MapToCurve(cb, curve, value, point);
+}
+
+fn lvoReduceScalar(cb: *CryptoBase, curve: u32, how: u32, value: *const crypto.Bytes, scalar: *anyopaque) callconv(.c) i32 {
+    return ReduceScalar(cb, curve, how, value, scalar);
+}
+
+fn lvoAddScalars(cb: *CryptoBase, curve: u32, first: *const anyopaque, second: *const anyopaque, sum: *anyopaque) callconv(.c) i32 {
+    return AddScalars(cb, curve, first, second, sum);
+}
+
+fn lvoCmacPieces(cb: *CryptoBase, key: *const anyopaque, key_length: u32, pieces: ?[*]const crypto.Bytes, count: u32, mac: *[16]u8) callconv(.c) i32 {
+    return CmacPieces(cb, key, key_length, pieces, count, mac);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -226,6 +274,14 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoOpenChaChaPoly),
     vec(lvoPoly1305Pieces),
     vec(lvoCryptoEngines),
+    vec(lvoDecodePoint),
+    vec(lvoMultiplyPoint),
+    vec(lvoAddPoints),
+    vec(lvoNegatePoint),
+    vec(lvoMapToCurve),
+    vec(lvoReduceScalar),
+    vec(lvoAddScalars),
+    vec(lvoCmacPieces),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
