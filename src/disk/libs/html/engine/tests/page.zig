@@ -3777,3 +3777,37 @@ fn expectChanged(laid: *Laid, id: []const u8, across: [2]i32) !void {
         };
     }
 }
+
+test "states styled again (E50): an element's boxes and items of lines found without walking every box - a link over lines, a list item's marker, an inline box a block splits; found again after each layout, a first line's style laid out" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } .n { width: 80px } a:hover { color: red; background: yellow } li:hover::marker { color: green }
+        \\#sp { color: blue } #sp:hover { color: red; outline: 1px solid } .fl::first-line { color: black } .fl:hover { background: yellow }
+        \\</style>
+        \\<p class=n>Some <a id=a href=#>link that goes over lines</a> text</p>
+        \\<ul><li id=li>item</li></ul>
+        \\<span id=sp>A<div>block</div>C</span>
+        \\<p class=fl id=fl>first line</p>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const hover = state_bits.HTMLSTATE_HOVER;
+    try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
+    try testing.expect(laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "li", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "sp", hover, hover, .painted);
+    // An element whose first line has a style of its own: laid out
+    // again as it is hovered and as it is left, what was found of the
+    // boxes given back each time; found again by the next restyle.
+    try expectRestyled(&laid, &whole, "fl", hover, hover, .laid_out);
+    try testing.expect(!laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "a", hover, hover, .laid_out);
+    try testing.expect(!laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "li", hover, hover, .painted);
+    try testing.expect(laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "a", hover, 0, .painted);
+}

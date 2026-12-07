@@ -240,6 +240,10 @@ pub const Page = struct {
     /// (`restyle.zig`): what alone may draw otherwise when the page is
     /// painted again.
     restyled: List(*const Box) = .{},
+    /// The boxes and the items of lines of each element, as the first
+    /// restyle after a layout found them (`restyle.Owned`); given back
+    /// as the page is laid out.
+    owned: restyle.Owned = .{},
     /// The caret as the page was painted last (`caretOf`), and the box
     /// whose background the canvas took: where either is another now,
     /// what was drawn and what is drawn are compared whole.
@@ -296,6 +300,7 @@ pub const Page = struct {
         page.spare.deinit(page.memory);
         page.spare_fx.deinit(page.memory);
         page.restyled.deinit(page.memory);
+        page.owned.deinit(page.memory);
         page.marks.deinit(page.memory);
         page.targets.deinit(page.memory);
         page.target_marks.deinit(page.memory);
@@ -510,6 +515,9 @@ pub const Page = struct {
         page.spare_fx.deinit(page.memory);
         page.spare = .{};
         page.spare_fx = .{};
+        // The boxes made or laid out again: what a restyle found of them
+        // given back.
+        page.owned.deinit(page.memory);
         page.marks.clear();
         page.target_marks.clear();
         page.units.clear();

@@ -33,7 +33,9 @@
 //! is compared with what they draw (`damage.ofBoxes`). Anything else - a box's size or kind, a pseudo-element
 //! that comes or goes, a box in a style the builder made of the
 //! element's (a field's, a marker's picture's), a first line's style -
-//! and the page is styled and laid out again whole.
+//! and the page is styled and laid out again whole. The boxes and items
+//! are found by their elements, as the first restyle after a layout put
+//! them (`Owned`): what an element that changed has, not every box.
 //!
 //! **Moving.** Each element styled again keeps its animations up
 //! (`animate.zig`); where a state changed its style, its transitions
@@ -91,6 +93,51 @@ pub const Record = struct {
 };
 
 pub const Records = PointerMap(Record);
+
+/// The boxes and the items of lines of each element - its own, its
+/// texts', and those of the anonymous boxes in them (`ownerOf`) -, as
+/// the page is laid out: where a restyle finds those of the elements
+/// whose styles changed, the boxes not walked again each time. Made by
+/// the first restyle after a layout (`ownedOf`), given back as the page
+/// is laid out again (`Page.owned`). Only an element with a record can
+/// be styled again: those of the others are left out.
+pub const Owned = struct {
+    made: bool = false,
+    /// Each element's last box in `boxes` and last run of items in
+    /// `runs`, by its place in the walk (`Record.order`); each of those
+    /// links to the one of the same element before it.
+    heads: List(Heads) = .{},
+    boxes: List(BoxLink) = .{},
+    runs: List(ItemRun) = .{},
+    /// The boxes of no element.
+    loose: List(*Box) = .{},
+
+    pub fn deinit(o: *Owned, m: Memory) void {
+        o.heads.deinit(m);
+        o.boxes.deinit(m);
+        o.runs.deinit(m);
+        o.loose.deinit(m);
+        o.* = .{};
+    }
+
+    /// The heads of the element with the record `rec`; none where it has
+    /// no box nor item.
+    fn headsOf(o: *const Owned, rec: *const Record) Heads {
+        return if (rec.order < o.heads.len) o.heads.items()[rec.order] else .{};
+    }
+};
+
+/// Where an element's chains of boxes and of runs of items begin; `none`
+/// for none.
+const Heads = struct { box: u32 = none, run: u32 = none };
+const none = std.math.maxInt(u32);
+
+/// A box, and where the box of the same element before it is.
+const BoxLink = struct { box: *Box, next: u32 };
+
+/// Items of an element's one after another in a block's lines, and
+/// where the run of the same element before them is.
+const ItemRun = struct { first: [*]box_mod.Item, count: u32, next: u32 };
 
 pub const Outcome = enum {
     /// No style changed: nothing is drawn otherwise.
@@ -367,28 +414,21 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
 
     // The boxes and the items of lines in the old styles, each found in
     // its element's: all of them, or the page is laid out again.
-    var index: PointerMap(u32) = .{};
-    defer index.deinit(m);
-    for (changes.items(), 0..) |c, i| try index.put(m, c.node, @intCast(i));
+    const owned = try ownedOf(page);
     var slots: List(Slot) = .{};
     defer slots.deinit(m);
     var pictures: List(PictureSlot) = .{};
     defer pictures.deinit(m);
     var hides: List(*Box) = .{};
     defer hides.deinit(m);
-    var stack: List(*Box) = .{};
-    defer stack.deinit(m);
     // Those given new styles or pictures kept for the page painted
     // again: what alone may be drawn otherwise (`damage.ofBoxes`).
     page.restyled.clear();
-    try stack.append(m, page.root.?);
-    while (stack.pop()) |box| {
-        if (box.next) |n| try stack.append(m, n);
-        if (box.first) |n| try stack.append(m, n);
-        if (box.marker) |n| try stack.append(m, n);
-        const owner = ownerOf(box);
-        if (if (owner) |o| index.get(o) else null) |i| {
-            const c = &changes.items()[i.*];
+    for (changes.items()) |*c| {
+        const heads = owned.headsOf(page.records.get(c.node) orelse continue);
+        var link = heads.box;
+        while (link != none) : (link = owned.boxes.items()[link].next) {
+            const box = owned.boxes.items()[link].box;
             if (box.line != null) return .whole;
             const to = c.newOf(box.style) orelse return .whole;
             if (to != box.style) {
@@ -405,20 +445,24 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                     }
                 }
             }
-        } else if (owner == null) {
-            for (changes.items()) |*c| {
-                if (c.newOf(box.style) != null) return .whole;
+        }
+        link = heads.run;
+        while (link != none) : (link = owned.runs.items()[link].next) {
+            const run = owned.runs.items()[link];
+            for (run.first[0..run.count]) |*item| {
+                const to = c.newOf(item.style) orelse return .whole;
+                if (to != item.style) {
+                    try slots.append(m, .{ .at = &item.style, .to = to });
+                    try page.restyled.append(page.memory, item.box);
+                }
             }
         }
-        const lines = box.lines orelse continue;
-        for (lines.items) |*item| {
-            const o = ownerOf(item.box) orelse continue;
-            const i = index.get(o) orelse continue;
-            const to = changes.items()[i.*].newOf(item.style) orelse return .whole;
-            if (to != item.style) {
-                try slots.append(m, .{ .at = &item.style, .to = to });
-                try page.restyled.append(page.memory, item.box);
-            }
+    }
+    // A box of no element in the style of one that changed: which it
+    // is cannot be told.
+    for (owned.loose.items()) |box| {
+        for (changes.items()) |*c| {
+            if (c.newOf(box.style) != null) return .whole;
         }
     }
     for (slots.items()) |slot| slot.at.* = slot.to;
@@ -491,6 +535,70 @@ fn hiddenByStyle(box: *const Box) bool {
     if (box.pseudo != .none or box.flags.anonymous or box.kind == .text or box.kind == .line_break) return false;
     const n = box.node orelse return false;
     return n.kind == tree.ELEMENT;
+}
+
+/// The page's boxes and items of lines by their elements (`Owned`),
+/// made where the page was laid out since: each box walked once.
+fn ownedOf(page: *Page) Error!*const Owned {
+    const o = &page.owned;
+    if (o.made) return o;
+    const m = page.memory;
+    errdefer o.deinit(m);
+    var stack: List(*Box) = .{};
+    defer stack.deinit(m);
+    // The element found last, and where its heads are: the boxes and
+    // items of one element that follow each other not looked up again.
+    var last: ?*const Node = null;
+    var place: ?u32 = null;
+    try stack.append(m, page.root.?);
+    while (stack.pop()) |box| {
+        if (box.next) |n| try stack.append(m, n);
+        if (box.first) |n| try stack.append(m, n);
+        if (box.marker) |n| try stack.append(m, n);
+        if (ownerOf(box)) |owner| {
+            if (owner != last) place = try placeOf(o, m, page, owner);
+            last = owner;
+            if (place) |p| {
+                const heads = &o.heads.items()[p];
+                try o.boxes.append(m, .{ .box = box, .next = heads.box });
+                heads.box = @intCast(o.boxes.len - 1);
+            }
+        } else try o.loose.append(m, box);
+        const lines = box.lines orelse continue;
+        // The item before was of the same element, in the run this one
+        // goes on.
+        var on = false;
+        for (lines.items) |*item| {
+            const owner = ownerOf(item.box) orelse {
+                on = false;
+                continue;
+            };
+            if (owner != last) {
+                place = try placeOf(o, m, page, owner);
+                on = false;
+            }
+            last = owner;
+            const p = place orelse continue;
+            const heads = &o.heads.items()[p];
+            if (on) {
+                o.runs.items()[heads.run].count += 1;
+            } else {
+                try o.runs.append(m, .{ .first = @ptrCast(item), .count = 1, .next = heads.run });
+                heads.run = @intCast(o.runs.len - 1);
+                on = true;
+            }
+        }
+    }
+    o.made = true;
+    return o;
+}
+
+/// Where the heads of `owner` are in `o`, made where they are not yet;
+/// null for an element without a record.
+fn placeOf(o: *Owned, m: Memory, page: *const Page, owner: *const Node) Error!?u32 {
+    const rec = page.records.get(owner) orelse return null;
+    while (o.heads.len <= rec.order) try o.heads.append(m, .{});
+    return rec.order;
 }
 
 /// The element a box is of: its own, a text's, or for an anonymous one
