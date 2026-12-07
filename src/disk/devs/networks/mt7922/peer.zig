@@ -25,7 +25,10 @@
 //! then encrypts the station's frames to it with and decrypts its frames
 //! with; the group key into the station's own, for the network's group
 //! frames. A TKIP key's two MIC halves are the other way round in the
-//! chip. The group key is taken out again when the station leaves; the
+//! chip. With protected management frames the integrity group key
+//! (BIP-CMAC-128) goes into the station's own entry too, in a record of
+//! two keys whose first is the group key again (`installIntegrityKey`).
+//! The group keys are taken out again when the station leaves; the
 //! access point's goes with its entry.
 //!
 //! **The channel** is the firmware's to manage: while the station joins,
@@ -135,6 +138,7 @@ const KEY_SET = 0;
 const KEY_REMOVE = 1;
 const KEY_CIPHER_TKIP = 4;
 const KEY_CIPHER_CCMP = 5;
+const KEY_CIPHER_BIP_CMAC_128 = 10;
 /// A key record's header, and each key in it.
 const key_header_bytes = 8;
 const key_bytes = 36;
@@ -288,6 +292,32 @@ pub fn installKey(work: *Work, pairwise: bool, cipher: u8, index: u8, key: []con
     defer {
         const secret: [*]volatile u8 = @ptrCast(entry.ptr);
         @memset(secret[0..key_bytes], 0);
+    }
+    try record.send(work);
+}
+
+/// The integrity group key put into the station's own entry, beside the
+/// group key `group` (a CCMP key, number `group_index`) the record
+/// carries first, as the firmware takes the two together.
+pub fn installIntegrityKey(work: *Work, group_index: u8, group: []const u8, integrity: []const u8) Error!void {
+    var record = Record.begin(work, WCID_STATION, MUAR_ANY);
+    const body = record.add(STA_REC_KEY_V2, key_header_bytes + 2 * key_bytes);
+    body[4] = KEY_SET;
+    body[5] = 2;
+    const first = body[key_header_bytes..][0..key_bytes];
+    first[0] = KEY_CIPHER_CCMP;
+    first[1] = key_bytes;
+    first[2] = group_index;
+    first[3] = @intCast(group.len);
+    @memcpy(first[4..][0..group.len], group);
+    const second = body[key_header_bytes + key_bytes ..][0..key_bytes];
+    second[0] = KEY_CIPHER_BIP_CMAC_128;
+    second[1] = key_bytes;
+    second[3] = @intCast(integrity.len);
+    @memcpy(second[4..][0..integrity.len], integrity);
+    defer {
+        const secret: [*]volatile u8 = @ptrCast(first.ptr);
+        @memset(secret[0 .. 2 * key_bytes], 0);
     }
     try record.send(work);
 }

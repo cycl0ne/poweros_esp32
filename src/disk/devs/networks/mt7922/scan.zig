@@ -151,6 +151,7 @@ pub fn request(into: *[request_bytes]u8, seq: u8, has_5g: bool, ssid: []const u8
 
 pub const ssid_max = 32;
 pub const rsn_max = 64;
+pub const rsnxe_max = 16;
 pub const rates_max = 16;
 pub const ht_cap_bytes = 26;
 
@@ -168,6 +169,10 @@ pub const Network = struct {
     /// Its RSN element, whole (id and length too); empty for none.
     rsn: [rsn_max]u8 = @splat(0),
     rsn_len: u8 = 0,
+    /// Its RSN extension element, whole; empty for none. Its H2E bit says
+    /// how SAE's password element is made.
+    rsnxe: [rsnxe_max]u8 = @splat(0),
+    rsnxe_len: u8 = 0,
     /// Its capability field, how often it beacons (in units of 1024 us)
     /// and every how many beacons it sends what it kept for sleepers (0
     /// until a beacon says).
@@ -259,6 +264,7 @@ const EID_RSN = 48;
 const EID_EXTENDED_RATES = 50;
 const EID_HT_OPERATION = 61;
 const EID_VENDOR = 221;
+const EID_RSNXE = 244;
 
 /// The fastest rate there is without HT, in 500 kbit/s steps: a larger
 /// value in a rates element is no rate but a feature the network asks for.
@@ -282,7 +288,7 @@ pub fn network(received: rxd.Received) ?Network {
 }
 
 /// A frame's elements read into `found`: its name, rates, HT and QoS,
-/// how it is protected. The channel the elements name, 0 for none. Rates
+/// how it is protected (the RSN element and its extension). The channel the elements name, 0 for none. Rates
 /// are added to those `found` holds.
 pub fn readElements(found: *Network, elements: []const u8) u8 {
     var named_channel: u8 = 0;
@@ -318,6 +324,10 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
             EID_RSN => if (size + 2 <= rsn_max) {
                 @memcpy(found.rsn[0 .. size + 2], elements[at..][0 .. size + 2]);
                 found.rsn_len = size + 2;
+            },
+            EID_RSNXE => if (size + 2 <= rsnxe_max) {
+                @memcpy(found.rsnxe[0 .. size + 2], elements[at..][0 .. size + 2]);
+                found.rsnxe_len = size + 2;
             },
             EID_VENDOR => if (size >= 4 and body[0] == 0x00 and body[1] == 0x50 and body[2] == 0xF2) {
                 switch (body[3]) {
@@ -424,7 +434,7 @@ pub fn sameBytes(one: []const u8, other: []const u8) bool {
 
 const testing = @import("std").testing;
 
-test "a beacon's elements: name, rates, channel, DTIM, HT, RSN, WPA and WMM" {
+test "a beacon's elements: name, rates, channel, DTIM, HT, RSN and its extension, WPA and WMM" {
     const ht = comptime ht: {
         var bytes: [2 + ht_cap_bytes]u8 = @splat(0);
         bytes[0] = EID_HT_CAPABILITIES;
@@ -440,6 +450,7 @@ test "a beacon's elements: name, rates, channel, DTIM, HT, RSN, WPA and WMM" {
         [_]u8{ EID_EXTENDED_RATES, 1, 0x6c } ++
         [_]u8{ EID_VENDOR, 4, 0x00, 0x50, 0xF2, 1 } ++
         [_]u8{ EID_VENDOR, 4, 0x00, 0x50, 0xF2, 2 } ++
+        [_]u8{ EID_RSNXE, 1, 0x20 } ++
         [_]u8{ EID_HT_OPERATION, 1, 11 };
     var found = Network{};
     try testing.expectEqual(@as(u8, 6), readElements(&found, &elements));
@@ -450,6 +461,7 @@ test "a beacon's elements: name, rates, channel, DTIM, HT, RSN, WPA and WMM" {
     try testing.expect(found.ht);
     try testing.expectEqual(@as(u8, 0x6f), found.ht_cap[0]);
     try testing.expectEqualSlices(u8, &.{ EID_RSN, 2, 1, 0 }, found.rsn[0..found.rsn_len]);
+    try testing.expectEqualSlices(u8, &.{ EID_RSNXE, 1, 0x20 }, found.rsnxe[0..found.rsnxe_len]);
     try testing.expect(found.wpa and found.wmm);
 }
 

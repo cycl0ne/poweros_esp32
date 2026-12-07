@@ -906,9 +906,16 @@ country it is in. It joins a network by itself - the firmware keeps the
 channel, the device authenticates and associates with the access point
 (HT on 20 MHz and QoS when the network has them) and turns the chip's
 802.11 frames into Ethernet ones and back - and joins WPA2-Personal
-networks with wpa.library, as below, the card encrypting and decrypting
-with the keys the handshake hands over (CCMP, and TKIP for a network's
-group frames). An access point's offer of block acknowledgement is
+and WPA3-Personal networks with wpa.library, as below, the card
+encrypting and decrypting with the keys the handshake hands over (CCMP,
+and TKIP for a network's group frames). A network that offers SAE is
+joined with it, by hash to element where the access point has that,
+with protected management frames: the integrity group key goes into the
+card too, the station's leave and its answers to action frames go out
+protected, and from the access point only what the card decrypted
+counts - a leave to every station not at all, the beacons' loss ending
+such a join instead. A passphrase given as the key's 64 hex digits joins
+with the pre-shared key alone. An access point's offer of block acknowledgement is
 declined. Of a network's access points on the bands asked for it joins
 the strongest, one on 5 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
 the faster band, and the one a network on both steers its stations to -

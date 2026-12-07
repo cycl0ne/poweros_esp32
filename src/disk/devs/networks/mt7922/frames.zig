@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: MIT
 //! The 802.11 frames the station makes and reads itself - the ones the
 //! chip leaves to the host: authentication, association, leaving, a
-//! block-ack offer declined - and the data frames the chip did not turn
-//! into Ethernet ones.
+//! block-ack offer declined, a security association query answered - and
+//! the data frames the chip did not turn into Ethernet ones.
 //!
 //! **A management frame** is a 24-byte header - its kind, the access
 //! point as receiver and as network, the station as sender; the chip
 //! numbers it - and its body. The station authenticates with the open
-//! system, the first of two frames; it then asks to associate, naming
-//! the network and what it can do as far as the network does it too: the
+//! system, the first of two frames, or with SAE, whose frames' bodies
+//! wpa.library makes and reads; it then asks to associate, naming the
+//! network and what it can do as far as the network does it too: the
 //! access point's own rates, HT if the access point does HT, QoS if it
-//! does QoS, and the RSN element wpa.library made for a protected one.
+//! does QoS, and the RSN element wpa.library made for a protected one -
+//! with H2E's RSN extension element after HT's.
+//!
+//! **Protected management frames.** Once a network that agreed on them
+//! has the pairwise key in, the station's leave and its action frames go
+//! out with the header's protected bit, and the chip encrypts them with
+//! the access point's key (`tx.sendManagement` reads the bit); from the
+//! access point, a leave or an action frame counts only as the chip
+//! decrypted it (`trusted`), and a leave to every station not at all - its
+//! integrity check is not made here, and the beacons' loss ends the join
+//! instead.
 //!
 //! **HT** is offered on 20 MHz: both streams' MCS 0 to 7, the short
 //! guard interval, space-time block coding received and sent, LDPC, and
@@ -41,13 +52,17 @@ pub const FC_AUTH: u8 = 0xb0;
 pub const FC_DEAUTH: u8 = 0xc0;
 pub const FC_ACTION: u8 = 0xd0;
 
+/// The authentication algorithms: the open system, SAE.
+const AUTH_OPEN: u16 = 0;
+pub const AUTH_SAE: u16 = 3;
+
 const FC_TYPE_MASK: u8 = 0x0c;
 const FC_TYPE_DATA: u8 = 0x08;
 const FC_SUBTYPE_QOS: u8 = 0x80;
 const FC_SUBTYPE_NO_DATA: u8 = 0x40;
 /// The second byte: from the network, protected, an HT control field.
 const FC1_FROM_DS: u8 = 0x02;
-const FC1_PROTECTED: u8 = 0x40;
+pub const FC1_PROTECTED: u8 = 0x40;
 const FC1_ORDER: u8 = 0x80;
 
 const CAPABILITY_ESS: u16 = 0x0001;
@@ -103,9 +118,20 @@ pub fn authentication(into: []u8, bssid: *const [6]u8, own: *const [6]u8) usize 
     return header_bytes + 6;
 }
 
-/// The station's leave, with its reason: its length.
-pub fn deauthentication(into: []u8, bssid: *const [6]u8, own: *const [6]u8, reason: u16) usize {
+/// An authentication frame whose body - from the algorithm number on -
+/// is `body`, SAE's commit or confirm: its length, 0 if it does not fit.
+pub fn authenticationWith(into: []u8, bssid: *const [6]u8, own: *const [6]u8, body: []const u8) usize {
+    if (into.len < header_bytes + body.len) return 0;
+    header(into, FC_AUTH, bssid, own);
+    @memcpy(into[header_bytes..][0..body.len], body);
+    return header_bytes + body.len;
+}
+
+/// The station's leave, with its reason, protected if `protect`: its
+/// length.
+pub fn deauthentication(into: []u8, bssid: *const [6]u8, own: *const [6]u8, reason: u16, protect: bool) usize {
     header(into, FC_DEAUTH, bssid, own);
+    if (protect) into[1] = FC1_PROTECTED;
     mcu.put16(into.ptr, header_bytes, reason);
     return header_bytes + 2;
 }
@@ -114,6 +140,9 @@ pub fn deauthentication(into: []u8, bssid: *const [6]u8, own: *const [6]u8, reas
 pub const Asked = struct {
     /// The station's RSN element; empty for an open network.
     element: []const u8 = &.{},
+    /// The elements wpa.library put after it - H2E's RSN extension
+    /// element - which go after HT's.
+    extension: []const u8 = &.{},
     /// HT, with this many streams.
     ht: bool = false,
     streams: u8 = 1,
@@ -123,7 +152,7 @@ pub const Asked = struct {
 /// The association request for `target`: its length, 0 if it does not
 /// fit `into`.
 pub fn associationRequest(into: []u8, target: *const scan.Network, own: *const [6]u8, asked: Asked) usize {
-    if (into.len < 256 + asked.element.len) return 0;
+    if (into.len < 256 + asked.element.len + asked.extension.len) return 0;
     header(into, FC_ASSOC_REQUEST, &target.bssid, own);
     var capability: u16 = CAPABILITY_ESS;
     if (target.privacy) capability |= CAPABILITY_PRIVACY;
@@ -147,6 +176,8 @@ pub fn associationRequest(into: []u8, target: *const scan.Network, own: *const [
         capabilities[15] = MCS_TX_DEFINED;
         at = element(into, at, EID_HT_CAPABILITIES, &capabilities);
     }
+    @memcpy(into[at..][0..asked.extension.len], asked.extension);
+    at += asked.extension.len;
     // The WMM information element: version 1, no power save of its own.
     if (asked.qos) at = element(into, at, EID_VENDOR, &[_]u8{ 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 });
     return at;
@@ -190,8 +221,25 @@ pub fn authenticationAnswer(frame: []const u8, bssid: *const [6]u8, own: *const 
     if (frame.len < header_bytes + 6 or frame[0] != FC_AUTH) return null;
     if (!fromNetwork(frame, bssid, own)) return null;
     const body = frame[header_bytes..];
-    if (mcu.get16(body, 0) != 0 or mcu.get16(body, 2) != 2) return null;
+    if (mcu.get16(body, 0) != AUTH_OPEN or mcu.get16(body, 2) != 2) return null;
     return mcu.get16(body, 4);
+}
+
+/// The body of an SAE authentication frame from the access point, from
+/// the algorithm number on, if `frame` is one.
+pub fn saeFrame(frame: []const u8, bssid: *const [6]u8, own: *const [6]u8) ?[]const u8 {
+    if (frame.len < header_bytes + 6 or frame[0] != FC_AUTH) return null;
+    if (!fromNetwork(frame, bssid, own)) return null;
+    const body = frame[header_bytes..];
+    if (mcu.get16(body, 0) != AUTH_SAE) return null;
+    return body;
+}
+
+/// Whether a frame from the access point is one the station may believe
+/// under protected management frames: protected, and decrypted by the
+/// chip with the access point's key.
+pub fn trusted(frame: []const u8, decrypted: bool) bool {
+    return frame.len >= header_bytes and frame[1] & FC1_PROTECTED != 0 and decrypted;
 }
 
 /// The access point's answer to an association request.
@@ -225,15 +273,20 @@ const CATEGORY_BLOCK_ACK = 3;
 const ADDBA_REQUEST = 0;
 const ADDBA_RESPONSE = 1;
 const STATUS_REQUEST_DECLINED = 37;
+const CATEGORY_SA_QUERY = 8;
+const SA_QUERY_REQUEST = 0;
+const SA_QUERY_RESPONSE = 1;
 
 /// The answer declining a block-ack offer, if `frame` is one from the
-/// access point: its length in `into`, 0 if it is not.
-pub fn declineBlockAck(into: []u8, frame: []const u8, bssid: *const [6]u8, own: *const [6]u8) usize {
+/// access point: its length in `into`, 0 if it is not. Protected if
+/// `protect`.
+pub fn declineBlockAck(into: []u8, frame: []const u8, bssid: *const [6]u8, own: *const [6]u8, protect: bool) usize {
     if (frame.len < header_bytes + 9 or frame[0] != FC_ACTION) return 0;
     if (!fromNetwork(frame, bssid, own)) return 0;
     const body = frame[header_bytes..];
     if (body[0] != CATEGORY_BLOCK_ACK or body[1] != ADDBA_REQUEST) return 0;
     header(into, FC_ACTION, bssid, own);
+    if (protect) into[1] = FC1_PROTECTED;
     const answer = into[header_bytes..];
     answer[0] = CATEGORY_BLOCK_ACK;
     answer[1] = ADDBA_RESPONSE;
@@ -242,6 +295,25 @@ pub fn declineBlockAck(into: []u8, frame: []const u8, bssid: *const [6]u8, own: 
     // The offer's parameters and timeout, as they were.
     @memcpy(answer[5..9], body[3..7]);
     return header_bytes + 9;
+}
+
+/// The answer to the access point's security association query - which
+/// asks whether the station is still on the network, with the keys it
+/// has - if `frame` is one: its length in `into`, 0 if it is not. Always
+/// protected: only a station with the keys can answer.
+pub fn answerQuery(into: []u8, frame: []const u8, bssid: *const [6]u8, own: *const [6]u8) usize {
+    if (frame.len < header_bytes + 4 or frame[0] != FC_ACTION) return 0;
+    if (!fromNetwork(frame, bssid, own)) return 0;
+    const body = frame[header_bytes..];
+    if (body[0] != CATEGORY_SA_QUERY or body[1] != SA_QUERY_REQUEST) return 0;
+    header(into, FC_ACTION, bssid, own);
+    into[1] = FC1_PROTECTED;
+    const answer = into[header_bytes..];
+    answer[0] = CATEGORY_SA_QUERY;
+    answer[1] = SA_QUERY_RESPONSE;
+    // The query's transaction number, as it came.
+    @memcpy(answer[2..4], body[2..4]);
+    return header_bytes + 4;
 }
 
 /// `frame`, a data frame from the network the chip did not translate, as
@@ -337,11 +409,62 @@ test "the authentication: the open system's first frame" {
     try testing.expectEqualSlices(u8, &.{ 0, 0, 1, 0, 0, 0 }, out[24..30]);
 }
 
-test "the association request: name, rates split, the RSN element, HT, WMM" {
+test "SAE's authentication frames: the body as wpa.library made it, the access point's read back" {
+    var out: [64]u8 = undefined;
+    const body = [_]u8{ 3, 0, 1, 0, 126, 0, 19, 0, 0xAB };
+    const length = authenticationWith(&out, &test_bssid, &test_own, &body);
+    try testing.expectEqual(@as(usize, header_bytes + body.len), length);
+    try testing.expectEqual(FC_AUTH, out[0]);
+    try testing.expectEqualSlices(u8, &test_bssid, out[4..10]);
+    try testing.expectEqualSlices(u8, &body, out[header_bytes..length]);
+    try testing.expectEqual(@as(usize, 0), authenticationWith(out[0..30], &test_bssid, &test_own, &body));
+
+    var frame: [header_bytes + 9]u8 = @splat(0);
+    frame[0] = FC_AUTH;
+    @memcpy(frame[4..10], &test_own);
+    @memcpy(frame[10..16], &test_bssid);
+    @memcpy(frame[header_bytes..], &body);
+    try testing.expectEqualSlices(u8, &body, saeFrame(&frame, &test_bssid, &test_own).?);
+    // Not the open system's answer, and the open system's not SAE's.
+    try testing.expectEqual(@as(?u16, null), authenticationAnswer(&frame, &test_bssid, &test_own));
+    frame[header_bytes] = 0;
+    try testing.expect(saeFrame(&frame, &test_bssid, &test_own) == null);
+}
+
+test "protected management frames: the leave's bit, what is trusted, the query answered" {
+    var out: [64]u8 = undefined;
+    _ = deauthentication(&out, &test_bssid, &test_own, 3, false);
+    try testing.expectEqual(@as(u8, 0), out[1]);
+    try testing.expectEqual(@as(usize, 26), deauthentication(&out, &test_bssid, &test_own, 3, true));
+    try testing.expectEqual(FC1_PROTECTED, out[1]);
+    try testing.expectEqual(@as(u16, 3), mcu.get16(&out, header_bytes));
+
+    var frame: [header_bytes + 4]u8 = @splat(0);
+    frame[0] = FC_ACTION;
+    @memcpy(frame[4..10], &test_own);
+    @memcpy(frame[10..16], &test_bssid);
+    try testing.expect(!trusted(&frame, false));
+    try testing.expect(!trusted(&frame, true));
+    frame[1] = FC1_PROTECTED;
+    try testing.expect(!trusted(&frame, false));
+    try testing.expect(trusted(&frame, true));
+
+    @memcpy(frame[header_bytes..], &[_]u8{ CATEGORY_SA_QUERY, SA_QUERY_REQUEST, 0x5A, 0xA5 });
+    try testing.expectEqual(@as(usize, header_bytes + 4), answerQuery(&out, &frame, &test_bssid, &test_own));
+    try testing.expectEqual(FC1_PROTECTED, out[1]);
+    try testing.expectEqualSlices(u8, &test_bssid, out[4..10]);
+    try testing.expectEqualSlices(u8, &.{ CATEGORY_SA_QUERY, SA_QUERY_RESPONSE, 0x5A, 0xA5 }, out[header_bytes..][0..4]);
+    // An answer is no query.
+    frame[header_bytes + 1] = SA_QUERY_RESPONSE;
+    try testing.expectEqual(@as(usize, 0), answerQuery(&out, &frame, &test_bssid, &test_own));
+}
+
+test "the association request: name, rates split, the RSN element, HT, H2E's extension, WMM" {
     const network = testNetwork(11);
     const rsn = [_]u8{ 48, 2, 1, 0 };
+    const extension = [_]u8{ 244, 1, 0x20 };
     var out: [512]u8 = undefined;
-    const length = associationRequest(&out, &network, &test_own, .{ .element = &rsn, .ht = true, .streams = 2, .qos = true });
+    const length = associationRequest(&out, &network, &test_own, .{ .element = &rsn, .extension = &extension, .ht = true, .streams = 2, .qos = true });
     try testing.expectEqual(FC_ASSOC_REQUEST, out[0]);
     try testing.expect(mcu.get16(&out, header_bytes) & CAPABILITY_PRIVACY != 0);
     try testing.expectEqual(listen_interval, mcu.get16(&out, header_bytes + 2));
@@ -361,6 +484,8 @@ test "the association request: name, rates split, the RSN element, HT, WMM" {
     try testing.expect(mcu.get16(&out, at + 2) & HT_TX_STBC != 0);
     try testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0x00 }, out[at + 5 ..][0..3]);
     at += 2 + scan.ht_cap_bytes;
+    try testing.expectEqualSlices(u8, &extension, out[at..][0..3]);
+    at += 3;
     try testing.expectEqualSlices(u8, &.{ EID_VENDOR, 7, 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 }, out[at..][0..9]);
     try testing.expectEqual(at + 9, length);
 }
@@ -403,8 +528,11 @@ test "a block-ack offer declined, its parameters kept" {
     @memcpy(frame[10..16], &test_bssid);
     @memcpy(frame[header_bytes..], &[_]u8{ CATEGORY_BLOCK_ACK, ADDBA_REQUEST, 9, 0x02, 0x10, 0x00, 0x00, 0, 0 });
     var out: [64]u8 = undefined;
-    const length = declineBlockAck(&out, &frame, &test_bssid, &test_own);
+    const length = declineBlockAck(&out, &frame, &test_bssid, &test_own, false);
     try testing.expectEqual(@as(usize, header_bytes + 9), length);
+    try testing.expectEqual(@as(u8, 0), out[1]);
+    _ = declineBlockAck(&out, &frame, &test_bssid, &test_own, true);
+    try testing.expectEqual(FC1_PROTECTED, out[1]);
     try testing.expectEqualSlices(u8, &.{ CATEGORY_BLOCK_ACK, ADDBA_RESPONSE, 9, STATUS_REQUEST_DECLINED, 0, 0x02, 0x10, 0x00, 0x00 }, out[header_bytes..][0..9]);
     try testing.expectEqualSlices(u8, &test_bssid, out[4..10]);
 }
