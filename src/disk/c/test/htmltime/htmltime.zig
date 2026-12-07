@@ -31,7 +31,13 @@
 //! with html.library 1.9 styled again where a state reaches, painted
 //! again where only what is drawn changes, laid out again else: how many
 //! changed nothing drawn (`damage` empty), how many were drawn again,
-//! how long each took on average and at most. With each the time, and
+//! how long each took on average and at most. (1.3, with html.library
+//! 1.15) A reader's wheel down the whole page, a notch of 120 pixels at
+//! a time, each view drawn whole as html.datatype 2.5 draws it; then
+//! as 2.6 does, put together from tiles 256 pixels high and as wide as
+//! the page (2048 at most), kept as they come into view (`DrawPageTagList`'s `HDPL_PAGE`), what is bound
+//! to the viewport drawn over them (`HDPL_VIEWPORT`): the mean and the
+//! most of a notch, and how many tiles were drawn. With each the time, and
 //! what the page keeps:
 //! the memory free before it was made less the memory free after - its
 //! sheets, styles, boxes, display list, fonts and pictures - and,
@@ -60,7 +66,7 @@ const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLTime";
-const VERSION_STRING = "\x00$VER: HTMLTime 1.2 (06.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLTime 1.3 (06.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N";
@@ -100,6 +106,10 @@ const MSG_AGAIN = "  laid out again in %lu us (mean %lu of %lu); %lu pixels narr
 const MSG_HOVER = "  a link hovered and left: in %lu and %lu us\n";
 const MSG_LINKS = "  %lu links hovered one after another: %lu changed nothing drawn, %lu drawn again; %lu us on average, %lu at most\n";
 const MSG_NOLINK = "  no link to hover\n";
+const MSG_WHEEL = "  the wheel down the page, %lu notches: drawn whole %lu us a notch, %lu at most\n";
+const MSG_TILED = "    in tiles: %lu us a notch, %lu at most; %lu tiles drawn, %lu KB\n";
+const MSG_NOTILES = "    not in tiles: the page may not be drawn in parts\n";
+const MSG_NOTILEROOM = "    not in tiles: no room for them\n";
 const MSG_GONE = "  disposed of: %lu KB not given back\n";
 
 /// Microseconds of timer.device's E-clock.
@@ -375,6 +385,110 @@ fn drawView(hb: *HTMLBase, show: *const Show, stage: Stage, page: *html.Page, y:
     hb.DrawPage(page, stage.rp, 0, -y, &area);
 }
 
+/// A tile's height, and its most width, as html.datatype 2.6 keeps them:
+/// as wide as the page up to that.
+const tile_side = 256;
+const most_width = 2048;
+/// The most tiles across a view, and rows of them kept.
+const most_across = 4;
+const most_down = 12;
+
+const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+
+/// The wheel down the page, `wheel_step` pixels a notch: each view
+/// drawn whole, then put together from tiles, as html.datatype 2.5 and
+/// 2.6 draw them.
+fn timeWheel(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, stage: Stage, page: *html.Page, most: i32, page_w: i32) void {
+    const gb = show.gb;
+    const view: i32 = @intCast(show.height);
+    const width: i32 = @intCast(show.width);
+    var notches: u64 = 0;
+    var total: u64 = 0;
+    var longest: u64 = 0;
+    var y: i32 = 0;
+    while (true) : (y += wheel_step) {
+        const at = @min(y, most);
+        const start = now(tb);
+        drawView(hb, show, stage, page, at, 0, view);
+        const took = now(tb) - start;
+        total += took;
+        longest = @max(longest, took);
+        notches += 1;
+        if (at == most) break;
+    }
+    _ = Printf(dl, MSG_WHEEL, .{ notches, total / notches, longest });
+
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, 0, &damage);
+    const none: graphics.Rect = .{};
+    if (!hb.DrawPageTagList(page, stage.rp, 0, 0, &none, &page_part)) {
+        _ = Printf(dl, MSG_NOTILES, .{});
+        return;
+    }
+    // A ring of rows of tiles, each as wide as the view: a row's place
+    // in the ring is its number modulo the rows kept.
+    const band = std.math.clamp(@divFloor(page_w + 63, 64) * 64, 64, most_width);
+    const across: usize = @intCast(@divFloor(width + band - 1, band));
+    const down: usize = @as(usize, @intCast(@divFloor(view + tile_side - 1, tile_side))) + 2;
+    if (across > most_across or down > most_down) {
+        _ = Printf(dl, MSG_NOTILEROOM, .{});
+        return;
+    }
+    var tiles: [most_down][most_across]?Stage = @splat(@splat(null));
+    var rows: [most_down]i32 = @splat(-1);
+    defer for (&tiles) |*row| for (row) |t| if (t) |made| made.free(gb);
+    const tile_show = Show{ .gb = gb, .screen = show.screen, .friend = show.friend, .width = @intCast(band), .height = tile_side };
+    for (tiles[0..down]) |*row| for (row[0..across]) |*t| {
+        t.* = Stage.make(gb, &tile_show) orelse {
+            _ = Printf(dl, MSG_NOTILEROOM, .{});
+            return;
+        };
+    };
+    const ground = [_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = show.screen.ground }, .{} };
+    var drawn: u64 = 0;
+    total = 0;
+    longest = 0;
+    y = 0;
+    while (true) : (y += wheel_step) {
+        const at = @min(y, most);
+        const start = now(tb);
+        _ = hb.ScrollNode(page, null, 0, at, &damage);
+        gb.SetRPAttrs(stage.rp, &ground);
+        gb.RectFill(stage.rp, &.{ .max_x = width, .max_y = view });
+        var row: i32 = @divFloor(at, tile_side);
+        while (row * tile_side < at + view) : (row += 1) {
+            const slot: usize = @intCast(@mod(row, @as(i32, @intCast(down))));
+            if (rows[slot] != row) {
+                for (tiles[slot][0..across], 0..) |t, column| {
+                    const tile = t.?;
+                    const left: i32 = @as(i32, @intCast(column)) * band;
+                    gb.SetRPAttrs(tile.rp, &ground);
+                    gb.RectFill(tile.rp, &.{ .max_x = band, .max_y = tile_side });
+                    const square = graphics.Rect{ .min_x = left, .min_y = row * tile_side, .max_x = left + band, .max_y = (row + 1) * tile_side };
+                    _ = hb.DrawPageTagList(page, tile.rp, -square.min_x, -square.min_y, &square, &page_part);
+                    drawn += 1;
+                }
+                rows[slot] = row;
+            }
+            const top = @max(row * tile_side, at);
+            const bottom = @min((row + 1) * tile_side, at + view);
+            for (tiles[slot][0..across], 0..) |t, column| {
+                const left: i32 = @as(i32, @intCast(column)) * band;
+                gb.BltBitMapRastPort(t.?.surface, 0, top - row * tile_side, stage.rp, left, top - at, @min(band, width - left), bottom - top);
+            }
+        }
+        const area = graphics.Rect{ .min_y = at, .max_x = width, .max_y = at + view };
+        _ = hb.DrawPageTagList(page, stage.rp, 0, -at, &area, &viewport_part);
+        const took = now(tb) - start;
+        total += took;
+        longest = @max(longest, took);
+        if (at == most) break;
+    }
+    const bytes: u64 = @as(u64, across * down) * @as(u64, @intCast(band)) * tile_side * 4;
+    _ = Printf(dl, MSG_TILED, .{ total / notches, longest, drawn, bytes / 1024 });
+}
+
 fn kb(before: usize, after: usize) u64 {
     return @as(u64, before -| after) / 1024;
 }
@@ -454,6 +568,13 @@ fn timePage(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, documen
         wheel_total += now(tb) - start;
     }
     _ = Printf(dl, MSG_SCROLL, .{ @as(u64, key_step), key_total / scroll_places, @as(u64, wheel_step), wheel_total / scroll_places, @as(u64, scroll_places) });
+
+    if (hb.lib().revision >= 15 or hb.lib().version > html.HTML_VERSION) {
+        timeWheel(hb, dl, tb, show, stage, page, most, @intCast(page_w));
+        // The view where the scrolls left it, as 1.2 laid it out again.
+        var damage: graphics.Rect = .{};
+        _ = hb.ScrollNode(page, null, 0, @divTrunc(most * (scroll_places - 1), scroll_places), &damage);
+    }
 
     // Laid out again: as it is, and narrower.
     var best: u64 = ~@as(u64, 0);
