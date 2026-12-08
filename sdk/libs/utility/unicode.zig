@@ -64,6 +64,13 @@
 //! (`mirrorOf`, `unicode_mirror.zig`, BidiMirroring.txt's pairs sorted
 //! and searched): `(` as `)`, `«` as `»`.
 //!
+//! How a character is set in a column of vertical text is its
+//! Vertical_Orientation (UAX #50): `verticalOrientation`, from
+//! `unicode_vertical.zig`, the code points where it changes. Latin
+//! letters are turned a quarter with the line; ideographs, kana and
+//! Hangul stand upright; brackets, dashes and the small kana take the
+//! font's form for columns where it has one.
+//!
 //! The compares and the clusters read their bytes as text is read (`utf8.read`), so a
 //! byte that is no UTF-8 compares as U+FFFD.
 
@@ -76,6 +83,7 @@ const unicode_class = @import("unicode_class.zig");
 const unicode_cluster = @import("unicode_cluster.zig");
 const unicode_emoji = @import("unicode_emoji.zig");
 const unicode_mirror = @import("unicode_mirror.zig");
+const unicode_vertical = @import("unicode_vertical.zig");
 const linebreak = @import("linebreak.zig");
 const wordbreak = @import("wordbreak.zig");
 
@@ -406,6 +414,38 @@ pub fn mirrorOf(char: u32) ?u32 {
         if (first < char) low = middle + 1 else high = middle;
     }
     return null;
+}
+
+/// How a character is set in a column of vertical text: its
+/// Vertical_Orientation (UAX #50), Unicode 16.0.0's
+/// VerticalOrientation.txt.
+pub const VerticalOrientation = enum(u2) {
+    /// R: turned a quarter with the line, as Latin letters.
+    rotated,
+    /// U: upright, as ideographs, kana, Hangul.
+    upright,
+    /// Tr: the font's form for columns (`vert`) where it has one, else
+    /// turned.
+    transformed_rotated,
+    /// Tu: the font's form for columns where it has one, else upright.
+    transformed_upright,
+};
+
+/// How `char` is set in a column of vertical text; `.rotated` for a
+/// value past U+10FFFF, as for every code point the file names no other
+/// value for.
+pub fn verticalOrientation(char: u21) VerticalOrientation {
+    if (char > utf8.last) return .rotated;
+    const starts = &unicode_vertical.starts;
+    // The last entry that starts at or before the character; the first
+    // starts at 0.
+    var low: usize = 0;
+    var high: usize = starts.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (starts[middle] >> 8 <= char) low = middle + 1 else high = middle;
+    }
+    return @enumFromInt(@as(u2, @intCast(starts[low - 1] & 0xFF)));
 }
 
 /// How `char` stands to the emoji: none of them, one drawn as text or

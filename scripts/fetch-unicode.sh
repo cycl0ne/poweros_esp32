@@ -16,7 +16,7 @@ for name in UnicodeData.txt CaseFolding.txt EastAsianWidth.txt Scripts.txt Prope
     auxiliary/GraphemeBreakProperty.txt auxiliary/GraphemeBreakTest.txt emoji/emoji-data.txt \
     emoji/emoji-variation-sequences.txt ArabicShaping.txt extracted/DerivedBidiClass.txt \
     BidiBrackets.txt BidiMirroring.txt BidiCharacterTest.txt LineBreak.txt auxiliary/LineBreakTest.txt \
-    SpecialCasing.txt auxiliary/WordBreakProperty.txt auxiliary/WordBreakTest.txt; do
+    SpecialCasing.txt auxiliary/WordBreakProperty.txt auxiliary/WordBreakTest.txt VerticalOrientation.txt; do
     curl -sSfL -o "${name##*/}" "https://www.unicode.org/Public/$version/ucd/$name"
 done
 # The collation element table is beside the database, not in it.
@@ -44,6 +44,7 @@ e97e4259d0d20fab150b9c7b4b28abfae5cd78ca97e7f4ac6ed20d685d5f4a7c  LineBreak.txt
 8d5de354eef79f2395a54c9c7dcebbaf3d30fc962d0f85611ea97aa973a0c451  SpecialCasing.txt
 476464e71a4b7b779b8ba7c5671f4338fea77da8e6b6b05fb82b3fdd14603779  WordBreakProperty.txt
 ad985d5721f3fa6b45495663dfe44180f2f68976100dee0ea7451ef1a8f838e8  WordBreakTest.txt
+24ac1474554eb55c85ace5c16d551535a8c52cdc2f4c13cf68c3839214339bbe  VerticalOrientation.txt
 7b47769f4a95615ada83b6812dea1d2a76d74580b1e4d7af48d383eb902017f0  allkeys.txt
 EOF
 echo "Unicode $version in $out"
