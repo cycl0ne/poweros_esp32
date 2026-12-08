@@ -1080,6 +1080,20 @@ makes a cone, beside which nothing is painted, as SVG 2 draws it. A
 sweep is how far round the pixel is about its centre, from its start
 angle to its end, those of one turn drawn.
 
+An image (since 1.4) is laid in its own units, a pixel each, and
+taken into the path's and to pixels the same way; it is read at each
+pixel's centre between the four of its pixels round it, or as the
+mean of a grid of such reads where it is drawn smaller. Since 1.7 one
+may be placed with depth instead (`PAINTF_PROJECTIVE`): the paint's
+projective matrix takes its units into the path's, divided by W, and
+each pixel's centre taken back through this matrix and that one is
+read where it lands - smaller where the image is farther off, with
+as many reads across and down as it spans of the image's pixels
+there, less a quarter, rounded up, eight at most: one for a plane
+turned a little. A pixel that would look behind the eye, where W is
+0 or less, is not painted: the path is given as the plane is seen,
+cut where it goes behind the eye.
+
 With a layer pushed (`PushLayer`) it is drawn on the layer.
 
 **CONTEXT**

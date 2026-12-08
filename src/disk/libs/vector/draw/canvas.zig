@@ -19,7 +19,7 @@
 //! the pens being 0xAARRGGBB and not premultiplied. A gradient's colour
 //! comes from a ramp of 256 made once a fill (`gradient.zig`), and an
 //! image's from its pixels round where the pixel falls in it (`image.zig`,
-//! since 1.4).
+//! since 1.4; placed with depth, perspective-correct, since 1.7).
 //!
 //! **Layers** (since 1.1). A layer is pens of its own, the canvas's size
 //! and clear, that everything drawn goes onto until it is popped; then
