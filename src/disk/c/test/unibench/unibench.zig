@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! UniBench: what a call of unicode.library costs against the same
-//! look-up compiled into the caller. Built against the SDK only.
+//! look-up compiled into the caller. Built against the SDK, with
+//! unicode.library's tables compiled in for the comparison (the build's
+//! `unicode_tables`).
 //!
 //!   UniBench ROUNDS/K/N,CONSOLE/S
 //!
@@ -31,7 +33,7 @@ const exec = sdk.exec;
 const dos = sdk.dos;
 const timer = sdk.devices.timer;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const unicode = @import("unicode_tables");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const TimerBase = sdk.interface.timer.TimerBase;

@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const dos = @import("sdk").dos;
-const unicode = @import("sdk").utility.unicode;
+const unicode = @import("unicode_tables");
 
 pub const MemMedia = struct {
     bytes_: []u8,

@@ -102,6 +102,9 @@
 
 const builtin = @import("builtin");
 const sdk = @import("sdk");
+// A character's cells, from unicode.library's tables: the raw output
+// writes before any library is there, so it builds them in.
+const unicode_tables = @import("unicode_tables");
 const exec = @import("../exec.zig");
 const _log = @import("../log/_log.zig");
 const _interrupt = @import("../interrupt/_interrupt.zig");
@@ -634,7 +637,7 @@ fn digits(buffer: []u8, value: u64, radix: u8, negative: bool) []const u8 {
 fn cells(text: []const u8) usize {
     var count: usize = 0;
     var at: usize = 0;
-    while (at < text.len) count += sdk.utility.unicode.width(sdk.utility.utf8.next(text, &at));
+    while (at < text.len) count += unicode_tables.width(sdk.utility.utf8.next(text, &at));
     return count;
 }
 
@@ -645,7 +648,7 @@ fn firstCells(text: []const u8, count: usize) usize {
     var at: usize = 0;
     while (at < text.len) {
         var after = at;
-        const wide = sdk.utility.unicode.width(sdk.utility.utf8.next(text, &after));
+        const wide = unicode_tables.width(sdk.utility.utf8.next(text, &after));
         if (taken + wide > count) break;
         taken += wide;
         at = after;

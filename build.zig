@@ -44,6 +44,7 @@ const addP4Image = build_kernel.addP4Image;
 const addRv64Image = build_kernel.addRv64Image;
 const addX64Image = build_kernel.addX64Image;
 const findEsptool = build_kernel.findEsptool;
+const unicode_tables_root = build_kernel.unicode_tables_root;
 const addRunSteps = build_qemu.addRunSteps;
 const display_ssh_port = build_qemu.display_ssh_port;
 const display_telnet_port = build_qemu.display_telnet_port;
@@ -171,9 +172,9 @@ pub fn build(b: *std.Build) void {
     // `List C:`: the ESP32-S3's here, the ESP32-P4's where its package
     // is made, below.
     const disk_dep = if (wifi) |dir|
-        b.dependency("poweros_userland", .{ .optimize = optimize, .wifi = dir })
+        b.dependency("poweros_userland", .{ .optimize = optimize, .wifi = dir, .unicode_tables = b.path(unicode_tables_root) })
     else
-        b.dependency("poweros_userland", .{ .optimize = optimize });
+        b.dependency("poweros_userland", .{ .optimize = optimize, .unicode_tables = b.path(unicode_tables_root) });
     if (chipOf(board) == .esp32s3) {
         for (poweros_userland.programs) |program| {
             if (!poweros_userland.builtFor(program, .esp32s3)) continue;

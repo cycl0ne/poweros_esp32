@@ -132,9 +132,9 @@ gb.Text(rp, "Hello", 5);
   one they make**, where no font's layout tables shape them: `e` and
   U+0301 are the font's `é` - before a fallback that has the two is
   asked - and in a font without `é` its `e`, where the mark by itself
-  would be the default character (`utility.unicode.compose`, Unicode's
-  canonical pairs of the BMP, a letter with two marks made a mark at a
-  time). The text keeps its bytes: a place inside such a letter is
+  would be the default character (unicode.library's `ComposeChars`,
+  Unicode's canonical pairs - on the ESP32s those of the BMP -, a letter
+  with two marks made a mark at a time). The text keeps its bytes: a place inside such a letter is
   behind it, and `TextFit` cuts before or after it.
 - **A font may hold more glyphs than its image.** A font with a
   `render` hook - every size diskfont makes from an outline - is asked
@@ -162,7 +162,7 @@ gb.Text(rp, "Hello", 5);
   and answer places between clusters - a letter with the marks that
   follow it is one, as are the consonants a virama joins with their
   vowel sign, a flag's two characters and the pictographs a joiner
-  makes one (`utility.unicode.clusterEnd` cuts a text into them) - so
+  makes one (unicode.library's `ClusterEnd` cuts a text into them) - so
   a cursor never stands between a letter and its mark or inside a
   conjunct. They work with every font.
 - **The glyphs a text is drawn with** are `TextGlyphs`' to tell (since
@@ -1568,7 +1568,7 @@ mine.font.shape = &mine.shaper; // before AddFont, and never again
   height.
 - **`cluster`** is the byte of the text the glyph came of - of several
   characters drawn as one glyph, the first. graphics cuts the text
-  into its own clusters (`utility.unicode.clusterEnd`: a letter with
+  into its own clusters (unicode.library's `ClusterEnd`: a letter with
   its marks, a conjunct with its vowel sign, a flag, pictographs a
   joiner makes one) and takes a glyph for the cluster the byte it
   names lies in: a cluster is drawn from one font, fits or does not

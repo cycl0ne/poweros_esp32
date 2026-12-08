@@ -4,10 +4,12 @@
 
 const std = @import("std");
 const build_fetched = @import("fetched.zig");
+const build_kernel = @import("kernel.zig");
 
 const fontsDir = build_fetched.fontsDir;
 const hasFontSources = build_fetched.hasFontSources;
 const liberation_dir = build_fetched.liberation_dir;
+const addUnicodeTables = build_kernel.addUnicodeTables;
 
 /// What `addHostTools` takes from the build so far.
 pub const HostToolsWith = struct {
@@ -162,6 +164,10 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
         .optimize = .ReleaseSafe,
     });
     fs_mod.addImport("sdk", sdk);
+    // Names compared folded, as unicode.library compares them: by its
+    // tables, built in (flashfs's medium of the tests, mkfs's image).
+    const unicode_tables = addUnicodeTables(b, sdk);
+    fs_mod.addImport("unicode_tables", unicode_tables);
     const mkfs = b.addExecutable(.{
         .name = "mkfs",
         .root_module = b.createModule(.{
@@ -172,6 +178,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     });
     mkfs.root_module.addImport("sdk", sdk);
     mkfs.root_module.addImport("fs", fs_mod);
+    mkfs.root_module.addImport("unicode_tables", unicode_tables);
     // tools/posfsck, the handler's check of a posfs volume run on an
     // image: `zig build posfsck -- [--data] <image>`, or without the
     // arguments installed as zig-out/bin/posfsck. The check is the
@@ -343,6 +350,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     // asks; shared with htmlcompare, whose page's layout calls it too.
     const tools_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     tools_rom.addImport("sdk", sdk);
+    tools_rom.addImport("unicode_tables", unicode_tables);
     svgcompare.root_module.addImport("host_rom", tools_rom);
     // vector.library's calls by their names onto its module, for code
     // handed the library as `vb`; shared with htmlcompare.
@@ -398,6 +406,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("html", htmlcompare_html);
     htmlcompare.root_module.addImport("host_rom", tools_rom);
+    htmlcompare.root_module.addImport("unicode_tables", unicode_tables);
     htmlcompare.root_module.addImport("css", svgcompare_css);
     htmlcompare.root_module.addImport("vector", svgcompare_vector);
     htmlcompare.root_module.addImport("vectordirect", vectordirect);

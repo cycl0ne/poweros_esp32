@@ -2,7 +2,7 @@
 //! UpperChar: a character's simple upper case.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// A character's simple upper case.

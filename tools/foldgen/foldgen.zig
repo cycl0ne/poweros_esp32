@@ -8,17 +8,18 @@
 //!   foldgen case <CaseFolding.txt> <UnicodeData.txt> <out.zig>
 //!   foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig>
 //!   foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig>
-//!   foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig>
+//!   foldgen class <CaseFolding.txt> <UnicodeData.txt> <class.zig> <out.zig>
 //!   foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig>
 //!   foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig>
 //!   foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig>
-//!   foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig>
+//!   foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <emoji.zig> <out.zig>
 //!   foldgen collate <allkeys.txt> <out.zig>
 //!   foldgen kana <allkeys.txt> <out.zig>
 //!   foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig>
 //!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig>
 //!   foldgen mirror <BidiMirroring.txt> <out.zig>
-//!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
+//!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <line_class.zig> <out.zig>
+//!   foldgen word <WordBreakProperty.txt> <emoji-data.txt> <word_property.zig> <out.zig>
 //!   foldgen props <unicode-dir> <out.zig>
 //!   foldgen forms <unicode-dir> <out.zig>
 //!
@@ -29,40 +30,46 @@
 //! written is never written again: a later Unicode version becomes a table
 //! of its own (`fold2.zig`), and a directory says which it was made with.
 //!
-//! `case` writes the system's case tables (sdk/libs/utility/unicode_case.zig),
-//! which utility.library's case calls and every name compare use: the same
-//! simple folding, and the simple upper and lower case - UnicodeData.txt's
-//! thirteenth and fourteenth fields. These follow the Unicode version the
-//! system is at, and are written again for a new one.
+//! `case` writes the system's case tables
+//! (src/rom/libs/unicode/tables/case_table.zig), which
+//! unicode.library's case calls and every name compare use: the same
+//! simple folding, and the simple upper and lower case -
+//! UnicodeData.txt's thirteenth and fourteenth fields. These follow the
+//! Unicode version the system is at, and are written again for a new
+//! one.
 //!
-//! `base` writes the base letters (sdk/libs/utility/unicode_base.zig):
-//! for each Latin, Greek and Cyrillic letter of the BMP that is another
-//! letter with marks, that letter - `Ā` is `A`, `ἀ` is `α` - which a
-//! font that lacks the one draws instead. The base is the first code
-//! point of a canonical decomposition; a letter with none whose name is
-//! another letter's name followed by " WITH ..." (`Ħ`, `ł`, `Ґ`) has that
-//! letter. One step only: `Ǻ` is `Å`, whose base is `A`. The version is
+//! `base` writes the base letters
+//! (src/rom/libs/unicode/tables/base_table.zig): for each Latin, Greek
+//! and Cyrillic letter of the BMP that is another letter with marks,
+//! that letter - `Ā` is `A`, `ἀ` is `α` - which a font that lacks the
+//! one draws instead. The base is the first code point of a canonical
+//! decomposition; a letter with none whose name is another letter's
+//! name followed by " WITH ..." (`Ħ`, `ł`, `Ґ`) has that letter. One
+//! step only: `Ǻ` is `Å`, whose base is `A`. The version is
 //! CaseFolding.txt's, as `case` takes it.
 //!
 //! `width` writes how many cells of a console a character takes
-//! (sdk/libs/utility/unicode_width.zig): none for the marks written on
-//! the character before (general categories Mn and Me), the format
-//! characters (Cf) but the soft hyphen, and the Hangul vowels and
-//! finals that join the syllable before them (U+1160 to U+11FF, U+D7B0
-//! to U+D7FF); two for what EastAsianWidth.txt calls wide (W) or full
-//! width (F), emoji among them; one for the rest. Both lists are ranges,
-//! sorted, a character of no width taken out of the wide ones. The
-//! version is EastAsianWidth.txt's.
+//! (src/rom/libs/unicode/tables/width_table.zig): none for the marks
+//! written on the character before (general categories Mn and Me), the
+//! format characters (Cf) but the soft hyphen, and the Hangul vowels
+//! and finals that join the syllable before them (U+1160 to U+11FF,
+//! U+D7B0 to U+D7FF); two for what EastAsianWidth.txt calls wide (W) or
+//! full width (F), emoji among them; one for the rest. Both lists are
+//! ranges, sorted, a character of no width taken out of the wide ones.
+//! The version is EastAsianWidth.txt's.
 //!
-//! `class` writes what each character is (sdk/libs/utility/unicode_class.zig),
-//! by its general category in UnicodeData.txt, a range's First and Last
-//! lines taken for every code point between: a letter of either case or
-//! neither, a digit, a mark, a number, punctuation - opening, a dash, or
-//! other -, a symbol, a space, a line or paragraph separator, a control,
-//! a format character, one for private use, or none at all. The table is where the class changes,
-//! each entry a code point and the class from it on - a stretch of
-//! capitals each followed by its small letter (`Ā ā Ă ă ...`) one entry
-//! of its own kind. The version is CaseFolding.txt's, as `case` takes it.
+//! `class` writes what each character is
+//! (src/rom/libs/unicode/tables/class_table.zig, the classes in
+//! sdk/libs/unicode/class.zig), by its general category in
+//! UnicodeData.txt, a range's First and Last lines taken for every code
+//! point between: a letter of either case or neither, a digit, a mark,
+//! a number, punctuation - opening, a dash, or other -, a symbol, a
+//! space, a line or paragraph separator, a control, a format character,
+//! one for private use, or none at all. The table is where the class
+//! changes, each entry a code point and the class from it on - a
+//! stretch of capitals each followed by its small letter (`Ā ā Ă ă
+//! ...`) one entry of its own kind. The version is CaseFolding.txt's,
+//! as `case` takes it.
 //!
 //! `script` writes the script each character is written in
 //! (src/rom/libs/unicode/chars/_script_table.zig), which unicode.library's
@@ -77,41 +84,45 @@
 //! Scripts.txt's.
 //!
 //! `compose` writes the pairs graphics.library puts together when no
-//! font draws them apart (sdk/libs/utility/unicode_compose.zig), which
-//! `unicode.compose` answers: the pairs two characters are put together
-//! by, from UnicodeData.txt's canonical decompositions - a pair is left
-//! out where CompositionExclusions.txt names its character, or where the
-//! character or the first of its two has a combining class, so that
-//! putting together never changes the order a text's marks are read in -
-//! cut to those whose two characters and the one they make are all in
-//! the BMP: a letter and a mark as the letter with the mark, a kana and
-//! its voicing mark. Two columns, sorted by the pair. It stops where the
-//! data are not what the code is written for: a character with a
-//! combining class that is no mark, a decomposition of more than two, or
-//! a character that is more than four once every part is taken apart.
-//! The version is CompositionExclusions.txt's.
+//! font draws them apart
+//! (src/rom/libs/unicode/tables/compose_table.zig), which
+//! unicode.library's `ComposeChars` answers on the ESP32s: the pairs
+//! two characters are put together by, from UnicodeData.txt's canonical
+//! decompositions - a pair is left out where CompositionExclusions.txt
+//! names its character, or where the character or the first of its two
+//! has a combining class, so that putting together never changes the
+//! order a text's marks are read in - cut to those whose two characters
+//! and the one they make are all in the BMP: a letter and a mark as the
+//! letter with the mark, a kana and its voicing mark. Two columns,
+//! sorted by the pair. It stops where the data are not what the code is
+//! written for: a character with a combining class that is no mark, a
+//! decomposition of more than two, or a character that is more than
+//! four once every part is taken apart. The version is
+//! CompositionExclusions.txt's.
 //!
 //! `cluster` writes what each character is to the clusters of a text
-//! (sdk/libs/utility/unicode_cluster.zig), which `unicode.clusterEnd`
-//! cuts a text by - a letter with its marks, a syllable of Hangul, a
-//! conjunct, an emoji of several characters. A character has one part:
-//! its Grapheme_Cluster_Break in GraphemeBreakProperty.txt; a character
-//! with none that emoji-data.txt lists as Extended_Pictographic is a
-//! pictograph; and DerivedCoreProperties.txt's Indic_Conjunct_Break
-//! makes a character with none a consonant, a mark the linker of a
-//! conjunct, a letter with none a linker that stands on its own, or a
-//! mark one that may stand inside a conjunct - which nearly every mark
-//! may. The table is where
-//! the part changes, as `class`'s is, the Hangul syllables - one of a
-//! lead and a vowel, then 27 with a trail - an entry of their own kind.
-//! It stops where the three files are not what the rules are written
-//! for: a pictograph or a consonant with a break property, a linker
-//! that is neither a mark nor a letter with none. The version is GraphemeBreakProperty.txt's.
+//! (src/rom/libs/unicode/tables/cluster_table.zig), which
+//! unicode.library's `ClusterEnd` cuts a text by - a letter with its
+//! marks, a syllable of Hangul, a conjunct, an emoji of several
+//! characters. A character has one part: its Grapheme_Cluster_Break in
+//! GraphemeBreakProperty.txt; a character with none that emoji-data.txt
+//! lists as Extended_Pictographic is a pictograph; and
+//! DerivedCoreProperties.txt's Indic_Conjunct_Break makes a character
+//! with none a consonant, a mark the linker of a conjunct, a letter
+//! with none a linker that stands on its own, or a mark one that may
+//! stand inside a conjunct - which nearly every mark may. The table is
+//! where the part changes, as `class`'s is, the Hangul syllables - one
+//! of a lead and a vowel, then 27 with a trail - an entry of their own
+//! kind. It stops where the three files are not what the rules are
+//! written for: a pictograph or a consonant with a break property, a
+//! linker that is neither a mark nor a letter with none. The version is
+//! GraphemeBreakProperty.txt's.
 //!
 //! `emoji` writes how each character stands to the emoji
-//! (sdk/libs/utility/unicode_emoji.zig), which `unicode.emoji` answers:
-//! none of them, one drawn as text until a selector asks for its
-//! picture (emoji-data.txt's Emoji without Emoji_Presentation), one
+//! (src/rom/libs/unicode/tables/emoji_table.zig, the kinds in
+//! sdk/libs/unicode/emoji.zig), which unicode.library's `CharEmoji`
+//! answers: none of them, one drawn as text until a selector asks for
+//! its picture (emoji-data.txt's Emoji without Emoji_Presentation), one
 //! drawn as a picture (Emoji_Presentation), either of the two that
 //! takes a skin tone behind it (Emoji_Modifier_Base), or a skin tone
 //! (Emoji_Modifier) - and whether a selector may stand behind it, which
@@ -187,26 +198,29 @@
 //! BidiBrackets.txt must be of it.
 //!
 //! `mirror` writes the character each mirrored one is drawn as in a
-//! text read from right to left (sdk/libs/utility/unicode_mirror.zig),
-//! BidiMirroring.txt's pairs, which `unicode.mirrorOf` answers - asked
-//! by truetypeshaping.library's shaping and by graphics.library for a
-//! font that shapes nothing.
+//! text read from right to left
+//! (src/rom/libs/unicode/tables/mirror_table.zig), BidiMirroring.txt's
+//! pairs, which unicode.library's `MirrorChar` answers - asked by
+//! truetypeshaping.library's shaping and by graphics.library for a font
+//! that shapes nothing.
 //!
 //! `linebreak` writes what each character is to the breaking of lines
-//! (sdk/libs/utility/unicode_linebreak.zig), which `unicode.lineBreaks`
-//! finds the places a line may break at by (UAX #14): LineBreak.txt's
-//! Line_Break, each code point it lists no line for `XX`; and what the
-//! rules read besides. A character of a South East Asian script that
-//! UnicodeData.txt makes a mark (Mn, Mc) is a combining mark, as the
-//! rules' LB1 resolves it; a quotation mark is an initial or a final one
-//! where its general category is Pi or Pf, a class of its own each;
-//! EastAsianWidth.txt's wide, full width and half width (F, W, H) are a
-//! bit beside the class, and so is a pictograph of emoji-data.txt where
-//! UnicodeData.txt has no character yet. The table is where that value
-//! changes, as `class`'s is, the Hangul syllables - one `H2`, then 27
-//! `H3` - an entry of their own kind. It stops where the files are not
-//! what the rules are written for: a reserved pictograph that is
-//! neither an ideograph nor unlisted, a syllable out of its order. The version is
+//! (src/rom/libs/unicode/tables/linebreak_table.zig, the classes in
+//! sdk/libs/unicode/line_class.zig), which unicode.library's
+//! `NextLineBreak` finds the places a line may break at by (UAX #14):
+//! LineBreak.txt's Line_Break, each code point it lists no line for
+//! `XX`; and what the rules read besides. A character of a South East
+//! Asian script that UnicodeData.txt makes a mark (Mn, Mc) is a
+//! combining mark, as the rules' LB1 resolves it; a quotation mark is
+//! an initial or a final one where its general category is Pi or Pf, a
+//! class of its own each; EastAsianWidth.txt's wide, full width and
+//! half width (F, W, H) are a bit beside the class, and so is a
+//! pictograph of emoji-data.txt where UnicodeData.txt has no character
+//! yet. The table is where that value changes, as `class`'s is, the
+//! Hangul syllables - one `H2`, then 27 `H3` - an entry of their own
+//! kind. It stops where the files are not what the rules are written
+//! for: a reserved pictograph that is neither an ideograph nor
+//! unlisted, a syllable out of its order. The version is
 //! LineBreak.txt's, and EastAsianWidth.txt must be of it.
 //!
 //! `props` writes the sets unicode.library hands out
@@ -234,7 +248,7 @@ pub fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <line_class.zig> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <word_property.zig> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <class.zig> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <emoji.zig> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -462,7 +476,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (mem.eql(u8, args[1], "class")) {
-        if (args.len != 5) fatal(usage, .{});
+        if (args.len != 6) fatal(usage, .{});
         const folding = try cwd.readFileAlloc(io, args[2], arena, limit);
         const data = try cwd.readFileAlloc(io, args[3], arena, limit);
         const version = try versionOf(folding, args[2]);
@@ -470,20 +484,10 @@ pub fn main(init: std.process.Init) !void {
         const starts = try startsOf(arena, classes);
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
-            \\//! What each character is, from Unicode {s}: its general category in
-            \\//! UnicodeData.txt, as one of the classes below. Written by
-            \\//! tools/foldgen (`foldgen class`) from the files
-            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
-            \\//!
-            \\//! `starts` is where the class changes, sorted: each entry the code
-            \\//! point it starts at shifted up by 8, its class in the low byte, the
-            \\//! class good up to the next entry's code point. An entry of class
-            \\//! `pairs` starts a stretch of capitals each followed by its small
-            \\//! letter: from its code point on, every second character a capital,
-            \\//! the ones between small letters. {d} entries.
-            \\
-            \\/// The Unicode version the table is from.
-            \\pub const unicode_version = "{s}";
+            \\//! What a character is to unicode.library's `CharClass`, from Unicode
+            \\//! {s}: its general category in UnicodeData.txt, as one of the
+            \\//! classes below. Written by tools/foldgen (`foldgen class`) from the
+            \\//! files scripts/fetch-unicode.sh fetches; never edited by hand.
             \\
             \\/// What a character is, by its general category.
             \\pub const Class = enum(u8) {{
@@ -526,6 +530,26 @@ pub fn main(init: std.process.Init) !void {
             \\    open = 17,
             \\}};
             \\
+        , .{version});
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        out.clearRetainingCapacity();
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! What each character is, from Unicode {s}: its general category in
+            \\//! UnicodeData.txt, as one of the classes of `sdk.unicode.Class`.
+            \\//! Written by tools/foldgen (`foldgen class`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\//!
+            \\//! `starts` is where the class changes, sorted: each entry the code
+            \\//! point it starts at shifted up by 8, its class in the low byte, the
+            \\//! class good up to the next entry's code point. An entry of class
+            \\//! `pairs` starts a stretch of capitals each followed by its small
+            \\//! letter: from its code point on, every second character a capital,
+            \\//! the ones between small letters. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
             \\/// The class of an entry that starts capitals and small letters by
             \\/// turns.
             \\pub const pairs: u8 = 15;
@@ -533,7 +557,7 @@ pub fn main(init: std.process.Init) !void {
             \\
         , .{ version, starts.len, version });
         try writeStarts(arena, &out, "Where the class changes: `code << 8 | class`, sorted.", starts);
-        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
         return;
     }
 
@@ -624,12 +648,28 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (mem.eql(u8, args[1], "word")) {
-        if (args.len != 5) fatal(usage, .{});
+        if (args.len != 6) fatal(usage, .{});
         const breaks = try cwd.readFileAlloc(io, args[2], arena, limit);
         const emoji = try cwd.readFileAlloc(io, args[3], arena, limit);
         const version = try versionNamed(breaks, "# WordBreakProperty-", args[2]);
         const values = try wordValues(arena, breaks, emoji);
         const starts = try valueStarts(arena, values);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! What a character is to the words of a text, from Unicode {s}: its
+            \\//! Word_Break (WordBreakProperty.txt, UAX #29) - what a `WordBreaker`
+            \\//! keeps of the characters it has read. Written by tools/foldgen
+            \\//! (`foldgen word`) from the files scripts/fetch-unicode.sh fetches;
+            \\//! never edited by hand.
+            \\
+            \\/// A character's Word_Break.
+            \\pub const WordProperty = enum(u5) {{
+            \\
+        , .{version});
+        for (word_properties, 0..) |property, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ property.doc, property.ident, number });
+        try out.appendSlice(arena, "};\n");
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        out.clearRetainingCapacity();
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
             \\//! What each character is to the words of a text, from Unicode {s}:
@@ -641,33 +681,26 @@ pub fn main(init: std.process.Init) !void {
             \\//!
             \\//! `starts` is where the value changes, sorted: each entry the code
             \\//! point it starts at shifted up by 8, the value in the low byte -
-            \\//! the property in its low five bits, `pictographic` the top one -,
-            \\//! the value good up to the next entry's code point. {d} entries.
+            \\//! the property (`sdk.unicode.WordProperty`) in its low five bits,
+            \\//! `pictographic` the top one -, the value good up to the next entry's
+            \\//! code point. {d} entries.
             \\
             \\/// The Unicode version the table is from.
             \\pub const unicode_version = "{s}";
-            \\
-            \\/// A character's Word_Break.
-            \\pub const Property = enum(u5) {{
-            \\
-        , .{ version, starts.len, version });
-        for (word_properties, 0..) |property, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ property.doc, property.ident, number });
-        try out.print(arena,
-            \\}};
             \\
             \\/// The bit of a value that says the character is a pictograph
             \\/// (Extended_Pictographic).
             \\pub const pictographic: u8 = 0x{X:0>2};
             \\
             \\
-        , .{word_pictographic});
+        , .{ version, starts.len, version, word_pictographic });
         try writeStarts(arena, &out, "Where the value changes: `code << 8 | value`, sorted.", starts);
-        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
         return;
     }
 
     if (mem.eql(u8, args[1], "emoji")) {
-        if (args.len != 5) fatal(usage, .{});
+        if (args.len != 6) fatal(usage, .{});
         const emoji = try cwd.readFileAlloc(io, args[2], arena, limit);
         const selectors = try cwd.readFileAlloc(io, args[3], arena, limit);
         const named = try emojiVersion(emoji, args[2]);
@@ -676,20 +709,10 @@ pub fn main(init: std.process.Init) !void {
         const starts = try kindStarts(arena, kinds);
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
-            \\//! How each character stands to the emoji, from emoji-data.txt as it
-            \\//! is used with Emoji {s}: its Emoji, Emoji_Presentation,
-            \\//! Emoji_Modifier_Base and Emoji_Modifier, and from
-            \\//! emoji-variation-sequences.txt whether a selector may stand behind
-            \\//! it. Written by tools/foldgen (`foldgen emoji`) from the files
+            \\//! How a character stands to the emoji, as unicode.library's
+            \\//! `CharEmoji` answers, from emoji-data.txt as it is used with Emoji
+            \\//! {s}. Written by tools/foldgen (`foldgen emoji`) from the files
             \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
-            \\//!
-            \\//! `starts` is where the kind changes, sorted: each entry the code
-            \\//! point it starts at shifted up by 8, in the low byte its kind and,
-            \\//! added to it, `selected` for a character a selector may stand
-            \\//! behind; both good up to the next entry's code point. {d} entries.
-            \\
-            \\/// The emoji version the table is from.
-            \\pub const emoji_version = "{s}";
             \\
             \\/// How a character stands to the emoji.
             \\pub const Emoji = enum(u8) {{
@@ -710,6 +733,27 @@ pub fn main(init: std.process.Init) !void {
             \\    tone = 5,
             \\}};
             \\
+        , .{version});
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        out.clearRetainingCapacity();
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! How each character stands to the emoji, from emoji-data.txt as it
+            \\//! is used with Emoji {s}: its Emoji, Emoji_Presentation,
+            \\//! Emoji_Modifier_Base and Emoji_Modifier, and from
+            \\//! emoji-variation-sequences.txt whether a selector may stand behind
+            \\//! it. Written by tools/foldgen (`foldgen emoji`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\//!
+            \\//! `starts` is where the kind changes, sorted: each entry the code
+            \\//! point it starts at shifted up by 8, in the low byte its kind
+            \\//! (`sdk.unicode.Emoji`) and, added to it, `selected` for a character
+            \\//! a selector may stand behind; both good up to the next entry's code
+            \\//! point. {d} entries.
+            \\
+            \\/// The emoji version the table is from.
+            \\pub const emoji_version = "{s}";
+            \\
             \\/// In an entry's low byte beside the kind: U+FE0E, which asks for the
             \\/// text, or U+FE0F, which asks for the picture, may stand behind the
             \\/// character. Behind any other a selector changes nothing.
@@ -718,7 +762,7 @@ pub fn main(init: std.process.Init) !void {
             \\
         , .{ version, starts.len, version, emoji_selected });
         try writeStarts(arena, &out, "Where the kind or `selected` changes: `code << 8 | kind | selected`, sorted.", starts);
-        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
         return;
     }
 
@@ -897,7 +941,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (mem.eql(u8, args[1], "linebreak")) {
-        if (args.len != 7) fatal(usage, .{});
+        if (args.len != 8) fatal(usage, .{});
         const breaks = try cwd.readFileAlloc(io, args[2], arena, limit);
         const data = try cwd.readFileAlloc(io, args[3], arena, limit);
         const widths = try cwd.readFileAlloc(io, args[4], arena, limit);
@@ -907,6 +951,24 @@ pub fn main(init: std.process.Init) !void {
         if (!mem.eql(u8, version, width_version)) fatal("LineBreak.txt is of Unicode {s}, EastAsianWidth.txt of {s}", .{ version, width_version });
         const values = try lineValues(arena, breaks, data, widths, emoji);
         const starts = try lineStarts(arena, values);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! What a character is to the breaking of lines, from Unicode {s}:
+            \\//! its Line_Break (LineBreak.txt, UAX #14) by the short names the rules
+            \\//! write, a quotation mark split by its general category - what a
+            \\//! `LineBreaker` keeps of the characters it has read. Written by
+            \\//! tools/foldgen (`foldgen linebreak`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\
+            \\/// A character's class for breaking lines: Line_Break's values by
+            \\/// their short names, a quotation mark split by its general category.
+            \\pub const LineClass = enum(u6) {{
+            \\
+        , .{version});
+        for (line_classes, 0..) |class, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ class.doc, class.name, number });
+        try out.appendSlice(arena, "};\n");
+        try cwd.writeFile(io, .{ .sub_path = args[6], .data = out.items });
+        out.clearRetainingCapacity();
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
             \\//! What each character is to the breaking of lines, from Unicode
@@ -922,23 +984,14 @@ pub fn main(init: std.process.Init) !void {
             \\//!
             \\//! `starts` is where the value changes, sorted: each entry the code
             \\//! point it starts at shifted up by 8, the value in the low byte -
-            \\//! the class in its low six bits, `east_asian` and
-            \\//! `reserved_pictograph` above them -, the value good up to the next
-            \\//! entry's code point. An entry of class `syllables` starts the
-            \\//! Hangul syllables: from its code point on, every 28th character
-            \\//! `h2`, the 27 behind each `h3`. {d} entries.
+            \\//! the class (`sdk.unicode.LineClass`) in its low six bits,
+            \\//! `east_asian` and `reserved_pictograph` above them -, the value good
+            \\//! up to the next entry's code point. An entry of class `syllables`
+            \\//! starts the Hangul syllables: from its code point on, every 28th
+            \\//! character `h2`, the 27 behind each `h3`. {d} entries.
             \\
             \\/// The Unicode version the table is from.
             \\pub const unicode_version = "{s}";
-            \\
-            \\/// A character's class for breaking lines: Line_Break's values by
-            \\/// their short names, a quotation mark split by its general category.
-            \\pub const Class = enum(u6) {{
-            \\
-        , .{ version, starts.len, version });
-        for (line_classes, 0..) |class, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ class.doc, class.name, number });
-        try out.print(arena,
-            \\}};
             \\
             \\/// The bit of a value that says the character is wide, full width or
             \\/// half width (East_Asian_Width F, W or H).
@@ -950,9 +1003,9 @@ pub fn main(init: std.process.Init) !void {
             \\pub const syllables: u8 = {d};
             \\
             \\
-        , .{ line_east_asian, line_reserved_pictograph, line_syllables });
+        , .{ version, starts.len, version, line_east_asian, line_reserved_pictograph, line_syllables });
         try writeStarts(arena, &out, "Where the value changes: `code << 8 | value`, sorted.", starts);
-        try cwd.writeFile(io, .{ .sub_path = args[6], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[7], .data = out.items });
         return;
     }
 

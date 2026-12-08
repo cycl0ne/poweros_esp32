@@ -15,6 +15,19 @@ The library is in the ROM of every machine. Its tables are Unicode
 `scripts/fetch-unicode.sh` fetches. The calls keep no state: any task
 may call them at once, and an interrupt may too.
 
+The tables and the code that reads them are a module of their own,
+`unicode_tables` (`src/rom/libs/unicode/tables`), which the library is
+built with. A few build it in rather than call: exec's raw output, for
+the cells a character takes, since it writes before any library is
+there; the keymaps of the disk, which read what a dead key makes of a
+letter and which letter is another's capital as they are compiled;
+`C:test/UniBench`, which measures a call against it; and on the host
+the tests, mkfs and htmlcompare. Every other program asks the library.
+The kinds the library answers or keeps of a character - `Class`,
+`Emoji`, and what a `LineBreaker` and a `WordBreaker` remember,
+`LineClass` and `WordProperty` - are the SDK's (`sdk/libs/unicode`),
+written by foldgen with the tables.
+
 utility.library (made after it, for `ToUpper`, `ToLower`, `Stricmp`
 and the patterns without case), graphics.library, intuition.library -
 its string gadgets, and the key typed in a window, folded before the

@@ -2,7 +2,7 @@
 //! BaseLetter: the letter a letter with marks is written on.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// The letter a letter with marks is written on.

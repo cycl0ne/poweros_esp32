@@ -2,18 +2,20 @@
 //! unicode.library's types: what the library says a character is, how a
 //! case is asked for, and the states the line and word breaks are walked
 //! with. Open the library with `OpenLibrary(UNICODENAME, 1)`; its calls
-//! are `sdk.interface.unicode`.
-
-const utility_unicode = @import("../utility/unicode.zig");
+//! are `sdk.interface.unicode`. The four lists of a character's kinds -
+//! its class, how it stands to the emoji, and what the line and word
+//! breaks keep of it - are written by tools/foldgen with the library's
+//! tables (`class.zig`, `emoji.zig`, `line_class.zig`,
+//! `word_property.zig`).
 
 /// The name the library is opened by.
 pub const UNICODENAME = "unicode.library";
 
 /// What a character is, by its general category (`CharClass`).
-pub const Class = utility_unicode.Class;
+pub const Class = @import("class.zig").Class;
 
 /// How a character stands to the emoji (`CharEmoji`).
-pub const Emoji = utility_unicode.Emoji;
+pub const Emoji = @import("emoji.zig").Emoji;
 
 /// What `FullCase` writes: the full upper, lower or title case, or the
 /// full case folding (`ss` for `ß`). A capital sigma lowered with
@@ -129,19 +131,121 @@ pub const UNICODE_BRACKET_CLOSE: u32 = 2;
 pub const TEXT_SELECTOR: u32 = 0xFE0E;
 pub const PICTURE_SELECTOR: u32 = 0xFE0F;
 
+/// How strictly a line is broken: CSS's `line-break`.
+pub const LineStrictness = enum(u8) {
+    /// As UAX #14 has it: a small kana and the prolonged sound mark keep
+    /// off the start of a line. CSS's `strict`.
+    strict,
+    /// They may start one, and so may the hyphens `〜` and `゠`. CSS's
+    /// `normal`, and its `auto`.
+    normal,
+    /// The iteration marks may start one too, and the leaders and the
+    /// ellipsis may part. CSS's `loose`.
+    loose,
+    /// A line may break between any two clusters, whatever the rules
+    /// say. CSS's `anywhere`.
+    anywhere,
+};
+
+/// How words break: CSS's `word-break`.
+pub const WordBreak = enum(u8) {
+    normal,
+    /// Letters and digits break as ideographs do: between any two.
+    break_all,
+    /// Ideographs, Hangul, letters and digits do not break between one
+    /// another: a line breaks at spaces and punctuation only.
+    keep_all,
+};
+
 /// How the rules of line breaking are tailored: CSS's `line-break`,
 /// `word-break` and `hyphens`.
-pub const LineTailoring = utility_unicode.LineTailoring;
-pub const LineStrictness = utility_unicode.LineStrictness;
-pub const WordBreak = utility_unicode.WordBreak;
+pub const LineTailoring = struct {
+    strictness: LineStrictness = .strict,
+    word_break: WordBreak = .normal,
+    /// A soft hyphen (U+00AD) is a place a line may break at; false makes
+    /// it go with the letters round it - CSS's `hyphens: none`.
+    soft_hyphens: bool = true,
+};
 
 /// A place a line may or must break at (`NextLineBreak`).
-pub const LineBreak = utility_unicode.LineBreak;
+pub const LineBreak = struct {
+    /// The byte the next line would start at.
+    at: usize,
+    /// The line must break there: after a line feed, a carriage return,
+    /// a next line, a line or paragraph separator, a form feed or a
+    /// vertical tab - and at the end of the text.
+    mandatory: bool,
+};
+
+/// A character's class for breaking lines, as a `LineBreaker` keeps it.
+pub const LineClass = @import("line_class.zig").LineClass;
+
+/// What the rules of line breaking see of a character, or of one with
+/// the marks that go with it: its class resolved, and the character,
+/// for the two rules that name one (LB20a's U+2010, LB28a's U+25CC).
+pub const LineUnit = struct {
+    class: LineClass,
+    east_asian: bool = false,
+    reserved_pictograph: bool = false,
+    char: u32 = 0,
+};
 
 /// Where `NextLineBreak` is in a text. Set `text` and `tailoring`; every
 /// other field starts as it is and is the library's.
-pub const LineBreaker = utility_unicode.LineBreaks;
+pub const LineBreaker = struct {
+    text: []const u8,
+    tailoring: LineTailoring,
+    /// The byte the next character starts at.
+    at: usize = 0,
+    /// The unit before the next character, and the one before that; null
+    /// at the start of the text.
+    before: ?LineUnit = null,
+    before_that: ?LineUnit = null,
+    /// The class of the character last read, a mark that went with the
+    /// one before it too.
+    last_char: LineClass = .bk,
+    /// The last unit that is no space, at or before `before`.
+    unspaced: ?LineUnit = null,
+    /// `unspaced` is an initial quotation mark that opens: at the start,
+    /// after a break, an opening bracket, a quotation mark, glue, a space
+    /// or a zero width space (LB15a).
+    opening_quote: bool = false,
+    /// How far into a number the units up to `before` go: a digit, then
+    /// separators (`digits`), or a closing bracket behind those
+    /// (`closed`).
+    number: enum { none, digits, closed } = .none,
+    /// The regional indicators in a row up to `before`.
+    regionals: u32 = 0,
+    /// The end has been answered.
+    ended: bool = false,
+};
+
+/// A character's Word_Break, as a `WordBreaker` keeps it.
+pub const WordProperty = @import("word_property.zig").WordProperty;
+
+/// What a character is to the words of a text.
+pub const WordProperties = struct {
+    property: WordProperty,
+    /// An Extended_Pictographic: a zero width joiner before it keeps it
+    /// with what stands before (WB3c).
+    pictographic: bool = false,
+};
 
 /// Where `NextWordBreak` is in a text. Set `text`; every other field
 /// starts as it is and is the library's.
-pub const WordBreaker = utility_unicode.WordBreaks;
+pub const WordBreaker = struct {
+    text: []const u8,
+    /// The byte the next character starts at.
+    at: usize = 0,
+    /// The character last read, as it is; null at the start.
+    last: ?WordProperties = null,
+    /// What the rules read before the next character - the last
+    /// character not taken into the one before it (WB4) - and what
+    /// they read before that one; null at the start.
+    before: ?WordProperty = null,
+    before_that: ?WordProperty = null,
+    /// The regional indicators in a row up to `before`.
+    regionals: u32 = 0,
+    /// The end has been answered.
+    ended: bool = false,
+};

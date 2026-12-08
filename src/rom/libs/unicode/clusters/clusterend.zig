@@ -2,7 +2,7 @@
 //! ClusterEnd: where a cluster ends.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// Where a cluster ends.

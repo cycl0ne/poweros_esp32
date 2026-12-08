@@ -2,7 +2,7 @@
 //! IsCased: whether a character is cased.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const unicode_base = @import("../unicode_base.zig");
 const UnicodeBase = unicode_base.UnicodeBase;
 const unicode = sdk.unicode;

@@ -3,7 +3,7 @@
 
 const sdk = @import("sdk");
 const unicode = sdk.unicode;
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const unicode_base = @import("../unicode_base.zig");
 const UnicodeBase = unicode_base.UnicodeBase;
 const sets = @import("../sets/_sets.zig");

@@ -54,7 +54,6 @@ const graphics = sdk.graphics;
 const TagItem = sdk.utility.TagItem;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 const term = @import("term.zig");
 const Cell = term.Cell;
 const Term = term.Term;
@@ -344,14 +343,14 @@ fn shownText(cell: Cell, into: *[term.cell_text]u8) u32 {
 fn narrowText(cell: Cell, into: *[term.cell_text]u8) u32 {
     var picture = false;
     for (cell.marks) |mark| {
-        if (mark == unicode.picture_selector) picture = true;
+        if (mark == sdk.unicode.PICTURE_SELECTOR) picture = true;
     }
     if (!picture or cell.ch < 0x20) return shownText(cell, into);
     var length: usize = utf8.encode(cell.ch, into[0..4]);
     for (cell.marks) |mark| {
         if (mark == 0) break;
         if (mark == keycap_mark) continue;
-        const written = if (mark == unicode.picture_selector) unicode.text_selector else mark;
+        const written = if (mark == sdk.unicode.PICTURE_SELECTOR) sdk.unicode.TEXT_SELECTOR else mark;
         length += utf8.encode(written, into[length..][0..4]);
     }
     return @intCast(length);
@@ -917,8 +916,8 @@ fn selectorShape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopa
         const found = utf8.read(text[at..]);
         const here = at;
         at += found.length;
-        if (found.char == unicode.text_selector) continue;
-        const which: u32 = if (found.char == unicode.picture_selector) '?' else found.char;
+        if (found.char == sdk.unicode.TEXT_SELECTOR) continue;
+        const which: u32 = if (found.char == sdk.unicode.PICTURE_SELECTOR) '?' else found.char;
         if (count < request.room) request.glyphs[count] = .{
             .which = which,
             .cluster = @intCast(here),
@@ -976,8 +975,8 @@ test "a cell one wide draws its character's text form: no picture's selector, no
     grid.write("1\xEF\xB8\x8F\xE2\x83\xA3\xF0\x9F\x98\x80\xEF\xB8\x8F");
     try testing.expectEqual(@as(u32, 0x1F600), grid.at(1, 0).ch);
     try testing.expectEqual(term.WIDE_TAIL, grid.at(2, 0).ch);
-    try testing.expectEqual([2]u32{ unicode.picture_selector, keycap_mark }, grid.at(0, 0).marks);
-    try testing.expectEqual([2]u32{ unicode.picture_selector, 0 }, grid.at(1, 0).marks);
+    try testing.expectEqual([2]u32{ sdk.unicode.PICTURE_SELECTOR, keycap_mark }, grid.at(0, 0).marks);
+    try testing.expectEqual([2]u32{ sdk.unicode.PICTURE_SELECTOR, 0 }, grid.at(1, 0).marks);
     drawRow(gb, layout, &grid, 0, 0, 3);
 
     // The one cell has the digit and nothing of the selector or the key.

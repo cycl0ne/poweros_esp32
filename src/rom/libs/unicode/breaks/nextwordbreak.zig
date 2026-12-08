@@ -3,7 +3,7 @@
 
 const sdk = @import("sdk");
 const unicode = sdk.unicode;
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const unicode_base = @import("../unicode_base.zig");
 const UnicodeBase = unicode_base.UnicodeBase;
 
@@ -62,7 +62,7 @@ const UnicodeBase = unicode_base.UnicodeBase;
 /// ```
 pub fn NextWordBreak(_: *UnicodeBase, breaker: *unicode.WordBreaker, at: *usize) bool {
     if (!unicode_base.layout_tables) return false;
-    if (breaker.next()) |found| {
+    if (tables.nextWordBreak(breaker)) |found| {
         at.* = found;
         return true;
     }

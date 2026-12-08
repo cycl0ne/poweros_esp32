@@ -2,7 +2,7 @@
 //! MirrorChar: the character a character is mirrored to.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// The character a character is mirrored to.

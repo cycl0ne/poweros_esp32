@@ -195,6 +195,20 @@ pub fn addP4Image(b: *std.Build, esptool: []const u8, ramimage: *std.Build.Step.
     return .{ .kernel_elf = kernel_elf, .image = image, .flash_image = flash_image, .flash_part = flash_part };
 }
 
+/// unicode.library's tables and the code that reads them, a module of
+/// their own: the library imports it as `unicode_tables`, and so do
+/// exec's raw output, the host tests and tools, and the programs on the
+/// disk that build it in, which get the path (`unicode_tables_root`).
+pub const unicode_tables_root = "src/rom/libs/unicode/tables/tables.zig";
+
+/// The module `unicode_tables` over the SDK `sdk`. One per compilation:
+/// every module in it that imports the tables imports this one.
+pub fn addUnicodeTables(b: *std.Build, sdk: *std.Build.Module) *std.Build.Module {
+    const tables = b.createModule(.{ .root_source_file = b.path(unicode_tables_root) });
+    tables.addImport("sdk", sdk);
+    return tables;
+}
+
 /// The kernel for `board`: src/main.zig with the board's description
 /// chosen (src/boards/boards.zig reads `build_options.board`). `cores` 0
 /// leaves the number of cores to the board; `selftest` makes an ESP32-P4's
@@ -230,6 +244,7 @@ pub fn addKernel(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         },
     });
     kernel_mod.addImport("sdk", sdk);
+    kernel_mod.addImport("unicode_tables", addUnicodeTables(b, sdk));
     const options = b.addOptions();
     options.addOption(Board, "board", board);
     options.addOption(u32, "disk_offset", disk_offset);

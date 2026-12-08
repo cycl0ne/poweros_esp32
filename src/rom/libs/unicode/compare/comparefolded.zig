@@ -2,7 +2,7 @@
 //! CompareFolded: two texts compared by their folded characters.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// Two texts compared by their folded characters.

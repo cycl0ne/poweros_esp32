@@ -10,6 +10,7 @@ const poweros_userland = @import("poweros_userland");
 const build_boards = @import("boards.zig");
 const build_fetched = @import("fetched.zig");
 const build_release = @import("release.zig");
+const build_kernel = @import("kernel.zig");
 
 const Board = build_boards.Board;
 const Chip = build_boards.Chip;
@@ -37,6 +38,7 @@ const mt7922_files = build_fetched.mt7922_files;
 const mt7922BluetoothDir = build_fetched.mt7922BluetoothDir;
 const cyw43455BluetoothDir = build_fetched.cyw43455BluetoothDir;
 const cyw43455_bluetooth_file = build_fetched.cyw43455_bluetooth_file;
+const unicode_tables_root = build_kernel.unicode_tables_root;
 const mt7922_bluetooth_file = build_fetched.mt7922_bluetooth_file;
 const devanagari_dir = build_fetched.devanagari_dir;
 const disk_fonts = build_fetched.disk_fonts;
@@ -993,7 +995,8 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
     const x64_system_disk = make_x64_disk.addPrefixedOutputFileArg("--gpt=", "system-x64.bin");
     make_x64_disk.addArg(b.fmt("--gpt-bytes={d}", .{virt_system_bytes}));
     const disks: DiskImages = .{ .runs = flash_runs ++ .{ make_rv64_disk, make_a64_disk, make_a64v80_disk, make_x64_disk }, .sets = disk_sets };
-    const p4_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.esp32p4 });
+    const tables = b.path(unicode_tables_root);
+    const p4_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.esp32p4, .unicode_tables = tables });
     if (chipOf(board) == .esp32p4) {
         for (poweros_userland.programs) |program| {
             if (!poweros_userland.builtFor(program, .esp32p4)) continue;
@@ -1001,10 +1004,10 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
             b.getInstallStep().dependOn(&b.addInstallBinFile(p4_disk_dep.namedLazyPath(program.disk), load_file).step);
         }
     }
-    const rv64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.rv64sbi });
-    const a64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64psci });
-    const x64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.x64uefi });
-    const a64v80_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64v80 });
+    const rv64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.rv64sbi, .unicode_tables = tables });
+    const a64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64psci, .unicode_tables = tables });
+    const x64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.x64uefi, .unicode_tables = tables });
+    const a64v80_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64v80, .unicode_tables = tables });
     // The ESP32s' disk is the flash past the kernel, the 64-bit machines'
     // a RAM disk of its own size.
     for (disks.runs, DiskImages.chips) |run, chip| {

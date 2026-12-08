@@ -2,7 +2,7 @@
 //! CharWidth: the cells of a console a character takes.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// The cells of a console a character takes.

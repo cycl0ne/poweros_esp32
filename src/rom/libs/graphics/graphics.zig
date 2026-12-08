@@ -3192,7 +3192,7 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     // the font's own é, and for an Ā it lacks its A - one glyph each,
     // where the mark by itself would be the box. A letter with two
     // marks is made a mark at a time; two that make nothing stay two.
-    const unicode = sdk.utility.unicode;
+    const unicode = @import("unicode_tables");
     try testing.expectEqual(@as(?u32, 0xE9), unicode.compose('e', 0x301));
     try testing.expectEqual(@as(?u32, 0x1EBF), unicode.compose(unicode.compose('e', 0x302).?, 0x301));
     try testing.expectEqual(@as(?u32, 0x304C), unicode.compose(0x304B, 0x3099)); // か and its voicing mark

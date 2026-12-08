@@ -69,7 +69,8 @@ pub fn parseSets(text: []const u8) ?Sets {
 
 /// Something built for the disk: its place there, its root source file,
 /// the name its load file is known by, the inner modules it is built
-/// with (`inner_modules`), and the catalog descriptor its strings are made
+/// with (`inner_modules`, and `unicode_tables`, unicode.library's tables
+/// the system's build hands over), and the catalog descriptor its strings are made
 /// from - imported as `strings`, or as `strings_as` names it, its catalog
 /// named after its place unless `catalog` names it (`sys/` for the
 /// system's own modules). A module the disk's host tests take in beside
@@ -283,7 +284,6 @@ const tests = [_][]const u8{
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
     "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
-    "unibench",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -362,6 +362,7 @@ const inner_tests = [_]Program{
     .{ .disk = "c/test/v3dtest", .source = "c/test/v3d/v3dtest.zig", .name = "v3dtest", .set = .@"3d", .imports = &.{"v3d"} },
     .{ .disk = "c/test/locale", .source = "c/test/locale/locale.zig", .name = "locale", .set = .tests, .strings = "c/test/locale/locale.cd" },
     .{ .disk = "c/test/btaudio", .source = "c/test/btaudio/btaudio.zig", .name = "btaudio", .set = .tests, .imports = &.{"a2dp"} },
+    .{ .disk = "c/test/unibench", .source = "c/test/unibench/unibench.zig", .name = "unibench", .set = .tests, .imports = &.{"unicode_tables"} },
 };
 
 /// Modules on the disk: built exactly as a command is. What makes one a
@@ -527,39 +528,39 @@ const modules = [_]Program{
     .{ .disk = "devs/handlers/posfs-handler", .source = "devs/handlers/posfs/posfs.zig", .name = "posfs-handler", .set = .storage },
     .{ .disk = "devs/handlers/smb-handler", .source = "devs/handlers/smb/smb.zig", .name = "smb-handler", .set = .net, .imports = &.{"smbclient"} },
     .{ .disk = "devs/keymaps/inscript", .source = "devs/keymaps/inscript/inscript.zig", .name = "inscript", .set = .gui },
-    .{ .disk = "devs/keymaps/gb", .source = "devs/keymaps/europe/gb.zig", .name = "keymap-gb", .set = .gui },
-    .{ .disk = "devs/keymaps/ie", .source = "devs/keymaps/europe/ie.zig", .name = "keymap-ie", .set = .gui },
-    .{ .disk = "devs/keymaps/fr", .source = "devs/keymaps/europe/fr.zig", .name = "keymap-fr", .set = .gui },
-    .{ .disk = "devs/keymaps/be", .source = "devs/keymaps/europe/be.zig", .name = "keymap-be", .set = .gui },
-    .{ .disk = "devs/keymaps/ch-de", .source = "devs/keymaps/europe/ch_de.zig", .name = "keymap-ch-de", .set = .gui },
-    .{ .disk = "devs/keymaps/ch-fr", .source = "devs/keymaps/europe/ch_fr.zig", .name = "keymap-ch-fr", .set = .gui },
-    .{ .disk = "devs/keymaps/es", .source = "devs/keymaps/europe/es.zig", .name = "keymap-es", .set = .gui },
-    .{ .disk = "devs/keymaps/pt", .source = "devs/keymaps/europe/pt.zig", .name = "keymap-pt", .set = .gui },
-    .{ .disk = "devs/keymaps/it", .source = "devs/keymaps/europe/it.zig", .name = "keymap-it", .set = .gui },
-    .{ .disk = "devs/keymaps/nl", .source = "devs/keymaps/europe/nl.zig", .name = "keymap-nl", .set = .gui },
-    .{ .disk = "devs/keymaps/dk", .source = "devs/keymaps/europe/dk.zig", .name = "keymap-dk", .set = .gui },
-    .{ .disk = "devs/keymaps/no", .source = "devs/keymaps/europe/no.zig", .name = "keymap-no", .set = .gui },
-    .{ .disk = "devs/keymaps/se", .source = "devs/keymaps/europe/se.zig", .name = "keymap-se", .set = .gui },
-    .{ .disk = "devs/keymaps/fi", .source = "devs/keymaps/europe/fi.zig", .name = "keymap-fi", .set = .gui },
-    .{ .disk = "devs/keymaps/is", .source = "devs/keymaps/europe/is.zig", .name = "keymap-is", .set = .gui },
-    .{ .disk = "devs/keymaps/pl", .source = "devs/keymaps/europe/pl.zig", .name = "keymap-pl", .set = .gui },
-    .{ .disk = "devs/keymaps/cz", .source = "devs/keymaps/europe/cz.zig", .name = "keymap-cz", .set = .gui },
-    .{ .disk = "devs/keymaps/sk", .source = "devs/keymaps/europe/sk.zig", .name = "keymap-sk", .set = .gui },
-    .{ .disk = "devs/keymaps/hu", .source = "devs/keymaps/europe/hu.zig", .name = "keymap-hu", .set = .gui },
-    .{ .disk = "devs/keymaps/si", .source = "devs/keymaps/europe/si.zig", .name = "keymap-si", .set = .gui },
-    .{ .disk = "devs/keymaps/hr", .source = "devs/keymaps/europe/hr.zig", .name = "keymap-hr", .set = .gui },
-    .{ .disk = "devs/keymaps/ro", .source = "devs/keymaps/europe/ro.zig", .name = "keymap-ro", .set = .gui },
-    .{ .disk = "devs/keymaps/ee", .source = "devs/keymaps/europe/ee.zig", .name = "keymap-ee", .set = .gui },
-    .{ .disk = "devs/keymaps/lv", .source = "devs/keymaps/europe/lv.zig", .name = "keymap-lv", .set = .gui },
-    .{ .disk = "devs/keymaps/lt", .source = "devs/keymaps/europe/lt.zig", .name = "keymap-lt", .set = .gui },
-    .{ .disk = "devs/keymaps/mt", .source = "devs/keymaps/europe/mt.zig", .name = "keymap-mt", .set = .gui },
-    .{ .disk = "devs/keymaps/tr", .source = "devs/keymaps/europe/tr.zig", .name = "keymap-tr", .set = .gui },
-    .{ .disk = "devs/keymaps/gr", .source = "devs/keymaps/europe/gr.zig", .name = "keymap-gr", .set = .gui },
-    .{ .disk = "devs/keymaps/bg", .source = "devs/keymaps/europe/bg.zig", .name = "keymap-bg", .set = .gui },
-    .{ .disk = "devs/keymaps/ru", .source = "devs/keymaps/europe/ru.zig", .name = "keymap-ru", .set = .gui },
-    .{ .disk = "devs/keymaps/ua", .source = "devs/keymaps/europe/ua.zig", .name = "keymap-ua", .set = .gui },
-    .{ .disk = "devs/keymaps/rs", .source = "devs/keymaps/europe/rs.zig", .name = "keymap-rs", .set = .gui },
-    .{ .disk = "devs/keymaps/mk", .source = "devs/keymaps/europe/mk.zig", .name = "keymap-mk", .set = .gui },
+    .{ .disk = "devs/keymaps/gb", .source = "devs/keymaps/europe/gb.zig", .name = "keymap-gb", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ie", .source = "devs/keymaps/europe/ie.zig", .name = "keymap-ie", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/fr", .source = "devs/keymaps/europe/fr.zig", .name = "keymap-fr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/be", .source = "devs/keymaps/europe/be.zig", .name = "keymap-be", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ch-de", .source = "devs/keymaps/europe/ch_de.zig", .name = "keymap-ch-de", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ch-fr", .source = "devs/keymaps/europe/ch_fr.zig", .name = "keymap-ch-fr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/es", .source = "devs/keymaps/europe/es.zig", .name = "keymap-es", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/pt", .source = "devs/keymaps/europe/pt.zig", .name = "keymap-pt", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/it", .source = "devs/keymaps/europe/it.zig", .name = "keymap-it", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/nl", .source = "devs/keymaps/europe/nl.zig", .name = "keymap-nl", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/dk", .source = "devs/keymaps/europe/dk.zig", .name = "keymap-dk", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/no", .source = "devs/keymaps/europe/no.zig", .name = "keymap-no", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/se", .source = "devs/keymaps/europe/se.zig", .name = "keymap-se", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/fi", .source = "devs/keymaps/europe/fi.zig", .name = "keymap-fi", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/is", .source = "devs/keymaps/europe/is.zig", .name = "keymap-is", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/pl", .source = "devs/keymaps/europe/pl.zig", .name = "keymap-pl", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/cz", .source = "devs/keymaps/europe/cz.zig", .name = "keymap-cz", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/sk", .source = "devs/keymaps/europe/sk.zig", .name = "keymap-sk", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/hu", .source = "devs/keymaps/europe/hu.zig", .name = "keymap-hu", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/si", .source = "devs/keymaps/europe/si.zig", .name = "keymap-si", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/hr", .source = "devs/keymaps/europe/hr.zig", .name = "keymap-hr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ro", .source = "devs/keymaps/europe/ro.zig", .name = "keymap-ro", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ee", .source = "devs/keymaps/europe/ee.zig", .name = "keymap-ee", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/lv", .source = "devs/keymaps/europe/lv.zig", .name = "keymap-lv", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/lt", .source = "devs/keymaps/europe/lt.zig", .name = "keymap-lt", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/mt", .source = "devs/keymaps/europe/mt.zig", .name = "keymap-mt", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/tr", .source = "devs/keymaps/europe/tr.zig", .name = "keymap-tr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/gr", .source = "devs/keymaps/europe/gr.zig", .name = "keymap-gr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/bg", .source = "devs/keymaps/europe/bg.zig", .name = "keymap-bg", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ru", .source = "devs/keymaps/europe/ru.zig", .name = "keymap-ru", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ua", .source = "devs/keymaps/europe/ua.zig", .name = "keymap-ua", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/rs", .source = "devs/keymaps/europe/rs.zig", .name = "keymap-rs", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/mk", .source = "devs/keymaps/europe/mk.zig", .name = "keymap-mk", .set = .gui, .imports = &.{"unicode_tables"} },
 };
 
 /// Drivers of the ESP32-S3's own hardware, built for it alone: RS-485 on
@@ -1203,18 +1204,29 @@ pub fn build(b: *std.Build) void {
         b.addNamedLazyPath(wifi_device.disk, seg);
         b.getInstallStep().dependOn(&b.addInstallBinFile(seg, "esp32s3wifi.device.seg").step);
     }
-    var inner: [inner_modules.len]std.Build.Module.Import = undefined;
-    for (inner_modules, &inner) |module, *import| {
+    var inner: [inner_modules.len + 1]std.Build.Module.Import = undefined;
+    var inner_count: usize = 0;
+    for (inner_modules) |module| {
         const made = b.createModule(.{ .root_source_file = b.path(module.source) });
         made.addImport("sdk", sdk.module("sdk"));
-        import.* = .{ .name = module.name, .module = made };
+        inner[inner_count] = .{ .name = module.name, .module = made };
+        inner_count += 1;
+    }
+    // unicode.library's tables, which the system's build hands over: the
+    // keymaps read them as they are compiled, and C:test/UniBench builds
+    // them in to measure a call against.
+    if (b.option(std.Build.LazyPath, "unicode_tables", "unicode.library's tables (src/rom/libs/unicode/tables/tables.zig), which the keymaps and UniBench build in")) |root| {
+        const made = b.createModule(.{ .root_source_file = root });
+        made.addImport("sdk", sdk.module("sdk"));
+        inner[inner_count] = .{ .name = "unicode_tables", .module = made };
+        inner_count += 1;
     }
     for (programs) |program| {
         if (!builtFor(program, chip)) continue;
-        var imports: [inner_modules.len + 2]std.Build.Module.Import = undefined;
+        var imports: [inner.len + 2]std.Build.Module.Import = undefined;
         var count: usize = 0;
         for (program.imports) |name| {
-            for (inner) |import| {
+            for (inner[0..inner_count]) |import| {
                 if (!std.mem.eql(u8, import.name, name)) continue;
                 imports[count] = import;
                 count += 1;

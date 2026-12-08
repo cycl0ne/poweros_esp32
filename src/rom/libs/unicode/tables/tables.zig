@@ -1,4 +1,13 @@
 // SPDX-License-Identifier: MIT
+//! unicode.library's tables and the code that reads them, a module of
+//! their own (`unicode_tables`, named so by the build): the library's
+//! calls answer by it, and the few that build it in rather than call -
+//! exec's raw output for a character's cells, before any library is
+//! there; the keymaps of the disk as they are compiled, for their dead
+//! keys and capitals; C:test/UniBench's compiled-in half, which a call
+//! is measured against; flashfs's medium of the host tests, mkfs and
+//! htmlcompare on the host.
+//!
 //! Characters by Unicode's tables: a character's folding, upper case and
 //! lower case, names compared without regard to case, the letter a
 //! letter with marks is written on, the cells of a console a character
@@ -7,11 +16,11 @@
 //! pictures.
 //!
 //! The case tables are runs of code points that move by the same amount
-//! (`unicode_case.zig`, written by tools/foldgen); a character is looked
+//! (`case_table.zig`, written by tools/foldgen); a character is looked
 //! up by a binary search over them, ASCII without one. The base letters
-//! (`unicode_base.zig`, the same tool's) are a sorted list searched the
-//! same way, the widths (`unicode_width.zig`) sorted ranges, and the
-//! classes (`unicode_class.zig`) the code points where the class
+//! (`base_table.zig`, the same tool's) are a sorted list searched the
+//! same way, the widths (`width_table.zig`) sorted ranges, and the
+//! classes (`class_table.zig`) the code points where the class
 //! changes, searched for the last at or before a character. Folding
 //! is simple
 //! case folding - one code point to one, the same whatever language is
@@ -29,7 +38,7 @@
 //!
 //! The full-width form of a character (`fullWidth`) is what CSS's
 //! `text-transform: full-width` writes: `Ａ` for `A`, U+3000 for a space,
-//! the katakana for the half-width ones (`unicode_width.zig`).
+//! the katakana for the half-width ones (`width_table.zig`).
 //!
 //! A cluster is what a reader takes for one character: a letter with
 //! its marks, a carriage return with its line feed, a syllable of
@@ -37,7 +46,7 @@
 //! vowel sign, two regional indicators that are a flag, pictographs a
 //! joiner makes one. Where one ends is Unicode's rule for extended
 //! grapheme clusters, decided between two characters by what each is
-//! (`unicode_cluster.zig`, the code points where that changes) - and for
+//! (`cluster_table.zig`, the code points where that changes) - and for
 //! a consonant, a pictograph and a regional indicator also by what the
 //! cluster holds before them. `clusterEnd` goes forward from a
 //! cluster's start; `clusterStart` goes back from any byte to a place a
@@ -45,7 +54,7 @@
 //! Nothing is drawn, moved over or cut inside a cluster.
 //!
 //! An emoji is drawn as text or as a picture. Which, each has by
-//! default (`unicode_emoji.zig`, the code points where that changes):
+//! default (`emoji_table.zig`, the code points where that changes):
 //! a heart and a digit are text, a face is a picture. U+FE0F behind
 //! one asks for its picture and U+FE0E for its text, where Unicode has
 //! the character with a selector; a skin tone behind a character that
@@ -54,55 +63,53 @@
 //! font a cluster is drawn in, and the cells it takes in a console.
 //!
 //! Where a line may break is Unicode's line breaking algorithm (UAX #14),
-//! tailored as CSS asks: `lineBreaks` (`linebreak.zig`, its classes in
-//! `unicode_linebreak.zig`, the same tool's). Where a word begins and
-//! ends is Unicode's word boundaries (UAX #29): `wordBreaks`
-//! (`wordbreak.zig`, its properties in `unicode_word.zig`).
+//! tailored as CSS asks: `lineBreaks` and `nextLineBreak` (`linebreak.zig`,
+//! its classes in `linebreak_table.zig`, the same tool's). Where a word
+//! begins and ends is Unicode's word boundaries (UAX #29): `wordBreaks`
+//! and `nextWordBreak` (`wordbreak.zig`, its properties in
+//! `wordbreak_table.zig`). Where either is in a text is
+//! `sdk.unicode.LineBreaker` and `sdk.unicode.WordBreaker`.
 //!
 //! A character Unicode mirrors - a bracket, a sign that points one way -
 //! is drawn in a text read from right to left as the one it mirrors to
-//! (`mirrorOf`, `unicode_mirror.zig`, BidiMirroring.txt's pairs sorted
+//! (`mirrorOf`, `mirror_table.zig`, BidiMirroring.txt's pairs sorted
 //! and searched): `(` as `)`, `«` as `»`.
 //!
 //! The compares and the clusters read their bytes as text is read (`utf8.read`), so a
 //! byte that is no UTF-8 compares as U+FFFD.
 
-const utf8 = @import("utf8.zig");
-const unicode_case = @import("unicode_case.zig");
-const unicode_base = @import("unicode_base.zig");
-const unicode_compose = @import("unicode_compose.zig");
-const unicode_width = @import("unicode_width.zig");
-const unicode_class = @import("unicode_class.zig");
-const unicode_cluster = @import("unicode_cluster.zig");
-const unicode_emoji = @import("unicode_emoji.zig");
-const unicode_mirror = @import("unicode_mirror.zig");
+const sdk = @import("sdk");
+const utf8 = sdk.utility.utf8;
+const case_table = @import("case_table.zig");
+const base_table = @import("base_table.zig");
+const compose_table = @import("compose_table.zig");
+const width_table = @import("width_table.zig");
+const class_table = @import("class_table.zig");
+const cluster_table = @import("cluster_table.zig");
+const emoji_table = @import("emoji_table.zig");
+const mirror_table = @import("mirror_table.zig");
 const linebreak = @import("linebreak.zig");
 const wordbreak = @import("wordbreak.zig");
 
 /// The Unicode version the tables are from.
-pub const version = unicode_case.unicode_version;
+pub const version = case_table.unicode_version;
 
-/// Where a line may break: `lineBreaks(text, tailoring)` answers the
-/// places one after another (UAX #14, `linebreak.zig`).
+/// Where a line may break: `lineBreaks(text, tailoring)` starts a walk,
+/// `nextLineBreak` answers the places one after another (UAX #14,
+/// `linebreak.zig`).
 pub const lineBreaks = linebreak.lineBreaks;
-pub const LineBreaks = linebreak.LineBreaks;
-pub const LineBreak = linebreak.Break;
-pub const LineTailoring = linebreak.Tailoring;
-pub const LineStrictness = linebreak.Strictness;
-pub const WordBreak = linebreak.WordBreak;
+pub const nextLineBreak = linebreak.next;
 /// What a character is to the breaking of lines: its class, and whether
 /// it is East Asian.
-pub const LineClass = linebreak.Class;
 pub const lineProperties = linebreak.properties;
 
-/// Where the words of a text begin and end: `wordBreaks(text)` answers
-/// the places one after another (UAX #29, `wordbreak.zig`).
+/// Where the words of a text begin and end: `wordBreaks(text)` starts a
+/// walk, `nextWordBreak` answers the places one after another (UAX #29,
+/// `wordbreak.zig`).
 pub const wordBreaks = wordbreak.wordBreaks;
-pub const WordBreaks = wordbreak.WordBreaks;
+pub const nextWordBreak = wordbreak.next;
 /// What a character is to the words of a text: its Word_Break, and
 /// whether it is a pictograph.
-pub const WordProperty = wordbreak.Property;
-pub const WordProperties = wordbreak.Properties;
 pub const wordProperties = wordbreak.properties;
 
 /// The character `runs` map `char` to: the run it falls in moves it by
@@ -136,19 +143,19 @@ fn movedBy(runs: anytype, char: u32) ?u32 {
 /// What a character folds to.
 pub fn fold(char: u32) u32 {
     if (char < 0x80) return if (char >= 'A' and char <= 'Z') char + 32 else char;
-    return mapped(&unicode_case.fold, char);
+    return mapped(&case_table.fold, char);
 }
 
 /// A character's upper case, or the character when it has none.
 pub fn upper(char: u32) u32 {
     if (char < 0x80) return if (char >= 'a' and char <= 'z') char - 32 else char;
-    return mapped(&unicode_case.upper, char);
+    return mapped(&case_table.upper, char);
 }
 
 /// A character's lower case, or the character when it has none.
 pub fn lower(char: u32) u32 {
     if (char < 0x80) return if (char >= 'A' and char <= 'Z') char + 32 else char;
-    return mapped(&unicode_case.lower, char);
+    return mapped(&case_table.lower, char);
 }
 
 /// A character's title case - its upper case, but `ǅ` for `ǆ`, `ǅ` and
@@ -156,7 +163,7 @@ pub fn lower(char: u32) u32 {
 /// none.
 pub fn title(char: u32) u32 {
     if (char < 0x80) return upper(char);
-    return movedBy(&unicode_case.title, char) orelse upper(char);
+    return movedBy(&case_table.title, char) orelse upper(char);
 }
 
 /// A character's full upper case: one to three characters - `SS` for
@@ -174,8 +181,8 @@ pub fn upperFull(char: u32, into: *[3]u32) []const u32 {
 /// `final`, as `finalSigma` answers it - is `ς`, elsewhere `σ`. Written
 /// to `into`; the answer is the part written.
 pub fn lowerFull(char: u32, final: bool, into: *[3]u32) []const u32 {
-    if (final and char == unicode_case.final_sigma[0]) {
-        into[0] = unicode_case.final_sigma[1];
+    if (final and char == case_table.final_sigma[0]) {
+        into[0] = case_table.final_sigma[1];
         return into[0..1];
     }
     if (special(char)) |s| return written(s.lower, into);
@@ -193,8 +200,8 @@ pub fn titleFull(char: u32, into: *[3]u32) []const u32 {
 }
 
 /// The full mappings of a character that has some.
-fn special(char: u32) ?*const unicode_case.Special {
-    const all = &unicode_case.special;
+fn special(char: u32) ?*const case_table.Special {
+    const all = &case_table.special;
     if (char < all[0].char or char > all[all.len - 1].char) return null;
     var low: usize = 0;
     var high: usize = all.len;
@@ -211,7 +218,7 @@ fn special(char: u32) ?*const unicode_case.Special {
     return null;
 }
 
-fn written(full: unicode_case.Full, into: *[3]u32) []const u32 {
+fn written(full: case_table.Full, into: *[3]u32) []const u32 {
     into.* = .{ full.first, full.second, full.third };
     const count: usize = if (full.third != 0) 3 else if (full.second != 0) 2 else 1;
     return into[0..count];
@@ -220,14 +227,14 @@ fn written(full: unicode_case.Full, into: *[3]u32) []const u32 {
 /// Whether a character is cased: a letter of upper, lower or title
 /// case, or one written as one - `ª`, `ⓐ`, a modifier letter `ʰ`.
 pub fn cased(char: u32) bool {
-    return within(&unicode_case.cased, char);
+    return within(&case_table.cased, char);
 }
 
 /// Whether a character is passed over between cased ones in finding the
 /// end of a word: a mark, a format character, a modifier, the
 /// apostrophe, the full stop, the colon.
 pub fn caseIgnorable(char: u32) bool {
-    return within(&unicode_case.case_ignorable, char);
+    return within(&case_table.case_ignorable, char);
 }
 
 /// Whether a capital sigma between the texts `before` and `after` ends a
@@ -258,7 +265,7 @@ pub fn finalSigma(before: []const u8, after: []const u8) bool {
 /// has none: the character whose `<wide>` decomposition it is, or its
 /// own `<narrow>` one's, as CSS's `text-transform: full-width` asks.
 pub fn fullWidth(char: u32) u32 {
-    return mapped(&unicode_width.full_width, char);
+    return mapped(&width_table.full_width, char);
 }
 
 /// The one character `first` and `second` are put together as - `é` for
@@ -270,7 +277,7 @@ pub fn compose(first: u32, second: u32) ?u32 {
     // No pair's second character is below the combining marks.
     if (second < 0x300 or first > 0xFFFF or second > 0xFFFF) return null;
     const pair = first << 16 | second;
-    const pairs = &unicode_compose.pairs;
+    const pairs = &compose_table.pairs;
     var low: usize = 0;
     var high: usize = pairs.len;
     while (low < high) {
@@ -280,7 +287,7 @@ pub fn compose(first: u32, second: u32) ?u32 {
         } else if (pairs[middle] > pair) {
             high = middle;
         } else {
-            return unicode_compose.wholes[middle];
+            return compose_table.wholes[middle];
         }
     }
     return null;
@@ -291,7 +298,7 @@ pub fn compose(first: u32, second: u32) ?u32 {
 /// Cyrillic letter with marks. What a font that lacks a letter draws
 /// instead; asked again of the answer, it goes on to the bare letter.
 pub fn base(char: u32) ?u32 {
-    const letters = &unicode_base.letters;
+    const letters = &base_table.letters;
     if (char < letters[0] or char > letters[letters.len - 1]) return null;
     var low: usize = 0;
     var high: usize = letters.len;
@@ -302,7 +309,7 @@ pub fn base(char: u32) ?u32 {
         } else if (letters[middle] > char) {
             high = middle;
         } else {
-            return unicode_base.bases[middle];
+            return base_table.bases[middle];
         }
     }
     return null;
@@ -315,21 +322,21 @@ pub fn base(char: u32) ?u32 {
 /// the console's to act on and never asked about.
 pub fn width(char: u32) u2 {
     // Nothing below the combining marks is of any width but one.
-    if (char < unicode_width.zero[0][0]) return 1;
-    if (within(&unicode_width.zero, char)) return 0;
-    if (within(&unicode_width.wide, char)) return 2;
+    if (char < width_table.zero[0][0]) return 1;
+    if (within(&width_table.zero, char)) return 0;
+    if (within(&width_table.wide, char)) return 2;
     return 1;
 }
 
 /// What a character is, by its general category.
-pub const Class = unicode_class.Class;
+pub const Class = sdk.unicode.Class;
 
 /// What `char` is: a capital, a small letter, a digit, a space, ... -
 /// `.unassigned` for a code point that is no character, a surrogate, or
 /// a value past U+10FFFF.
 pub fn class(char: u32) Class {
     if (char > utf8.last) return .unassigned;
-    const starts = &unicode_class.starts;
+    const starts = &class_table.starts;
     // The last entry that starts at or before the character; the first
     // starts at 0.
     var low: usize = 0;
@@ -340,12 +347,12 @@ pub fn class(char: u32) Class {
     }
     const start = starts[low - 1];
     const number: u8 = @truncate(start);
-    if (number == unicode_class.pairs) return if ((char - (start >> 8)) % 2 == 0) .upper else .lower;
+    if (number == class_table.pairs) return if ((char - (start >> 8)) % 2 == 0) .upper else .lower;
     return @enumFromInt(number);
 }
 
 /// What a character is in a cluster.
-pub const Part = unicode_cluster.Part;
+pub const Part = cluster_table.Part;
 
 /// What `char` is in a cluster: a mark, a consonant a virama joins, a
 /// pictograph, ... - `.other` for a character that only starts one, and
@@ -353,7 +360,7 @@ pub const Part = unicode_cluster.Part;
 pub fn part(char: u32) Part {
     if (char >= 0x20 and char < 0x7F) return .other;
     if (char > utf8.last) return .other;
-    const starts = &unicode_cluster.starts;
+    const starts = &cluster_table.starts;
     // The last entry that starts at or before the character; the first
     // starts at 0.
     var low: usize = 0;
@@ -364,12 +371,12 @@ pub fn part(char: u32) Part {
     }
     const start = starts[low - 1];
     const number: u8 = @truncate(start);
-    if (number == unicode_cluster.syllables) return if ((char - (start >> 8)) % 28 == 0) .syllable else .syllable_trail;
+    if (number == cluster_table.syllables) return if ((char - (start >> 8)) % 28 == 0) .syllable else .syllable_trail;
     return @enumFromInt(number);
 }
 
 /// How a character stands to the emoji.
-pub const Emoji = unicode_emoji.Emoji;
+pub const Emoji = sdk.unicode.Emoji;
 
 /// The selector that asks for an emoji's text form.
 pub const text_selector = 0xFE0E;
@@ -377,10 +384,10 @@ pub const text_selector = 0xFE0E;
 pub const picture_selector = 0xFE0F;
 
 /// The low byte of `char`'s entry in the emoji table: its kind, and
-/// `unicode_emoji.selected` beside it.
+/// `emoji_table.selected` beside it.
 fn emojiEntry(char: u32) u8 {
     if (char > utf8.last) return 0;
-    const starts = &unicode_emoji.starts;
+    const starts = &emoji_table.starts;
     // The last entry that starts at or before the character; the first
     // starts at 0.
     var low: usize = 0;
@@ -396,7 +403,7 @@ fn emojiEntry(char: u32) u8 {
 /// (Bidi_Mirroring_Glyph): `)` for `(`, `»` for `«`; null for one that
 /// is not mirrored, or has no character of its own to be drawn as.
 pub fn mirrorOf(char: u32) ?u32 {
-    const pairs = &unicode_mirror.mirrors;
+    const pairs = &mirror_table.mirrors;
     var low: usize = 0;
     var high: usize = pairs.len;
     while (low < high) {
@@ -412,14 +419,14 @@ pub fn mirrorOf(char: u32) ?u32 {
 /// as a picture, one of either that takes a skin tone, a skin tone -
 /// `.none` for a value past U+10FFFF.
 pub fn emoji(char: u32) Emoji {
-    return @enumFromInt(emojiEntry(char) & ~@as(u8, unicode_emoji.selected));
+    return @enumFromInt(emojiEntry(char) & ~@as(u8, emoji_table.selected));
 }
 
 /// Whether a selector may stand behind `char`: U+FE0E to have its text
 /// form, U+FE0F its picture. Behind any other character a selector
 /// changes nothing.
 pub fn selectable(char: u32) bool {
-    return emojiEntry(char) & unicode_emoji.selected != 0;
+    return emojiEntry(char) & emoji_table.selected != 0;
 }
 
 /// Whether `cluster` - one cluster, as `clusterEnd` cuts them - is an
@@ -432,11 +439,11 @@ pub fn pictured(cluster: []const u8) bool {
     if (cluster.len == 0) return false;
     const first = utf8.read(cluster);
     const entry = emojiEntry(first.char);
-    const kind: Emoji = @enumFromInt(entry & ~@as(u8, unicode_emoji.selected));
+    const kind: Emoji = @enumFromInt(entry & ~@as(u8, emoji_table.selected));
     if (kind == .none) return false;
     if (first.length < cluster.len) {
         const next = utf8.read(cluster[first.length..]).char;
-        if (entry & unicode_emoji.selected != 0) {
+        if (entry & emoji_table.selected != 0) {
             if (next == picture_selector) return true;
             if (next == text_selector) return false;
         }

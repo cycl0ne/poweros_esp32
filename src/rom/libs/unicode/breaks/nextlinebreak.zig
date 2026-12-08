@@ -3,7 +3,7 @@
 
 const sdk = @import("sdk");
 const unicode = sdk.unicode;
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const unicode_base = @import("../unicode_base.zig");
 const UnicodeBase = unicode_base.UnicodeBase;
 
@@ -63,7 +63,7 @@ const UnicodeBase = unicode_base.UnicodeBase;
 /// ```
 pub fn NextLineBreak(_: *UnicodeBase, breaker: *unicode.LineBreaker, place: *unicode.LineBreak) bool {
     if (!unicode_base.layout_tables) return false;
-    if (breaker.next()) |found| {
+    if (tables.nextLineBreak(breaker)) |found| {
         place.* = found;
         return true;
     }

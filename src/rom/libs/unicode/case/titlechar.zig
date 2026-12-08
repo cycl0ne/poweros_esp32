@@ -2,7 +2,7 @@
 //! TitleChar: a character's simple title case.
 
 const sdk = @import("sdk");
-const tables = sdk.utility.unicode;
+const tables = @import("unicode_tables");
 const UnicodeBase = @import("../unicode_base.zig").UnicodeBase;
 
 /// A character's simple title case.

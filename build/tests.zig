@@ -24,6 +24,7 @@ const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
 const Image = build_kernel.Image;
 const addKernel = build_kernel.addKernel;
+const addUnicodeTables = build_kernel.addUnicodeTables;
 const addReport = build_release.addReport;
 
 /// What `addCheckSteps` takes from the build so far.
@@ -134,12 +135,14 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The kernel's reader of the firmware's SMBIOS tables is a root of its
     // own: it is the kernel's (src/arch/), which no module imports, and
     // its tests run on tables written down.
+    const unicode_tables = addUnicodeTables(b, sdk);
     for ([_][]const u8{ "src/tests.zig", "src/rom/devs/timer/timeval.zig", "src/arch/x64uefi/smbios.zig" }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = b.graph.host,
         });
         test_mod.addImport("sdk", sdk);
+        test_mod.addImport("unicode_tables", unicode_tables);
         test_mod.addImport("gpu_test_code", gpu_test_code);
         test_mod.addImport("amd_engine_code", amd_engine_code);
         test_mod.addOptions("test_options", test_options);
@@ -150,12 +153,15 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // utility.library: those they reach through `host_rom`.
     const host_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host });
     host_rom.addImport("sdk", sdk);
+    host_rom.addImport("unicode_tables", unicode_tables);
     const disk_test_mod = b.createModule(.{
         .root_source_file = disk_dep.path("tests.zig"),
         .target = b.graph.host,
     });
     disk_test_mod.addImport("sdk", sdk);
     disk_test_mod.addImport("host_rom", host_rom);
+    // The keymaps read the tables as they are compiled.
+    disk_test_mod.addImport("unicode_tables", unicode_tables);
     // anvil.library's strings, which its files import as `strings`, and
     // http.library's, which its own import as `http_strings`: the modules
     // of the disk's tests that have a catalog.

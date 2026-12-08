@@ -1312,7 +1312,7 @@ the cursor, 256 colours, scroll regions, the other screen, the mouse.
 Its text is UTF-8 both ways, what is written and what is typed, and its
 controls are 7-bit: a byte past 0x7F is always part of a character, and
 `ESC [` is the one CSI. A character takes the cells Unicode gives it
-(`utility.unicode.width`): none for a mark written on the one before,
+(unicode.library's `CharWidth`): none for a mark written on the one before,
 two for a wide one - a CJK character, an emoji - which never starts in
 a row's last column. A character the console's font lacks is drawn from
 the font's [fallback fonts](fonts.md#fallback-fonts), in the middle of
@@ -1321,7 +1321,7 @@ its cell where that font's letters are of another width.
 A character of no width - an accent, a vowel sign above or below its
 letter, a virama, a joiner - is kept in the cell of the character
 before the cursor, when the two are one cluster
-(`utility.unicode.clusterEnd`). A cell keeps two of them and drops a
+(unicode.library's `ClusterEnd`). A cell keeps two of them and drops a
 third; one with nothing to go with, at a row's start or behind an empty
 cell, is dropped, and so is a format character such as U+200B. The
 marks are drawn with their character, where the font's shaping sets

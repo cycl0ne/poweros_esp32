@@ -13,10 +13,15 @@
 //! interrupt, may call them at once (`FoldCharSet` and the normal
 //! forms, which may allocate, aside). Each call is a file of its own in the folder of its area -
 //! `case/`, `chars/`, `clusters/`, `compare/`, `breaks/`, `sets/`,
-//! `normal/`. The jump table is unicode_lvo.zig, the ROM tag and init
-//! unicode_init.zig, the base unicode_base.zig. This file holds the
-//! names the rest of the kernel reaches the library by, and the tests of
-//! the calls.
+//! `normal/`. The tables most calls read, and the code that reads them,
+//! are `tables/`, a module of its own (`unicode_tables`) that a few
+//! outside the library build in; the tables of the scripts, the joining,
+//! the bidirectional classes, the sets and the normal forms only the
+//! library reads, each beside its calls. The jump table is
+//! unicode_lvo.zig, the ROM tag and init unicode_init.zig, the base
+//! unicode_base.zig. This file holds the names the rest of the kernel
+//! reaches the library by, and the tests of the calls; `tests/` those of
+//! the tables module.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -51,6 +56,7 @@ test {
     _ = unicode_base;
     _ = unicode_init;
     _ = unicode_lvo;
+    _ = @import("tests/tables.zig");
 }
 
 /// The library made from its ROM tag and opened as a program opens it.

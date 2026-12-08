@@ -14,7 +14,8 @@ pub const LIBRARY_VERSION = 1;
 /// 0: case, classes, widths, emoji, compositions, base letters, mirrors,
 /// clusters, folded compares, line and word breaks.
 /// 5: made before utility.library, which opens it.
-pub const LIBRARY_REVISION = 6;
+/// 7: its tables and the code that reads them its own (`tables/`).
+pub const LIBRARY_REVISION = 7;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
