@@ -373,6 +373,27 @@ host is 10.0.2.2, so a machine there reads `http://10.0.2.2:8080/`.
 to run the machine without building it, and `./zig build release` does
 every board's archive and package at once; both write into `release/`.
 
+`scripts/publish-packages.sh` puts packages where machines update from
+for good: a directory they reach as a volume - a share mounted on the
+host and on them -, under `packages/<board>/`. It checks the whole tree
+first (`./zig build check-all`), builds every board's package before it
+copies any, so a failure publishes nothing, then copies each with
+`rsync --delete` and holds the copy's files and bytes against the
+package's. With no board named it does the boards already there; `all`
+does every board that has a package. Where the directory is, and the
+command that mounts it, are the host's own and kept out of the tree:
+`POWEROS_UPDATES` in the environment, or a shell file the script reads,
+`~/.config/poweros/publish-packages.conf`:
+
+```sh
+POWEROS_UPDATES=/mnt/updates
+POWEROS_UPDATES_MOUNT="sudo mount -t cifs //server/updates /mnt/updates -o credentials=$HOME/.config/poweros/credentials-updates,uid=$(id -u),gid=$(id -g),vers=3.1.1,seal"
+POWEROS_UPDATES_VOLUME=UPDATES
+```
+
+A machine that has mounted the same share as `UPDATES:` then brings
+itself up to date with `Update FROM UPDATES:packages/<board> CHECK`.
+
 ## What it writes down about itself
 
 On the new system volume, `SYS:Storage/installed.manifest` - the list of

@@ -397,6 +397,9 @@ SSD keeps the system.
 - **A package:** `./zig build package -Dboard=<board>` gathers one into
   `release/package-<board>/`, and `./zig build serve -Dboard=<board>`
   hands it out over HTTP - in QEMU's network at `http://10.0.2.2:8080/`.
+  `scripts/publish-packages.sh` builds the packages of the boards named
+  after a whole `check-all` and copies them to where the machines update
+  from (`POWEROS_UPDATES`, or a settings file of this host's).
 
 The [install guide](sdk/docs/guides/install.md) has the details, and the
 [disks guide](sdk/docs/guides/rdb.md) the partitions.
