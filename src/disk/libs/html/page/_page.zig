@@ -69,7 +69,10 @@ const _measures = @import("_measures.zig");
 const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's transforms
+/// The first revisions with what a page takes: css.library's text of
+/// East Asia at the end of `css.Text` (`text_combine_upright`, the ruby's
+/// and the emphasis marks' properties, 1.21 - a restyle compares the whole
+/// group), its transforms
 /// in three dimensions (`css.Effects`' `perspective`, `transform_style`,
 /// `backface_visibility`, read by html.library 1.21: 1.20), its states
 /// that reach (`StateEffects`) and its walks begun again
@@ -81,7 +84,7 @@ const _look = @import("_look.zig");
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 20;
+pub const CSS_REVISION = 21;
 /// The first css.library that runs animations and transitions: the
 /// cascade reads `css.Element`'s times, and starts transitions.
 pub const TRANSITIONS_REVISION = 17;

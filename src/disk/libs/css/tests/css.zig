@@ -1623,3 +1623,111 @@ test "three dimensions (1.20): transforms mixed as CSS Transforms 2 mixes them -
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+test "East Asian text (1.21): the six properties at the end of css.Text, inherited, `open` alone by the element's writing mode, the -webkit- names" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\.a { color: rgb(0 0 255); text-combine-upright: all; ruby-position: inter-character; ruby-align: space-between; text-emphasis: triangle rgb(255 0 0); text-emphasis-position: under left }
+        \\.b { color: rgb(0 128 0); writing-mode: vertical-rl; text-emphasis-style: open; text-emphasis-color: currentcolor }
+        \\.c { text-combine-upright: digits 2; ruby-position: alternate; text-emphasis-style: filled open; ruby-merge: merge }
+        \\.w { -webkit-text-combine: horizontal; -webkit-ruby-position: after; -webkit-writing-mode: vertical-lr; -webkit-text-orientation: vertical-right; -webkit-text-emphasis: "\25B2"; -webkit-text-emphasis-position: auto }
+        \\.o { -webkit-ruby-position: before; text-orientation: sideways-right; text-emphasis: sesame }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const a_class = [_][*:0]const u8{"a"};
+    const b_class = [_][*:0]const u8{"b"};
+    const c_class = [_][*:0]const u8{"c"};
+    const a = css.Element{ .name = "div", .classes = &a_class, .class_count = 1, .flags = .{ .root = true } };
+    const b = css.Element{ .name = "p", .classes = &b_class, .class_count = 1 };
+    const c = css.Element{ .name = "span", .classes = &c_class, .class_count = 1, .flags = .{ .empty = true } };
+    const t = cb.StyleElement(cascade, &a).?.text;
+    try testing.expectEqual(css.TextCombineUpright.all, t.text_combine_upright);
+    try testing.expectEqual(css.RubyPosition.inter_character, t.ruby_position);
+    try testing.expectEqual(css.RubyAlign.space_between, t.ruby_align);
+    try testing.expectEqual(css.EmphasisShape.triangle, t.text_emphasis_style.shape);
+    try testing.expect(!t.text_emphasis_style.open);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), t.text_emphasis_colour.argb);
+    try testing.expect(!t.text_emphasis_colour.current);
+    try testing.expectEqual(css.EmphasisPosition{ .under = true, .left = true }, t.text_emphasis_position);
+    // `open` alone in a column: open sesame; `currentcolor` the
+    // element's own colour, and kept so for what inherits it.
+    const bt = cb.StyleElement(cascade, &b).?.text;
+    try testing.expectEqual(css.EmphasisShape.sesame, bt.text_emphasis_style.shape);
+    try testing.expect(bt.text_emphasis_style.open);
+    try testing.expectEqual(@as(u32, 0xFF008000), bt.text_emphasis_colour.argb);
+    try testing.expect(bt.text_emphasis_colour.current);
+    // The rest inherited.
+    try testing.expectEqual(css.TextCombineUpright.all, bt.text_combine_upright);
+    try testing.expectEqual(css.RubyPosition.inter_character, bt.ruby_position);
+    try testing.expectEqual(css.RubyAlign.space_between, bt.ruby_align);
+    try testing.expectEqual(css.EmphasisPosition{ .under = true, .left = true }, bt.text_emphasis_position);
+    // What is left out is not read: each inherited from `b`.
+    const ct = cb.StyleElement(cascade, &c).?.text;
+    try testing.expectEqual(css.TextCombineUpright.all, ct.text_combine_upright);
+    try testing.expectEqual(css.RubyPosition.inter_character, ct.ruby_position);
+    try testing.expectEqual(css.EmphasisShape.sesame, ct.text_emphasis_style.shape);
+    try testing.expect(ct.text_emphasis_style.open);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // The -webkit- names, and the initial values where none is given.
+    const wt = (try styleAt(cb, cascade, "w", 0)).text;
+    try testing.expectEqual(css.TextCombineUpright.all, wt.text_combine_upright);
+    try testing.expectEqual(css.RubyPosition.under, wt.ruby_position);
+    try testing.expectEqual(css.WritingMode.vertical_lr, wt.writing_mode);
+    try testing.expectEqual(css.TextOrientation.mixed, wt.text_orientation);
+    try testing.expectEqual(css.EmphasisShape.string, wt.text_emphasis_style.shape);
+    try testing.expectEqualStrings("\u{25B2}", std.mem.span(wt.text_emphasis_style.string.?));
+    try testing.expect(wt.text_emphasis_colour.current);
+    try testing.expectEqual(@as(u32, 0xFF000000), wt.text_emphasis_colour.argb);
+    try testing.expectEqual(css.EmphasisPosition{ .auto = true }, wt.text_emphasis_position);
+    try testing.expectEqual(css.RubyAlign.space_around, wt.ruby_align);
+    const ot = (try styleAt(cb, cascade, "o", 0)).text;
+    try testing.expectEqual(css.RubyPosition.over, ot.ruby_position);
+    try testing.expectEqual(css.TextOrientation.sideways, ot.text_orientation);
+    try testing.expectEqual(css.EmphasisShape.sesame, ot.text_emphasis_style.shape);
+    try testing.expect(!ot.text_emphasis_style.open);
+    try testing.expectEqual(css.TextCombineUpright.none, ot.text_combine_upright);
+    try testing.expectEqual(css.EmphasisPosition{}, ot.text_emphasis_position);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "East Asian text (1.21): text-emphasis-color mixed as colours are, the other five flipped half way" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\@keyframes marks { from { text-emphasis-color: rgb(0 0 0); text-emphasis-style: dot; text-emphasis-position: over; ruby-position: over; ruby-align: start; text-combine-upright: none } to { text-emphasis-color: rgb(200 100 0); text-emphasis-style: "*"; text-emphasis-position: under left; ruby-position: under; ruby-align: center; text-combine-upright: all } }
+        \\.m { animation: marks 1s linear both }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const early = (try styleAt(cb, cascade, "m", 0.25)).text;
+    try testing.expectEqual(@as(u32, 0xFF321900), early.text_emphasis_colour.argb);
+    try testing.expectEqual(css.EmphasisShape.dot, early.text_emphasis_style.shape);
+    try testing.expectEqual(css.EmphasisPosition{}, early.text_emphasis_position);
+    try testing.expectEqual(css.RubyPosition.over, early.ruby_position);
+    try testing.expectEqual(css.RubyAlign.start, early.ruby_align);
+    try testing.expectEqual(css.TextCombineUpright.none, early.text_combine_upright);
+    const late = (try styleAt(cb, cascade, "m", 0.75)).text;
+    try testing.expectEqual(@as(u32, 0xFF964B00), late.text_emphasis_colour.argb);
+    try testing.expectEqual(css.EmphasisShape.string, late.text_emphasis_style.shape);
+    try testing.expectEqualStrings("*", std.mem.span(late.text_emphasis_style.string.?));
+    try testing.expectEqual(css.EmphasisPosition{ .under = true, .left = true }, late.text_emphasis_position);
+    try testing.expectEqual(css.RubyPosition.under, late.ruby_position);
+    try testing.expectEqual(css.RubyAlign.center, late.ruby_align);
+    try testing.expectEqual(css.TextCombineUpright.all, late.text_combine_upright);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
