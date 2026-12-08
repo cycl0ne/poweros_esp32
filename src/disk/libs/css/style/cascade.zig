@@ -429,6 +429,11 @@ const CustomMap = struct {
     entries: []const CustomEntry = &.{},
     /// The group they are in the styles, once made (`customGroup`).
     group: ?*const css.Custom = null,
+    /// What it was worked out of, where it is kept to be taken again
+    /// (`Cascade.custom_maps`): its parent's map, and the declarations of
+    /// its element's own.
+    parent: ?*const CustomMap = null,
+    own: []const OwnCustom = &.{},
 
     fn find(map: *const CustomMap, number: u32) ?custom.Value {
         var low: usize = 0;
@@ -444,6 +449,91 @@ const CustomMap = struct {
 };
 
 const empty_customs = CustomMap{};
+
+/// A custom property an element declares: its number, and the text of
+/// the declaration that decides it - in its sheet, which stays as it is
+/// while the sheets are in order, or, from a style attribute or the
+/// hints, which may be others' as the element is styled again, a copy
+/// kept with the map (`Cascade.ownKey`, `keepOwn`).
+const OwnCustom = struct { number: u32, len: u32, text: [*]const u8 };
+
+/// The maps of custom properties worked out, by what they were worked
+/// out of: where an element styled again - with the parent's map it had
+/// and the same declarations of its own - finds the map it had
+/// (`Cascade.customProperties`). What else they are made of, the
+/// registered properties and their initial values, changes only as the
+/// sheets are put in order again or the cascade is reset, and the table
+/// is emptied there; the maps are in the arena.
+const CustomMaps = struct {
+    const Slot = struct { hash: u64, map: *const CustomMap };
+
+    slots: []?Slot = &.{},
+    count: usize = 0,
+
+    fn deinit(set: *CustomMaps, table: Memory) void {
+        table.free(?Slot, set.slots);
+        set.* = .{};
+    }
+
+    fn clear(set: *CustomMaps) void {
+        @memset(set.slots, null);
+        set.count = 0;
+    }
+
+    /// A step of the hash of a parent's map and declarations (`ownKey`):
+    /// a word put in.
+    fn mix(h: u64, word: u64) u64 {
+        const x = (h ^ word) *% 0x9E3779B97F4A7C15;
+        return x ^ (x >> 32);
+    }
+
+    /// The map worked out of `parent` and `own`, if one is kept.
+    fn find(set: *const CustomMaps, h: u64, parent: *const CustomMap, own: []const OwnCustom) ?*const CustomMap {
+        if (set.slots.len == 0) return null;
+        const mask = set.slots.len - 1;
+        var at: usize = @intCast(h & mask);
+        while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
+            const map = slot.map;
+            if (slot.hash == h and map.parent == parent and sameOwn(map.own, own)) return map;
+        }
+        return null;
+    }
+
+    /// `map` kept, its `parent` and `own` set.
+    fn put(set: *CustomMaps, table: Memory, h: u64, map: *const CustomMap) Error!void {
+        if ((set.count + 1) * 4 > set.slots.len * 3) {
+            const size = @max(set.slots.len * 2, 64);
+            const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
+            @memset(slots, null);
+            const old = set.slots;
+            set.slots = slots;
+            set.count = 0;
+            for (old) |slot| if (slot) |s| set.place(s);
+            table.free(?Slot, old);
+        }
+        set.place(.{ .hash = h, .map = map });
+    }
+
+    fn place(set: *CustomMaps, slot: Slot) void {
+        const mask = set.slots.len - 1;
+        var at: usize = @intCast(slot.hash & mask);
+        while (set.slots[at] != null) at = (at + 1) & mask;
+        set.slots[at] = slot;
+        set.count += 1;
+    }
+};
+
+/// Whether two lists of declarations are the same, one for one: the
+/// same properties, with the same texts - compared byte by byte where
+/// they are not in the same place.
+fn sameOwn(a: []const OwnCustom, b: []const OwnCustom) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (x.number != y.number or x.len != y.len) return false;
+        if (x.text != y.text and !std.mem.eql(u8, x.text[0..x.len], y.text[0..y.len])) return false;
+    }
+    return true;
+}
 
 /// The maps whose groups were made, by their entries: where a map with
 /// the entries of one before it - its element styled again, which makes
@@ -1013,6 +1103,13 @@ pub const Cascade = struct {
     /// The maps whose groups were made, by their entries; until the
     /// cascade is reset, or its sheets are put in order again.
     custom_groups: CustomGroups = .{},
+    /// The maps of custom properties worked out, by what they were worked
+    /// out of; until the cascade is reset, or its sheets are put in order
+    /// again.
+    custom_maps: CustomMaps = .{},
+    /// The declarations of the element's custom properties as
+    /// `customProperties` finds its map by (`ownKey`).
+    own_key: List(OwnCustom) = .{},
 
     pub fn init(m: Memory, settings: Settings) Error!*Cascade {
         const c = m.create(Cascade) orelse return error.OutOfMemory;
@@ -1040,6 +1137,8 @@ pub const Cascade = struct {
         c.font_rules.clear();
         c.groups.deinit(m);
         c.custom_groups.deinit(m);
+        c.custom_maps.deinit(m);
+        c.own_key.deinit(m);
         c.kept.deinit();
         c.arena.reset();
         c.sheets.deinit(m);
@@ -1105,6 +1204,7 @@ pub const Cascade = struct {
         c.initials.clear();
         c.empty_group = null;
         c.custom_groups.clear();
+        c.custom_maps.clear();
         c.root_style = null;
         // What the media ask, and how the quirks file ids and classes,
         // are worked out again when they changed.
@@ -1673,6 +1773,7 @@ pub const Cascade = struct {
         c.initials.clear();
         c.empty_group = null;
         c.custom_groups.clear();
+        c.custom_maps.clear();
         for (c.index.occurrences.items()) |occurrence| {
             for (occurrence.sheet.registrations.items()) |*r| {
                 const number = try c.names.intern(r.name);
@@ -2861,6 +2962,14 @@ pub const Cascade = struct {
             if (parent.find(number) != null) break true;
         } else false;
         if (c.custom_decided.len == 0 and !resets) return parent;
+        // Worked out before of the same parent's map and the same
+        // declarations, as an element is styled again: that map. Not
+        // with the builder, whose element's font and colour the
+        // registered properties compute by.
+        const keyed = builder == null;
+        const h = if (keyed) try c.ownKey(parent) else 0;
+        if (keyed) if (c.custom_maps.find(h, parent, c.own_key.items())) |map| return map;
+        const kept_own: []const OwnCustom = if (keyed) try c.keepOwn() else &.{};
         // The parent's, those that do not inherit left off, and the
         // element's own over them, in the order of their numbers.
         const own = c.custom_decided.items();
@@ -2900,7 +3009,57 @@ pub const Cascade = struct {
         };
         const map = values_memory.create(CustomMap) orelse return error.OutOfMemory;
         map.* = .{ .entries = entries };
+        if (keyed) {
+            map.parent = parent;
+            map.own = kept_own;
+            try c.custom_maps.put(c.memory, h, map);
+        }
         return map;
+    }
+
+    /// The declarations that decide the element's custom properties, in
+    /// the order `decide` found them, put in `own_key`, and their hash
+    /// with the parent's map: a declaration in a sheet hashed by where
+    /// its text is, one of the style attribute or the hints by its text.
+    fn ownKey(c: *Cascade, parent: *const CustomMap) Error!u64 {
+        c.own_key.clear();
+        if (!c.own_key.reserve(c.memory, c.custom_decided.len)) return error.OutOfMemory;
+        const parts = c.parts.items();
+        const decisions = c.custom_decisions.items();
+        var h = CustomMaps.mix(@intFromPtr(parent), c.custom_decided.len);
+        for (c.custom_decided.items()) |number| {
+            const d = decisions[number];
+            const part = &parts[d.part];
+            const text = part.declared.customsOf(part.block)[d.index].value;
+            c.own_key.room[c.own_key.len] = .{ .number = number, .len = @intCast(text.len), .text = text.ptr };
+            c.own_key.len += 1;
+            h = CustomMaps.mix(h, @as(u64, number) << 32 | text.len);
+            h = CustomMaps.mix(h, if (inSheet(part)) @intFromPtr(text.ptr) else std.hash.Wyhash.hash(0, text));
+        }
+        return h;
+    }
+
+    /// `own_key` kept with a map: the texts of the declarations not in a
+    /// sheet copied.
+    fn keepOwn(c: *Cascade) Error![]const OwnCustom {
+        const values = c.arena.memory();
+        const kept = values.alloc(OwnCustom, c.own_key.len) orelse return error.OutOfMemory;
+        @memcpy(kept, c.own_key.items());
+        const parts = c.parts.items();
+        const decisions = c.custom_decisions.items();
+        for (kept, c.custom_decided.items()) |*o, number| {
+            if (inSheet(&parts[decisions[number].part])) continue;
+            const copy = values.alloc(u8, o.len) orelse return error.OutOfMemory;
+            @memcpy(copy, o.text[0..o.len]);
+            o.text = copy.ptr;
+        }
+        return kept;
+    }
+
+    /// Whether a part's declarations are in a sheet: not the style
+    /// attribute's or the hints, which are the caller's.
+    fn inSheet(part: *const Part) bool {
+        return part.layer != attribute_layer and part.layer != hints_layer;
     }
 
     /// Whether the element declares a registered custom property: the

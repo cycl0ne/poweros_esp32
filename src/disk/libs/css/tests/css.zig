@@ -1352,3 +1352,76 @@ test "custom properties styled again: the same values in the group they were in,
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+test "custom properties styled again: the map of the same parent's and declarations taken again, a style attribute's by its text, another state's worked out" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "html { --a: 1px } p { --b: var(--a) x } p:hover { --b: 2px } em { --d: var(--c) }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const first = "--c: one; color: red";
+    var block = cb.ParseDeclarations(first, first.len).?;
+    var p = css.Element{ .name = "p", .style = block };
+    const em = css.Element{ .name = "em", .flags = .{ .empty = true } };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    const p_style = cb.StyleElement(cascade, &p).?;
+    const em_style = cb.StyleElement(cascade, &em).?;
+    try testing.expectEqualStrings("1px x", customOf(p_style, "--b").?);
+    try testing.expectEqualStrings("one", customOf(em_style, "--d").?);
+    for (0..3) |_| cb.LeaveElement(cascade);
+
+    // Styled again as they were: the same groups.
+    cb.RestartCascade(cascade);
+    try testing.expect(cb.StyleElement(cascade, &html).?.custom == root.custom);
+    try testing.expect(cb.StyleElement(cascade, &p).?.custom == p_style.custom);
+    try testing.expect(cb.StyleElement(cascade, &em).?.custom == em_style.custom);
+    for (0..3) |_| cb.LeaveElement(cascade);
+
+    // A style attribute given back and another read, which may be where
+    // it was: its text, and what is in it.
+    const attributes = [_][]const u8{ "--c: two", "--c: one; color: red", "--c: three" };
+    const values = [_][]const u8{ "two", "one", "three" };
+    for (attributes, values) |attribute, value| {
+        cb.DisposeDeclarations(block);
+        block = cb.ParseDeclarations(attribute.ptr, attribute.len).?;
+        p.style = block;
+        cb.RestartCascade(cascade);
+        _ = cb.StyleElement(cascade, &html).?;
+        const again = cb.StyleElement(cascade, &p).?;
+        const em_again = cb.StyleElement(cascade, &em).?;
+        try testing.expectEqualStrings(value, customOf(again, "--c").?);
+        try testing.expectEqualStrings(value, customOf(em_again, "--d").?);
+        try testing.expectEqualStrings("1px x", customOf(again, "--b").?);
+        for (0..3) |_| cb.LeaveElement(cascade);
+    }
+
+    // Hovered, and not: each state's declarations.
+    p.state.hover = true;
+    cb.RestartCascade(cascade);
+    _ = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqualStrings("2px", customOf(cb.StyleElement(cascade, &p).?, "--b").?);
+    for (0..2) |_| cb.LeaveElement(cascade);
+    p.state.hover = false;
+    cb.RestartCascade(cascade);
+    _ = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqualStrings("1px x", customOf(cb.StyleElement(cascade, &p).?, "--b").?);
+    for (0..2) |_| cb.LeaveElement(cascade);
+
+    // The root's own changed: its children's worked out again from it.
+    const root_attribute = "--a: 3px";
+    const root_block = cb.ParseDeclarations(root_attribute, root_attribute.len).?;
+    const html_styled = css.Element{ .name = "html", .style = root_block, .flags = .{ .root = true } };
+    cb.RestartCascade(cascade);
+    _ = cb.StyleElement(cascade, &html_styled).?;
+    try testing.expectEqualStrings("3px x", customOf(cb.StyleElement(cascade, &p).?, "--b").?);
+    for (0..2) |_| cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeDeclarations(root_block);
+    cb.DisposeDeclarations(block);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
