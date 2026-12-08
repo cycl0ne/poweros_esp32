@@ -454,6 +454,10 @@ pub const Widget = struct {
     /// its blocks go to - the left in `vertical-rl` -, a closed one down
     /// the column, up it where `rtl`.
     column: Column = .across,
+    /// Under `appearance: none` (since 1.35), as Blink draws its parts
+    /// unstyled: a progress bar's gray track and green value, a range's
+    /// thumb alone.
+    plain: bool = false,
 
     pub const Kind = enum { checkbox, radio, range, meter, progress, colour, arrow, disclosure };
     pub const Column = enum(u8) { across, leftward, rightward };
@@ -1007,6 +1011,9 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             const tc = c + (thick - track_h) / 2;
             const travel = @max(0, long - 2 * thumb);
             const ta = if (w.rtl) a + thumb + travel * (1 - at) else a + thumb + travel * at;
+            const middle = c + thick / 2;
+            // Unstyled (since 1.35): its thumb alone, as Blink's.
+            if (w.plain) return circle(vb, canvas, path, if (down) middle else ta, if (down) ta else middle, thumb, w.accent);
             vb.ClearPath(path);
             const t = laid(down, a0, c0 + (thick - track_h) / 2, long, track_h);
             rounded(vb, path, t.x, t.y, t.width, t.height, track_h / 2, ox, oy);
@@ -1019,7 +1026,6 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             const done = if (w.rtl) laid(down, ta, tc, a + long - ta, track_h) else laid(down, a, tc, ta - a, track_h);
             vb.AddRect(path, &.{ .x = done.x, .y = done.y, .width = done.width, .height = done.height }, track_h / 2, track_h / 2);
             fill(vb, canvas, path, w.accent);
-            const middle = c + thick / 2;
             circle(vb, canvas, path, if (down) middle else ta, if (down) ta else middle, thumb, w.accent);
         },
         .meter, .progress => {
@@ -1028,6 +1034,20 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             const down = w.column != .across;
             const long = if (down) w.height else w.width;
             const thick = if (down) w.width else w.height;
+            // Unstyled (since 1.35): Blink's gray bar and its green
+            // value from the inline-start side, square, the whole box.
+            if (w.plain) {
+                vb.ClearPath(path);
+                vb.AddRect(path, &.{ .x = x, .y = y, .width = w.width, .height = w.height }, 0, 0);
+                fill(vb, canvas, path, 0xFF808080);
+                const value = std.math.clamp(w.value orelse return, 0, 1) * long;
+                if (value <= 0) return;
+                const a = if (down) y else x;
+                const bar = laid(down, if (w.rtl) a + long - value else a, if (down) x else y, value, thick);
+                vb.ClearPath(path);
+                vb.AddRect(path, &.{ .x = bar.x, .y = bar.y, .width = bar.width, .height = bar.height }, 0, 0);
+                return fill(vb, canvas, path, 0xFF008000);
+            }
             const r = @min(thick / 2, 5);
             vb.ClearPath(path);
             rounded(vb, path, w.x, w.y, w.width, w.height, r, ox, oy);

@@ -672,9 +672,11 @@ fn naturalOf(box: *const Box) Natural {
     } else if (box.field != .none) {
         // A checkbox's, a radio button's, a range's, a colour's
         // (`fields.zig`); none where `appearance: none` takes its
-        // drawing away. No ratio: stretched, it is as wide and as high
-        // as it is stretched to, as the browsers' fields are.
-        if (box.style.ui.appearance != .none) {
+        // drawing away - but a range's, which keeps its thumb and its
+        // room to slide in, as Blink's does (since 1.35). No ratio:
+        // stretched, it is as wide and as high as it is stretched to, as
+        // the browsers' fields are.
+        if (box.style.ui.appearance != .none or box.field == .range) {
             if (fields.naturalSize(box.field)) |size| {
                 // Along its own lines and across them - a range down
                 // its column in a vertical writing mode (since 1.32) -,

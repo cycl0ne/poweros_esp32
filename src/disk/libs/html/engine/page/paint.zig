@@ -1719,16 +1719,18 @@ pub const Painter = struct {
 
     /// A field drawn whole in its content box (`fx.Widget`): a checkbox,
     /// a radio button, a range, a meter, a progress bar, a colour's
-    /// swatch; nothing under `appearance: none`.
+    /// swatch; under `appearance: none` nothing but a progress bar's and
+    /// a range's parts as Blink draws them unstyled (since 1.35).
     fn fieldWidget(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.flags.hidden) return;
         const st = box.style;
-        if (st.ui.appearance == .none) return;
+        const plain = st.ui.appearance == .none;
+        if (plain and box.field != .progress and box.field != .range) return;
         const node = box.node orelse return;
         const cx = x + box.border[left] + box.padding[left];
         const cy = y + box.border[top] + box.padding[top];
         const accent = if (st.ui.accent_color_auto) p.accent else colourOf(st, st.ui.accent_color);
-        var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent) };
+        var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent), .plain = plain };
         switch (box.field) {
             .checkbox => w.checked = fields.isChecked(p.forms, node),
             .radio => {

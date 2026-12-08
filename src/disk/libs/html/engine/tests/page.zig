@@ -4958,6 +4958,32 @@ test "forms used (1.35): a range read right to left - a press at its right end i
     try testing.expectEqual(@as(?f32, 1), w.value);
 }
 
+test "fields (1.35): a checkbox and a range on their border box's bottom, a radio button too; under appearance: none a checkbox on its margin box's, a range keeping its size, a progress bar drawn plain" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px x } .n { appearance: none }</style>
+        \\<div id=c>x<input type=checkbox></div><div id=r>x<input type=radio></div><div id=g>x<input type=range></div>
+        \\<div id=nc>x<input type=checkbox class=n></div><div id=ng>x<input id=ngr type=range class=n></div><progress id=p class=n value=0.25></progress>
+    , 400, 300);
+    defer laid.deinit();
+    // The font's 13 above its baseline and 3 below: the checkbox's 3
+    // and 13 above it, its bottom margin's 3 below; the range's 2 and
+    // 16 above, 2 below.
+    try testing.expectEqual(@as(i32, 19), (try laid.rectOf("c"))[3]);
+    try testing.expectEqual(@as(i32, 19), (try laid.rectOf("r"))[3]);
+    try testing.expectEqual(@as(i32, 21), (try laid.rectOf("g"))[3]);
+    // Unstyled, a checkbox has no size and a line's height; a range
+    // keeps its 129 by 16 and its baseline.
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("nc"))[3]);
+    try testing.expectEqual(@as(i32, 21), (try laid.rectOf("ng"))[3]);
+    try testing.expectEqual(@as(i32, 129), (try laid.rectOf("ngr"))[2]);
+    const g = widgetOf(&laid, "ngr").?;
+    try testing.expect(g.plain and g.kind == .range);
+    const p = widgetOf(&laid, "p").?;
+    try testing.expect(p.plain and p.kind == .progress);
+    try testing.expectEqual(@as(?f32, 0.25), p.value);
+}
+
 test "fields (1.35): a line of text and a text field of lines as long as Blink measures them - the font's average, rounded where that makes it larger, and its widest past one; a CJK font's 0" {
     const fields_mod = @import("../page/fields.zig");
     // Liberation Sans at 13.333 pixels - 853 64ths, as FreeType takes
