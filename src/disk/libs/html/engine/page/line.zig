@@ -665,8 +665,14 @@ const Content = struct {
                     // (`flipLine`): a baseline of its content is then as
                     // far from its over side as it was from its
                     // block-start side.
-                    v.ascent = if (baseline == outer and c.column and (c.columnOf(c.block.style) orelse seam.Orientation.sideways).central())
+                    const central = c.column and (c.columnOf(c.block.style) orelse seam.Orientation.sideways).central();
+                    v.ascent = if (baseline == outer and central)
                         outer - @divTrunc(outer, 2)
+                    else if (c.column and (b.field == .checkbox or b.field == .radio))
+                        // A checkbox's or a radio button's down a column
+                        // read sideways: its border box's under side, as
+                        // Blink has it (since 1.32).
+                        (if (c.flipped) b.margin[bottom] else b.margin[top]) + b.height
                     else if (c.flipped and baseline != outer) outer - baseline else baseline;
                     v.descent = outer - v.ascent;
                     v.font_ascent = v.ascent;

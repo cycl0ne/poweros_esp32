@@ -4671,3 +4671,159 @@ test "columns (row 17's C2): an underline beside a column - at the right in Japa
     try testing.expectEqual(@as(i32, 100), px(mark.y + mark.height));
     try testing.expectEqualStrings("abcdefghi", texts[texts.len - 2].text);
 }
+
+/// The widget drawn for the element `id`.
+fn widgetOf(laid: *Laid, id: []const u8) ?fx_mod.Widget {
+    const node = byId(laid, id);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .effect and item.box.node == node) {
+            switch (laid.page.fx.effects.items()[item.effect]) {
+                .widget => |w| return w,
+                else => {},
+            }
+        }
+    }
+    return null;
+}
+
+test "vertical fields (row 17's G): a line of text and a text field of lines down a column - as high as their size, as wide as their lines -, a range, a meter and a select's arrow turned" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, meter, select { margin: 0; vertical-align: top } .v { writing-mode: vertical-rl }</style>
+        \\<div style="height: 200px"><input id=t class=v size=10 style="font: 10px/1 monospace; padding: 0; border: 2px solid"><textarea id=a class=v rows=3 cols=4 style="font: 10px/1 monospace; padding: 0; border: 0; overflow: hidden"></textarea><input id=r class=v type=range><meter id=m class=v value=0.5></meter><select id=s class=v style="font: 10px/1 monospace; padding: 0; border: 0"><option>abc</select></div>
+        \\<input id=h type=range>
+    , 400, 400);
+    defer laid.deinit();
+    // As the horizontal ones turned: ten of its font's '0' of five
+    // pixels down, a line across; three lines across, four characters
+    // and the room of a bar down.
+    try expectRect(&laid, "t", .{ 0, 0, 14, 54 });
+    try expectRect(&laid, "a", .{ 14, 0, 30, 35 });
+    // 16 by 129; a meter 1em by 5em of the page's 16 pixels.
+    try expectRect(&laid, "r", .{ 44, 0, 16, 129 });
+    try expectRect(&laid, "m", .{ 60, 0, 16, 80 });
+    const r = widgetOf(&laid, "r").?;
+    try testing.expectEqual(fx_mod.Widget.Column.leftward, r.column);
+    try testing.expect(!r.rtl);
+    try testing.expectEqual(fx_mod.Widget.Column.leftward, widgetOf(&laid, "m").?.column);
+    try testing.expectEqual(fx_mod.Widget.Column.across, widgetOf(&laid, "h").?.column);
+    // The select as wide as its line and a pixel each side; its arrow
+    // at the foot of its column, as wide as its inner block.
+    const s = try laid.rectOf("s");
+    try testing.expectEqual(@as(i32, 10 + 2), s[2]);
+    const arrow = widgetOf(&laid, "s").?;
+    try testing.expectEqual(fx_mod.Widget.Kind.arrow, arrow.kind);
+    try testing.expectEqual(fx_mod.Widget.Column.leftward, arrow.column);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .effect and item.box.node == byId(&laid, "s")) {
+            try testing.expectEqual(s[1] + s[3], px(item.y + item.height));
+            try testing.expectEqual(s[2], px(item.width));
+        }
+    }
+}
+
+test "vertical fields (row 17's G): the arrows turned with a column - Up and Down along it, Left and Right from line to line, a list's options across -, a range stepped and pressed as Blink has it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, select { margin: 0 } .v { writing-mode: vertical-rl } .l { writing-mode: vertical-lr }</style>
+        \\<input id=q class=v value=abcd><textarea id=t class=v>ab
+        \\cd</textarea><textarea id=u class=l>ab
+        \\cd</textarea><input id=h value=abcd>
+        \\<input id=r class=v type=range min=0 max=10 value=5><input id=w type=range min=0 max=10 value=5 style="writing-mode: sideways-lr">
+        \\<select id=s class=v size=3><option>a<option selected>b<option>c</select>
+    , 400, 400);
+    defer laid.deinit();
+    // Down a line of text: Up back a character; Left nothing, as Up
+    // across.
+    _ = try pressOn(&laid, "q");
+    laid.page.forms.caret = 4;
+    laid.page.forms.anchor = 4;
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "q", "abXcd");
+    // Across, Up does nothing in a line of text.
+    _ = try pressOn(&laid, "h");
+    laid.page.forms.caret = 4;
+    laid.page.forms.anchor = 4;
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "h", "abcdX");
+    // In vertical-rl, Left to the next line, Down on along it.
+    _ = try pressOn(&laid, "t");
+    laid.page.forms.caret = 0;
+    laid.page.forms.anchor = 0;
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "t", "ab\ncXd");
+    // In vertical-lr, Right to the next line.
+    _ = try pressOn(&laid, "u");
+    laid.page.forms.caret = 1;
+    laid.page.forms.anchor = 1;
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "u", "ab\ncXd");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(@as(u32, 2), laid.page.forms.caret);
+    // A range down vertical-rl: up toward its foot and its right side.
+    _ = try pressOn(&laid, "r");
+    try expectValue(&laid, "r", "5");
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try expectValue(&laid, "r", "7");
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "r", "4");
+    // Pressed at its top: its least; read up from its foot in
+    // sideways-lr, its most.
+    const rr = laid.page.nodeBox(byId(&laid, "r")).?;
+    _ = try laid.page.activate(byId(&laid, "r"), rr.x + seam.unit, rr.y);
+    try expectValue(&laid, "r", "0");
+    const wr = laid.page.nodeBox(byId(&laid, "w")).?;
+    _ = try laid.page.activate(byId(&laid, "w"), wr.x + seam.unit, wr.y);
+    try expectValue(&laid, "w", "10");
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try expectValue(&laid, "w", "9");
+    // A list's options from the right: Left chooses the next.
+    _ = try pressOn(&laid, "s");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "s", "c");
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try expectValue(&laid, "s", "a");
+}
+
+test "vertical fields (row 17's G): the caret and what is marked drawn across a column, a press finding its place down it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; caret-color: rgb(255, 0, 0); writing-mode: vertical-rl }</style>
+        \\<input id=q value=abc>
+    , 400, 300);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    // A press past its text: the caret at its end.
+    const r = laid.page.nodeBox(q).?;
+    _ = try laid.page.activate(q, r.x + seam.unit * 5, r.y + r.height - seam.unit * 3);
+    try testing.expectEqual(@as(u32, 3), laid.page.forms.caret);
+    var caret: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.height == seam.unit and item.colour == 0xFFFF0000) caret = item;
+    }
+    // After three characters of five pixels down, past its border; as
+    // wide as the column's text.
+    try testing.expectEqual(@as(i32, 17), px(caret.?.y));
+    try testing.expectEqual(@as(i32, 10), px(caret.?.width));
+    _ = try laid.page.key(html_api.HTMLKEY_UP | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_UP | html_api.HTMLKEYF_SHIFT);
+    var marked: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == q and item.height == 10 * seam.unit) marked = item;
+    }
+    try testing.expectEqual(@as(i32, 7), px(marked.?.y));
+    // A press on its second character, nearer its start: before it.
+    _ = try laid.page.activate(q, r.x + seam.unit * 5, r.y + 8 * seam.unit);
+    try testing.expectEqual(@as(u32, 1), laid.page.forms.caret);
+}

@@ -51,6 +51,12 @@ const _page = @import("_page.zig");
 ///   step a range, and choose a select's next option or the one before;
 ///   Space or Alt and an arrow opens a select's list, Space or Enter
 ///   closes it.
+/// - In a field set down a column - its writing mode vertical, since
+///   1.32 -, the arrows are turned with it, as Blink's and Gecko's are:
+///   Down moves on along the column (Up in `sideways-lr`), Left and
+///   Right from line to line - Left to the next in `vertical-rl` -, and
+///   choose a list's option, which lie across; a range steps up by the
+///   arrows toward its inline-end side and its line-over side.
 /// - Escape closes a select's list open, else hides the `auto` popover
 ///   shown last, or closes the modal dialog shown last, unless it says
 ///   `closedby=none`; a `manual` popover stays.

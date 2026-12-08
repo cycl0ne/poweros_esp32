@@ -29,6 +29,17 @@
 //! by the system's sheet (`look.zig`), as are the fonts, the borders,
 //! the paddings and the colours of them all, chosen to look as the
 //! fields of the browsers do.
+//!
+//! **Down a column** (a vertical writing mode, web-features'
+//! `vertical-form-controls`, since 1.32): a field with content of its
+//! own is laid out in a turned frame as any element is (`frame.zig`) -
+//! `size` characters down, a line across; its text set down its column,
+//! the caret and what is marked drawn across it, a select's arrow at
+//! its foot pointing to the side its blocks go to. A range runs down
+//! (16 by 129), a meter and a progress bar fill down from their
+//! inline-start side - their bottom read up -, a checkbox, a radio
+//! button and a colour stay upright. The arrows are turned with the
+//! column as Blink and Gecko turn them (`act.zig`).
 
 const std = @import("std");
 const mem = std.mem;

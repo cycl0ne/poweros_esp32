@@ -1693,16 +1693,27 @@ pub const Painter = struct {
     }
 
     /// A select's arrow, in the room its inner block keeps at its end
-    /// (`fields.arrowRoom`), in its text's colour.
+    /// (`fields.arrowRoom`), in its text's colour: at the end of its
+    /// column in a vertical writing mode (since 1.32).
     fn selectArrow(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!void {
         const room = fields.arrowRoom(seam.fromPx(st.font.size));
         const inner_top = y + box.border[top] + box.padding[top];
         const inner_h = box.height - box.border[top] - box.padding[top] - box.border[bottom] - box.padding[bottom];
+        const arrow = fx_mod.Widget{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb };
+        const f = box_mod.Frame.of(st.text.writing_mode);
+        if (f.vertical()) {
+            const inner_left = x + box.border[left] + box.padding[left];
+            const inner_w = box.width - box.border[left] - box.padding[left] - box.border[right] - box.padding[right];
+            var down = arrow;
+            down.column = columnOf(f);
+            const at_top = (f == .lr_up) != (st.text.direction == .rtl);
+            return p.addWidget(box, inner_left, if (at_top) inner_top else inner_top + inner_h - room, inner_w, room, down);
+        }
         const ax = if (st.text.direction == .rtl)
             x + box.border[left] + box.padding[left]
         else
             x + box.width - box.border[right] - box.padding[right] - room;
-        try p.addWidget(box, ax, inner_top, room, inner_h, .{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb });
+        try p.addWidget(box, ax, inner_top, room, inner_h, arrow);
     }
 
     /// A field drawn whole in its content box (`fx.Widget`): a checkbox,
@@ -1756,6 +1767,13 @@ pub const Painter = struct {
             if (w.kind != .colour) w.accent = (w.accent & 0x00FFFFFF) | 0x66000000;
         }
         w.rtl = st.text.direction == .rtl;
+        // Down a column in a vertical writing mode (since 1.32), from its
+        // inline-start side: its bottom read up, or right to left.
+        const f = box_mod.Frame.of(st.text.writing_mode);
+        if (f.vertical()) {
+            w.column = columnOf(f);
+            w.rtl = (f == .lr_up) != w.rtl;
+        }
         try p.addWidget(box, cx, cy, box.contentWidth(), box.contentHeight(), w);
     }
 
@@ -3852,7 +3870,8 @@ pub const Painter = struct {
 
     /// What is marked in a text field's run (`after` false: under its
     /// text), or its caret (`after`): a line a pixel wide in
-    /// `caret-color`, its text's colour for `auto`.
+    /// `caret-color`, its text's colour for `auto`. Down a column (since
+    /// 1.32), along it: the caret a line across it.
     fn fieldMarks(p: *Painter, b: *const Box, ls: *const box_mod.Lines, f: box_mod.Fragment, text: Item, c: Caret, after: bool) Error!void {
         const it = &ls.items[f.item];
         const font = text.font orelse return;
@@ -3868,9 +3887,14 @@ pub const Painter = struct {
         }
         const low = from orelse return;
         const placeholder = b.pseudo == .placeholder;
+        const column: ?seam.Orientation = if (text.column != 0) @enumFromInt(text.column) else null;
+        // Read back from its end: right to left, or up a column.
+        const back = if (column) |o| (o == .sideways_left) != text.rtl else text.rtl;
+        const start = if (column != null) text.y else text.x;
+        const length = if (column != null) text.height else text.width;
         // How far into the run a place of what the field shows is.
         const reach = struct {
-            fn of(pp: *Painter, lss: *const box_mod.Lines, ff: box_mod.Fragment, item: *const box_mod.Item, t: Item, fnt: *anyopaque, at: u32) i32 {
+            fn of(pp: *Painter, lss: *const box_mod.Lines, ff: box_mod.Fragment, item: *const box_mod.Item, t: Item, fnt: *anyopaque, at: u32, o: ?seam.Orientation, from_end: bool, long: i32) i32 {
                 var walk = line.Walk.of(lss.anchors, item);
                 var pos: u32 = ff.start;
                 while (walk.next()) |step| {
@@ -3879,8 +3903,8 @@ pub const Painter = struct {
                     if (step.from >= at) break;
                     pos = step.end;
                 }
-                const width = if (pos > ff.start) pp.layout.fonts.widthRead(fnt, lss.text[ff.start..pos], t.spacing, t.rtl) else 0;
-                return if (t.rtl) t.width - width else width;
+                const width = if (pos > ff.start) pp.layout.fonts.lengthIn(fnt, lss.text[ff.start..pos], t.spacing, o, t.rtl) else 0;
+                return if (from_end) long - width else width;
             }
         }.of;
         if (!after) {
@@ -3888,17 +3912,22 @@ pub const Painter = struct {
             const a = @max(@min(c.at, c.anchor), low);
             const z = @min(@max(c.at, c.anchor), to);
             if (z <= a) return;
-            const x0 = reach(p, ls, f, it, text, font, a);
-            const x1 = reach(p, ls, f, it, text, font, z);
-            try p.add(.{ .kind = .rect, .box = b, .x = text.x + @min(x0, x1), .y = text.y, .width = @max(seam.unit, @as(i32, @intCast(@abs(x1 - x0)))), .height = text.height, .colour = c.highlight });
+            const x0 = reach(p, ls, f, it, text, font, a, column, back, length);
+            const x1 = reach(p, ls, f, it, text, font, z, column, back, length);
+            const near = start + @min(x0, x1);
+            const span = @max(seam.unit, @as(i32, @intCast(@abs(x1 - x0))));
+            if (column != null) return p.add(.{ .kind = .rect, .box = b, .x = text.x, .y = near, .width = text.width, .height = span, .colour = c.highlight });
+            try p.add(.{ .kind = .rect, .box = b, .x = near, .y = text.y, .width = span, .height = text.height, .colour = c.highlight });
             return;
         }
         const at: u32 = if (placeholder) low else c.at;
         if (at < low or at > to) return;
         const st = b.style;
         const colour = if (st.ui.caret_color_auto) textColourOf(st) else colourOf(st, st.ui.caret_color);
-        const x = text.x + (if (placeholder) (if (text.rtl) text.width else 0) else reach(p, ls, f, it, text, font, at));
-        try p.add(.{ .kind = .rect, .box = b, .x = @min(x, text.x + text.width) - (if (text.rtl) seam.unit else 0), .y = text.y, .width = seam.unit, .height = text.height, .colour = colour });
+        const x = start + (if (placeholder) (if (back) length else 0) else reach(p, ls, f, it, text, font, at, column, back, length));
+        const placed = @min(x, start + length) - (if (back) seam.unit else 0);
+        if (column != null) return p.add(.{ .kind = .rect, .box = b, .x = text.x, .y = placed, .width = text.width, .height = seam.unit, .colour = colour });
+        try p.add(.{ .kind = .rect, .box = b, .x = placed, .y = text.y, .width = seam.unit, .height = text.height, .colour = colour });
     }
 
     fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i32) Error!void {
@@ -3948,9 +3977,8 @@ pub const Painter = struct {
     /// `sideways-lr` -, its text set down its column with the lines its
     /// decorations draw beside it, its inline blocks; a `line-clamp`'s
     /// last line, and a line `text-overflow` cuts, end with their mark at
-    /// the end of the column. A `::first-line`'s background, a summary's
-    /// triangle and a field's caret and selection are not drawn down a
-    /// column (not yet: vertical fields are row 17's part G).
+    /// the end of the column; a `::first-line`'s background, a summary's
+    /// triangle, a field's caret and what is marked in it (since 1.32).
     fn columnLines(p: *Painter, block: *const Box, ls: *const box_mod.Lines, x: i32, y: i32, only: ?u32) Error!void {
         const cx = x + block.border[left] + block.padding[left];
         const cy = y + block.border[top] + block.padding[top];
@@ -3961,6 +3989,11 @@ pub const Painter = struct {
             (block.marker == null or block.flags.marker_outside) and p.layered.get(block) == null;
         const owners = if (whole) null else try ownersOf(p.memory, ls);
         defer if (owners) |o| p.memory.free(u32, o);
+        if (only == null) {
+            if (block.line) |line_style| {
+                if (hasBackground(line_style)) try p.firstLineColumn(block, line_style, ls, cx, cy);
+            }
+        }
         const want: u32 = only orelse no_owner;
         const up = ls.frame == .lr_up;
         const high = block.contentHeight();
@@ -4048,7 +4081,7 @@ pub const Painter = struct {
         const strip = cx + g.x;
         const right_over = ls.frame != .lr_up;
         const point = strip + (if (right_over) sides[1] else sides[0]);
-        const run = Item{
+        var run = Item{
             .kind = .text,
             .box = b,
             .x = strip,
@@ -4068,11 +4101,58 @@ pub const Painter = struct {
         const was = p.column_run;
         p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o };
         defer p.column_run = was;
+        // A summary's marker: its triangle drawn, as across (since 1.32).
+        if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
+            if (disclosureOf(text)) |open| try p.columnDisclosure(&run, face, o, open, ls.frame);
+        }
         if (p.coverage == null) try p.textShadows(b, st, run, !g.tab, face, strip, point, length, g.first_line);
+        // A field's selection and caret along it (since 1.32).
+        const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
+        if (caret) |c| try p.fieldMarks(b, ls, g, run, c, false);
         if (!g.tab and text.len > 0) try p.addText(st, run);
+        if (caret) |c| try p.fieldMarks(b, ls, g, run, c, true);
         p.coverage_lines = p.coverage != null;
         defer p.coverage_lines = false;
         try p.decorations(b, face, strip, point, length, g.first_line);
+    }
+
+    /// A summary's marker set down a column (`columnText`, since 1.32):
+    /// its triangle drawn in place of the font's character in the
+    /// middle of the room that takes, `run` left the rest of its text.
+    fn columnDisclosure(p: *Painter, run: *Item, face: *const box_mod.Face, o: seam.Orientation, open: bool, f: box_mod.Frame) Error!void {
+        const back = (o == .sideways_left) != run.rtl;
+        const advance = p.layout.fonts.lengthIn(face.font, run.text[0..3], .{}, o, run.rtl);
+        const side = @divTrunc(face.metrics.ascent * 9, 20);
+        const gx = run.x + @divTrunc(run.width - side, 2);
+        const gy = (if (back) run.y + run.height - advance else run.y) + @divTrunc(advance - side, 2);
+        try p.addWidget(run.box, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = run.colour, .checked = open, .rtl = back, .column = columnOf(f) });
+        run.text = run.text[3..];
+        if (!back) run.y += advance;
+        run.height -= advance;
+    }
+
+    /// A block's first formatted line's own box (`::first-line`) down a
+    /// column (`firstLineBox`, since 1.32): its background behind the
+    /// line's content, as wide as its font's line about the baseline.
+    fn firstLineColumn(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, cx: i32, cy: i32) Error!void {
+        if (ls.lines.len == 0) return;
+        const ln = ls.lines[0];
+        const frags = ls.fragments[ln.first..][0..ln.count];
+        if (frags.len == 0 or !frags[0].first_line) return;
+        const high = block.contentHeight();
+        const up = ls.frame == .lr_up;
+        var from: i32 = std.math.maxInt(i32);
+        var to: i32 = std.math.minInt(i32);
+        for (frags) |g| {
+            const at = alongOf(g, high, up);
+            from = @min(from, at);
+            to = @max(to, at + g.height);
+        }
+        const face = try p.layout.face(st.font);
+        const sides = line.orientationIn(block.style.text.writing_mode, st).sides(&face.metrics);
+        const point = cx + ln.baseline;
+        const area = Area{ .x = point - (if (up) sides[0] else sides[1]), .y = cy + (if (up) high - to else from), .width = sides[0] + sides[1], .height = to - from };
+        try p.background(block, st, area, all_sides, area, null);
     }
 
     /// Where a line set down a column is cut for `mark` (`cutLine`):
@@ -5014,6 +5094,12 @@ fn onAccent(accent: u32) u32 {
     const b: f32 = @floatFromInt(accent & 0xFF);
     const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6;
     return if (light) 0xFF000000 else 0xFFFFFFFF;
+}
+
+/// The side a vertical field's blocks go to (`fx.Widget.column`): the
+/// left in `vertical-rl` and `sideways-rl`.
+fn columnOf(f: box_mod.Frame) fx_mod.Widget.Column {
+    return if (f == .rl) .leftward else .rightward;
 }
 
 /// Whether a field is drawn as the system draws it: its `appearance`

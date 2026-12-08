@@ -445,11 +445,27 @@ pub const Widget = struct {
     /// How far along a range, a meter or a progress bar is, 0 to 1;
     /// none for a progress bar that does not say.
     value: ?f32 = null,
-    /// From right to left: a bar fills from its right.
+    /// From right to left: a bar fills from its right - from its bottom
+    /// down a column.
     rtl: bool = false,
+    /// Set down a column, its writing mode vertical (since 1.32): a
+    /// range's, a meter's and a progress bar's track runs down; a
+    /// select's arrow and an open disclosure triangle point to the side
+    /// its blocks go to - the left in `vertical-rl` -, a closed one down
+    /// the column, up it where `rtl`.
+    column: Column = .across,
 
     pub const Kind = enum { checkbox, radio, range, meter, progress, colour, arrow, disclosure };
+    pub const Column = enum(u8) { across, leftward, rightward };
 };
+
+/// A rectangle along a field's track and across it (`Widget.column`):
+/// `a` along, `c` across, as the page has it.
+const Laid = struct { x: f32, y: f32, width: f32, height: f32 };
+
+fn laid(down: bool, a: f32, c: f32, along: f32, across: f32) Laid {
+    return if (down) .{ .x = c, .y = a, .width = across, .height = along } else .{ .x = a, .y = c, .width = along, .height = across };
+}
 
 pub const Effect = union(enum) {
     round: RoundFill,
@@ -975,32 +991,44 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             circle(vb, canvas, path, cx, cy, r - 1, w.ground);
         },
         .range => {
-            // A track across the middle, filled with the accent up to
-            // the thumb, a round thumb in the accent.
+            // A track across the middle - down it in a column -, filled
+            // with the accent up to the thumb, a round thumb in the
+            // accent.
             const at = w.value orelse 0.5;
-            const thumb = @min(w.height, 16) / 2;
-            const track_h: f32 = @min(w.height, 4);
-            const ty = y + (w.height - track_h) / 2;
-            const travel = @max(0, w.width - 2 * thumb);
-            const tx = if (w.rtl) x + thumb + travel * (1 - at) else x + thumb + travel * at;
+            const down = w.column != .across;
+            const long = if (down) w.height else w.width;
+            const thick = if (down) w.width else w.height;
+            const a0 = if (down) w.y else w.x;
+            const c0 = if (down) w.x else w.y;
+            const a = if (down) y else x;
+            const c = if (down) x else y;
+            const thumb = @min(thick, 16) / 2;
+            const track_h: f32 = @min(thick, 4);
+            const tc = c + (thick - track_h) / 2;
+            const travel = @max(0, long - 2 * thumb);
+            const ta = if (w.rtl) a + thumb + travel * (1 - at) else a + thumb + travel * at;
             vb.ClearPath(path);
-            rounded(vb, path, w.x, w.y + (w.height - track_h) / 2, w.width, track_h, track_h / 2, ox, oy);
+            const t = laid(down, a0, c0 + (thick - track_h) / 2, long, track_h);
+            rounded(vb, path, t.x, t.y, t.width, t.height, track_h / 2, ox, oy);
             fill(vb, canvas, path, w.frame);
             vb.ClearPath(path);
-            rounded(vb, path, w.x + 1, w.y + (w.height - track_h) / 2 + 1, w.width - 2, track_h - 2, track_h / 2 - 1, ox, oy);
+            const in = laid(down, a0 + 1, c0 + (thick - track_h) / 2 + 1, long - 2, track_h - 2);
+            rounded(vb, path, in.x, in.y, in.width, in.height, track_h / 2 - 1, ox, oy);
             fill(vb, canvas, path, w.track);
             vb.ClearPath(path);
-            if (w.rtl) {
-                vb.AddRect(path, &.{ .x = tx, .y = ty, .width = x + w.width - tx, .height = track_h }, track_h / 2, track_h / 2);
-            } else {
-                vb.AddRect(path, &.{ .x = x, .y = ty, .width = tx - x, .height = track_h }, track_h / 2, track_h / 2);
-            }
+            const done = if (w.rtl) laid(down, ta, tc, a + long - ta, track_h) else laid(down, a, tc, ta - a, track_h);
+            vb.AddRect(path, &.{ .x = done.x, .y = done.y, .width = done.width, .height = done.height }, track_h / 2, track_h / 2);
             fill(vb, canvas, path, w.accent);
-            circle(vb, canvas, path, tx, y + w.height / 2, thumb, w.accent);
+            const middle = c + thick / 2;
+            circle(vb, canvas, path, if (down) middle else ta, if (down) ta else middle, thumb, w.accent);
         },
         .meter, .progress => {
-            // A rounded track, filled as far as it goes.
-            const r = @min(w.height / 2, 5);
+            // A rounded track, filled as far as it goes - down it in a
+            // column.
+            const down = w.column != .across;
+            const long = if (down) w.height else w.width;
+            const thick = if (down) w.width else w.height;
+            const r = @min(thick / 2, 5);
             vb.ClearPath(path);
             rounded(vb, path, w.x, w.y, w.width, w.height, r, ox, oy);
             fill(vb, canvas, path, w.frame);
@@ -1008,14 +1036,17 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             rounded(vb, path, w.x + 1, w.y + 1, w.width - 2, w.height - 2, @max(0, r - 1), ox, oy);
             fill(vb, canvas, path, w.track);
             const at = w.value orelse return;
-            const filled = (w.width - 2) * std.math.clamp(at, 0, 1);
+            const filled = (long - 2) * std.math.clamp(at, 0, 1);
             if (filled <= 0) return;
             vb.ClearPath(path);
             rounded(vb, path, w.x + 1, w.y + 1, w.width - 2, w.height - 2, @max(0, r - 1), ox, oy);
             if (vb.PushClip(canvas, path, null, vector.RULE_NONZERO) != 0) return;
             vb.ClearPath(path);
-            const fx0 = if (w.rtl) x + w.width - 1 - filled else x + 1;
-            vb.AddRect(path, &.{ .x = fx0, .y = y + 1, .width = filled, .height = w.height - 2 }, 0, 0);
+            const a = if (down) y else x;
+            const c = if (down) x else y;
+            const f0 = if (w.rtl) a + long - 1 - filled else a + 1;
+            const bar = laid(down, f0, c + 1, filled, thick - 2);
+            vb.AddRect(path, &.{ .x = bar.x, .y = bar.y, .width = bar.width, .height = bar.height }, 0, 0);
             fill(vb, canvas, path, w.accent);
             vb.PopClip(canvas);
         },
@@ -1033,26 +1064,40 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             fill(vb, canvas, path, w.accent);
         },
         .arrow => {
-            // A select's: a chevron pointing down, in the middle of the
-            // room at its end.
+            // A select's: a chevron pointing down - in a column to the
+            // side its blocks go to -, in the middle of the room at its
+            // end.
             const half = @min(w.width, w.height) * 0.2;
             const cx = x + w.width / 2;
             const cy = y + w.height / 2;
             vb.ClearPath(path);
-            vb.MoveTo(path, cx - half, cy - half / 2);
-            vb.LineTo(path, cx, cy + half / 2);
-            vb.LineTo(path, cx + half, cy - half / 2);
+            if (w.column != .across) {
+                const d: f32 = if (w.column == .leftward) -1 else 1;
+                vb.MoveTo(path, cx - d * half / 2, cy - half);
+                vb.LineTo(path, cx + d * half / 2, cy);
+                vb.LineTo(path, cx - d * half / 2, cy + half);
+            } else {
+                vb.MoveTo(path, cx - half, cy - half / 2);
+                vb.LineTo(path, cx, cy + half / 2);
+                vb.LineTo(path, cx + half, cy - half / 2);
+            }
             _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.accent) }, &.{ .width = 1.5, .join = vector.JOIN_MITER, .cap = vector.CAP_BUTT });
         },
         .disclosure => {
             // A summary's marker (`disclosure-open`, `-closed`): a
             // triangle pointing down, or to the end.
-            const pts: [3][2]f32 = if (w.checked)
-                .{ .{ 0, 0.1 }, .{ 1, 0.1 }, .{ 0.5, 0.97 } }
-            else if (w.rtl)
-                .{ .{ 0.9, 0 }, .{ 0.03, 0.5 }, .{ 0.9, 1 } }
-            else
-                .{ .{ 0.1, 0 }, .{ 0.97, 0.5 }, .{ 0.1, 1 } };
+            // Down a column (since 1.32): closed pointing down it - up
+            // it read up -, open to the side its blocks go to.
+            const Points = enum { down, up, left, right };
+            const points: Points = if (w.column != .across)
+                (if (w.checked) (if (w.column == .leftward) .left else .right) else if (w.rtl) .up else .down)
+            else if (w.checked) .down else if (w.rtl) .left else .right;
+            const pts: [3][2]f32 = switch (points) {
+                .down => .{ .{ 0, 0.1 }, .{ 1, 0.1 }, .{ 0.5, 0.97 } },
+                .up => .{ .{ 0, 0.9 }, .{ 1, 0.9 }, .{ 0.5, 0.03 } },
+                .left => .{ .{ 0.9, 0 }, .{ 0.03, 0.5 }, .{ 0.9, 1 } },
+                .right => .{ .{ 0.1, 0 }, .{ 0.97, 0.5 }, .{ 0.1, 1 } },
+            };
             vb.ClearPath(path);
             vb.MoveTo(path, x + pts[0][0] * w.width, y + pts[0][1] * w.height);
             vb.LineTo(path, x + pts[1][0] * w.width, y + pts[1][1] * w.height);

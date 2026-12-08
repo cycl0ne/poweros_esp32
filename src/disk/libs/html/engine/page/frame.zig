@@ -47,9 +47,13 @@
 //! and height then swapped into its parent's frame, where it has no
 //! baseline but what aligns it makes of its edges. What it adds to its
 //! parent's widths is its height so laid out (`crossingSizes`). A
-//! picture and a form control stay in their parent's frame. A page
-//! whose boxes are all `horizontal-tb` runs none of this: one that is
-//! not is met as the page is laid out, which is then laid out again
+//! picture and a form control drawn whole - a checkbox, a range, a
+//! meter - stay in their parent's frame, their natural sizes along
+//! their own lines and across them (`flow.naturalOf`); a field with
+//! content of its own - a line of text, a text field of lines, a
+//! button, a select - has a frame as any element does (since 1.32). A
+//! page whose boxes are all `horizontal-tb` runs none of this: one that
+//! is not is met as the page is laid out, which is then laid out again
 //! with its boxes in their frames (`note`, `Page.layOutRoot`).
 //!
 //! **Positioned across frames.** A box positioned absolutely whose
@@ -314,10 +318,10 @@ pub inline fn note(l: *Layout, b: *const Box) void {
 /// The frame a box lays its content out in, laid out itself in `outer`:
 /// that of its writing mode, which only an element's box of its own
 /// has - not an anonymous box, an inline one, a row or a column, nor a
-/// picture or a form control, whose sizes are physical ones. The root
-/// is not an orthogonal flow: where its writing mode crosses the
-/// principal one, it lays its content out in that, as Blink has it
-/// (CSS Writing Modes 3's 8, csswg-drafts issue 3066).
+/// picture or a form control drawn whole, whose sizes are physical ones
+/// (`mayTurn`). The root is not an orthogonal flow: where its writing
+/// mode crosses the principal one, it lays its content out in that, as
+/// Blink has it (CSS Writing Modes 3's 8, csswg-drafts issue 3066).
 fn frameFor(b: *const Box, outer: Frame) Frame {
     if (!mayTurn(b)) return outer;
     const own = Frame.of(b.style.text.writing_mode);
@@ -329,7 +333,7 @@ fn frameFor(b: *const Box, outer: Frame) Frame {
 /// the box itself says, its style not read.
 fn mayTurn(b: *const Box) bool {
     if (b.flags.anonymous or b.kind == .@"inline" or b.kind == .text or b.kind == .line_break) return false;
-    if (b.flags.replaced or b.field != .none) return false;
+    if (b.flags.replaced) return false;
     return switch (b.part) {
         .row_group, .row, .column_group, .column => false,
         else => true,

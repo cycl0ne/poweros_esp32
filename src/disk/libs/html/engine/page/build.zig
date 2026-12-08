@@ -69,6 +69,7 @@ const sources = @import("sources.zig");
 const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const frame_mod = @import("frame.zig");
 const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
@@ -1784,11 +1785,15 @@ pub const Builder = struct {
             edges.* = .{};
             const rtl = parent.text.direction == .rtl;
             const size = seam.fromPx(parent.font.size);
-            edges.padding[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
-            edges.padding[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrowRoom(size)) };
+            // Seen along its lines - down its column in a vertical
+            // writing mode (since 1.32) -, put onto the physical sides.
+            var room: [4]css.LengthPercentage = edges.padding;
+            room[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
+            room[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrowRoom(size)) };
             // And a pixel above and below (Blink's `PopupInternalPadding`).
-            edges.padding[0] = .{ .kind = .length, .px = 1 };
-            edges.padding[2] = .{ .kind = .length, .px = 1 };
+            room[0] = .{ .kind = .length, .px = 1 };
+            room[2] = .{ .kind = .length, .px = 1 };
+            edges.padding = frame_mod.physical(css.LengthPercentage, room, box_mod.Frame.of(parent.text.writing_mode));
             style.edges = edges;
         }
         return style;

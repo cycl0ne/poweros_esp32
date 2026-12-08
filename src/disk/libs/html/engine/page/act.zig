@@ -8,7 +8,9 @@
 //! so -, an option of a list chosen, a link followed, a file field
 //! asking for files; text typed into a field, the caret moved and text
 //! marked with the arrows, Home and End, Enter sending the form a field
-//! is in (§4.10.21.2's implicit submission).
+//! is in (§4.10.21.2's implicit submission). In a field set down a
+//! column the arrows are turned with it, and a press finds its place
+//! along it (since 1.32).
 //!
 //! Dialogs and popovers (HTML's §4.11.4, §6.12) are shown and hidden by
 //! the buttons that name them - `commandfor` with `command`
@@ -44,6 +46,9 @@ const submit = @import("submit.zig");
 const line = @import("line.zig");
 const seam = @import("seam.zig");
 const top_mod = @import("top.zig");
+const box_mod = @import("box.zig");
+const frame_mod = @import("frame.zig");
+const scrolling = @import("scrolling.zig");
 
 const Page = page_mod.Page;
 const Node = tree.Node;
@@ -171,8 +176,15 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
     if (mem.eql(u8, t, "range")) {
         if (labelled) return .{};
         const r = page.nodeBox(node) orelse return .{};
-        if (r.width <= 0) return .{};
-        const share = std.math.clamp(@as(f64, @floatFromInt(x - r.x)) / @as(f64, @floatFromInt(r.width)), 0, 1);
+        // Down a column (since 1.32): from its top, or its bottom where
+        // its inline-start side is there.
+        const column = columnOf(page, node);
+        const along: [2]i32 = if (column != null) .{ y - r.y, r.height } else .{ x - r.x, r.width };
+        if (along[1] <= 0) return .{};
+        var share = std.math.clamp(@as(f64, @floatFromInt(along[0])) / @as(f64, @floatFromInt(along[1])), 0, 1);
+        if (column) |c| if (c.start_down) {
+            share = 1 - share;
+        };
         const lo = fields.number(tree.attributeValue(node, "min") orelse "0") orelse 0;
         var hi = fields.number(tree.attributeValue(node, "max") orelse "100") orelse 100;
         if (hi < lo) hi = lo;
@@ -512,7 +524,7 @@ pub fn key(page: *Page, k: u32) Error!u32 {
             const r = try implicitSubmission(page, form);
             return finish(page, r.changed, r.answer);
         }
-        return finish(page, try edit(page, focus, code, shift, control_held), NONE);
+        return finish(page, try edit(page, focus, turnedKey(page, focus, code), shift, control_held), NONE);
     }
     const space = code == ' ' and !control_held;
     const enter = code == sdk_html.HTMLKEY_ENTER;
@@ -547,7 +559,10 @@ pub fn key(page: *Page, k: u32) Error!u32 {
                 return finish(page, true, NONE);
             }
         }
-        return finish(page, try chooseNext(page, focus, code), NONE);
+        // A list's options go along its blocks: to the left in
+        // `vertical-rl` (since 1.32).
+        const along = if (fields.isList(focus)) turnedKey(page, focus, code) else code;
+        return finish(page, try chooseNext(page, focus, along), NONE);
     }
     if (!isHtml(focus, .input)) return NONE;
     const t = states.inputType(focus);
@@ -568,7 +583,7 @@ pub fn key(page: *Page, k: u32) Error!u32 {
         return finish(page, true, NONE);
     }
     if (mem.eql(u8, t, "range")) {
-        const step: ?bool = switch (code) {
+        const step: ?bool = if (columnOf(page, focus)) |c| c.rangeStep(code) else switch (code) {
             sdk_html.HTMLKEY_RIGHT, sdk_html.HTMLKEY_UP => true,
             sdk_html.HTMLKEY_LEFT, sdk_html.HTMLKEY_DOWN => false,
             else => null,
@@ -692,6 +707,53 @@ fn stepRange(page: *Page, range: *const Node, up: bool) Error!bool {
     defer after.deinit(page.memory);
     try forms_mod.value(&page.forms, range, &after, page.memory);
     return !mem.eql(u8, after.items(), value.items());
+}
+
+// --- fields down a column ------------------------------------------------------------------
+
+/// How a field in a vertical writing mode lies (since 1.32): its frame,
+/// and where its inline-start side is - its bottom read up, or from
+/// right to left.
+const Column = struct {
+    frame: box_mod.Frame,
+    start_down: bool,
+
+    /// A range's step by an arrow, as Blink maps them: up toward its
+    /// inline-end side and its line-over side - the right, the left in
+    /// `sideways-lr` -, down toward the others.
+    fn rangeStep(c: Column, code: u32) ?bool {
+        const end = if (c.start_down) sdk_html.HTMLKEY_UP else sdk_html.HTMLKEY_DOWN;
+        const start = if (c.start_down) sdk_html.HTMLKEY_DOWN else sdk_html.HTMLKEY_UP;
+        const over = if (c.frame == .lr_up) sdk_html.HTMLKEY_LEFT else sdk_html.HTMLKEY_RIGHT;
+        const under = if (c.frame == .lr_up) sdk_html.HTMLKEY_RIGHT else sdk_html.HTMLKEY_LEFT;
+        if (code == end or code == over) return true;
+        if (code == start or code == under) return false;
+        return null;
+    }
+};
+
+/// A field's writing mode where it is vertical; null across.
+fn columnOf(page: *Page, node: *const Node) ?Column {
+    const st = scrolling.styleOf(page, node) orelse return null;
+    const f = box_mod.Frame.of(st.text.writing_mode);
+    if (!f.vertical()) return null;
+    return .{ .frame = f, .start_down = (f == .lr_up) != (st.text.direction == .rtl) };
+}
+
+/// An arrow key as a field set down a column takes it (since 1.32): the
+/// arrow toward its line-right side as Right - the next character -,
+/// toward its block-end side as Down - the next line, the next option;
+/// the left in `vertical-rl` -, as Blink and Gecko move along vertical
+/// text. Any other key as it is.
+fn turnedKey(page: *Page, node: *const Node, code: u32) u32 {
+    const c = columnOf(page, node) orelse return code;
+    const keys = [4]u32{ sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_RIGHT, sdk_html.HTMLKEY_DOWN, sdk_html.HTMLKEY_LEFT };
+    // The key toward each physical side - top, right, bottom, left.
+    const toward = frame_mod.physical(u32, keys, c.frame);
+    for (keys, 0..) |k, side| {
+        if (code == k) return toward[side];
+    }
+    return code;
 }
 
 // --- typing -----------------------------------------------------------------------------
@@ -870,10 +932,16 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
         const f = ls.fragments[item.fragment];
         const it = &ls.items[f.item];
         if (it.box.node != field or it.box.pseudo != .value) continue;
-        const distance: i32 = if (y < item.y) item.y - y else if (y >= item.y + item.height) y - item.y - item.height + 1 else 0;
+        // Across its line and along it - down a column (since 1.32),
+        // read up it from its bottom where it is so drawn.
+        const column: ?seam.Orientation = if (item.column != 0) @enumFromInt(item.column) else null;
+        const across: [3]i32 = if (column != null) .{ x, item.x, item.width } else .{ y, item.y, item.height };
+        const distance: i32 = if (across[0] < across[1]) across[1] - across[0] else if (across[0] >= across[1] + across[2]) across[0] - across[1] - across[2] + 1 else 0;
         if (distance > best_distance) continue;
         const font = item.font orelse continue;
-        const want = if (item.rtl) item.x + item.width - x else x - item.x;
+        const back = if (column) |o| (o == .sideways_left) != item.rtl else item.rtl;
+        const along: [3]i32 = if (column != null) .{ y, item.y, item.height } else .{ x, item.x, item.width };
+        const want = if (back) along[1] + along[2] - along[0] else along[0] - along[1];
         var w = line.Walk.of(ls.anchors, it);
         var nearest: ?usize = null;
         var nearest_gap: i32 = std.math.maxInt(i32);
@@ -887,7 +955,7 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
                 nearest_gap = gap;
                 first = false;
             }
-            const reach = fonts.widthRead(font, ls.text[f.start..step.end], item.spacing, item.rtl);
+            const reach = fonts.lengthIn(font, ls.text[f.start..step.end], item.spacing, column, item.rtl);
             const gap: i32 = @intCast(@abs(want - reach));
             if (gap < nearest_gap) {
                 nearest = step.to;

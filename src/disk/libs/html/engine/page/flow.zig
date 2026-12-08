@@ -610,8 +610,13 @@ fn naturalOf(box: *const Box) Natural {
         // as it is stretched to, as the browsers' fields are.
         if (box.style.ui.appearance != .none) {
             if (fields.naturalSize(box.field)) |size| {
-                n.width = size[0];
-                n.height = size[1];
+                // Along its own lines and across them - a range down
+                // its column in a vertical writing mode (since 1.32) -,
+                // seen in the frame it is laid out in.
+                const own = box_mod.Frame.of(box.style.text.writing_mode);
+                const across = own.vertical() != box.frame.vertical();
+                n.width = size[if (across) 1 else 0];
+                n.height = size[if (across) 0 else 1];
             }
         }
         const ar = box.style.box.aspect_ratio;
