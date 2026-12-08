@@ -4856,7 +4856,7 @@ test "LoadSeg, UnLoadSeg: segments relocated, the entry, a file that isn't one" 
     // Memory loaded code may use: PSRAM on the board, here a buffer that is
     // its own instruction view (exec's CodeAddress). The RAM disk's files
     // come out of it too, being the region MEMF_ANY tries first.
-    var code_ram: [16384]u8 align(16) = undefined;
+    var code_ram: [65536]u8 align(16) = undefined;
     _ = kexec.AddMemList(kexec.SysBase, code_ram.len, kexec.MEMF_EXTERNAL, 0, &code_ram, "loadable").?;
     kexec.code_map.* = .{
         .data_start = @intFromPtr(&code_ram),
@@ -4892,6 +4892,16 @@ test "LoadSeg, UnLoadSeg: segments relocated, the entry, a file that isn't one" 
     try testing.expectEqual(lf.SegmentKind.code, seg.kind);
     try testing.expectEqual(lf.SegmentKind.data, data.kind);
     try testing.expectEqual(lf.SegmentKind.bss, bss.kind);
+    // On a 64-bit CPU each segment's bytes have pages of their own: they
+    // start on one, and their block reaches to the end of their last.
+    if (@sizeOf(usize) == 8) {
+        var each: ?@TypeOf(seg) = seg;
+        while (each) |one| : (each = one.next) {
+            const at = @intFromPtr(one.data.?);
+            try testing.expectEqual(@as(usize, 0), at % 4096);
+            try testing.expect(@intFromPtr(one) + one.block_size >= at + 4096);
+        }
+    }
     // The entry is where the code runs, 4 bytes in.
     try testing.expectEqual(@intFromPtr(seg.run_address.?) + 4, @intFromPtr(seg.entry.?));
     // Both words got their target segment's base.
