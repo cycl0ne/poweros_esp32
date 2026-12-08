@@ -820,6 +820,17 @@ a dash or a dot on each corner, round ones where the corners are
 round -, by vector.library as the other effects are; without it,
 whole. A side of a border with rounded corners in a colour or a
 style of its own reaches in to the middle of its corners' curves.
+Since 1.21 a transform with depth (CSS Transforms 2: `perspective`
+and `perspective()`, the turns about x and y, `translateZ()`,
+`matrix3d()` ...) draws a box's layer where its plane is seen - read
+smaller where it is farther off, cut where it would be behind the
+eye, not at all where it is turned away with
+`backface-visibility: hidden` -, by vector.library 1.7; before it, by
+the transform's 2D part. The boxes of a 3D rendering context
+(`transform-style: preserve-3d`) are drawn each on a layer of its own
+and laid down together, back to front as the eye sees them, a plane
+that crosses another cut where they meet. A clip path or a mask
+under a transform with depth is not drawn (not yet).
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 pen, mode, font, clip, spacing, smoothing and text direction are as
 they were after the call. A page not laid out, or whose last layout ran out of

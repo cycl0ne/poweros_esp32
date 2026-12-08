@@ -498,9 +498,10 @@ const Walk = struct {
     /// where what it holds is not known.
     fn landing(w: *const Walk, item: *const Item) ?Span {
         const g = w.effects[item.effect].group;
+        // A box of a 3D rendering context: anywhere the context is seen.
+        if (g.space != 0) return null;
         const ink = g.ink orelse return null;
-        var at = ink;
-        if (g.matrix) |m| at = fx.outward(fx.transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
+        const at = fx.landing(g, ink);
         const cx = fx.pixels(item.x +| w.shifts.x);
         const cy = fx.pixels(item.y +| w.shifts.y);
         return meet(.{ cx +| at[0] -| 2, cy +| at[1] -| 2, cx +| at[2] +| 2, cy +| at[3] +| 2 }, w.current);
@@ -640,6 +641,13 @@ fn sameEffect(a_fx: *const fx.Store, a: fx.Effect, b_fx: *const fx.Store, b: fx.
             y.backdrop = .{ 0, 0 };
             x.masks = .{ 0, 0 };
             y.masks = .{ 0, 0 };
+            // A place in a 3D rendering context: what it is compared.
+            const as = a_fx.spaceOf(x);
+            const bs = b_fx.spaceOf(y);
+            if ((as == null) != (bs == null)) return false;
+            if (as != null and !std.meta.eql(as.?, bs.?)) return false;
+            x.space = 0;
+            y.space = 0;
             // As far as what it holds reaches: what it holds compared.
             x.ink = null;
             y.ink = null;

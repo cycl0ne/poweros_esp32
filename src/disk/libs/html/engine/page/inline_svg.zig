@@ -401,8 +401,8 @@ pub const Out = struct {
                 .scale => try o.print("scale({d},{d})", .{ v[0], v[1] }),
                 .rotate => try o.print("rotate({d}deg)", .{v[0]}),
                 .skew => try o.print("skew({d}deg,{d}deg)", .{ v[0], v[1] }),
-                // The three-dimensional functions (css.library 1.20)
-                // passed by for now.
+                // SVG's own transforms have no depth: those with it are
+                // not passed on (not yet).
                 else => {},
             }
         }

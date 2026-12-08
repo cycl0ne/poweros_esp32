@@ -1882,3 +1882,87 @@ test "html: the boxes that move drawn apart in a box that scrolls: wherever it i
         }
     }
 }
+
+test "html: 3D transforms (1.21): a box turned about y under its parent's perspective drawn where its plane is seen - its near edge taller than the box, its far edge shorter -; a card turned to its back with backface-visibility: hidden shows its back; planes in a 3D rendering context drawn as the eye sees them, not in the page's order - the nearer over the farther, two that cross each over the other where it is nearer" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What draws the planes.
+    const vector_init = @import("../../vector/vector_init.zig");
+    const painter = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoVector;
+    const vector_lib: *exec.Library = @ptrCast(@alignCast(painter));
+    defer _ = Rig.sys().RemLibrary(vector_lib);
+    const pages = [_][]const u8{
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 200px }
+        \\.box { width: 100px; height: 100px; background: #FF0000; transform: rotateY(40deg) }</style>
+        \\<div class=scene><div class=box></div></div>
+        ,
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 400px }
+        \\.card { width: 100px; height: 100px; position: relative; transform-style: preserve-3d; transform: rotateY(160deg) }
+        \\.face { position: absolute; inset: 0; backface-visibility: hidden } .front { background: #FF0000 } .back { background: #0000FF; transform: rotateY(180deg) }</style>
+        \\<div class=scene><div class=card><div class="face front"></div><div class="face back"></div></div></div>
+        ,
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 400px }
+        \\.space { width: 100px; height: 100px; position: relative; transform-style: preserve-3d } .space div { position: absolute; inset: 0 }
+        \\.near { background: #FF0000; transform: translateZ(30px) } .far { background: #0000FF; transform: translateZ(-30px) }</style>
+        \\<div class=scene><div class=space><div class=near></div><div class=far></div></div></div>
+        ,
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 400px }
+        \\.space { width: 100px; height: 100px; position: relative; transform-style: preserve-3d } .space div { position: absolute; inset: 0 }
+        \\.a { background: #FF0000; transform: rotateY(30deg) } .b { background: #0000FF; transform: rotateY(-30deg) }</style>
+        \\<div class=scene><div class=space><div class=a></div><div class=b></div></div></div>
+    };
+    const red: Pen = 0xFFFF0000;
+    const blue: Pen = 0xFF0000FF;
+    const black: Pen = 0xFF000000;
+    // Outside the planes: the page's white.
+    const white: Pen = 0xFFFFFFFF;
+    var view: Canvas(160, 160) = .{};
+    try view.up(gb, black);
+    defer view.down(gb);
+    const area = graphics.Rect{ .max_x = 160, .max_y = 160 };
+    for (pages, 0..) |text, n| {
+        const document = try rig.parse(text, null);
+        defer hb.DisposeHTMLDocument(document);
+        const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+        defer hb.DisposePage(page);
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 160, 160));
+        view.fill(gb, black);
+        hb.DrawPage(page, view.rp, 0, 0, &area);
+        switch (n) {
+            0 => {
+                // The near edge, at the left, from about (34, 20) to
+                // (34, 140); the far one at about x = 113, from y = 37
+                // to 123.
+                try testing.expectEqual(red, view.at(gb, 80, 80));
+                try testing.expectEqual(red, view.at(gb, 39, 26));
+                try testing.expectEqual(red, view.at(gb, 39, 134));
+                try testing.expectEqual(white, view.at(gb, 109, 31));
+                try testing.expectEqual(white, view.at(gb, 109, 129));
+                try testing.expectEqual(white, view.at(gb, 120, 80));
+                try testing.expectEqual(white, view.at(gb, 30, 80));
+            },
+            1 => {
+                // Its front turned away, not drawn; its back seen.
+                try testing.expectEqual(blue, view.at(gb, 80, 80));
+                try testing.expectEqual(@as(u32, 0), view.count(gb, 0, 0, 160, 160, red));
+            },
+            2 => {
+                // The near plane first in the page, the far one over it
+                // there: the near one seen, and larger, all round it.
+                try testing.expectEqual(red, view.at(gb, 80, 80));
+                try testing.expectEqual(@as(u32, 0), view.count(gb, 0, 0, 160, 160, blue));
+                try testing.expectEqual(red, view.at(gb, 28, 80));
+            },
+            3 => {
+                // Crossed at the middle: the first nearer on the left,
+                // the second on the right.
+                try testing.expectEqual(red, view.at(gb, 50, 80));
+                try testing.expectEqual(blue, view.at(gb, 110, 80));
+            },
+            else => unreachable,
+        }
+    }
+}

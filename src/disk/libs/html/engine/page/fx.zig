@@ -77,6 +77,7 @@ const std = @import("std");
 const sdk = @import("sdk");
 const css = sdk.css;
 const vector = sdk.vector;
+const space_mod = @import("space.zig");
 const memory_mod = @import("../memory.zig");
 const seam = @import("seam.zig");
 const Memory = memory_mod.Memory;
@@ -253,6 +254,22 @@ pub const Shadow = struct {
 pub const Group = struct {
     opacity: f32 = 1,
     matrix: ?vector.Matrix = null,
+    /// In place of `matrix` where its transform has depth - a turn about
+    /// another axis than z with a perspective, `perspective()` - (since
+    /// html.library 1.21): the 3 by 3 transform its plane is seen
+    /// through (`space.Mat4.flat`), its pixels laid down where they are
+    /// seen and nowhere behind the eye (`space.seenFlat`).
+    seen: ?vector.Projective = null,
+    /// Turned away from the eye with `backface-visibility: hidden`:
+    /// drawn not at all.
+    turned_away: bool = false,
+    /// Of a box in a 3D rendering context, or one that holds one
+    /// (`transform-style: preserve-3d`, since html.library 1.21): its
+    /// place there, the store's `spaces` from 1 (0 for none). Its
+    /// transform is that one's, not `matrix` or `seen`: drawn unturned on
+    /// a layer of its own, and laid down with the context's other planes
+    /// in order, back to front.
+    space: u32 = 0,
     clip: ?Round = null,
     /// Its `filter`: where its filter functions start in the store's,
     /// and how many - run over it before it is cut, faded and moved.
@@ -300,6 +317,19 @@ pub const Group = struct {
     /// (`backdrop`): on a page that does either (`Store.backdrops`), a
     /// layer of its own (`drawnBare`).
     isolates: bool = false,
+};
+
+/// A box's place in a 3D rendering context (`Group.space`).
+pub const Space = struct {
+    /// Its transform from its corner, in pixels: `space.Mat4`'s columns.
+    m: [16]f64,
+    /// It holds the context - `transform-style: preserve-3d` on a box
+    /// whose own is drawn flat -: its own content and the planes in it
+    /// put in order and laid down where it is. Else a plane of the
+    /// context of the box it is in.
+    root: bool,
+    /// `backface-visibility: hidden`: not drawn where turned away.
+    hidden_back: bool = false,
 };
 
 /// A `clip-path`'s basic shape, in pixels from its group's corner: a
@@ -438,6 +468,8 @@ pub const Store = struct {
     /// The corners of the polygons groups are cut to.
     points: List([2]f32) = .{},
     masks: List(MaskLayer) = .{},
+    /// The places of boxes in 3D rendering contexts (`Group.space`).
+    spaces: List(Space) = .{},
     /// Whether a group is blended with what is under it, or filters it:
     /// what is drawn under one must then be on pixels of the drawer's
     /// own.
@@ -453,6 +485,7 @@ pub const Store = struct {
         s.filters.clear();
         s.points.clear();
         s.masks.clear();
+        s.spaces.clear();
         s.backdrops = false;
         s.blending = 0;
     }
@@ -463,6 +496,13 @@ pub const Store = struct {
         s.filters.deinit(memory);
         s.points.deinit(memory);
         s.masks.deinit(memory);
+        s.spaces.deinit(memory);
+    }
+
+    /// A group's place in a 3D rendering context; null for none.
+    pub fn spaceOf(s: *const Store, g: Group) ?Space {
+        if (g.space == 0 or g.space > s.spaces.len) return null;
+        return s.spaces.items()[g.space - 1];
     }
 
     pub fn filtersOf(s: *const Store, g: Group) []const Filter {
@@ -1407,7 +1447,7 @@ pub fn drawnBare(g: Group, backdrops: bool) bool {
 /// that is all. Where nothing in it blends or filters what is under it
 /// (`drawnBare`), it is drawn as if it were none.
 pub fn isBare(g: Group) bool {
-    return g.opacity >= 1 and g.matrix == null and g.clip == null and g.filters[1] == 0 and
+    return g.opacity >= 1 and g.matrix == null and g.seen == null and !g.turned_away and g.space == 0 and g.clip == null and g.filters[1] == 0 and
         g.blend == vector.BLEND_NORMAL and g.backdrop[1] == 0 and g.shape == null and
         g.clip_path == null and g.masks[1] == 0;
 }
@@ -1418,7 +1458,7 @@ pub fn isBare(g: Group) bool {
 /// then laid down from its layer itself, and only its edges and
 /// corners are drawn through a canvas (`drawGroup`).
 pub fn laidAsItIs(g: Group) bool {
-    return g.opacity >= 1 and g.matrix == null and g.blend == vector.BLEND_NORMAL and
+    return g.opacity >= 1 and g.matrix == null and g.seen == null and !g.turned_away and g.space == 0 and g.blend == vector.BLEND_NORMAL and
         g.clip_path == null and g.masks[1] == 0;
 }
 
@@ -1506,6 +1546,8 @@ pub const Pieces = struct {
 /// mode - `canvas` holding what is under it, for one other than
 /// normal.
 pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, source: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32, g: Group, ox: f32, oy: f32) void {
+    if (g.turned_away) return;
+    if (g.seen) |p| return drawSeen(vb, canvas, path, source, width, height, bytes_per_row, sx, sy, g, p, ox, oy);
     const to_canvas = vector.Matrix.translate(-ox, -oy).then(g.matrix orelse vector.Matrix{});
     var clipped = false;
     if (g.clip) |c| {
@@ -1526,18 +1568,397 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
     // Blended with what `canvas` holds of what is under it.
     const blended = g.blend != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, g.blend) == 0;
     defer if (blended) vb.PopLayer(canvas);
+    // Made larger: read where it drew alone, its edges kept - what is
+    // clear round it is not mixed into them (since html.library 1.21).
+    var pens = source;
+    var w = width;
+    var h = height;
+    var x0 = sx;
+    var y0 = sy;
+    if (g.matrix) |m| if (m.a * m.a + m.b * m.b > 1.0001 or m.c * m.c + m.d * m.d > 1.0001) {
+        const at = inkedSpan(source, width, height, bytes_per_row / 4) orelse return;
+        pens = source + @as(usize, @intCast(at[1])) * (bytes_per_row / 4) + @as(usize, @intCast(at[0]));
+        w = @intCast(at[2] - at[0]);
+        h = @intCast(at[3] - at[1]);
+        x0 = sx + @as(f32, @floatFromInt(at[0]));
+        y0 = sy + @as(f32, @floatFromInt(at[1]));
+    };
     vb.ClearPath(path);
-    vb.AddRect(path, &.{ .x = sx, .y = sy, .width = @floatFromInt(width), .height = @floatFromInt(height) }, 0, 0);
+    vb.AddRect(path, &.{ .x = x0, .y = y0, .width = @floatFromInt(w), .height = @floatFromInt(h) }, 0, 0);
     const paint = vector.Paint{
         .kind = vector.PAINT_IMAGE,
         .opacity = g.opacity,
+        .image = pens,
+        .image_width = w,
+        .image_height = h,
+        .image_bytes_per_row = bytes_per_row,
+        .matrix = vector.Matrix.translate(x0, y0),
+    };
+    _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
+}
+
+/// A group whose plane has depth (`Group.seen`) laid onto `canvas`: its
+/// pixels painted where they are seen (vector.library 1.7's
+/// `PAINTF_PROJECTIVE`), within what of their rectangle is in front of
+/// the eye; cut to its rounded box as that is seen - its corners as
+/// lines, 8 to a corner -, as opaque as it says, in its blend mode. Its
+/// clip path and its mask are not drawn (not yet).
+fn drawSeen(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32, g: Group, p: vector.Projective, ox: f32, oy: f32) void {
+    const to_canvas = vector.Matrix.translate(-ox, -oy);
+    var clipped = false;
+    if (g.clip) |c| clip: {
+        var corners: [36][2]f32 = undefined;
+        const n = roundPoints(c, &corners);
+        if (n < 3) break :clip;
+        vb.ClearPath(path);
+        for (corners[0..n], 0..) |q, i| {
+            const at = p.apply(.{ .x = q[0], .y = q[1] }) orelse break :clip;
+            if (i == 0) vb.MoveTo(path, at.x, at.y) else vb.LineTo(path, at.x, at.y);
+        }
+        vb.ClosePath(path);
+        clipped = vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) == 0;
+    }
+    defer if (clipped) vb.PopClip(canvas);
+    const blended = g.blend != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, g.blend) == 0;
+    defer if (blended) vb.PopLayer(canvas);
+    // Read where it drew alone, its edges kept: made larger, what is
+    // clear round it is not mixed into them.
+    const at = inkedSpan(source, width, height, bytes_per_row / 4) orelse return;
+    const pens = source + @as(usize, @intCast(at[1])) * (bytes_per_row / 4) + @as(usize, @intCast(at[0]));
+    const w: u32 = @intCast(at[2] - at[0]);
+    const h: u32 = @intCast(at[3] - at[1]);
+    const x0 = sx + @as(f32, @floatFromInt(at[0]));
+    const y0 = sy + @as(f32, @floatFromInt(at[1]));
+    var seen: [8][2]f64 = undefined;
+    const n = space_mod.seenFlat(p, x0, y0, @floatFromInt(w), @floatFromInt(h), &seen);
+    if (n < 3) return;
+    vb.ClearPath(path);
+    for (seen[0..n], 0..) |q, i| {
+        const x: f32 = @floatCast(q[0]);
+        const y: f32 = @floatCast(q[1]);
+        if (i == 0) vb.MoveTo(path, x, y) else vb.LineTo(path, x, y);
+    }
+    vb.ClosePath(path);
+    const paint = vector.Paint{
+        .kind = vector.PAINT_IMAGE,
+        .opacity = g.opacity,
+        .image = pens,
+        .image_width = w,
+        .image_height = h,
+        .image_bytes_per_row = bytes_per_row,
+        .matrix = vector.Matrix.translate(x0, y0),
+        .flags = vector.PAINTF_PROJECTIVE,
+        .projective = p.then(vector.Projective.fromMatrix(vector.Matrix.translate(x0, y0))),
+    };
+    _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
+}
+
+/// The 3D rendering contexts a drawing has open (CSS Transforms 2, since
+/// html.library 1.21), and their planes, each drawn on a `Layer` of the
+/// drawing's: each box of a context - the box that holds it, and those
+/// in it that turn, keep depth or hide their backs - drawn unturned on a
+/// layer of its own, its transform from the context's corner kept; at the
+/// context's end each plane is seen through it, cut where it is behind
+/// the eye, those turned away with `backface-visibility: hidden` left
+/// out, and all of them put in order back to front - cut where they
+/// cross (`space.order`) -, for the drawing to lay down piece by piece
+/// (`drawPiece`) where the context's box is. DrawPage's and htmlcompare's.
+pub fn Depth(comptime Layer: type) type {
+    return struct {
+        const D = @This();
+
+        memory: Memory,
+        ctx: List(Ctx) = .{},
+        planes: List(Plane) = .{},
+        points: List([3]f64) = .{},
+        seen: List(space_mod.Plane) = .{},
+        order: space_mod.Order = .{},
+        /// How many pieces each plane was cut in, by its place from the
+        /// context's first.
+        cuts: List(u32) = .{},
+
+        const Ctx = struct {
+            /// Its place among the drawing's groups open.
+            open: usize,
+            /// Its transform from the context's corner.
+            m: space_mod.Mat4,
+            left: i32,
+            top: i32,
+            root: bool,
+            hidden_back: bool,
+            /// Its plane in `planes`, taken when it opens so that the
+            /// planes are in the order the page paints them.
+            plane: usize,
+        };
+
+        pub const Plane = struct {
+            layer: ?Layer = null,
+            /// What its layer holds, from its box's corner.
+            source: Span = .{ 0, 0, 0, 0 },
+            /// Where it drew on it, from its box's corner: the polygon it
+            /// is seen as, so that what is clear on it cuts no other.
+            shape: Span = .{ 0, 0, 0, 0 },
+            m: space_mod.Mat4 = .{},
+            effect: u32 = 0,
+            shown: bool = false,
+
+            /// Its pens where it drew, of `pens`, its layer's, `stride`
+            /// apart, and where they are from its box's corner: what
+            /// `drawPiece` reads.
+            pub fn drawn(pl: *const Plane, pens: [*]const Pen, stride: u32) struct { pens: [*]const Pen, width: u32, height: u32, x: f32, y: f32 } {
+                const dx: usize = @intCast(pl.shape[0] - pl.source[0]);
+                const dy: usize = @intCast(pl.shape[1] - pl.source[1]);
+                return .{ .pens = pens + dy * stride + dx, .width = @intCast(pl.shape[2] - pl.shape[0]), .height = @intCast(pl.shape[3] - pl.shape[1]), .x = @floatFromInt(pl.shape[0]), .y = @floatFromInt(pl.shape[1]) };
+            }
+        };
+
+        /// A piece of a plane to lay down: `points` its polygon, `dest`
+        /// the pixels it covers, both from the context's corner; `split`
+        /// one of several pieces of its plane.
+        pub const Piece = struct {
+            plane: *const Plane,
+            points: []const [3]f64,
+            dest: Span,
+            split: bool,
+        };
+
+        /// A group of a context opened, at `at` among the drawing's
+        /// groups open, its corner at the page's (`left`, `top`). Where
+        /// there is no room, none: drawn as a group of its own.
+        pub fn open(d: *D, at: usize, sp: Space, left: i32, top: i32) void {
+            const own = space_mod.Mat4{ .m = sp.m };
+            var c = Ctx{ .open = at, .m = own, .left = left, .top = top, .root = sp.root, .hidden_back = sp.hidden_back, .plane = d.planes.len };
+            if (!sp.root and d.ctx.len > 0) {
+                // Its transform from the context's corner: the one of the
+                // box it is in, from where its box is.
+                const up = d.ctx.items()[d.ctx.len - 1];
+                c.m = up.m.then(space_mod.Mat4.translate(@floatFromInt(left - up.left), @floatFromInt(top - up.top), 0)).then(own);
+            }
+            d.planes.append(d.memory, .{}) catch return;
+            d.ctx.append(d.memory, c) catch {
+                d.planes.len -= 1;
+                return;
+            };
+        }
+
+        /// Whether a context is open, for a plane that opens.
+        pub fn any(d: *const D) bool {
+            return d.ctx.len > 0;
+        }
+
+        /// Whether the group closing, at `at` among those open, is of a
+        /// context.
+        pub fn isOpen(d: *const D, at: usize) bool {
+            return d.ctx.len > 0 and d.ctx.items()[d.ctx.len - 1].open == at;
+        }
+
+        /// The group of a context closed, `layer` drawn - where on it,
+        /// `inked` (`inkedSpan`), from its corner -: kept. Where it holds
+        /// the context, the first of its planes: the drawing lays them
+        /// down (`arrange`, `pieceAt`) and gives their layers back
+        /// (`planesFrom`, `drop`).
+        pub fn close(d: *D, layer: Layer, source: Span, effect: u32, inked: ?Span) ?usize {
+            const c = d.ctx.items()[d.ctx.len - 1];
+            d.ctx.len -= 1;
+            const at = inked orelse Span{ 0, 0, 0, 0 };
+            const shape = Span{ source[0] + at[0], source[1] + at[1], source[0] + at[2], source[1] + at[3] };
+            d.planes.items()[c.plane] = .{ .layer = layer, .source = source, .shape = shape, .m = c.m, .effect = effect, .shown = inked != null and !(c.hidden_back and c.m.backFacing()) };
+            return if (c.root) c.plane else null;
+        }
+
+        /// The planes of a context from `first` on - the context's own
+        /// first - seen and put in order; false where there was no room.
+        pub fn arrange(d: *D, first: usize) bool {
+            d.points.len = 0;
+            d.seen.len = 0;
+            const planes = d.planes.items()[first..];
+            const count = @min(planes.len, most_planes);
+            // Each plane as it is seen: where its points start, how many.
+            var ranges: [most_planes][2]u32 = undefined;
+            for (planes[0..count], 0..) |pl, i| {
+                ranges[i] = .{ @intCast(d.points.len), 0 };
+                if (pl.layer == null or !pl.shown) continue;
+                var corners: [8][3]f64 = undefined;
+                const s = pl.shape;
+                const n = space_mod.seen(pl.m, @floatFromInt(s[0]), @floatFromInt(s[1]), @floatFromInt(s[2] - s[0]), @floatFromInt(s[3] - s[1]), &corners);
+                for (corners[0..n]) |q| d.points.append(d.memory, q) catch return false;
+                ranges[i][1] = @intCast(n);
+            }
+            for (ranges[0..count], 0..) |r, i| {
+                if (r[1] < 3) continue;
+                d.seen.append(d.memory, .{ .points = d.points.items()[r[0]..][0..r[1]], .index = @intCast(i) }) catch return false;
+            }
+            space_mod.order(d.memory, d.seen.items(), &d.order) catch return false;
+            d.cuts.len = 0;
+            for (0..count) |_| d.cuts.append(d.memory, 0) catch return false;
+            for (d.order.pieces.items()) |piece| d.cuts.items()[piece.index] += 1;
+            return true;
+        }
+
+        /// How many pieces `arrange` put in order.
+        pub fn pieceCount(d: *const D) usize {
+            return d.order.pieces.len;
+        }
+
+        /// The `n`th piece, back to front, of the context whose first plane
+        /// is `first`, within `within` from its corner; null where it
+        /// covers none of it.
+        pub fn pieceAt(d: *const D, first: usize, n: usize, within: Span) ?Piece {
+            const piece = d.order.pieces.items()[n];
+            const plane = &d.planes.items()[first + piece.index];
+            if (plane.layer == null) return null;
+            const points = d.order.pointsOf(piece);
+            const b = space_mod.boundsOf(points);
+            const box = outward(.{ @floatCast(b[0]), @floatCast(b[1]), @floatCast(b[2] - b[0]), @floatCast(b[3] - b[1]) });
+            const dest = Span{ @max(box[0], within[0]), @max(box[1], within[1]), @min(box[2], within[2]), @min(box[3], within[3]) };
+            if (dest[2] <= dest[0] or dest[3] <= dest[1]) return null;
+            return .{ .plane = plane, .points = points, .dest = dest, .split = d.cuts.items()[piece.index] > 1 };
+        }
+
+        /// The planes of the context from `first` on, their layers for
+        /// the drawing to give back before `drop`.
+        pub fn planesFrom(d: *D, first: usize) []Plane {
+            return d.planes.items()[first..];
+        }
+
+        pub fn drop(d: *D, first: usize) void {
+            d.planes.len = first;
+        }
+
+        /// Its lists given back; the planes' layers the drawing's
+        /// (`planesFrom(0)`).
+        pub fn deinit(d: *D) void {
+            d.ctx.deinit(d.memory);
+            d.planes.deinit(d.memory);
+            d.points.deinit(d.memory);
+            d.seen.deinit(d.memory);
+            d.order.deinit(d.memory);
+            d.cuts.deinit(d.memory);
+        }
+
+        /// The most planes a context is drawn with; past them, none.
+        pub const most_planes = 256;
+    };
+}
+
+/// Where a layer of `width` by `height` pens, `stride` apart, has any
+/// that is not clear: left, top, right, bottom; null for none.
+pub fn inkedSpan(pens: [*]const Pen, width: u32, height: u32, stride: u32) ?Span {
+    var out = Span{ @intCast(width), @intCast(height), 0, 0 };
+    for (0..height) |y| {
+        const row = pens[y * stride ..][0..width];
+        var first: ?usize = null;
+        for (row, 0..) |pen, x| if (pen >> 24 != 0) {
+            first = x;
+            break;
+        };
+        const left = first orelse continue;
+        var right = width;
+        while (right > left and row[right - 1] >> 24 == 0) right -= 1;
+        out[0] = @min(out[0], @as(i32, @intCast(left)));
+        out[2] = @max(out[2], @as(i32, @intCast(right)));
+        if (out[3] == 0) out[1] = @intCast(y);
+        out[3] = @intCast(y + 1);
+    }
+    if (out[2] <= out[0] or out[3] <= out[1]) return null;
+    return out;
+}
+
+/// A box of a 3D rendering context drawn as a group of its own - where
+/// none is open for it, or no room was -: its transform seen flat.
+pub fn ownPlane(g: Group, sp: Space) Group {
+    var out = g;
+    out.space = 0;
+    const m = space_mod.Mat4{ .m = sp.m };
+    out.turned_away = sp.hidden_back and m.backFacing();
+    if (m.affine()) |a| {
+        out.matrix = if (a.isIdentity()) null else a;
+    } else out.seen = m.flat();
+    return out;
+}
+
+/// A piece of a plane of a 3D rendering context laid onto `canvas`,
+/// whose (0, 0) is at (`ox`, `oy`) from the context's corner: the plane's
+/// pixels - `width` by `height`, their (0, 0) at (`sx`, `sy`) from its
+/// corner; those where it drew (`inkedSpan`) - painted where they are
+/// seen through `p` within the polygon
+/// `piece` (`space.order`'s), as opaque as `opacity` says. `split`: one
+/// of several pieces of the plane, drawn with edges not smoothed, so no
+/// seam shows where they meet. `projective`: vector.library paints with
+/// depth (1.7); else the plane by its 2D part.
+pub fn drawPiece(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32, opacity: f32, p: vector.Projective, piece: []const [3]f64, split: bool, projective: bool, ox: f32, oy: f32) void {
+    if (piece.len < 3) return;
+    const to_canvas = vector.Matrix.translate(-ox, -oy);
+    vb.ClearPath(path);
+    for (piece, 0..) |q, i| {
+        const x: f32 = @floatCast(q[0]);
+        const y: f32 = @floatCast(q[1]);
+        if (i == 0) vb.MoveTo(path, x, y) else vb.LineTo(path, x, y);
+    }
+    vb.ClosePath(path);
+    const placed = p.then(vector.Projective.fromMatrix(vector.Matrix.translate(sx, sy)));
+    var paint = vector.Paint{
+        .kind = vector.PAINT_IMAGE,
+        .opacity = opacity,
         .image = source,
         .image_width = width,
         .image_height = height,
         .image_bytes_per_row = bytes_per_row,
-        .matrix = vector.Matrix.translate(sx, sy),
+        .flags = if (split) vector.PAINTF_ALIASED else 0,
     };
+    if (projective) {
+        paint.flags |= vector.PAINTF_PROJECTIVE;
+        paint.projective = placed;
+        paint.matrix = vector.Matrix.translate(sx, sy);
+    } else {
+        const k: f32 = if (placed.m[8] > 0) 1 / placed.m[8] else 1;
+        paint.matrix = .{ .a = placed.m[0] * k, .b = placed.m[3] * k, .c = placed.m[1] * k, .d = placed.m[4] * k, .e = placed.m[2] * k, .f = placed.m[5] * k };
+    }
     _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
+}
+
+/// A group whose plane has depth drawn by its 2D part alone - the 3 by 3
+/// transform without what W does -, for a vector.library before 1.7,
+/// which paints no image seen with depth.
+pub fn flattened(g: Group) Group {
+    var out = g;
+    const p = g.seen orelse return g;
+    const k: f32 = if (p.m[8] > 0) 1 / p.m[8] else 1;
+    out.seen = null;
+    out.matrix = .{ .a = p.m[0] * k, .b = p.m[3] * k, .c = p.m[1] * k, .d = p.m[4] * k, .e = p.m[2] * k, .f = p.m[5] * k };
+    return out;
+}
+
+/// A rounded box's outline as points round it, each corner 8 lines (a
+/// square one a point), into `out`; how many.
+fn roundPoints(r: Round, out: *[36][2]f32) usize {
+    if (r.width <= 0 or r.height <= 0) return 0;
+    const c = r.radii;
+    const x0 = r.x;
+    const y0 = r.y;
+    const x1 = r.x + r.width;
+    const y1 = r.y + r.height;
+    // Each corner's middle, its radii, and the angle it starts at.
+    const corners = [4]struct { cx: f32, cy: f32, rx: f32, ry: f32, start: f32 }{
+        .{ .cx = x0 + c[0][0], .cy = y0 + c[0][1], .rx = c[0][0], .ry = c[0][1], .start = 180 },
+        .{ .cx = x1 - c[1][0], .cy = y0 + c[1][1], .rx = c[1][0], .ry = c[1][1], .start = 270 },
+        .{ .cx = x1 - c[2][0], .cy = y1 - c[2][1], .rx = c[2][0], .ry = c[2][1], .start = 0 },
+        .{ .cx = x0 + c[3][0], .cy = y1 - c[3][1], .rx = c[3][0], .ry = c[3][1], .start = 90 },
+    };
+    var n: usize = 0;
+    for (corners) |k| {
+        if (k.rx <= 0 or k.ry <= 0) {
+            out[n] = .{ k.cx, k.cy };
+            n += 1;
+            continue;
+        }
+        for (0..9) |i| {
+            const a = (k.start + @as(f32, @floatFromInt(i)) * 10) * std.math.pi / 180;
+            out[n] = .{ k.cx + k.rx * @cos(a), k.cy + k.ry * @sin(a) };
+            n += 1;
+        }
+    }
+    return n;
 }
 
 /// A group's mask pushed as a clip on `canvas`: its layers, the last
@@ -1613,6 +2034,25 @@ pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.C
     addRound(vb, path, shape, 0, 0);
     if (vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) != 0) return;
     defer vb.PopClip(canvas);
+    // Seen with depth: where it lands taken back through the plane's
+    // transform undone, within its shape (vector.library 1.7).
+    if (g.seen) |p| {
+        const back = p.invert() orelse return;
+        vb.ClearPath(path);
+        vb.AddRect(path, &.{ .x = shape.x, .y = shape.y, .width = shape.width, .height = shape.height }, 0, 0);
+        const seen_paint = vector.Paint{
+            .kind = vector.PAINT_IMAGE,
+            .image = under,
+            .image_width = width,
+            .image_height = height,
+            .image_bytes_per_row = bytes_per_row,
+            .matrix = vector.Matrix.translate(ux, uy),
+            .flags = vector.PAINTF_PROJECTIVE,
+            .projective = back.then(vector.Projective.fromMatrix(vector.Matrix.translate(ux, uy))),
+        };
+        _ = vb.FillPath(canvas, path, &to_canvas, &seen_paint, vector.RULE_NONZERO);
+        return;
+    }
     // Where it lands taken back to the group's own pixels.
     var from_under = to_canvas;
     if (g.matrix) |m| from_under = to_canvas.then(m.invert() orelse return);
@@ -1634,7 +2074,11 @@ pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.C
 /// lands, transformed, from its corner; null for none.
 pub fn backdropSpan(g: Group) ?Span {
     const shape = g.shape orelse return null;
-    if (g.backdrop[1] == 0) return null;
+    if (g.backdrop[1] == 0 or g.turned_away) return null;
+    if (g.seen) |p| {
+        const b = space_mod.seenBounds(p, shape.x, shape.y, shape.width, shape.height) orelse return null;
+        return outward(.{ @floatCast(b[0]), @floatCast(b[1]), @floatCast(b[2] - b[0]), @floatCast(b[3] - b[1]) });
+    }
     return if (g.matrix) |m| outward(transformedBounds(m, shape.x, shape.y, shape.width, shape.height)) else outward(.{ shape.x, shape.y, shape.width, shape.height });
 }
 
@@ -1824,10 +2268,17 @@ fn primitiveOf(f: Filter, region: vector.Rect, table: *[2]f32) vector.FilterPrim
 /// `filtered` around -, within `reach` - what it may hold at all - and
 /// its `ink`, all from the group's corner; null where none can.
 pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
+    if (g.turned_away) return null;
     var out = clip;
     if (g.matrix) |m| {
         const inv = m.invert() orelse return null;
         out = outward(transformedBounds(inv, @floatFromInt(clip[0]), @floatFromInt(clip[1]), @floatFromInt(clip[2] - clip[0]), @floatFromInt(clip[3] - clip[1])));
+    }
+    if (g.seen) |p| {
+        // What is seen within the clip, taken back to the plane: all it
+        // may hold where some of the clip is seen past the horizon.
+        out = reach;
+        if (space_mod.unseen(p, clip)) |b| out = outward(b);
     }
     // What its filter draws in from around it.
     out = .{ out[0] -| filtered, out[1] -| filtered, out[2] +| filtered, out[3] +| filtered };
@@ -1851,6 +2302,14 @@ pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
 /// (`Group.ink`), transformed; null where that is not known.
 pub fn landed(g: Group) ?Span {
     const ink = g.ink orelse return null;
+    return landing(g, ink);
+}
+
+/// Where a span of a group's own pixels lands, from its corner: moved
+/// as its transform moves it; nothing for one turned away.
+pub fn landing(g: Group, ink: Span) Span {
+    if (g.turned_away) return .{ 0, 0, 0, 0 };
+    if (g.seen) |p| return seenSpan(p, ink);
     const m = g.matrix orelse return ink;
     return outward(transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
 }
@@ -1858,11 +2317,17 @@ pub fn landed(g: Group) ?Span {
 /// Where a group's pixels `source` land, from its corner, within `clip`;
 /// null where nowhere.
 pub fn groupDestination(g: Group, source: Span, clip: Span) ?Span {
-    var out = source;
-    if (g.matrix) |m| out = outward(transformedBounds(m, @floatFromInt(source[0]), @floatFromInt(source[1]), @floatFromInt(source[2] - source[0]), @floatFromInt(source[3] - source[1])));
+    var out = landing(g, source);
     out = .{ @max(out[0], clip[0]), @max(out[1], clip[1]), @min(out[2], clip[2]), @min(out[3], clip[3]) };
     if (out[2] <= out[0] or out[3] <= out[1]) return null;
     return out;
+}
+
+/// Where a span of a plane lands seen through `p`: the box round what of
+/// it is in front of the eye; nothing where none is.
+pub fn seenSpan(p: vector.Projective, ink: Span) Span {
+    const b = space_mod.seenBounds(p, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])) orelse return .{ 0, 0, 0, 0 };
+    return outward(.{ @floatCast(b[0]), @floatCast(b[1]), @floatCast(b[2] - b[0]), @floatCast(b[3] - b[1]) });
 }
 
 /// The whole pixels a box `x`, `y`, `width` by `height` touches.

@@ -845,6 +845,9 @@ pub const Page = struct {
         const boxes = page.restyled_own.items();
         for (boxes) |b| {
             if (b == root or b == page.canvas_from or b.kind == .@"inline") return false;
+            // One in a 3D rendering context is painted again: the
+            // context's planes are put in order as they are painted.
+            if (paint.depthRole(b) != .none) return false;
         }
         if (!std.meta.eql(page.caretOf(), page.painted_caret)) return false;
         const viewport = page.viewportRect();
@@ -867,12 +870,12 @@ pub const Page = struct {
             } else false;
             // A group of its own is a stacking context's: not a text's,
             // which may have the element's style.
-            if (!drawn and b.flags.stacking and (now.opacity < 1 or now.matrix != null)) return false;
+            if (!drawn and b.flags.stacking and (now.opacity < 1 or now.matrix != null or now.seen != null or now.turned_away)) return false;
         }
         const effects = page.fx.effects.items();
         for (before.at[0..before.count], 0..) |g, i| {
             const group = &effects[items[g.index].effect].group;
-            page.moves.at[i] = .{ .index = g.index, .opacity = group.opacity, .matrix = group.matrix };
+            page.moves.at[i] = .{ .index = g.index, .opacity = group.opacity, .matrix = group.matrix, .seen = group.seen, .turned_away = group.turned_away };
             // Whether it moves now; where it moves, as far as it landed.
             group.moving = page.movingAt(items, g.index);
             group.swept = if (group.moving) joined(group.swept, fx_mod.landed(group.*)) else null;
@@ -880,6 +883,8 @@ pub const Page = struct {
             const now = p.ownEffect(items[g.index].box);
             group.opacity = now.opacity;
             group.matrix = now.matrix;
+            group.seen = now.seen;
+            group.turned_away = now.turned_away;
         }
         page.moves.count = before.count;
         // What holds them reaches as far as they land now; a group made
@@ -912,6 +917,9 @@ pub const Page = struct {
             else => return false,
         };
         if (!g.own) return false;
+        // A plane of a 3D rendering context is put in order with the
+        // others: not apart.
+        if (g.space != 0) return false;
         const node = item.box.node orelse return false;
         const motion = page.motions.of(node) orelse return false;
         if (!motion.live) return false;
@@ -1200,6 +1208,13 @@ pub const Page = struct {
                         under.loose = true;
                         continue;
                     }
+                    // A 3D rendering context: where its planes land is
+                    // not followed - anywhere, for what holds it. Its ink
+                    // is where it and its planes reach unturned, what its
+                    // layer is drawn of.
+                    if (page.fx.spaceOf(g.*)) |sp| if (sp.root) {
+                        under.loose = true;
+                    };
                     const clears = switch (g.blend) {
                         vector.BLEND_CLEAR, vector.BLEND_COPY, vector.BLEND_SOURCE_IN, vector.BLEND_DESTINATION_IN, vector.BLEND_SOURCE_OUT, vector.BLEND_DESTINATION_ATOP => true,
                         else => false,
@@ -1212,9 +1227,8 @@ pub const Page = struct {
                     local = .{ local[0] -| filtered, local[1] -| filtered, local[2] +| filtered, local[3] +| filtered };
                     g.ink = if (clears) null else local;
                     // Where it lands, moved.
-                    var lands = local;
-                    if (g.matrix) |m| lands = fx_mod.outward(fx_mod.transformedBounds(m, @floatFromInt(local[0]), @floatFromInt(local[1]), @floatFromInt(local[2] - local[0]), @floatFromInt(local[3] - local[1])));
-                    under.add(.{ f.corner[0] +| lands[0], f.corner[1] +| lands[1], f.corner[0] +| lands[2], f.corner[1] +| lands[3] });
+                    const lands = fx_mod.landing(g.*, local);
+                    if (lands[2] > lands[0] and lands[3] > lands[1]) under.add(.{ f.corner[0] +| lands[0], f.corner[1] +| lands[1], f.corner[0] +| lands[2], f.corner[1] +| lands[3] });
                 },
                 // Moved as it is drawn, by as far as a box is scrolled.
                 .scroll, .fixed, .sticky => at.loose = true,
@@ -1763,7 +1777,7 @@ pub const Moves = struct {
     at: [damage_mod.Owned.most_owned]Was = undefined,
     count: usize = 0,
 
-    pub const Was = struct { index: usize, opacity: f32, matrix: ?vector.Matrix };
+    pub const Was = struct { index: usize, opacity: f32, matrix: ?vector.Matrix, seen: ?vector.Projective = null, turned_away: bool = false };
 };
 
 /// Where an element's box that scrolls was scrolled to, in 64ths.

@@ -68,6 +68,7 @@ const pictures_mod = @import("pictures.zig");
 const sources = @import("sources.zig");
 const position = @import("position.zig");
 const fx_mod = @import("fx.zig");
+const space = @import("space.zig");
 const fields = @import("fields.zig");
 const line = @import("line.zig");
 const forms_mod = @import("forms.zig");
@@ -749,7 +750,7 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                     .group => |it| it,
                     else => .{ .ink = null, .opacity = 0 },
                 };
-                const spreading = g.matrix != null or g.filters[1] > 0;
+                const spreading = g.matrix != null or g.seen != null or g.filters[1] > 0;
                 // One that blends with what is under it, or filters that:
                 // in the page's part alone, as far round as it reads.
                 const reads = g.blend != vector.BLEND_NORMAL or g.backdrop[1] > 0;
@@ -1200,6 +1201,93 @@ const Lengths = struct {
 /// 64ths in pixels.
 fn toPx(v: i32) f32 {
     return @as(f32, @floatFromInt(v)) / seam.unit;
+}
+
+/// Where a box's transform puts what it draws (`Painter.placedOf`).
+pub const Placed = struct {
+    matrix: ?vector.Matrix = null,
+    seen: ?vector.Projective = null,
+    turned_away: bool = false,
+};
+
+/// A box's part in a 3D rendering context (CSS Transforms 2's 3D
+/// rendering context, since html.library 1.21).
+pub const DepthRole = enum {
+    none,
+    /// It holds one: `transform-style: preserve-3d`, in a box that draws
+    /// flat.
+    root,
+    /// A plane of the context of the box it is in: a stacking context -
+    /// one that turns, keeps depth, hides its back, is positioned, or
+    /// makes one otherwise - whose element's parent keeps depth.
+    plane,
+};
+
+pub fn depthRole(box: *const Box) DepthRole {
+    // A table's box is drawn on its wrapper's plane.
+    if (box.part == .table) return .none;
+    const in_depth = if (holderOf(box)) |held| keepsDepth(held.box) else false;
+    if (in_depth) return .plane;
+    if (keepsDepth(box)) return .root;
+    return .none;
+}
+
+/// The box of a box's element's parent - the anonymous boxes between
+/// them, another box of its own element (a table's wrapper) and the
+/// elements with none (`display: contents`) passed by -, and where the
+/// box's corner is in it, in 64ths: whose `perspective` and
+/// `transform-style` it is under, as CSS Transforms 2 gives them to an
+/// element's children. Null where there is none, or it is an inline box
+/// - a block put out of one too.
+pub fn holderOf(box: *const Box) ?struct { box: *const Box, x: i32, y: i32 } {
+    const node = box.node orelse return null;
+    if (box.split_from != null and box.pseudo == .none) return null;
+    var x = box.x;
+    var y = box.y;
+    var at = box.parent;
+    while (at) |b| : (at = b.parent) {
+        const own = !b.flags.anonymous and b.node != null;
+        if (own and (b.node != node or (box.pseudo != .none and b.pseudo == .none))) {
+            if (b.kind == .@"inline") return null;
+            return .{ .box = b, .x = x, .y = y };
+        }
+        x +|= b.x;
+        y +|= b.y;
+    }
+    return null;
+}
+
+/// Whether a box draws what it holds in its 3D space with it -
+/// `transform-style: preserve-3d` - or flattens it: as CSS Transforms 2
+/// has it, a box that is a group anyway is flat (`overflow` other than
+/// visible, `opacity` under 1, a filter, a clip path or a mask, a blend,
+/// `isolation`).
+pub fn keepsDepth(box: *const Box) bool {
+    const st = box.style;
+    if (st.effects.transform_style != .preserve_3d or box.kind == .@"inline") return false;
+    if (box.flags.clips) return false;
+    if (st.box.opacity < 1 or st.box.filter_count > 0 or st.box.mix_blend_mode != .normal or st.box.isolation == .isolate) return false;
+    if (st.box.clip_path != null or st.box.mask_image != null or st.effects.clip_path.kind != .none) return false;
+    if (st.effects.mask_image_count > 0 and st.effects.mask_images.?[0].kind != .none) return false;
+    return true;
+}
+
+/// Whether a style's transform has depth (CSS Transforms 2): a function
+/// of three dimensions, or a `translate`, `rotate` or `scale` that moves,
+/// turns or scales in depth. One without is a 2D transform alone.
+pub fn hasDepth(st: *const css.Style) bool {
+    const e = st.effects;
+    if (!e.translate.none and e.translate.z != 0) return true;
+    if (!e.rotate.none and (e.rotate.axis[0] != 0 or e.rotate.axis[1] != 0)) return true;
+    if (!e.scale.none and e.scale.factors[2] != 1) return true;
+    const b = st.box;
+    if (b.transforms) |list| {
+        for (list[0..b.transform_count]) |t| switch (t.kind) {
+            .matrix, .translate, .scale, .rotate, .skew => {},
+            else => return true,
+        };
+    }
+    return false;
 }
 
 /// Whether a length-percentage is nothing, whatever it is a percentage
@@ -1815,14 +1903,27 @@ pub const Painter = struct {
         const store = p.fx orelse return false;
         const st = box.style;
         const opacity = if (box.parent == null and p.root_faded) 1 else std.math.clamp(st.box.opacity, 0, 1);
-        const matrix = if (@"inline") null else p.transformOf(box);
+        // A box of a 3D rendering context, or one that holds one: its
+        // transform its place there, drawn unturned, laid down with the
+        // context's other planes in order (drawpage's `Depth`).
+        const role: DepthRole = if (@"inline") .none else depthRole(box);
+        const placed = if (@"inline") Placed{} else if (role != .none) Placed{} else p.placedOf(box);
+        const matrix = placed.matrix;
+        var space_at: u32 = 0;
+        if (role != .none) {
+            // With the perspective of the box it is in, a turn of its
+            // own or none: the context's planes are seen through it.
+            const m = p.depthOf(box, true).?;
+            try store.spaces.append(p.memory, .{ .m = m.m, .root = role == .root, .hidden_back = st.effects.backface_visibility == .hidden });
+            space_at = @intCast(store.spaces.len);
+        }
         const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
         // The root's has nothing under it within the root element group.
         const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
         const blend = blendOf(st.box.mix_blend_mode);
         const clip_path = try p.clipPathOf(store, box, x, y);
         const masks = try p.masksOf(store, box, x, y);
-        if (opacity >= 1 and matrix == null and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return false;
+        if (opacity >= 1 and matrix == null and placed.seen == null and !placed.turned_away and space_at == 0 and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return false;
         // What is under it filtered within its border box.
         var shape: ?fx_mod.Round = null;
         if (backdrop[1] > 0) {
@@ -1831,7 +1932,7 @@ pub const Painter = struct {
         }
         if (backdrop[1] > 0 or blend != vector.BLEND_NORMAL) store.backdrops = true;
         if (blend != vector.BLEND_NORMAL) store.blending += 1;
-        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks, .own = !@"inline", .backdrop_root = backdropRoot(st) } });
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .seen = placed.seen, .turned_away = placed.turned_away, .space = space_at, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks, .own = !@"inline", .backdrop_root = backdropRoot(st) } });
         try p.add(.{
             .kind = .group,
             .box = box,
@@ -1846,8 +1947,93 @@ pub const Painter = struct {
 
     /// What a block's own group does as its style is now (`fx.Group.own`):
     /// its opacity and its transform.
-    pub fn ownEffect(p: *Painter, box: *const Box) struct { opacity: f32, matrix: ?vector.Matrix } {
-        return .{ .opacity = std.math.clamp(box.style.box.opacity, 0, 1), .matrix = p.transformOf(box) };
+    pub fn ownEffect(p: *Painter, box: *const Box) struct { opacity: f32, matrix: ?vector.Matrix, seen: ?vector.Projective, turned_away: bool } {
+        const placed = p.placedOf(box);
+        return .{ .opacity = std.math.clamp(box.style.box.opacity, 0, 1), .matrix = placed.matrix, .seen = placed.seen, .turned_away = placed.turned_away };
+    }
+
+    /// Where a box's transform puts what it draws: a 2D transform, or
+    /// where it has depth the 3 by 3 one its plane is seen through - a
+    /// transform with depth that sees it with none (no perspective) is a
+    /// 2D one -, and whether it is turned away with
+    /// `backface-visibility: hidden`. None for none.
+    pub fn placedOf(p: *Painter, box: *const Box) Placed {
+        const m = p.depthOf(box, false) orelse return .{ .matrix = p.transformOf(box) };
+        // One that cannot be undone - `scale3d(2, 2, 0)` - is not drawn
+        // (CSS Transforms 1's 6).
+        const turned_away = (box.style.effects.backface_visibility == .hidden and m.backFacing()) or @abs(m.determinant()) < 1e-12;
+        if (m.affine()) |a| return .{ .matrix = if (a.isIdentity()) null else a, .turned_away = turned_away };
+        return .{ .seen = m.flat(), .turned_away = turned_away };
+    }
+
+    /// A box's transform where it has depth (CSS Transforms 2, since
+    /// html.library 1.21) as a 4 by 4 matrix, in pixels from its border
+    /// box's corner - as `transformOf`'s, with its `translate`'s,
+    /// `rotate`'s and `scale`'s depth, the functions of three dimensions,
+    /// `transform-origin`'s depth, and the perspective of the box it is
+    /// in about that box's `perspective-origin` -; null where it has
+    /// none, and `transformOf` takes all of it - but `always`: a box of a
+    /// 3D rendering context, the perspective given its planes whether it
+    /// turns or not.
+    fn depthOf(p: *Painter, box: *const Box, always: bool) ?space.Mat4 {
+        const st = box.style;
+        if (box.part == .table) return if (always) space.Mat4{} else null;
+        if (!always and !hasDepth(st)) return null;
+        const b = st.box;
+        const e = st.effects;
+        var w = box.width;
+        var h = box.height;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
+            bx = box.border[left] + box.padding[left];
+            by = box.border[top] + box.padding[top];
+            w = @max(0, w - bx - box.border[right] - box.padding[right]);
+            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
+        }
+        const ox: f64 = toPx(bx + p.layout.length(b.transform_origin.x, w));
+        const oy: f64 = toPx(by + p.layout.length(b.transform_origin.y, h));
+        const oz: f64 = b.transform_origin.z;
+        var m = space.Mat4.translate(ox, oy, oz);
+        if (!e.translate.none) m = m.then(space.Mat4.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h)), e.translate.z));
+        if (!e.rotate.none) m = m.then(space.Mat4.rotate(e.rotate.axis[0], e.rotate.axis[1], e.rotate.axis[2], e.rotate.angle));
+        if (!e.scale.none) m = m.then(space.Mat4.scale(e.scale.factors[0], e.scale.factors[1], e.scale.factors[2]));
+        if (motion.offsetOf(p.layout, p.paths, box, .{ @floatCast(ox), @floatCast(oy) }, .{ p.viewport_width, p.viewport_height })) |offset| {
+            m = m.then(space.Mat4.translate(-ox, -oy, -oz)).then(space.Mat4.fromAffine(offset)).then(space.Mat4.translate(ox, oy, oz));
+        }
+        if (b.transforms) |list| {
+            for (list[0..b.transform_count]) |t| {
+                const v = t.values;
+                const f: space.Mat4 = switch (t.kind) {
+                    .matrix => space.Mat4.fromAffine(.{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] }),
+                    .translate => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), 0),
+                    .scale => space.Mat4.scale(v[0], v[1], 1),
+                    .rotate => space.Mat4.rotate(0, 0, 1, v[0]),
+                    .skew => space.Mat4.skew(v[0], v[1]),
+                    .matrix3d => space.Mat4.fromColumns(v),
+                    .translate3d => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), v[0]),
+                    .scale3d => space.Mat4.scale(v[0], v[1], v[2]),
+                    .rotate3d => space.Mat4.rotate(v[0], v[1], v[2], v[3]),
+                    .perspective => space.Mat4.perspective(v[0]),
+                    _ => space.Mat4{},
+                };
+                m = m.then(f);
+            }
+        }
+        m = m.then(space.Mat4.translate(-ox, -oy, -oz));
+        // The perspective of its element's parent (CSS Transforms 2's
+        // perspective matrix), about its origin there, from this box's
+        // corner.
+        if (holderOf(box)) |held| {
+            const parent = held.box;
+            const pe = parent.style.effects;
+            if (!pe.perspective.none) {
+                const px: f64 = toPx(p.layout.length(pe.perspective_origin.x, parent.width) - held.x);
+                const py: f64 = toPx(p.layout.length(pe.perspective_origin.y, parent.height) - held.y);
+                m = space.Mat4.translate(px, py, 0).then(space.Mat4.perspective(pe.perspective.length)).then(space.Mat4.translate(-px, -py, 0)).then(m);
+            }
+        }
+        return m;
     }
 
     /// A block put out of inline boxes (CSS 2's 9.2.1.1) seen through
@@ -2105,6 +2291,8 @@ pub const Painter = struct {
     fn transformOf(p: *Painter, box: *const Box) ?vector.Matrix {
         const b = box.style.box;
         const e = box.style.effects;
+        // A table's transform is its wrapper's, not its table box's.
+        if (box.part == .table) return null;
         if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and e.offset_path.kind == .none) return null;
         var w = box.width;
         var h = box.height;
@@ -2136,8 +2324,7 @@ pub const Painter = struct {
                     .scale => vector.Matrix.scale(v[0], v[1]),
                     .rotate => vector.Matrix.rotate(v[0]),
                     .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
-                    // The three-dimensional functions (css.library 1.20)
-                    // passed by for now.
+                    // Those with depth are `depthOf`'s.
                     else => .{},
                 };
                 m = m.then(f);

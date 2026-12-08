@@ -2041,6 +2041,13 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         group_depth -= 1;
         groups[group_depth].raster.deinit();
     };
+    // The 3D rendering contexts open, their planes on rasters of their
+    // own, as DrawPage has them (`fx.Depth`).
+    var planes3d = effects.Depth(Raster){ .memory = page_memory };
+    defer {
+        for (planes3d.planesFrom(0)) |*pl| if (pl.layer) |*l| l.deinit();
+        planes3d.deinit();
+    }
     var r = base;
     // The viewport scrolled to `view`: the page drawn moved up and to
     // the left by it, what is fixed to the viewport not.
@@ -2153,8 +2160,16 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 }
                 // Drawn on pens as large as what can show of it, as
                 // DrawPage draws it.
-                const grp = store.effects.items()[item.effect].group;
-                const source = groupSourceOf(r, store, grp, left, top, left - ox, top - oy, base) orelse {
+                var grp = store.effects.items()[item.effect].group;
+                // Of a 3D rendering context: all it holds, unturned, laid
+                // down with the context's planes at its end - a plane none
+                // holds a group of its own, seen flat.
+                var depth_of = store.spaceOf(grp);
+                if (depth_of) |sp| if (!sp.root and !planes3d.any()) {
+                    grp = effects.ownPlane(grp, sp);
+                    depth_of = null;
+                };
+                const source = (if (depth_of != null) keptSourceOf(store, grp, left - ox, top - oy, base) else groupSourceOf(r, store, grp, left, top, left - ox, top - oy, base)) orelse {
                     hidden += 1;
                     continue;
                 };
@@ -2188,8 +2203,9 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     var direct: Direct = .{};
                     effects.drawBackdrop(&direct, copy.canvas(), @ptrCast(inner.canvas), copy.path(), store, grp, copy.pens.ptr, copy.width, copy.height, copy.width * 4, @floatFromInt(b[0] - spread - left), @floatFromInt(b[1] - spread - top), @floatFromInt(source[0]), @floatFromInt(source[1]));
                 }
-                groups[group_depth] = .{ .raster = inner, .under = r, .left = left, .top = top, .group = grp, .source = source, .ox = ox, .oy = oy };
+                groups[group_depth] = .{ .raster = inner, .under = r, .left = left, .top = top, .group = grp, .effect = item.effect, .source = source, .ox = ox, .oy = oy };
                 group_depth += 1;
+                if (depth_of) |sp| planes3d.open(group_depth - 1, sp, left - ox, top - oy);
                 r = &groups[group_depth - 1].raster;
                 ox -= left + source[0];
                 oy -= top + source[1];
@@ -2202,11 +2218,21 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 if (group_depth == 0) continue;
                 group_depth -= 1;
                 const g = &groups[group_depth];
-                defer g.raster.deinit();
+                const in_depth = planes3d.isOpen(group_depth);
+                defer if (!in_depth) g.raster.deinit();
                 while (g.raster.depth > 0) g.raster.popClip();
                 r = g.under;
                 ox = g.ox;
                 oy = g.oy;
+                // A box of a 3D rendering context: kept, filtered, for
+                // the context's end, where they are laid down in order.
+                if (in_depth) {
+                    filterRaster(store, g);
+                    const inked = effects.inkedSpan(g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width);
+                    if (planes3d.close(g.raster, g.source, g.effect, inked)) |first| layDepth(&planes3d, first, r, store, g.left, g.top);
+                    continue;
+                }
+                if (store.spaceOf(g.group)) |sp| g.group = effects.ownPlane(g.group, sp);
                 // Its pixels laid down where they land within the clip,
                 // as DrawPage lays them.
                 const clip = effects.Span{ r.clip[0] - g.left, r.clip[1] - g.top, r.clip[2] - g.left, r.clip[3] - g.top };
@@ -2255,6 +2281,15 @@ fn groupSourceOf(r: *const Raster, store: *const effects.Store, g: effects.Group
     return effects.groupSource(g, clip, room, effects.filterReach(store, g));
 }
 
+/// All a group holds, unturned, as far round the page as a group is
+/// drawn - a box of a 3D rendering context's, as DrawPage keeps it.
+fn keptSourceOf(store: *const effects.Store, g: effects.Group, page_left: i32, page_top: i32, page: *const Raster) ?effects.Span {
+    const w: i32 = @intCast(page.width);
+    const h: i32 = @intCast(page.height);
+    const room = effects.Span{ -w - page_left, -h - page_top, 2 * w - page_left, 2 * h - page_top };
+    return effects.groupSource(g, .{ -(1 << 24), -(1 << 24), 1 << 24, 1 << 24 }, room, effects.filterReach(store, g));
+}
+
 /// A group being drawn: on `raster`, laid onto `under` when it ends,
 /// its corner `under`'s pixel (`left`, `top`).
 const Group = struct {
@@ -2263,12 +2298,50 @@ const Group = struct {
     left: i32,
     top: i32,
     group: effects.Group,
+    effect: u32,
     /// What its raster holds, from its corner.
     source: effects.Span,
     /// Where the page's corner was on `under`.
     ox: i32,
     oy: i32,
 };
+
+/// A group's filter run over its raster's pens.
+fn filterRaster(store: *const effects.Store, g: *const Group) void {
+    if (g.group.filters[1] == 0) return;
+    var direct: Direct = .{};
+    const made_canvas = module.Canvas.create(draw_memory, g.raster.width, g.raster.height) orelse return;
+    defer made_canvas.destroy();
+    made_canvas.setPens(g.raster.pens.ptr, g.raster.width * 4);
+    const made_path = module.Path.create(draw_memory) orelse return;
+    defer made_path.destroy();
+    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4);
+}
+
+/// The planes of the 3D rendering context whose first is `first` laid
+/// down in order onto `r`, the context's corner at its (`left`, `top`),
+/// as DrawPage lays them; their rasters given back.
+fn layDepth(d: *effects.Depth(Raster), first: usize, r: *Raster, store: *const effects.Store, left: i32, top: i32) void {
+    defer {
+        for (d.planesFrom(first)) |*pl| if (pl.layer) |*l| l.deinit();
+        d.drop(first);
+    }
+    if (!d.arrange(first)) return;
+    const within = effects.Span{ r.clip[0] - left, r.clip[1] - top, r.clip[2] - left, r.clip[3] - top };
+    var direct: Direct = .{};
+    for (0..d.pieceCount()) |n| {
+        const piece = d.pieceAt(first, n, within) orelse continue;
+        const pl = piece.plane;
+        const from = pl.layer.?;
+        const dest = piece.dest;
+        var layer = Layer.init(.{ dest[0] + left, dest[1] + top, dest[2] + left, dest[3] + top }) orelse continue;
+        defer layer.deinit();
+        const g = store.effects.items()[pl.effect].group;
+        const at = pl.drawn(from.pens.ptr, from.width);
+        effects.drawPiece(&direct, layer.canvas(), layer.path(), at.pens, at.width, at.height, from.width * 4, at.x, at.y, g.opacity, pl.m.flat(), piece.points, piece.split, true, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+        layer.lay(r);
+    }
+}
 
 /// vector.library's calls onto its module, for html.library's effects.
 const Direct = @import("vectordirect").Direct(draw_memory);
@@ -4832,6 +4905,8 @@ fn swapMoves(page: *page_mod.Page) void {
         const g = &all[items[m.index].effect].group;
         std.mem.swap(f32, &g.opacity, &m.opacity);
         std.mem.swap(?vector.Matrix, &g.matrix, &m.matrix);
+        std.mem.swap(?vector.Projective, &g.seen, &m.seen);
+        std.mem.swap(bool, &g.turned_away, &m.turned_away);
     }
     page.inkOfGroups();
 }

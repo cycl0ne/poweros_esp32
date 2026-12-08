@@ -4081,3 +4081,71 @@ test "states styled again (E50): an element's boxes and items of lines found wit
     try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
     try expectRestyled(&laid, &whole, "a", hover, 0, .painted);
 }
+
+test "3D transforms (html.library 1.21, row 16): a box turned about y under its parent's perspective is seen through a 3 by 3 transform, its near edge taller; with no perspective it is a 2D transform, narrower; a perspective() in its own transform likewise; one turned away with backface-visibility: hidden is not drawn" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .scene { width: 100px; height: 100px; perspective: 200px } .box { width: 100px; height: 100px; background: #FF0000 }
+        \\#y { transform: rotateY(40deg) } #flat { transform: rotateY(60deg) } #own { transform: perspective(200px) rotateX(30deg) } #away { transform: rotateY(180deg); backface-visibility: hidden } #shown { transform: rotateY(180deg) }</style>
+        \\<div class=scene><div class=box id=y></div></div><div><div class=box id=flat></div></div><div><div class=box id=own></div></div>
+        \\<div class=scene><div class=box id=away></div></div><div class=scene><div class=box id=shown></div></div>
+    , 400, 600);
+    defer laid.deinit();
+    const y = groupOf(&laid, "y").?;
+    try testing.expect(y.matrix == null);
+    const p = y.seen.?;
+    // Turned about its middle: its left edge towards the eye, taller
+    // than its right, which is farther off.
+    const tl = p.apply(.{ .x = 0, .y = 0 }).?;
+    const bl = p.apply(.{ .x = 0, .y = 100 }).?;
+    const tr = p.apply(.{ .x = 100, .y = 0 }).?;
+    const br = p.apply(.{ .x = 100, .y = 100 }).?;
+    try testing.expect(bl.y - tl.y > br.y - tr.y + 1);
+    try testing.expect(tr.x - tl.x < 100);
+    // Where it lands: narrower than the box, and taller at its near edge.
+    const lands = fx_mod.landing(y, .{ 0, 0, 100, 100 });
+    try testing.expect(lands[2] - lands[0] < 100);
+    try testing.expect(lands[1] < 0 or lands[3] > 100);
+    // No perspective: an orthographic turn, half as wide.
+    const flat = groupOf(&laid, "flat").?;
+    try testing.expect(flat.seen == null);
+    const m = flat.matrix.?;
+    try testing.expectApproxEqAbs(@as(f32, 0.5), m.a, 1e-4);
+    // perspective() in the box's own transform.
+    try testing.expect(groupOf(&laid, "own").?.seen != null);
+    // Turned away: not drawn, landing nowhere; without hidden, its back
+    // seen mirrored.
+    const away = groupOf(&laid, "away").?;
+    try testing.expect(away.turned_away);
+    try testing.expectEqual(fx_mod.Span{ 0, 0, 0, 0 }, fx_mod.landing(away, .{ 0, 0, 100, 100 }));
+    try testing.expect(!groupOf(&laid, "shown").?.turned_away);
+}
+
+test "3D transforms (html.library 1.21): a 3D rendering context - transform-style: preserve-3d - holds its boxes as planes, each with its transform there; one that a grouping property flattens (opacity, overflow) holds none" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .scene { perspective: 400px } .card { width: 100px; height: 100px; position: relative; transform-style: preserve-3d; transform: rotateY(30deg) }
+        \\.face { position: absolute; inset: 0; backface-visibility: hidden } #back { transform: rotateY(180deg) } #faded { opacity: 0.5 } #cut { overflow: hidden }</style>
+        \\<div class=scene><div class=card id=card><div class=face id=front></div><div class=face id=back></div></div></div>
+        \\<div class=scene><div class=card id=faded><div class=face id=f2 style="transform: rotateY(10deg)"></div></div></div>
+        \\<div class=scene><div class=card id=cut><div class=face id=f3 style="transform: rotateY(10deg)"></div></div></div>
+    , 400, 600);
+    defer laid.deinit();
+    const store = &laid.page.fx;
+    const card = store.spaceOf(groupOf(&laid, "card").?).?;
+    try testing.expect(card.root);
+    // Its own transform from its corner: the scene's perspective in it.
+    try testing.expect(card.m[3] != 0 or card.m[11] != 0);
+    // The face that turns is a plane, turned away where hidden; the one
+    // that does not turn is drawn on the card's own plane.
+    const back = store.spaceOf(groupOf(&laid, "back").?).?;
+    try testing.expect(!back.root);
+    try testing.expect(back.hidden_back);
+    // Flattened: the card's faces drawn flat into it, the card a box seen
+    // with depth itself.
+    const faded = groupOf(&laid, "faded").?;
+    try testing.expect(store.spaceOf(faded) == null);
+    try testing.expect(faded.seen != null);
+    try testing.expect(store.spaceOf(groupOf(&laid, "f2").?) == null);
+    try testing.expect(store.spaceOf(groupOf(&laid, "cut").?) == null);
+}

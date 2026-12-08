@@ -2140,6 +2140,12 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
     const root = parent == null;
     layerFlags(box, style, root, overflows);
     if (root) return;
+    // A box of a 3D rendering context positioned, or whose back is not
+    // drawn, is a plane of its own, turned or not: a stacking context
+    // (as Blink has it).
+    const holder = parent.?;
+    const flat_inline = holder.box.display.outside == .@"inline" and holder.box.display.inside == .flow;
+    if (holder.effects.transform_style == .preserve_3d and !flat_inline and (box.flags.positioned or style.effects.backface_visibility == .hidden)) box.flags.stacking = true;
     // Only an element's box: a run of text, a break, is never out.
     if (box.kind != .block and box.kind != .inline_block) return;
     const l = style.layout;
@@ -2198,6 +2204,9 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
         l.position == .fixed or l.position == .sticky or
         b.opacity < 1 or b.transform_count > 0 or b.filter_count > 0 or
         !style.effects.translate.none or !style.effects.rotate.none or !style.effects.scale.none or
+        // CSS Transforms 2's 9 and 10: a `perspective` and
+        // `preserve-3d` make one too, of a box that may be turned.
+        box.kind != .@"inline" and (!style.effects.perspective.none or style.effects.transform_style == .preserve_3d) or
         style.effects.offset_path.kind != .none or style.effects.backdrop_filter_count > 0 or style.effects.clip_path.kind != .none or
         style.effects.mask_image_count > 0 and style.effects.mask_images.?[0].kind != .none or
         b.isolation == .isolate or b.mix_blend_mode != .normal or
