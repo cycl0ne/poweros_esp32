@@ -21,14 +21,15 @@ const boundsOf = _rastport.boundsOf;
 /// ```
 ///
 /// SINCE: 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
-/// and `RPTAG_WordSpacing` since 0.58. LVO -36.
+/// and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+/// 0.65. LVO -36.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to read.
 /// - `tag_list` - what to read. **Each `ti_Data` is a pointer to where that
 ///   value goes**, not the value:
 ///   - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
-///     `RPTAG_TextDirection` - `*u32`
+///     `RPTAG_TextDirection`, `RPTAG_TextOrientation` - `*u32`
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
 ///     pixel
 ///   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
@@ -99,6 +100,7 @@ pub fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             graphics.RPTAG_Font => @as(*usize, @ptrFromInt(item.data)).* = @intFromPtr(rp.font),
             graphics.RPTAG_TextStyle => @as(*u32, @ptrFromInt(item.data)).* = rp.text_style,
             graphics.RPTAG_TextDirection => @as(*u32, @ptrFromInt(item.data)).* = rp.text_direction,
+            graphics.RPTAG_TextOrientation => @as(*u32, @ptrFromInt(item.data)).* = rp.text_orientation,
             graphics.RPTAG_LetterSpacing => @as(*i32, @ptrFromInt(item.data)).* = rp.letter_spacing,
             graphics.RPTAG_WordSpacing => @as(*i32, @ptrFromInt(item.data)).* = rp.word_spacing,
             graphics.RPTAG_FontHeight => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontHeight),

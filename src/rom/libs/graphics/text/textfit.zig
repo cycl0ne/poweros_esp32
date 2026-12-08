@@ -23,11 +23,12 @@ const utf8 = sdk.utility.utf8;
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
 /// word spacing since 0.58 (a piece's own, from its start, as `Text`
-/// would put it), text read from right to left since 0.61. LVO -172.
+/// would put it), text read from right to left since 0.61, text in a
+/// column since 0.65. LVO -172.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font, text style and text direction
-///   decide the answer.
+/// - `rp` - the RastPort. Its font, text style, text direction and text
+///   orientation decide the answer.
 /// - `string` - the text, UTF-8, as `Text` takes it; with
 ///   `TEXT_BACKWARD`, its **last** byte.
 /// - `count` - its length in bytes.
@@ -36,15 +37,18 @@ const utf8 = sdk.utility.utf8;
 /// - `constraining` - a box to fit inside, or null.
 /// - `direction` - `TEXT_FORWARD`, or `TEXT_BACKWARD`, which is how a line
 ///   is trimmed from its end.
-/// - `width` - above 0, overrides the box's width.
-/// - `height` - above 0, overrides the box's height.
+/// - `width` - above 0, overrides the box's width: in a column, the
+///   room along it.
+/// - `height` - above 0, overrides the box's height: in a column, the
+///   room across it.
 ///
 /// RESULT:
 /// How many bytes fit - whole characters, never part of one - and `out`
 /// filled for those. 0 when the font is
 /// taller than the room - a character cut off across the middle is not a
 /// character that fits - and 0 with no font set, where the error is
-/// `GERR_NO_FONT`.
+/// `GERR_NO_FONT`; 0 too for a text in a column that could not be laid
+/// out, and `GERR_NO_MEMORY`.
 ///
 /// BEHAVIOR:
 /// The text is walked a character at a time, from its start forward or
@@ -70,6 +74,13 @@ const utf8 = sdk.utility.utf8;
 /// `Text` lays it out, in any font, from its start the way it reads -
 /// its first character the rightmost -, and `out` is that piece's extent
 /// as `TextExtent` gives it, from the piece's right end.
+///
+/// A text in a column (`RPTAG_TextOrientation`, since 0.65) is fitted
+/// as `Text` sets it there, in any font: the room's width is along the
+/// column and its height across, which the font's height - the
+/// column's breadth - must fit in; what fits is whole clusters the way
+/// the text reads, and `out` is the piece's extent as `TextExtent`
+/// gives it for a column.
 ///
 /// This is what a label does when its box is too small for it: ask how
 /// much fits, draw that, and put an ellipsis after it.
@@ -146,10 +157,15 @@ pub fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32
     // A font that shapes its text, or a text with spacing: the piece
     // that fits is one that fits laid out by itself, as it will be drawn.
     const spacing = _text.spacingOf(rp);
-    const rtl = _text.rightToLeft(rp);
-    if (shaped.wanted(font) or spacing.any() or rtl) {
+    const way = _text.wayOf(rp);
+    const rtl = way.rtl;
+    if (shaped.wanted(font) or spacing.any() or rtl or way.column()) {
         var taken = _text.Measure{};
-        if (shaped.fit(gb, font, rp.text_style, bytes, backward, room_w, &taken, spacing, rtl)) |fits| {
+        if (shaped.fit(gb, font, rp.text_style, bytes, backward, room_w, &taken, spacing, way)) |fits| {
+            if (way.column()) {
+                out.* = _text.columnExtent(font, way, taken);
+                return fits;
+            }
             const line_height: i32 = font.image.height;
             const base: i32 = font.image.baseline;
             // Read from right to left, the point is the piece's right end.
@@ -160,6 +176,10 @@ pub fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32
                 .extent = .{ .min_x = taken.min_x - from, .min_y = -base, .max_x = taken.max_x - from, .max_y = line_height - base },
             };
             return fits;
+        }
+        if (way.column()) {
+            rp.last_error = graphics.GERR_NO_MEMORY;
+            return 0;
         }
     }
     var room = _text.Measure{};

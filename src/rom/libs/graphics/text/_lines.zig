@@ -19,7 +19,8 @@
 //!
 //! A line is kept with the direction it was laid out in: a text read
 //! from right to left is another line than the same text read from left
-//! to right (since 0.61).
+//! to right (since 0.61), and one set in a column another again, for
+//! each way its glyphs stand there (since 0.65).
 //!
 //! **What is kept is what a later call would lay out.** A font's hooks
 //! and its fallbacks are set before `AddFont` and never again, so a
@@ -79,8 +80,9 @@ const Entry = extern struct {
     /// Set when the line is copied out, cleared by the hand as it
     /// passes.
     used: u32,
-    /// 1 for a text laid out from right to left.
-    rtl: u32,
+    /// How the text was laid out: `_shaped.Way.key` - from right to
+    /// left, in a column (since 0.65).
+    way: u32,
 };
 
 /// Where an entry's glyphs start: behind the head, on their alignment.
@@ -101,12 +103,12 @@ fn hashOf(bytes: []const u8) u32 {
     return hash;
 }
 
-/// The line of a text, laid out in the direction `rtl` says, if it is
-/// kept. The caller holds the lock.
-fn find(lines: *Lines, hash: u32, bytes: []const u8, rtl: bool) ?*Entry {
+/// The line of a text, laid out the way `way` says (`_shaped.Way.key`),
+/// if it is kept. The caller holds the lock.
+fn find(lines: *Lines, hash: u32, bytes: []const u8, way: u32) ?*Entry {
     for (&lines.slots) |slot| {
         const entry = slot orelse continue;
-        if (entry.hash != hash or entry.length != bytes.len or entry.rtl != @intFromBool(rtl)) continue;
+        if (entry.hash != hash or entry.length != bytes.len or entry.way != way) continue;
         const text = textOf(entry);
         var same = true;
         for (bytes, 0..) |byte, at| {
@@ -128,18 +130,18 @@ fn find(lines: *Lines, hash: u32, bytes: []const u8, rtl: bool) ?*Entry {
 /// - `gb` - the library.
 /// - `store` - the store of the font the text is in.
 /// - `bytes` - the text.
-/// - `rtl` - the text is read from right to left.
+/// - `way` - how it is laid out: `_shaped.Way.key`.
 ///
 /// OWNERSHIP:
 /// The caller hands the copy to `_shaped.free`.
-pub fn copyOf(gb: *GraphicsBase, store: *Store, bytes: []const u8, rtl: bool) ?Line {
+pub fn copyOf(gb: *GraphicsBase, store: *Store, bytes: []const u8, way: u32) ?Line {
     if (bytes.len > most_bytes) return null;
     const lines = @atomicLoad(?*Lines, &store.lines, .acquire) orelse return null;
     const hash = hashOf(bytes);
     const sys = gb.sys_base;
     sys.ObtainSemaphore(&lines.lock);
     defer sys.ReleaseSemaphore(&lines.lock);
-    const entry = find(lines, hash, bytes, rtl) orelse return null;
+    const entry = find(lines, hash, bytes, way) orelse return null;
     entry.used = 1;
     const block = sys.AllocVec(@max(entry.count, 1) * @sizeOf(Placed), exec.MEMF_ANY) orelse return null;
     const placed: [*]Placed = @ptrCast(@alignCast(block));
@@ -155,8 +157,8 @@ pub fn copyOf(gb: *GraphicsBase, store: *Store, bytes: []const u8, rtl: bool) ?L
 /// - `store` - the store of the font the text is in.
 /// - `bytes` - the text.
 /// - `placed` - the glyphs it was laid out into.
-/// - `rtl` - from right to left.
-pub fn keep(gb: *GraphicsBase, store: *Store, bytes: []const u8, placed: []const Placed, rtl: bool) void {
+/// - `way` - how it was laid out: `_shaped.Way.key`.
+pub fn keep(gb: *GraphicsBase, store: *Store, bytes: []const u8, placed: []const Placed, way: u32) void {
     if (bytes.len > most_bytes) return;
     const whole: u64 = @as(u64, glyphs_at) + @as(u64, placed.len) * @sizeOf(Placed) + bytes.len;
     if (whole > most_kept) return;
@@ -166,14 +168,14 @@ pub fn keep(gb: *GraphicsBase, store: *Store, bytes: []const u8, placed: []const
     // The system's, not the caller's: the font outlives the task.
     const memory = sys.AllocVec(size, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return;
     const entry: *Entry = @ptrCast(@alignCast(memory));
-    entry.* = .{ .hash = hashOf(bytes), .length = @intCast(bytes.len), .count = @intCast(placed.len), .size = size, .used = 0, .rtl = @intFromBool(rtl) };
+    entry.* = .{ .hash = hashOf(bytes), .length = @intCast(bytes.len), .count = @intCast(placed.len), .size = size, .used = 0, .way = way };
     @memcpy(glyphsOf(entry)[0..placed.len], placed);
     @memcpy(textOf(entry)[0..bytes.len], bytes);
 
     sys.ObtainSemaphore(&lines.lock);
     defer sys.ReleaseSemaphore(&lines.lock);
     // Another task may have kept it while this one laid it out.
-    if (find(lines, entry.hash, bytes, rtl) != null) {
+    if (find(lines, entry.hash, bytes, way) != null) {
         sys.FreeVec(memory);
         return;
     }

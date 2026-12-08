@@ -481,7 +481,9 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
 
 /// What the `count` bytes of `string` take in `font` with `style`: the
 /// glyphs the font's hook shapes the text into, or each character
-/// measured as the glyph it is drawn with, a fallback's included.
+/// measured as the glyph it is drawn with, a fallback's included. In a
+/// column, along it; null there when the text could not be laid out -
+/// no memory, or more than a megabyte of it.
 ///
 /// INPUTS:
 /// - `gb` - the library.
@@ -490,15 +492,17 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
 /// - `string` - the text, UTF-8.
 /// - `count` - its length in bytes.
 /// - `spacing` - the RastPort's letter and word spacing (`spacingOf`).
-/// - `rtl` - the text is read from right to left (`rightToLeft`): laid
-///   out so, measured from its left end as it is drawn.
-pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32, spacing: shaped.Spacing, rtl: bool) Measure {
-    if (shaped.wanted(font) or spacing.any() or rtl) {
-        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
+/// - `way` - how the text reads and stands (`wayOf`): read from right
+///   to left, laid out so and measured from its left end as it is
+///   drawn; in a column, laid out as `Text` sets it there.
+pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32, spacing: shaped.Spacing, way: shaped.Way) ?Measure {
+    if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
             shaped.spaceOut(line.placed, string[0..count], spacing);
             return shaped.measure(font, style, line.placed);
         }
+        if (way.column()) return if (count == 0) .{} else null;
     }
     var look = lookOf(font, font, style);
     var m = Measure{};
@@ -521,6 +525,35 @@ pub fn spacingOf(rp: *const RastPort) shaped.Spacing {
 /// (`RPTAG_TextDirection`).
 pub fn rightToLeft(rp: *const RastPort) bool {
     return rp.text_direction == graphics.TEXTDIR_RIGHT_TO_LEFT;
+}
+
+/// How a RastPort's text reads and stands: `RPTAG_TextDirection` and
+/// `RPTAG_TextOrientation`.
+pub fn wayOf(rp: *const RastPort) shaped.Way {
+    return .{ .rtl = rightToLeft(rp), .orientation = shaped.Orientation.of(rp.text_orientation) orelse .horizontal };
+}
+
+/// What `TextExtent` answers for a text in a column that takes `room`
+/// along it in `font`: `room.width` along, the line's height across,
+/// and the box the text is drawn in - the line's rows turned, along the
+/// text and its ink - from the point in the RastPort's own directions.
+pub fn columnExtent(font: *const TextFont, way: shaped.Way, room: Measure) graphics.TextExtent {
+    // Read from right to left, the text lies behind the point.
+    const from: i32 = if (way.rtl) -room.width else 0;
+    const across = way.across(font);
+    const near = from + room.min_x;
+    const far = from + room.max_x;
+    const up = way.orientation.upward();
+    return .{
+        .width = room.width,
+        .height = font.image.height,
+        .extent = .{
+            .min_x = across.min,
+            .min_y = if (up) -far else near,
+            .max_x = across.max,
+            .max_y = if (up) -near else far,
+        },
+    };
 }
 
 /// Which styles can still be asked for: the ones the font was not already

@@ -144,13 +144,20 @@ pub const LIBRARY_VERSION = 0;
 /// (`TextGlyphs`, LVO -376) - each with the font of the chain it is of,
 /// what it is in that font and where its origin is from the point -, so
 /// a program draws them itself where `Text` puts them: their outlines
-/// stroked. The version stays 0 until there is something to demand of
-/// it.
-pub const LIBRARY_REVISION = 64;
+/// stroked. 65: text set in a column of vertical text
+/// (`RPTAG_TextOrientation`, `TEXTORIENT_`): the line turned a quarter,
+/// its stretches upright or turned by Unicode's vertical orientation or
+/// all one way, an upright one shaped by its font's hook down the column
+/// (`TEXTDIR_TOP_TO_BOTTOM`) or set in cells, a turned one with the
+/// middle of its line on the column's; `Text` draws it and moves the
+/// point along it, the calls that measure, fit, find places and tell
+/// glyphs (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`) count along
+/// it. The version stays 0 until there is something to demand of it.
+pub const LIBRARY_REVISION = 65;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "04.12.2026";
+const BUILD_DATE = "08.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.
