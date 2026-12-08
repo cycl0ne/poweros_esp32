@@ -6,17 +6,23 @@
 //! **The access point's entry** (`WCID_AP`) is made before the station
 //! authenticates - its address, the rates its network has - so that the
 //! station's frames to it have an entry to go by; it is made again once
-//! the station is associated, with its number in the network, HT and
-//! QoS, and the signal it was heard at; and it is ended when the station
-//! leaves. Every entry is a station record: a header, then records of
+//! the station is associated, with its number in the network, HT, HE
+//! and QoS, and the signal it was heard at; and it is ended when the
+//! station leaves. With HE the firmware is given the access point's HE
+//! capabilities twice, as the firmware's own bits and as the element's
+//! bytes, with the MCS it takes on up to 80 MHz. Every entry is a station record: a header, then records of
 //! their own (TLVs, each a tag and a length that counts its header), the
 //! last of them the chip's table entry with records of its own inside.
 //! Its table entry has data frames' headers made Ethernet ones both ways.
 //!
 //! **The network** is told the firmware once the station is associated:
-//! the access point's address, how often it beacons, QoS, the channel -
+//! the access point's address, how often it beacons, QoS, with HE the
+//! padding after a triggered frame, the duration above which RTS goes
+//! first, the station's MCS and the network's BSS colour, the channel -
 //! and that the firmware is to watch its beacons, drop every other
-//! network's, and say when they stop. The station's own entry
+//! network's, and say when they stop, and that the station stays awake:
+//! it does not save power, so the access point's frames come at once
+//! rather than after its next beacon. The station's own entry
 //! (`WCID_STATION`), which the network's group frames go by, is given the
 //! access point's address.
 //!
@@ -70,6 +76,19 @@ pub const Facts = struct {
     ampdu: u8 = 0,
     /// The MCS it takes, as bits.
     mcs: [10]u8 = @splat(0),
+    /// HE as the station uses it with the access point: its HE MAC and
+    /// PHY capabilities, the MCS it takes on up to 80 MHz (two bits a
+    /// stream), and from its HE operation the padding after a triggered
+    /// frame, the duration above which it wants RTS first (units of 32
+    /// us) and its BSS colour.
+    he: bool = false,
+    he_mac: [6]u8 = @splat(0),
+    he_phy: [11]u8 = @splat(0),
+    he_mcs: u16 = 0xffff,
+    he_pe: u8 = 0,
+    he_rts: u16 = 0,
+    color: u8 = 0,
+    color_on: bool = false,
     beacon_interval: u16 = 100,
     dtim: u8 = 1,
     /// The signal it was heard at, as the chip counts it: half a dB a
@@ -78,7 +97,7 @@ pub const Facts = struct {
 };
 
 /// The facts a network heard gives; its HT ones as far as the station
-/// does them.
+/// does them, and HE where it has HT and QoS too.
 pub fn factsOf(target: *const scan.Network, streams: u8) Facts {
     var facts = Facts{
         .bssid = target.bssid,
@@ -96,8 +115,26 @@ pub fn factsOf(target: *const scan.Network, streams: u8) Facts {
         facts.ampdu = target.ht_cap[2] & 0x1f;
         for (0..@min(streams, 4)) |stream| facts.mcs[stream] = target.ht_cap[3 + stream];
     }
+    if (facts.ht and target.doesHe()) {
+        facts.he = true;
+        @memcpy(&facts.he_mac, target.he_cap[0..6]);
+        @memcpy(&facts.he_phy, target.he_cap[6..17]);
+        facts.he_mcs = mcu.get16(&target.he_cap, 17);
+        const parameters = mcu.get32(&target.he_oper, 0);
+        facts.he_pe = @intCast(parameters & HE_OPER_PE_DURATION);
+        facts.he_rts = @intCast((parameters & HE_OPER_RTS_THRESHOLD) >> 4);
+        facts.color = @intCast((parameters & HE_OPER_BSS_COLOR) >> 24);
+        facts.color_on = parameters & HE_OPER_BSS_COLOR_DISABLED == 0;
+    }
     return facts;
 }
+
+/// The HE operation's parameters, as a 32-bit word with the BSS colour's
+/// byte on top.
+const HE_OPER_PE_DURATION: u32 = 0x0000_0007;
+const HE_OPER_RTS_THRESHOLD: u32 = 0x0000_3ff0;
+const HE_OPER_BSS_COLOR: u32 = 0x3f00_0000;
+const HE_OPER_BSS_COLOR_DISABLED: u32 = 0x8000_0000;
 
 /// A signal in dBm as the chip counts it.
 pub fn rcpiOf(signal: i8) u8 {
@@ -112,7 +149,9 @@ const STA_REC_RA = 1;
 const STA_REC_STATE = 7;
 const STA_REC_HT = 9;
 const STA_REC_WTBL = 13;
+const STA_REC_HE = 14;
 const STA_REC_PHY = 0x15;
+const STA_REC_HE_V2 = 0x19;
 const WTBL_GENERIC = 0;
 const WTBL_RX = 1;
 const WTBL_HT = 2;
@@ -240,6 +279,12 @@ pub fn associated(work: *Work, facts: *const Facts) Error!void {
     watch[10] = facts.dtim;
     try station.uni(work, mcu.UNI_BSS_INFO_UPDATE, &watch);
     try otherBeacons(work, false);
+
+    var awake: [4 + 8]u8 = @splat(0);
+    mcu.put16(&awake, 4, BSS_INFO_PS);
+    mcu.put16(&awake, 6, 8);
+    awake[8] = PS_AWAKE;
+    try station.uni(work, mcu.UNI_BSS_INFO_UPDATE, &awake);
 }
 
 /// The station off the network: the firmware told, the access point's
@@ -344,9 +389,11 @@ fn accessPointRecord(work: *Work, facts: *const Facts, state: u8) Error!void {
         const capabilities = record.add(STA_REC_HT, 8);
         mcu.put16(capabilities.ptr, 4, facts.ht_info);
     }
+    const he = facts.he and state == STATE_ASSOC;
+    if (he) heRecords(&record, facts);
     const phy = record.add(STA_REC_PHY, 12);
     mcu.put16(phy.ptr, 4, facts.basic);
-    phy[6] = (if (facts.five) PHY_TYPE_OFDM else PHY_TYPE_HR_DSSS | PHY_TYPE_ERP) | if (ht) PHY_TYPE_HT else 0;
+    phy[6] = (if (facts.five) PHY_TYPE_OFDM else PHY_TYPE_HR_DSSS | PHY_TYPE_ERP) | (if (ht) PHY_TYPE_HT else 0) | if (he) PHY_TYPE_HE else 0;
     if (ht) phy[7] = facts.ampdu;
     phy[9] = facts.rcpi;
     const rates = record.add(STA_REC_RA, 16);
@@ -379,6 +426,89 @@ fn accessPointRecord(work: *Work, facts: *const Facts, state: u8) Error!void {
     try record.send(work);
 }
 
+/// The firmware's own bits for the HE capabilities it is told of.
+const HE_CAP_HTC: u32 = 1 << 0;
+const HE_CAP_BQR: u32 = 1 << 1;
+const HE_CAP_BSR: u32 = 1 << 2;
+const HE_CAP_OM: u32 = 1 << 3;
+const HE_CAP_AMSDU_IN_AMPDU: u32 = 1 << 4;
+const HE_CAP_LDPC: u32 = 1 << 6;
+const HE_CAP_TRIG_CQI_FK: u32 = 1 << 7;
+const HE_CAP_PARTIAL_BW_EXT_RANGE: u32 = 1 << 8;
+const HE_CAP_LE_EQ_80M_TX_STBC: u32 = 1 << 9;
+const HE_CAP_LE_EQ_80M_RX_STBC: u32 = 1 << 10;
+const HE_CAP_GT_80M_TX_STBC: u32 = 1 << 11;
+const HE_CAP_GT_80M_RX_STBC: u32 = 1 << 12;
+const HE_CAP_SU_PPDU_1LTF_8US_GI: u32 = 1 << 13;
+const HE_CAP_SU_MU_PPDU_4LTF_8US_GI: u32 = 1 << 14;
+const HE_CAP_ER_SU_PPDU_1LTF_8US_GI: u32 = 1 << 15;
+const HE_CAP_ER_SU_PPDU_4LTF_8US_GI: u32 = 1 << 16;
+const HE_CAP_NDP_4LTF_3DOT2MS_GI: u32 = 1 << 17;
+const HE_CAP_BW20_RU242_SUPPORT: u32 = 1 << 18;
+const HE_CAP_TX_1024QAM_UNDER_RU242: u32 = 1 << 19;
+const HE_CAP_RX_1024QAM_UNDER_RU242: u32 = 1 << 20;
+/// The padding after a frame the firmware is given: 16 us.
+const HE_PACKET_EXTENSION_16US = 2;
+
+/// Which of the access point's HE capabilities (`mac`, `phy`: the
+/// element's bytes) set which of the firmware's bits: a byte, a mask, the
+/// bit.
+const he_bits = [_]struct { mac: bool, byte: u8, mask: u8, bit: u32 }{
+    .{ .mac = true, .byte = 0, .mask = 0x01, .bit = HE_CAP_HTC },
+    .{ .mac = true, .byte = 2, .mask = 0x08, .bit = HE_CAP_BSR },
+    .{ .mac = true, .byte = 3, .mask = 0x02, .bit = HE_CAP_OM },
+    .{ .mac = true, .byte = 4, .mask = 0x40, .bit = HE_CAP_AMSDU_IN_AMPDU },
+    .{ .mac = true, .byte = 4, .mask = 0x04, .bit = HE_CAP_BQR },
+    .{ .mac = false, .byte = 0, .mask = 0x60, .bit = HE_CAP_BW20_RU242_SUPPORT },
+    .{ .mac = false, .byte = 1, .mask = 0x20, .bit = HE_CAP_LDPC },
+    .{ .mac = false, .byte = 1, .mask = 0x40, .bit = HE_CAP_SU_PPDU_1LTF_8US_GI },
+    .{ .mac = false, .byte = 2, .mask = 0x02, .bit = HE_CAP_NDP_4LTF_3DOT2MS_GI },
+    .{ .mac = false, .byte = 2, .mask = 0x04, .bit = HE_CAP_LE_EQ_80M_TX_STBC },
+    .{ .mac = false, .byte = 2, .mask = 0x08, .bit = HE_CAP_LE_EQ_80M_RX_STBC },
+    .{ .mac = false, .byte = 6, .mask = 0x20, .bit = HE_CAP_PARTIAL_BW_EXT_RANGE },
+    .{ .mac = false, .byte = 7, .mask = 0x04, .bit = HE_CAP_SU_MU_PPDU_4LTF_8US_GI },
+    .{ .mac = false, .byte = 7, .mask = 0x40, .bit = HE_CAP_GT_80M_TX_STBC },
+    .{ .mac = false, .byte = 7, .mask = 0x80, .bit = HE_CAP_GT_80M_RX_STBC },
+    .{ .mac = false, .byte = 8, .mask = 0x01, .bit = HE_CAP_ER_SU_PPDU_4LTF_8US_GI },
+    .{ .mac = false, .byte = 8, .mask = 0x10, .bit = HE_CAP_ER_SU_PPDU_1LTF_8US_GI },
+    .{ .mac = false, .byte = 9, .mask = 0x02, .bit = HE_CAP_TRIG_CQI_FK },
+    .{ .mac = false, .byte = 9, .mask = 0x04, .bit = HE_CAP_TX_1024QAM_UNDER_RU242 },
+    .{ .mac = false, .byte = 9, .mask = 0x08, .bit = HE_CAP_RX_1024QAM_UNDER_RU242 },
+};
+
+/// The access point's HE capabilities, twice: the firmware's bits and
+/// fields taken out of them, then the element's bytes; each with the MCS
+/// it takes on up to 80 MHz.
+fn heRecords(record: *Record, facts: *const Facts) void {
+    const mac = &facts.he_mac;
+    const phy = &facts.he_phy;
+    var bits: u32 = 0;
+    for (he_bits) |rule| {
+        const byte = if (rule.mac) mac[rule.byte] else phy[rule.byte];
+        if (byte & rule.mask != 0) bits |= rule.bit;
+    }
+    const first = record.add(STA_REC_HE, 28);
+    mcu.put32(first.ptr, 4, bits);
+    first[8] = (mac[1] & 0x0c) >> 2; // padding after a trigger frame
+    first[9] = (mac[3] & 0x18) >> 3; // the longest aggregate's exponent
+    first[10] = (phy[0] & 0xfe) >> 1; // the channel widths
+    first[11] = (phy[1] & 0x10) >> 4; // device class A
+    first[12] = phy[3] & 0x03; // DCM sent: its constellation
+    first[13] = (phy[3] & 0x04) >> 2; // and two streams
+    first[14] = (phy[3] & 0x18) >> 3; // DCM received
+    first[15] = (phy[3] & 0x20) >> 5;
+    first[16] = (phy[8] & 0xc0) >> 6; // the largest part of the channel for DCM
+    first[17] = phy[1] & 0x0f; // punctured preambles received
+    first[18] = HE_PACKET_EXTENSION_16US;
+    mcu.put16(first.ptr, 20, facts.he_mcs);
+
+    const second = record.add(STA_REC_HE_V2, 28);
+    @memcpy(second[4..10], mac);
+    @memcpy(second[10..21], phy);
+    second[21] = HE_PACKET_EXTENSION_16US;
+    mcu.put16(second.ptr, 22, facts.he_mcs);
+}
+
 /// Frames to the network sent as Ethernet ones, the network's received
 /// as Ethernet ones.
 fn translation(record: *Record) void {
@@ -390,7 +520,17 @@ fn translation(record: *Record) void {
 
 const BSS_INFO_BASIC = 0;
 const BSS_INFO_RLM = 2;
+const BSS_INFO_BSS_COLOR = 4;
+const BSS_INFO_HE_BASIC = 5;
+/// What an HE network is given when its operation says none: the padding
+/// after a triggered frame (in 4 us), the duration above which RTS goes
+/// first (in 32 us).
+const HE_PE_DURATION_DEFAULT = 4;
+const HE_RTS_THRESHOLD_DEFAULT = 1023;
 const BSS_INFO_QBSS = 15;
+const BSS_INFO_PS = 21;
+/// The station's power save as the firmware is told it: none, awake.
+const PS_AWAKE = 0;
 const BSS_INFO_BCNFT = 22;
 /// The modes the band's radio has, and the kinds of transmission it
 /// knows outside HT, as the firmware numbers them.
@@ -419,6 +559,27 @@ fn network(work: *Work, facts: *const Facts, on: bool) Error!void {
     mcu.put16(&basic, 38, 8);
     basic[40] = @intFromBool(facts.qos);
     try station.uni(work, mcu.UNI_BSS_INFO_UPDATE, &basic);
+
+    if (facts.he) {
+        // HE's: the padding, the RTS duration, the MCS the station sends
+        // with on up to 80 MHz and on 160 as the firmware's own driver
+        // gives them; the BSS colour while the station is on it.
+        var he: [4 + 16 + 8]u8 = @splat(0);
+        mcu.put16(&he, 4, BSS_INFO_HE_BASIC);
+        mcu.put16(&he, 6, 16);
+        mcu.put16(&he, 8, if (facts.he_rts == 0) HE_RTS_THRESHOLD_DEFAULT else facts.he_rts);
+        he[10] = if (facts.he_pe == 0) HE_PE_DURATION_DEFAULT else facts.he_pe;
+        const map = frames.heMcsMap(work.streams);
+        mcu.put16(&he, 12, map);
+        mcu.put16(&he, 14, map);
+        mcu.put16(&he, 20, BSS_INFO_BSS_COLOR);
+        mcu.put16(&he, 22, 8);
+        if (on) {
+            he[24] = @intFromBool(facts.color_on);
+            he[25] = facts.color;
+        }
+        try station.uni(work, mcu.UNI_BSS_INFO_UPDATE, &he);
+    }
 
     var channel: [4 + 16]u8 = @splat(0);
     mcu.put16(&channel, 4, BSS_INFO_RLM);
@@ -521,4 +682,44 @@ test "the access point's facts: HT only with QoS, its MCS per stream" {
     target.wmm = false;
     try testing.expect(!factsOf(&target, 2).ht);
     try testing.expectEqual(@as(u8, 220 - 80), rcpiOf(-40));
+}
+
+test "the access point's HE: with HT and QoS, its operation's padding, RTS and colour" {
+    var target = scan.Network{ .channel = 11, .ht = true, .wmm = true };
+    target.he_cap_len = 6 + 11 + 4;
+    target.he_cap[0] = 0x01;
+    target.he_cap[6] = 0x22;
+    target.he_cap[7] = 0x20;
+    mcu.put16(&target.he_cap, 17, 0xfffa);
+    target.he_oper = .{ 0x44, 0x01, 0x00, 0x2a, 0xfc, 0xff };
+    try testing.expect(!factsOf(&target, 2).he);
+    target.he_oper_seen = true;
+    const facts = factsOf(&target, 2);
+    try testing.expect(facts.he);
+    try testing.expectEqual(@as(u16, 0xfffa), facts.he_mcs);
+    try testing.expectEqual(@as(u8, 4), facts.he_pe);
+    try testing.expectEqual(@as(u16, 0x14), facts.he_rts);
+    try testing.expectEqual(@as(u8, 0x2a), facts.color);
+    try testing.expect(facts.color_on);
+    // Not without QoS, on either band.
+    target.wmm = false;
+    try testing.expect(!factsOf(&target, 2).he);
+    target.channel = 36;
+    try testing.expect(!factsOf(&target, 2).he);
+    target.wmm = true;
+    try testing.expect(factsOf(&target, 2).he);
+
+    // The records: the firmware's bits and fields, the element's bytes.
+    var scratch: [64]u8 = @splat(0);
+    var record = Record{ .bytes = &scratch, .length = 8 };
+    heRecords(&record, &facts);
+    try testing.expectEqual(@as(usize, 8 + 28 + 28), record.length);
+    try testing.expectEqual(@as(u16, STA_REC_HE), mcu.get16(&scratch, 8));
+    try testing.expectEqual(HE_CAP_HTC | HE_CAP_BW20_RU242_SUPPORT | HE_CAP_LDPC, mcu.get32(&scratch, 12));
+    try testing.expectEqual(@as(u8, 0x11), scratch[8 + 10]);
+    try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&scratch, 8 + 20));
+    try testing.expectEqual(@as(u16, STA_REC_HE_V2), mcu.get16(&scratch, 36));
+    try testing.expectEqual(@as(u8, 0x22), scratch[36 + 10]);
+    try testing.expectEqual(@as(u8, HE_PACKET_EXTENSION_16US), scratch[36 + 21]);
+    try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&scratch, 36 + 22));
 }

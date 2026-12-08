@@ -904,7 +904,8 @@ channels 1 to 13 and the 5 GHz ones, sending probe requests only on 2.4
 GHz 1 to 11 and listening on the rest, since it does not know which
 country it is in. It joins a network by itself - the firmware keeps the
 channel, the device authenticates and associates with the access point
-(HT on 20 MHz and QoS when the network has them) and turns the chip's
+(HT, and HE with MCS 0 to 11 on both streams, on 20 MHz, and QoS,
+when the network has them; awake, not saving power) and turns the chip's
 802.11 frames into Ethernet ones and back - and joins WPA2-Personal
 and WPA3-Personal networks with wpa.library, as below, the card
 encrypting and decrypting with the keys the handshake hands over (CCMP,
@@ -924,8 +925,10 @@ try while the network has another. A scan stays a beacon interval on
 each channel, so that a channel only listened on hears every access
 point there; it takes about four seconds. While joined, the signal
 (`S2_GETSIGNALQUALITY`) follows the access point's frames, and the
-unit's speed is the link's: HT's streams on 20 MHz the two share, or
-the network's fastest rate without.
+unit's speed is the link's: HE's or HT's streams on 20 MHz the two
+share, or the network's fastest rate without. Leaving, it says how the
+access point's frames came - without HT, HT, VHT or HE, and HE's best
+MCS and streams.
 `DEVS:usb/aic8800.device` is
 an AIC8800 USB Wi-Fi stick as one, on the ESP32-P4's high-speed ports
 (`docs/aic8800.md`): its interface is `DEVS:NetInterfaces/WLAN1`, brought

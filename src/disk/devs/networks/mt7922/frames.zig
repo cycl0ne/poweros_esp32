@@ -27,6 +27,16 @@
 //! guard interval, space-time block coding received and sent, LDPC, and
 //! no power save of the streams. A wider channel is not asked for.
 //!
+//! **HE** (802.11ax) is offered where the access point does it, on 20
+//! MHz as HT is: both streams' MCS 0 to 11, the capabilities the card
+//! has - LDPC, space-time block coding, the 0.8 us guard interval,
+//! beamformee, uplink MU, 1024-QAM in a part of the channel - with no
+//! wider channel, the largest part a DCM frame of its takes 242 tones,
+//! and the padding after a frame the nominal 16 us rather than
+//! thresholds. The element goes after the RSN extension element. VHT is
+//! not offered: its frames are 80 MHz wide at the least, and the station
+//! listens on 20, so nothing reaches it wider than that.
+//!
 //! **Block acknowledgement** is not taken up: the station does not put
 //! reordered frames back in order, so an access point's offer of it is
 //! declined, and its frames come one by one.
@@ -100,6 +110,23 @@ const AMPDU_64K: u8 = 0x03;
 /// The MCS set's "the sent ones are the received ones" bit.
 const MCS_TX_DEFINED: u8 = 0x01;
 
+const EID_EXTENSION = 255;
+const EXT_HE_CAPABILITIES = 35;
+/// The station's HE MAC capabilities: HE's HT control field, padding of
+/// 16 us after a trigger frame, operating mode control, the longest
+/// aggregate (2^23 bytes), A-MSDUs inside A-MPDUs.
+const he_mac = [6]u8{ 0x01, 0x08, 0x00, 0x1a, 0x40, 0x00 };
+/// Its HE PHY capabilities on 20 MHz; the first byte's band bit - full
+/// 242-tone parts of the channel taken - is added for the band.
+const he_phy = [11]u8{ 0x00, 0x70, 0xce, 0x12, 0x0d, 0xc0, 0x33, 0x06, 0x02, 0xbe, 0x00 };
+const HE_RU_MAPPING_2G: u8 = 0x20;
+const HE_RU_MAPPING_5G: u8 = 0x40;
+/// The HE MCS map's two bits for a stream: MCS 0 to 11, none.
+const HE_MCS_0_11: u16 = 2;
+const HE_MCS_NONE: u16 = 3;
+/// The HE capabilities element, whole.
+pub const he_element_bytes = 2 + 1 + 6 + 11 + 4;
+
 /// A management frame's header into `into`: to the access point, from the
 /// station.
 fn header(into: []u8, kind: u8, bssid: *const [6]u8, own: *const [6]u8) void {
@@ -147,6 +174,8 @@ pub const Asked = struct {
     ht: bool = false,
     streams: u8 = 1,
     qos: bool = false,
+    /// HE, on the band of the network.
+    he: bool = false,
 };
 
 /// The association request for `target`: its length, 0 if it does not
@@ -178,9 +207,35 @@ pub fn associationRequest(into: []u8, target: *const scan.Network, own: *const [
     }
     @memcpy(into[at..][0..asked.extension.len], asked.extension);
     at += asked.extension.len;
+    if (asked.he) at += heCapabilities(into[at..][0..he_element_bytes], target.onFive(), asked.streams);
     // The WMM information element: version 1, no power save of its own.
     if (asked.qos) at = element(into, at, EID_VENDOR, &[_]u8{ 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 });
     return at;
+}
+
+/// The station's HE capabilities element for a network on 5 or 6 GHz
+/// (`five`) or on 2.4 GHz: its length.
+pub fn heCapabilities(into: *[he_element_bytes]u8, five: bool, streams: u8) usize {
+    into[0] = EID_EXTENSION;
+    into[1] = he_element_bytes - 2;
+    into[2] = EXT_HE_CAPABILITIES;
+    @memcpy(into[3..9], &he_mac);
+    @memcpy(into[9..20], &he_phy);
+    into[9] |= if (five) HE_RU_MAPPING_5G else HE_RU_MAPPING_2G;
+    const map = heMcsMap(streams);
+    mcu.put16(into, 20, map);
+    mcu.put16(into, 22, map);
+    return he_element_bytes;
+}
+
+/// The HE MCS map for `streams` streams, each with MCS 0 to 11.
+pub fn heMcsMap(streams: u8) u16 {
+    var map: u16 = 0;
+    for (0..8) |stream| {
+        const bits = if (stream < streams) HE_MCS_0_11 else HE_MCS_NONE;
+        map |= bits << @intCast(2 * stream);
+    }
+    return map;
 }
 
 fn element(into: []u8, at: usize, id: u8, body: []const u8) usize {
@@ -488,6 +543,26 @@ test "the association request: name, rates split, the RSN element, HT, H2E's ext
     at += 3;
     try testing.expectEqualSlices(u8, &.{ EID_VENDOR, 7, 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 }, out[at..][0..9]);
     try testing.expectEqual(at + 9, length);
+
+    // HE: its element between the extension and WMM.
+    const with_he = associationRequest(&out, &network, &test_own, .{ .element = &rsn, .extension = &extension, .ht = true, .streams = 2, .qos = true, .he = true });
+    try testing.expectEqual(length + he_element_bytes, with_he);
+    try testing.expectEqualSlices(u8, &extension, out[at - 3 ..][0..3]);
+    try testing.expectEqualSlices(u8, &.{ EID_EXTENSION, 22, EXT_HE_CAPABILITIES }, out[at..][0..3]);
+    try testing.expectEqualSlices(u8, &he_mac, out[at + 3 ..][0..6]);
+    try testing.expectEqual(@as(u8, HE_RU_MAPPING_2G), out[at + 9]);
+    try testing.expectEqual(@as(u8, 0xbe), out[at + 18]);
+    try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&out, at + 20));
+    try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&out, at + 22));
+    try testing.expectEqual(EID_VENDOR, out[at + he_element_bytes]);
+}
+
+test "the HE MCS map: MCS 0 to 11 on each stream there is" {
+    try testing.expectEqual(@as(u16, 0xfffe), heMcsMap(1));
+    try testing.expectEqual(@as(u16, 0xfffa), heMcsMap(2));
+    var element_bytes: [he_element_bytes]u8 = undefined;
+    _ = heCapabilities(&element_bytes, true, 2);
+    try testing.expectEqual(@as(u8, HE_RU_MAPPING_5G), element_bytes[9]);
 }
 
 test "the access point's answers: authentication, association, a leave" {

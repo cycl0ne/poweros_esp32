@@ -74,7 +74,10 @@
 //!
 //! **While joined**, the signal is the access point's frames' as they
 //! come, each a quarter of it, and the link's speed what the two share:
-//! HT's streams on 20 MHz, or the network's fastest rate without.
+//! HE's or HT's streams on 20 MHz, or the network's fastest rate
+//! without. The access point's data frames are counted by how they were
+//! sent - without HT, HT, VHT, HE, and HE's best MCS - and the count is
+//! said when the station leaves.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -175,6 +178,11 @@ pub const Join = struct {
     /// The signals of its answers, summed, for the firmware's rates.
     signal_sum: i32 = 0,
     signal_count: u8 = 0,
+    /// The access point's data frames since the join by how they were
+    /// sent - without HT, HT, VHT, HE - and the best HE rate among them.
+    sent_as: [4]u32 = @splat(0),
+    he_best_mcs: u8 = 0,
+    he_best_streams: u8 = 0,
 
     /// A protected network: its key, and the name and passphrase it was
     /// made from; the station's RSN element; the handshake and its hook.
@@ -237,16 +245,32 @@ pub fn carrying(work: *const Work) bool {
     return work.join.state == .joined and work.running;
 }
 
-/// The fastest the link carries, in bit/s: on HT, 20 MHz with every
-/// stream the station and the access point share, the short guard
-/// interval where it has it; without, the network's fastest rate. Before
-/// a network is joined, what the card does on 20 MHz.
+/// A stream of HE on 20 MHz with the 0.8 us guard interval, in bit/s:
+/// 234 data tones a 13.6 us symbol, at MCS 7, 9 or 11 - the highest of
+/// each of the MCS map's sets.
+const he_per_stream = [3]u64{ 86_029_411, 114_705_882, 143_382_352 };
+
+/// The fastest the link carries, in bit/s: on HE, 20 MHz with each
+/// stream the access point takes at the highest MCS it takes there, the
+/// 0.8 us guard interval; on HT, 20 MHz with every stream the station
+/// and the access point share, the short guard interval where it has it;
+/// without, the network's fastest rate. Before a network is joined, what
+/// the card does on 20 MHz: HE's MCS 11 on each stream.
 pub fn linkBps(work: *const Work) u64 {
     const join = &work.join;
     const short_guard: u64 = 72_200_000;
     const long_guard: u64 = 65_000_000;
-    if (join.state != .joined) return short_guard * @max(work.streams, 1);
+    if (join.state != .joined) return he_per_stream[2] * @max(work.streams, 1);
     const facts = &join.facts;
+    if (facts.he) {
+        var total: u64 = 0;
+        for (0..@min(work.streams, 8)) |stream| {
+            const highest = (facts.he_mcs >> @intCast(2 * stream)) & 0x3;
+            if (highest == 3) continue;
+            total += he_per_stream[highest];
+        }
+        if (total != 0) return total;
+    }
     if (facts.ht) {
         var streams: u64 = 0;
         for (facts.mcs[0..@min(work.streams, 4)]) |bits| {
@@ -549,11 +573,15 @@ fn run(work: *Work) void {
     join.rate = frames.managementRate(&join.target);
     join.signal_sum = 0;
     join.signal_count = 0;
+    join.sent_as = @splat(0);
+    join.he_best_mcs = 0;
+    join.he_best_streams = 0;
     join.eapol_len = 0;
     join.state = .joining;
     join.deadline = radio.elapsed(work) +% join_ms;
     radio.keepTime(work);
-    say(work.sys, "joining on channel %u, at %d dBm, the best of %u access points heard", .{ @as(u32, join.target.channel), @as(i32, join.target.signal), work.heard.countOf(name, join.want_bands) });
+    const with_he: [*:0]const u8 = if (join.facts.he) " with HE" else "";
+    say(work.sys, "joining on channel %u%s, at %d dBm, the best of %u access points heard", .{ @as(u32, join.target.channel), with_he, @as(i32, join.target.signal), work.heard.countOf(name, join.want_bands) });
     associate(work) catch |failure| {
         say(work.sys, "the network is not joined: %s", .{@as([*:0]const u8, @errorName(failure))});
         if (failure == error.Refused or failure == error.NoAnswer) join.refused_by = join.target.bssid;
@@ -581,6 +609,7 @@ fn associate(work: *Work) Failure!void {
         .ht = join.facts.ht,
         .streams = work.streams,
         .qos = join.facts.qos,
+        .he = join.facts.he,
     };
     for (0..tries) |_| {
         const buffer = tx.frameBuffer(work) orelse return error.NoRoom;
@@ -752,7 +781,15 @@ fn leave(work: *Work, reason: u16, tell: bool) void {
     dropHandshake(work);
     const was = join.state;
     join.state = .idle;
-    if (was == .joined) work.base.net.setCarrier(false);
+    if (was == .joined) {
+        work.base.net.setCarrier(false);
+        const sent = &join.sent_as;
+        if (sent[3] != 0) {
+            say(work.sys, "the access point's frames: %u without HT, %u HT, %u VHT, %u HE (up to MCS %u, %u streams)", .{ sent[0], sent[1], sent[2], sent[3], @as(u32, join.he_best_mcs), @as(u32, join.he_best_streams) });
+        } else if (sent[0] | sent[1] | sent[2] != 0) {
+            say(work.sys, "the access point's frames: %u without HT, %u HT, %u VHT", .{ sent[0], sent[1], sent[2] });
+        }
+    }
 }
 
 // --- what comes in ---------------------------------------------------------------------
@@ -769,7 +806,10 @@ pub fn frame(work: *Work, received: rxd.Received) void {
     }
     const bytes = received.frame;
     if (received.translated) {
-        if (received.wcid == peer.WCID_AP) dataIn(work, bytes);
+        if (received.wcid == peer.WCID_AP) {
+            countSent(join, received);
+            dataIn(work, bytes);
+        }
         return;
     }
     if (bytes.len < frames.header_bytes) return;
@@ -777,11 +817,29 @@ pub fn frame(work: *Work, received: rxd.Received) void {
         // Data the chip left as it was.
         0x08 => {
             if (received.wcid != peer.WCID_AP) return;
+            countSent(join, received);
             const length = frames.ethernetOf(&join.frame, bytes, received.decrypted);
             if (length != 0) dataIn(work, join.frame[0..length]);
         },
         0x00 => management(work, received),
         else => {},
+    }
+}
+
+/// A data frame from the access point counted by how it was sent.
+fn countSent(join: *Join, received: rxd.Received) void {
+    if (join.state != .joined) return;
+    const kind: usize = switch (received.mode) {
+        .none => return,
+        .cck, .ofdm => 0,
+        .ht, .ht_greenfield => 1,
+        .vht => 2,
+        else => if (received.mode.isHe()) 3 else return,
+    };
+    join.sent_as[kind] +|= 1;
+    if (kind == 3) {
+        join.he_best_mcs = @max(join.he_best_mcs, received.mcs);
+        join.he_best_streams = @max(join.he_best_streams, received.streams);
     }
 }
 

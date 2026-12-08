@@ -28,8 +28,9 @@
 //! point, its channel (the one the access point names, since a 2.4 GHz
 //! frame is heard on the channels beside its own too), how strong, and
 //! the RSN element whole, which says how it is protected and which
-//! joining it needs - and what a join asks of it: its rates, whether it
-//! does HT and QoS, how often it beacons. `Heard` keeps each access
+//! joining it needs - and what a join asks of it: its rates, its HT
+//! capabilities, its HE capabilities and operation, whether it does QoS,
+//! how often it beacons. `Heard` keeps each access
 //! point once, at the strongest it was heard, and picks a network's best
 //! for a join among those on the bands asked for: the strongest, a 5 GHz
 //! one counted `five_bonus_db` stronger while it is heard well - it is the
@@ -154,6 +155,13 @@ pub const rsn_max = 64;
 pub const rsnxe_max = 16;
 pub const rates_max = 16;
 pub const ht_cap_bytes = 26;
+/// An HE capabilities element's body after its extension number, as far
+/// as it is kept: the MAC and PHY capabilities and the MCS maps for up to
+/// 80, 160 and 80+80 MHz. The PPE thresholds after them are not kept.
+pub const he_cap_max = 6 + 11 + 12;
+/// The HE operation element's start: its parameters (with the BSS colour
+/// in their fourth byte) and the HE MCS every station must have.
+pub const he_oper_bytes = 6;
 
 /// A network a scan heard.
 pub const Network = struct {
@@ -188,6 +196,13 @@ pub const Network = struct {
     ht: bool = false,
     /// It does QoS (a WMM element).
     wmm: bool = false,
+    /// Its HE capabilities element's body after the extension number;
+    /// empty for none.
+    he_cap: [he_cap_max]u8 = @splat(0),
+    he_cap_len: u8 = 0,
+    /// The start of its HE operation element's body, if it sends one.
+    he_oper: [he_oper_bytes]u8 = @splat(0),
+    he_oper_seen: bool = false,
 
     pub fn name(heard: *const Network) []const u8 {
         return heard.ssid[0..heard.ssid_len];
@@ -195,6 +210,11 @@ pub const Network = struct {
 
     pub fn onFive(heard: *const Network) bool {
         return heard.channel > 14;
+    }
+
+    /// Whether it does HE: both its HE elements were heard.
+    pub fn doesHe(heard: *const Network) bool {
+        return heard.he_cap_len != 0 and heard.he_oper_seen;
     }
 
     /// Whether it is on one of `bands` (S2BANDF_*; 0 for any).
@@ -265,6 +285,13 @@ const EID_EXTENDED_RATES = 50;
 const EID_HT_OPERATION = 61;
 const EID_VENDOR = 221;
 const EID_RSNXE = 244;
+/// An element whose first byte numbers it among the extension elements.
+const EID_EXTENSION = 255;
+const EXT_HE_CAPABILITIES = 35;
+const EXT_HE_OPERATION = 36;
+/// The shortest HE capabilities body: MAC and PHY capabilities and the
+/// MCS maps for up to 80 MHz.
+const he_cap_least = 6 + 11 + 4;
 
 /// The fastest rate there is without HT, in 500 kbit/s steps: a larger
 /// value in a rates element is no rate but a feature the network asks for.
@@ -287,9 +314,10 @@ pub fn network(received: rxd.Received) ?Network {
     return found;
 }
 
-/// A frame's elements read into `found`: its name, rates, HT and QoS,
-/// how it is protected (the RSN element and its extension). The channel the elements name, 0 for none. Rates
-/// are added to those `found` holds.
+/// A frame's elements read into `found`: its name, rates, HT, HE and
+/// QoS, how it is protected (the RSN element and its extension). The
+/// channel the elements name, 0 for none. Rates are added to those
+/// `found` holds.
 pub fn readElements(found: *Network, elements: []const u8) u8 {
     var named_channel: u8 = 0;
     var at: usize = 0;
@@ -328,6 +356,18 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
             EID_RSNXE => if (size + 2 <= rsnxe_max) {
                 @memcpy(found.rsnxe[0 .. size + 2], elements[at..][0 .. size + 2]);
                 found.rsnxe_len = size + 2;
+            },
+            EID_EXTENSION => if (size >= 1) switch (body[0]) {
+                EXT_HE_CAPABILITIES => if (size - 1 >= he_cap_least) {
+                    const kept = @min(size - 1, he_cap_max);
+                    @memcpy(found.he_cap[0..kept], body[1..][0..kept]);
+                    found.he_cap_len = @intCast(kept);
+                },
+                EXT_HE_OPERATION => if (size - 1 >= he_oper_bytes) {
+                    @memcpy(&found.he_oper, body[1..][0..he_oper_bytes]);
+                    found.he_oper_seen = true;
+                },
+                else => {},
             },
             EID_VENDOR => if (size >= 4 and body[0] == 0x00 and body[1] == 0x50 and body[2] == 0xF2) {
                 switch (body[3]) {
@@ -434,7 +474,7 @@ pub fn sameBytes(one: []const u8, other: []const u8) bool {
 
 const testing = @import("std").testing;
 
-test "a beacon's elements: name, rates, channel, DTIM, HT, RSN and its extension, WPA and WMM" {
+test "a beacon's elements: name, rates, channel, DTIM, HT, HE, RSN and its extension, WPA and WMM" {
     const ht = comptime ht: {
         var bytes: [2 + ht_cap_bytes]u8 = @splat(0);
         bytes[0] = EID_HT_CAPABILITIES;
@@ -454,6 +494,16 @@ test "a beacon's elements: name, rates, channel, DTIM, HT, RSN and its extension
         [_]u8{ EID_HT_OPERATION, 1, 11 };
     var found = Network{};
     try testing.expectEqual(@as(u8, 6), readElements(&found, &elements));
+    try testing.expect(!found.doesHe());
+    // HE: the capabilities kept up to the MCS maps, the operation's start.
+    const he_cap = [_]u8{ EID_EXTENSION, 1 + 6 + 11 + 4 + 3, EXT_HE_CAPABILITIES, 0x01 } ++ [_]u8{0} ** 16 ++ [_]u8{ 0xfa, 0xff, 0xfa, 0xff } ++ [_]u8{ 1, 2, 3 };
+    const he_oper = [_]u8{ EID_EXTENSION, 1 + 6, EXT_HE_OPERATION, 0x04, 0x00, 0x00, 0x2a, 0xfc, 0xff };
+    _ = readElements(&found, &(he_cap ++ he_oper));
+    try testing.expect(found.doesHe());
+    try testing.expectEqual(@as(u8, 6 + 11 + 7), found.he_cap_len);
+    try testing.expectEqual(@as(u8, 0x01), found.he_cap[0]);
+    try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&found.he_cap, 17));
+    try testing.expectEqualSlices(u8, &.{ 0x04, 0x00, 0x00, 0x2a, 0xfc, 0xff }, &found.he_oper);
     try testing.expectEqualSlices(u8, "net", found.name());
     // 0xff is a selector, not a rate.
     try testing.expectEqualSlices(u8, &.{ 0x82, 0x84, 0x6c }, found.rateList());

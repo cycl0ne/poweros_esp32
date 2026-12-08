@@ -141,6 +141,7 @@ test {
     _ = @import("devs/networks/mt7922/frames.zig");
     _ = @import("devs/networks/mt7922/scan.zig");
     _ = @import("devs/networks/mt7922/peer.zig");
+    _ = @import("devs/networks/mt7922/rxd.zig");
     _ = @import("libs/modbus/tests/modbus.zig");
     _ = @import("libs/filter/tests/filter.zig");
     _ = @import("libs/update/update_lvo.zig");
