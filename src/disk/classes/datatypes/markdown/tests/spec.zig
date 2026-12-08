@@ -13,6 +13,9 @@ const mem = std.mem;
 const testing = std.testing;
 const test_options = @import("test_options");
 const commonmark = @import("../commonmark.zig");
+const host_rom = @import("host_rom");
+const kexec = host_rom.exec;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 
 const Example = struct {
     number: usize,
@@ -77,14 +80,14 @@ fn readSpec(arena: mem.Allocator, path: []const u8) ![]const u8 {
 
 /// The examples run; those that fail told, at most `shown` of them in
 /// full. How many failed.
-fn run(name: []const u8, examples: []const Example, options: commonmark.Options, wanted: *const fn (Example) bool) !usize {
+fn run(unicode_base: *UnicodeBase, name: []const u8, examples: []const Example, options: commonmark.Options, wanted: *const fn (Example) bool) !usize {
     const shown = 8;
     var failed: usize = 0;
     var ran: usize = 0;
     for (examples) |example| {
         if (!wanted(example)) continue;
         ran += 1;
-        const got = try commonmark.toHtml(testing.allocator, example.markdown, options);
+        const got = try commonmark.toHtml(testing.allocator, unicode_base, example.markdown, options);
         defer testing.allocator.free(got);
         // An example that need only be read without a crash.
         if (mem.eql(u8, example.html, "<IGNORE>\n")) continue;
@@ -105,13 +108,15 @@ fn every(_: Example) bool {
 
 test "CommonMark 0.31.2's examples" {
     if (test_options.commonmark_dir.len == 0) return error.SkipZigTest;
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const path = try std.fmt.allocPrint(arena, "{s}/commonmark-spec/spec.txt", .{test_options.commonmark_dir});
     const examples = try examplesOf(arena, try readSpec(arena, path));
     try testing.expectEqual(@as(usize, 652), examples.len);
-    try testing.expectEqual(@as(usize, 0), try run("CommonMark", examples, .{}, every));
+    try testing.expectEqual(@as(usize, 0), try run(unicode_base, "CommonMark", examples, .{}, every));
 }
 
 /// Of GitHub's specification, the examples of an extension it has
@@ -129,6 +134,8 @@ fn notFootnote(example: Example) bool {
 
 test "cmark-gfm's examples of GitHub's extensions" {
     if (test_options.commonmark_dir.len == 0) return error.SkipZigTest;
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -136,7 +143,7 @@ test "cmark-gfm's examples of GitHub's extensions" {
     const spec = try examplesOf(arena, try readSpec(arena, spec_path));
     const extensions_path = try std.fmt.allocPrint(arena, "{s}/cmark-gfm/extensions.txt", .{test_options.commonmark_dir});
     const extensions = try examplesOf(arena, try readSpec(arena, extensions_path));
-    var failed = try run("GitHub's specification", spec, .{ .gfm = true }, extension);
-    failed += try run("cmark-gfm's extensions", extensions, .{ .gfm = true }, notFootnote);
+    var failed = try run(unicode_base, "GitHub's specification", spec, .{ .gfm = true }, extension);
+    failed += try run(unicode_base, "cmark-gfm's extensions", extensions, .{ .gfm = true }, notFootnote);
     try testing.expectEqual(@as(usize, 0), failed);
 }

@@ -54,7 +54,6 @@ const graphics = sdk.graphics;
 const TagItem = sdk.utility.TagItem;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 const term = @import("term.zig");
 const Cell = term.Cell;
 const Term = term.Term;
@@ -344,14 +343,14 @@ fn shownText(cell: Cell, into: *[term.cell_text]u8) u32 {
 fn narrowText(cell: Cell, into: *[term.cell_text]u8) u32 {
     var picture = false;
     for (cell.marks) |mark| {
-        if (mark == unicode.picture_selector) picture = true;
+        if (mark == sdk.unicode.PICTURE_SELECTOR) picture = true;
     }
     if (!picture or cell.ch < 0x20) return shownText(cell, into);
     var length: usize = utf8.encode(cell.ch, into[0..4]);
     for (cell.marks) |mark| {
         if (mark == 0) break;
         if (mark == keycap_mark) continue;
-        const written = if (mark == unicode.picture_selector) unicode.text_selector else mark;
+        const written = if (mark == sdk.unicode.PICTURE_SELECTOR) sdk.unicode.TEXT_SELECTOR else mark;
         length += utf8.encode(written, into[length..][0..4]);
     }
     return @intCast(length);
@@ -633,6 +632,7 @@ const testing = std.testing;
 const fontimage = graphics.fontimage;
 const kexec = @import("../../libs/exec/exec.zig");
 const kutility = @import("../../libs/utility/utility.zig");
+const kunicode = @import("../../libs/unicode/unicode.zig");
 const krtg = @import("../../libs/rtg/rtg.zig");
 const kgraphics = @import("../../libs/graphics/graphics.zig");
 
@@ -684,6 +684,7 @@ fn countIn(surface: *const sdk.rtg.Surface, y: u32, from: u32, to: u32, colour: 
 test "a fallback font's character of another width stands in the middle of its cell, over its neighbours" {
     try kexec.setUp();
     defer kexec.deinit();
+    const ub = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
@@ -719,7 +720,7 @@ test "a fallback font's character of another width stands in the middle of its c
     // Five cells: the font's own letter, the wide one of the fallback,
     // the font's, the narrow one, the font's.
     var cells: [5]Cell = undefined;
-    var grid = Term.init(&cells, 5, 1);
+    var grid = Term.init(ub, &cells, 5, 1);
     grid.write("a\xCE\x94a\xCE\xB9a");
     drawRow(gb, layout, &grid, 0, 0, 5);
 
@@ -774,7 +775,7 @@ test "a fallback font's character of another width stands in the middle of its c
     var inset = layout;
     inset.origin_x = 8;
     var ends: [3]Cell = undefined;
-    var short = Term.init(&ends, 3, 1);
+    var short = Term.init(ub, &ends, 3, 1);
     short.write("\xCE\x94a\xCE\x94");
     drawRow(gb, inset, &short, 0, 0, 3);
     try testing.expectEqual(@as(u32, 0), countIn(&surface, 5, 0, 8, white));
@@ -808,6 +809,7 @@ fn tightShape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopaque
 test "a font that shapes its text: a run that would leave its cells is drawn a cell at a time" {
     try kexec.setUp();
     defer kexec.deinit();
+    const ub = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
@@ -840,7 +842,7 @@ test "a font that shapes its text: a run that would leave its cells is drawn a c
     // Three of the letter the shaper brings together: as one piece they
     // are 20 across, and the row has them a cell each all the same.
     var cells: [3]Cell = undefined;
-    var grid = Term.init(&cells, 3, 1);
+    var grid = Term.init(ub, &cells, 3, 1);
     grid.write("aaa");
     try testing.expectEqual(@as(i32, 20), gb.TextLength(rp, "aaa", 3));
     drawRow(gb, layout, &grid, 0, 0, 3);
@@ -914,8 +916,8 @@ fn selectorShape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopa
         const found = utf8.read(text[at..]);
         const here = at;
         at += found.length;
-        if (found.char == unicode.text_selector) continue;
-        const which: u32 = if (found.char == unicode.picture_selector) '?' else found.char;
+        if (found.char == sdk.unicode.TEXT_SELECTOR) continue;
+        const which: u32 = if (found.char == sdk.unicode.PICTURE_SELECTOR) '?' else found.char;
         if (count < request.room) request.glyphs[count] = .{
             .which = which,
             .cluster = @intCast(here),
@@ -934,6 +936,7 @@ fn selectorShape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopa
 test "a cell one wide draws its character's text form: no picture's selector, no keycap's mark" {
     try kexec.setUp();
     defer kexec.deinit();
+    const ub = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
@@ -968,12 +971,12 @@ test "a cell one wide draws its character's text form: no picture's selector, no
     // The row ends with them, so what the selector is drawn as stays
     // on the surface behind it.
     var cells: [3]Cell = undefined;
-    var grid = Term.init(&cells, 3, 1);
+    var grid = Term.init(ub, &cells, 3, 1);
     grid.write("1\xEF\xB8\x8F\xE2\x83\xA3\xF0\x9F\x98\x80\xEF\xB8\x8F");
     try testing.expectEqual(@as(u32, 0x1F600), grid.at(1, 0).ch);
     try testing.expectEqual(term.WIDE_TAIL, grid.at(2, 0).ch);
-    try testing.expectEqual([2]u32{ unicode.picture_selector, keycap_mark }, grid.at(0, 0).marks);
-    try testing.expectEqual([2]u32{ unicode.picture_selector, 0 }, grid.at(1, 0).marks);
+    try testing.expectEqual([2]u32{ sdk.unicode.PICTURE_SELECTOR, keycap_mark }, grid.at(0, 0).marks);
+    try testing.expectEqual([2]u32{ sdk.unicode.PICTURE_SELECTOR, 0 }, grid.at(1, 0).marks);
     drawRow(gb, layout, &grid, 0, 0, 3);
 
     // The one cell has the digit and nothing of the selector or the key.
@@ -988,9 +991,11 @@ test "a cell one wide draws its character's text form: no picture's selector, no
 }
 
 test "a flag's two letters are one flag: which cells of a row begin one" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     // Two flags side by side, a letter, a lone flag letter, a letter.
     var cells: [8]Cell = undefined;
-    var grid = Term.init(&cells, 8, 1);
+    var grid = Term.init(ub, &cells, 8, 1);
     grid.write("\u{1F1E9}\u{1F1EA}\u{1F1EB}\u{1F1F7}a\u{1F1E9}b");
     try testing.expectEqual(@as(u32, 0x1F1EA), grid.at(1, 0).ch);
     try testing.expectEqual(@as(u32, 'a'), grid.at(4, 0).ch);
@@ -1000,7 +1005,7 @@ test "a flag's two letters are one flag: which cells of a row begin one" {
     // Three in a row: the first two are a flag, the third is by itself -
     // also at the row's end, where nothing is behind it.
     var three: [3]Cell = undefined;
-    var short = Term.init(&three, 3, 1);
+    var short = Term.init(ub, &three, 3, 1);
     short.write("\u{1F1E9}\u{1F1EA}\u{1F1EB}");
     try testing.expect(isFlag(&short, 0, 0));
     try testing.expect(!isFlag(&short, 1, 0));
@@ -1010,6 +1015,7 @@ test "a flag's two letters are one flag: which cells of a row begin one" {
 test "a cell's marks are drawn with its character, where the font's shaping puts them" {
     try kexec.setUp();
     defer kexec.deinit();
+    const ub = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
@@ -1044,7 +1050,7 @@ test "a cell's marks are drawn with its character, where the font's shaping puts
 
     // Three letters, the second with the mark: three cells.
     var cells: [4]Cell = undefined;
-    var grid = Term.init(&cells, 4, 1);
+    var grid = Term.init(ub, &cells, 4, 1);
     grid.write("aa\xCC\x81a");
     try testing.expectEqual(@as(u32, 3), grid.cursor().x);
     drawRow(gb, layout, &grid, 0, 0, 4);

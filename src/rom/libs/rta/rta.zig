@@ -61,6 +61,7 @@ const interface = sdk.interface.rta;
 const err = rta.errors;
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const capture = @import("../rta_driver/capture/capture.zig");
 
 test {
@@ -116,6 +117,7 @@ test {
 /// too, which play into it.
 pub fn setUpForTests() !*RtaBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const made = kexec.InitResident(kexec.SysBase, &rta_library_tag, null) orelse return error.NoRta;
     const rb: *RtaBase = @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));

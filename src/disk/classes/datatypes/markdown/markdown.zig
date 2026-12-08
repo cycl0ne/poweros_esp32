@@ -47,8 +47,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "markdown.datatype",
     .version = 3,
-    .revision = 0,
-    .date = "04.12.2026",
+    .revision = 1,
+    .date = "08.12.2026",
     .super = hdc.HTMLDTCLASS,
     .opens = &.{ hdc.HTML_LIBRARY, dos.DOSNAME },
     .Instance = Data,
@@ -119,7 +119,7 @@ fn readDocument(base: *Base, dl: *DosBase, attrs: ?[*]const TagItem) subclass.Re
 
 /// The document as a page of HTML in `AllocVec`'s memory; null without
 /// room.
-fn pageOf(sys: *ExecBase, document: []const u8) ?[]u8 {
+fn pageOf(sys: *ExecBase, unicode_base: *sdk.interface.unicode.UnicodeBase, document: []const u8) ?[]u8 {
     const utf8 = utility.utf8;
     var from = document;
     var converted: ?[*]u8 = null;
@@ -131,7 +131,7 @@ fn pageOf(sys: *ExecBase, document: []const u8) ?[]u8 {
         from = into[0..utf8.fromCp1252(document, into[0..size])];
     }
     var memory: ExecAllocator = .{ .sys = sys };
-    return commonmark.toPage(memory.allocator(), from, .{ .gfm = true, .heading_ids = true }) catch null;
+    return commonmark.toPage(memory.allocator(), unicode_base, from, .{ .gfm = true, .heading_ids = true }) catch null;
 }
 
 fn make(base: *Base, cl: *Class, o: ?*Object, msg: *classusr.OpSet) usize {
@@ -152,7 +152,7 @@ fn make(base: *Base, cl: *Class, o: ?*Object, msg: *classusr.OpSet) usize {
             return 0;
         },
     };
-    const page = pageOf(sys, document);
+    const page = pageOf(sys, base.unicode_base, document);
     sys.FreeVec(document.ptr);
     const html = page orelse {
         _ = dl.SetIoErr(dos.ERROR_NO_FREE_STORE);

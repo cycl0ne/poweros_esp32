@@ -33,6 +33,9 @@ pub const UtilityBase = extern struct {
     /// battmem.resource, where the zone the clock keeps is, once a zone
     /// call has found it. It is made after the library at cold start.
     batt_mem: ?*BattMemBase,
+    /// unicode.library, made before this library and opened by its init:
+    /// the case of a character, and names compared folded.
+    unicode_base: *sdk.interface.unicode.UnicodeBase,
 
     /// This library as a caller sees it, to call its own functions through the
     /// jump table.

@@ -17,6 +17,7 @@ const names = @import("../exfat/names.zig");
 const Upcase = @import("../exfat/upcase.zig").Upcase;
 const fixture = @import("../exfat/testfixture.zig");
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const Dir = dir_area.Dir;
 const Found = dir_area.Found;
 const Set = dir_area.Set;
@@ -24,6 +25,7 @@ const Set = dir_area.Set;
 const testing = std.testing;
 const utility_library = @import("host_rom").utility;
 const kexec = @import("host_rom").exec;
+const unicode_library = @import("host_rom").unicode;
 
 const Cache = cache_area.BlockCache(TestMedia);
 const Table = table_area.Table(TestMedia);
@@ -43,10 +45,12 @@ const Rig = struct {
     dirs: Directory,
     root: Dir,
     ub: *UtilityBase,
+    unicode_base: *UnicodeBase,
 
     fn init(rig: *Rig) !void {
         const utility = try utility_library.setUp();
         rig.ub = utility.iface();
+        rig.unicode_base = try unicode_library.makeForTests();
         rig.media = TestMedia.init(512, fixture.blocks());
         try fixture.load(&rig.media, 0);
         var boot: [512]u8 = undefined;
@@ -59,7 +63,7 @@ const Rig = struct {
             .length = (try rig.table.length(rig.geo.root_cluster)) * rig.geo.cluster_bytes,
         };
         // The up-case table comes first; the reader needs it for names.
-        rig.dirs = .{ .cache = &rig.cache, .table = &rig.table, .geo = &rig.geo, .upcase = undefined, .ub = rig.ub };
+        rig.dirs = .{ .cache = &rig.cache, .table = &rig.table, .geo = &rig.geo, .upcase = undefined, .ub = rig.ub, .unicode_base = rig.unicode_base };
         const system = try rig.dirs.system(rig.root);
         var scratch: [512]u8 = undefined;
         rig.upcase = try Upcase.load(TestMedia, &rig.media, &rig.cache, &rig.table, &rig.geo, system.upcase_first, system.upcase_length, system.upcase_checksum, &scratch);
@@ -159,13 +163,13 @@ test "a name dos cannot hold is found by its stand-in, in either case" {
     const given = names.standIn(&long, hash, &into);
     var wanted: names.Wanted = undefined;
     wanted.init(given, &rig.upcase);
-    try testing.expect(wanted.matches(rig.ub, &rig.upcase, &long, hash));
+    try testing.expect(wanted.matches(rig.unicode_base, &rig.upcase, &long, hash));
     var upper: [_fat.fib_name_max]u8 = undefined;
     for (given, 0..) |char, at| upper[at] = std.ascii.toUpper(char);
     wanted.init(upper[0..given.len], &rig.upcase);
-    try testing.expect(wanted.matches(rig.ub, &rig.upcase, &long, hash));
+    try testing.expect(wanted.matches(rig.unicode_base, &rig.upcase, &long, hash));
     // Another hash is another name.
-    try testing.expect(!wanted.matches(rig.ub, &rig.upcase, &long, hash +% 1));
+    try testing.expect(!wanted.matches(rig.unicode_base, &rig.upcase, &long, hash +% 1));
 }
 
 test "a long name is given whole, and found again by it" {

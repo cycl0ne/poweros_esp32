@@ -104,7 +104,8 @@
 const std = @import("std");
 const mem = std.mem;
 const css = @import("sdk").css;
-const unicode = @import("sdk").utility.unicode;
+const unicode = @import("sdk").unicode;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
 const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
@@ -773,7 +774,7 @@ const Content = struct {
         // The letters `capitalize` puts in title case, in order.
         var capitals: List(u32) = .{};
         defer capitals.deinit(m);
-        if (t.kind == .capitalize) try transform.capitals(m, c.text.items()[c.word_start..], text, &capitals);
+        if (t.kind == .capitalize) try transform.capitals(m, c.l.unicode_base, c.text.items()[c.word_start..], text, &capitals);
         var next_capital: usize = 0;
         while (next_capital < capitals.len and capitals.items()[next_capital] < b.text_from) next_capital += 1;
         var i: usize = b.text_from;
@@ -793,7 +794,7 @@ const Content = struct {
                 run = .{ .source = @intCast(i), .after_space = c.after_space };
                 capitals.len = 0;
                 next_capital = 0;
-                if (t.kind == .capitalize) try transform.capitals(m, c.text.items()[c.word_start..], text, &capitals);
+                if (t.kind == .capitalize) try transform.capitals(m, c.l.unicode_base, c.text.items()[c.word_start..], text, &capitals);
                 while (next_capital < capitals.len and capitals.items()[next_capital] < i) next_capital += 1;
             }
             const ch = text[i];
@@ -808,10 +809,9 @@ const Content = struct {
                 const length = @max(1, read.length);
                 const title = next_capital < capitals.len and capitals.items()[next_capital] == i;
                 if (title) next_capital += 1;
-                const final = t.kind == .lowercase and read.char == capital_sigma and
-                    unicode.finalSigma(c.text.items()[c.word_start..], text[i + length ..]);
+                const final = t.kind == .lowercase and read.char == capital_sigma and c.endsWord(text[i + length ..]);
                 // Its word may go on in the next box's text.
-                if (final and onlyIgnorable(text[i + length ..])) c.sigma = @intCast(c.text.len);
+                if (final and onlyIgnorable(c.l.unicode_base, text[i + length ..])) c.sigma = @intCast(c.text.len);
                 try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
                 i += length;
                 continue;
@@ -877,7 +877,7 @@ const Content = struct {
         var before = run;
         var at: usize = u.start;
         while (at < word_end) {
-            const next = unicode.clusterEnd(text[0..word_end], at);
+            const next = c.l.unicode_base.ClusterEnd(text.ptr, word_end, at);
             least.* = @max(least.*, before + c.widthOf(item, @intCast(at), @intCast(next), spacing));
             before = 0;
             at = next;
@@ -894,14 +894,21 @@ const Content = struct {
         var i: usize = 0;
         while (i < text.len) {
             const char = utf8.next(text, &i);
-            if (unicode.caseIgnorable(char)) continue;
+            if (c.l.unicode_base.IsCaseIgnorable(char)) continue;
             c.sigma = null;
-            if (!unicode.cased(char)) return;
+            if (!c.l.unicode_base.IsCased(char)) return;
             // `ς` and `σ`, U+03C2 and U+03C3, differ in their last byte.
             const bytes = c.text.items()[at..][0..2];
             if (bytes[0] == 0xCF and bytes[1] == 0x82) bytes[1] = 0x83;
             return;
         }
+    }
+
+    /// Whether a capital sigma before `after` ends the word the block's
+    /// text has open (unicode.library's `IsFinalSigma`).
+    fn endsWord(c: *Content, after: []const u8) bool {
+        const before = c.text.items()[c.word_start..];
+        return c.l.unicode_base.IsFinalSigma(before.ptr, before.len, after.ptr, after.len);
     }
 
     /// A character of a box's text, `bytes` at `source` in it, written as
@@ -911,7 +918,7 @@ const Content = struct {
     fn putTransformed(c: *Content, t: css.TextTransform, bytes: []const u8, char: u32, title: bool, final: bool, source: usize) Error!void {
         const m = c.l.memory;
         var chars: [3]u32 = undefined;
-        const out = transform.apply(t, char, title, final, &chars);
+        const out = transform.apply(c.l.unicode_base, t, char, title, final, &chars);
         if (out.len == 1 and out[0] == char) return c.text.appendSlice(m, bytes);
         const start: u32 = @intCast(c.text.len);
         var encoded: [12]u8 = undefined;
@@ -948,11 +955,11 @@ fn isSpace(ch: u8) bool {
 const capital_sigma: u32 = 0x3A3;
 
 /// Whether `text` holds nothing but what a word's case reads past
-/// (utility's `caseIgnorable`).
-fn onlyIgnorable(text: []const u8) bool {
+/// (unicode.library's `IsCaseIgnorable`).
+fn onlyIgnorable(unicode_base: *UnicodeBase, text: []const u8) bool {
     var at: usize = 0;
     while (at < text.len) {
-        if (!unicode.caseIgnorable(utf8.next(text, &at))) return false;
+        if (!unicode_base.IsCaseIgnorable(utf8.next(text, &at))) return false;
     }
     return true;
 }
@@ -1283,6 +1290,8 @@ fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
 /// own box's tailoring.
 fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
     const m = c.l.memory;
+    const unicode_base = c.l.unicode_base;
+    var place: unicode.LineBreak = undefined;
     const text = c.text.items();
     const items = c.items.items();
     // The tailorings asked for, the block's first.
@@ -1293,10 +1302,10 @@ fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
         if (item.kind == .text) _ = tailoringIndex(&tailorings, &count, tailoringOf(item.style));
     }
     if (count == 1) {
-        var it = unicode.lineBreaks(text, tailorings[0]);
-        while (it.next()) |br| {
-            if (br.at >= text.len) break;
-            try breaks.append(m, @intCast(br.at));
+        var breaker: unicode.LineBreaker = .{ .text = text, .tailoring = tailorings[0] };
+        while (unicode_base.NextLineBreak(&breaker, &place)) {
+            if (place.at >= text.len) break;
+            try breaks.append(m, @intCast(place.at));
         }
         return;
     }
@@ -1311,10 +1320,10 @@ fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
     defer m.free(bool, allowed);
     @memset(allowed, false);
     for (tailorings[0..count], 0..) |t, index| {
-        var it = unicode.lineBreaks(text, t);
-        while (it.next()) |br| {
-            if (br.at >= text.len) break;
-            if (br.at > 0 and which[br.at - 1] == index) allowed[br.at] = true;
+        var breaker: unicode.LineBreaker = .{ .text = text, .tailoring = t };
+        while (unicode_base.NextLineBreak(&breaker, &place)) {
+            if (place.at >= text.len) break;
+            if (place.at > 0 and which[place.at - 1] == index) allowed[place.at] = true;
         }
     }
     for (allowed, 0..) |yes, at| {
@@ -1686,7 +1695,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         if (word_end == u.start) continue;
         const spacing = spacingOf(l, item.style);
         if (first == null) {
-            const at: u32 = @intCast(unicode.clusterEnd(text[0..word_end], u.start));
+            const at: u32 = @intCast(c.l.unicode_base.ClusterEnd(text.ptr, word_end, u.start));
             first = if (at == word_end)
                 .{ .unit = j, .at = u.end, .width = w }
             else
@@ -1702,7 +1711,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         defer ends.deinit(l.memory);
         var at: usize = u.start;
         while (at < word_end) {
-            at = unicode.clusterEnd(text[0..word_end], at);
+            at = c.l.unicode_base.ClusterEnd(text.ptr, word_end, at);
             try ends.append(l.memory, @intCast(at));
         }
         var low: usize = 0;

@@ -19,7 +19,8 @@ const sdk = @import("sdk");
 const css = sdk.css;
 const graphics = sdk.graphics;
 const truetype = sdk.truetype;
-const unicode = sdk.utility.unicode;
+const unicode = sdk.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const _page = @import("_page.zig");
 const _webfont = @import("_webfont.zig");
 const Held = _page.Held;
@@ -35,6 +36,8 @@ pub const Caps = struct {
     base: *Face,
     small: *Face,
     all: bool,
+    /// Which letters have a capital, and what it is.
+    unicode_base: *UnicodeBase,
 };
 
 /// A stretch of a text drawn in one font.
@@ -86,7 +89,7 @@ const CapsSplit = struct {
                 break;
             }
             var upper: [3]u32 = undefined;
-            const written = if (_webfont.joins(cp)) one(cp, &upper) else unicode.upperFull(cp, &upper);
+            const written = if (_webfont.joins(cp)) one(cp, &upper) else upper[0..s.caps.unicode_base.FullCase(cp, unicode.UNICODE_UPPER, &upper)];
             for (written) |c| {
                 const code: u21 = std.math.cast(u21, c) orelse 0xFFFD;
                 n += std.unicode.utf8Encode(code, s.room[n..]) catch 0;
@@ -103,11 +106,10 @@ const CapsSplit = struct {
     /// Whether `cp` is drawn as a small capital.
     fn isSmall(s: *const CapsSplit, cp: u21) bool {
         var into: [3]u32 = undefined;
-        const upper = unicode.upperFull(cp, &into);
-        if (upper.len != 1 or upper[0] != cp) return true;
+        const unicode_base = s.caps.unicode_base;
+        if (unicode_base.FullCase(cp, unicode.UNICODE_UPPER, &into) != 1 or into[0] != cp) return true;
         if (!s.caps.all) return false;
-        const lower = unicode.lowerFull(cp, false, &into);
-        return lower.len != 1 or lower[0] != cp;
+        return unicode_base.FullCase(cp, unicode.UNICODE_LOWER, &into) != 1 or into[0] != cp;
     }
 
     fn decode(s: *CapsSplit) u21 {

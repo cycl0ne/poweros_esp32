@@ -2,7 +2,6 @@
 //! ToUpper: a character in upper case, by Unicode's simple case mapping.
 
 const std = @import("std");
-const unicode = @import("sdk").utility.unicode;
 
 const UtilityBase = @import("../utility.zig").UtilityBase;
 
@@ -10,7 +9,7 @@ const UtilityBase = @import("../utility.zig").UtilityBase;
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn ToUpper(_: *UtilityBase, character: u32) u32
+/// fn ToUpper(ub: *UtilityBase, character: u32) u32
 /// ```
 ///
 /// SINCE: 1.0, any code point since 1.7. LVO -116.
@@ -51,16 +50,19 @@ const UtilityBase = @import("../utility.zig").UtilityBase;
 /// ```zig
 /// if (ub.ToUpper(key) == 'Q') return quit();
 /// ```
-pub fn ToUpper(_: *UtilityBase, character: u32) u32 {
-    return unicode.upper(character);
+pub fn ToUpper(ub: *UtilityBase, character: u32) u32 {
+    return ub.unicode_base.UpperChar(character);
 }
 
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = std.testing;
+const library = @import("../utility.zig");
+const kexec = @import("../../exec/exec.zig");
 
 test "ToUpper over Unicode" {
-    const ub: *UtilityBase = undefined; // the string calls never read it
+    const ub = try library.setUp();
+    defer kexec.deinit();
     try testing.expectEqual(@as(u32, 'A'), ToUpper(ub, 'a'));
     try testing.expectEqual(@as(u32, '1'), ToUpper(ub, '1'));
     try testing.expectEqual(@as(u32, 0xC4), ToUpper(ub, 0xE4)); // ä

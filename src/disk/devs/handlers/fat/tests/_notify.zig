@@ -14,6 +14,7 @@ const notify = dos.notify;
 const MsgPort = exec.MsgPort;
 const ExecBase = sdk.interface.exec.ExecBase;
 const kexec = @import("host_rom").exec;
+const kunicode = @import("host_rom").unicode;
 
 const testing = std.testing;
 
@@ -62,6 +63,7 @@ fn namePacket(rig: anytype, action: dos.ActionCode, name: [*:0]const u8, value: 
 /// count to take the card out and put it back.
 pub fn course(rig: anytype, changes: *u32) !void {
     const sys = kexec.SysBase.iface();
+    _ = try kunicode.makeForTests();
     var watchers: notify.Watchers = undefined;
     try testing.expect(watchers.init(sys));
     rig.fs.watchers = &watchers;

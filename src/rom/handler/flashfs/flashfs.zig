@@ -41,6 +41,7 @@ const flashfs = dos.flashfs;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const DosPacket = dos.DosPacket;
 const Process = dos.Process;
 const MsgPort = exec.MsgPort;
@@ -48,8 +49,8 @@ const disk = @import("disk.zig");
 
 pub const HANDLER_NAME = "flashfs-handler";
 const HANDLER_VERSION = 1;
-const HANDLER_REVISION = 11;
-const BUILD_DATE = "01.12.2026";
+const HANDLER_REVISION = 12;
+const BUILD_DATE = "08.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++
@@ -68,6 +69,8 @@ pub const DeviceMedia = struct {
     /// Whose SortArray puts the segments in order when the volume is
     /// mounted.
     ub: *UtilityBase,
+    /// unicode.library, by whose folding two names are one name.
+    unicode_base: *UnicodeBase,
     /// The request every command goes out on, and its reply port.
     io: *exec.IOStdReq,
     port: *MsgPort,
@@ -103,6 +106,11 @@ pub const DeviceMedia = struct {
         var held = context;
         var hook: utility.Hook = .{ .entry = Compare.compare, .data = if (@sizeOf(Context) == 0) null else @ptrCast(&held) };
         m.ub.SortArray(@ptrCast(items.ptr), items.len, @sizeOf(T), &hook);
+    }
+
+    /// Whether two names are one name: unicode.library's simple folding.
+    pub fn sameName(m: *DeviceMedia, a: []const u8, b: []const u8) bool {
+        return m.unicode_base.CompareFolded(a.ptr, a.len, b.ptr, b.len) == 0;
     }
 
     pub fn now(m: *DeviceMedia) dos.DateStamp {
@@ -198,13 +206,16 @@ pub fn fsHandler(sb: *ExecBase) callconv(.c) void {
     const utility_lib = sb.OpenLibrary(utility.UTILITYNAME, 1) orelse
         return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_INVALID_RESIDENT_LIBRARY);
     const ub: *UtilityBase = @ptrCast(utility_lib);
+    // Names are compared by its folding, for as long as the handler runs.
+    const unicode_lib = sb.OpenLibrary(sdk.interface.unicode.NAME, 1) orelse
+        return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_INVALID_RESIDENT_LIBRARY);
     const port = sb.CreateMsgPort() orelse return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
     const block = sb.AllocVec(@sizeOf(State), exec.MEMF_CLEAR) orelse
         return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
     const st: *State = @ptrCast(@alignCast(block));
     st.node = node;
     st.io = .{ .req = .{ .message = .{ .reply_port = port, .length = @sizeOf(exec.IOStdReq) } } };
-    st.media = .{ .sys = sb, .dl = dl, .ub = ub, .io = &st.io, .port = port };
+    st.media = .{ .sys = sb, .dl = dl, .ub = ub, .unicode_base = @ptrCast(unicode_lib), .io = &st.io, .port = port };
 
     const device = if (fssm) |f| f.device orelse "" else "";
     const unit = if (fssm) |f| f.unit else 0;

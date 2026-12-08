@@ -66,13 +66,16 @@ const LIBRARY_REVISION = graphics_init.LIBRARY_REVISION;
 /// whole stack up around it.
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const krtg = @import("../rtg/rtg.zig");
 const fake = @import("../rtg_driver/fakeboard/fakeboard.zig");
 
-/// exec on its test RAM, then utility, rtg and graphics from their tags -
-/// the cold-start order, which is the order the init needs them in.
+/// exec on its test RAM, then utility, unicode, rtg and graphics from
+/// their tags - the cold-start order, which is the order the init needs
+/// them in.
 fn setUp() !*GraphicsBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &graphics_library_tag, null) orelse return error.NoGraphics;
@@ -111,11 +114,13 @@ fn tearDown(gb: *GraphicsBase) !void {
 }
 
 /// What the library owns and never gives back, since it never expunges -
-/// its region pool and its copy of the ROM fonts - freed for a host test
-/// that takes it down, this one's and those of the libraries built on it.
+/// its region pool, its copy of the ROM fonts and its open of
+/// unicode.library - given back for a host test that takes it down, this
+/// one's and those of the libraries built on it.
 pub fn freeOwnedForTests(gb: *GraphicsBase) void {
     gb.sys_base.DeletePool(gb.region_pool);
     gb.sys_base.FreeVec(gb.rom_fonts);
+    gb.sys_base.CloseLibrary(@ptrCast(@alignCast(gb.unicode_base)));
 }
 
 /// A surface over memory of the test's own, which no board is behind.
@@ -3149,8 +3154,8 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     try testing.expectEqual(@as(u32, 13), baseline);
     const eight_image = @as(*fonts.TextFont, @ptrCast(@alignCast(font))).image;
     const sixteen_image = @as(*fonts.TextFont, @ptrCast(@alignCast(sixteen))).image;
-    const eight_a = fontimage.glyphFor(eight_image, 'A');
-    const sixteen_a = fontimage.glyphFor(sixteen_image, 'A');
+    const eight_a = fontimage.glyphFor(gb.unicode_base, eight_image, 'A');
+    const sixteen_a = fontimage.glyphFor(gb.unicode_base, sixteen_image, 'A');
     try testing.expectEqual(eight_a.width, sixteen_a.width);
     try testing.expectEqual(eight_a.left, sixteen_a.left);
     try testing.expectEqual(2 * eight_a.rows, sixteen_a.rows);
@@ -3168,16 +3173,16 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     // letter down its chain of base letters that it has.
     const box = fontimage.find(eight_image, fontimage.MISSING).?;
     try testing.expectEqual(eight_image.default_char, fontimage.MISSING);
-    for ([_]u32{ 7, 0x85, 0x9F, 0x3042, 0xFFFD, 0x1F600 }) |code| try testing.expectEqual(box, fontimage.glyphFor(eight_image, code));
+    for ([_]u32{ 7, 0x85, 0x9F, 0x3042, 0xFFFD, 0x1F600 }) |code| try testing.expectEqual(box, fontimage.glyphFor(gb.unicode_base, eight_image, code));
     for ([_]u32{ 0x0152, 0x0153, 0x0160, 0x0161, 0x0178, 0x017D, 0x017E, 0x0192, 0x02C6, 0x02DC, 0x2013, 0x2014, 0x2018, 0x2019, 0x201A, 0x201C, 0x201D, 0x201E, 0x2020, 0x2021, 0x2022, 0x2026, 0x2030, 0x2039, 0x203A, 0x20AC, 0x2122 }) |code| {
         try testing.expect(fontimage.find(eight_image, code) != null);
         try testing.expect(fontimage.find(sixteen_image, code) != null);
     }
-    try testing.expectEqual(fontimage.find(eight_image, 'A').?, fontimage.glyphFor(eight_image, 0x0100)); // Ā
-    try testing.expectEqual(fontimage.find(eight_image, 'h').?, fontimage.glyphFor(eight_image, 0x0127)); // ħ
-    try testing.expectEqual(fontimage.find(eight_image, 0xC5).?, fontimage.glyphFor(eight_image, 0x01FA)); // Ǻ as Å
-    try testing.expectEqual(fontimage.find(eight_image, 'a').?, fontimage.glyphFor(eight_image, 0x1EAD)); // ậ as ạ, then a
-    try testing.expectEqual(box, fontimage.glyphFor(eight_image, 0x03B1)); // α: no Greek here
+    try testing.expectEqual(fontimage.find(eight_image, 'A').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x0100)); // Ā
+    try testing.expectEqual(fontimage.find(eight_image, 'h').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x0127)); // ħ
+    try testing.expectEqual(fontimage.find(eight_image, 0xC5).?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x01FA)); // Ǻ as Å
+    try testing.expectEqual(fontimage.find(eight_image, 'a').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x1EAD)); // ậ as ạ, then a
+    try testing.expectEqual(box, fontimage.glyphFor(gb.unicode_base, eight_image, 0x03B1)); // α: no Greek here
     // UTF-8: a character is one glyph, whatever its bytes; a byte that
     // is no UTF-8 is U+FFFD, which this font draws as its box.
     base(gb).SetRPAttrs(rp, &use);
@@ -3188,7 +3193,7 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     // the font's own é, and for an Ā it lacks its A - one glyph each,
     // where the mark by itself would be the box. A letter with two
     // marks is made a mark at a time; two that make nothing stay two.
-    const unicode = sdk.utility.unicode;
+    const unicode = @import("unicode_tables");
     try testing.expectEqual(@as(?u32, 0xE9), unicode.compose('e', 0x301));
     try testing.expectEqual(@as(?u32, 0x1EBF), unicode.compose(unicode.compose('e', 0x302).?, 0x301));
     try testing.expectEqual(@as(?u32, 0x304C), unicode.compose(0x304B, 0x3099)); // か and its voicing mark
@@ -3948,7 +3953,7 @@ test "font images: built, checked, and refused when they do not hold together" {
     try testing.expectEqual(@as(u32, 4), image.range_count);
     try testing.expectEqual(@as(i16, -1), fontimage.find(image, 'j').?.left);
     try testing.expect(fontimage.find(image, 'k') == null);
-    try testing.expectEqual(fontimage.find(image, '?').?, fontimage.glyphFor(image, 'k'));
+    try testing.expectEqual(fontimage.find(image, '?').?, fontimage.glyphFor(null, image, 'k'));
 
     // Built whole: the longwords add up to zero, and a changed byte
     // shows.
@@ -7427,4 +7432,56 @@ test "TilePixelArray: each copy as ScalePixelArray puts one down where the tilin
 /// where `TilePixelArray` puts a copy's edge.
 fn nearestPixel(at: i64) i32 {
     return @intCast(@divFloor(at + 32, 64));
+}
+
+/// The cut of a text set in a column (`text/_column.zig`), asked of
+/// unicode.library as the machine asks it.
+const _column = @import("text/_column.zig");
+
+/// A font that has a form for a column of the corner bracket alone.
+const ColumnForms = struct {
+    asked: *u32,
+
+    pub fn columnForm(forms: ColumnForms, cluster: []const u8) bool {
+        forms.asked.* += 1;
+        return sdk.utility.utf8.read(cluster).char == 0x300C;
+    }
+};
+
+test "a text in a column, cut: a mixed text's ideographs and kana upright, Latin turned, a Tr character by the font's forms" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var asked: u32 = 0;
+    const forms = ColumnForms{ .asked = &asked };
+    // 漢字 (U), "ab" (R), ー (Tr, no form), 「 (Tr, a form), 。 (Tu).
+    const text = "\u{6F22}\u{5B57}ab\u{30FC}\u{300C}\u{3002}";
+    var stretches = _column.cut(ub, text, .mixed, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = 6, .upright = true }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 6, .end = 11, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 11, .end = 17, .upright = true }, stretches.next().?);
+    try testing.expect(stretches.next() == null);
+    // Each Tr character asked once.
+    try testing.expectEqual(@as(u32, 2), asked);
+
+    // A mark stands with its letter: é turned whole, a Latin letter
+    // with a mark that is itself U is still turned.
+    stretches = _column.cut(ub, "e\u{301}\u{6F22}", .mixed, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = 3, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 3, .end = 6, .upright = true }, stretches.next().?);
+
+    // Upright and sideways: one stretch, and nothing asked.
+    asked = 0;
+    stretches = _column.cut(ub, text, .upright, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = text.len, .upright = true }, stretches.next().?);
+    try testing.expect(stretches.next() == null);
+    stretches = _column.cut(ub, text, .sideways_left, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = text.len, .upright = false }, stretches.next().?);
+    try testing.expectEqual(@as(u32, 0), asked);
+    // Nothing for no text, and a byte that is no UTF-8 stands as U+FFFD
+    // does: upright.
+    stretches = _column.cut(ub, "", .mixed, forms);
+    try testing.expect(stretches.next() == null);
+    stretches = _column.cut(ub, "a\xFF", .mixed, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = 1, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 1, .end = 2, .upright = true }, stretches.next().?);
 }

@@ -128,7 +128,7 @@ const Held = _page.Held;
 pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page {
     const memory = _base.memoryOf(hb);
     const h = memory.create(Held) orelse return null;
-    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined, .heap = .{ .sys = hb.sys_base } };
+    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .unicode_base = undefined, .rp = undefined, .heap = .{ .sys = hb.sys_base } };
     hb.sys_base.InitSemaphore(&h.lazy);
     var user: ?[*:0]const u8 = null;
     var walk = _base.Tags{ .at = tags };
@@ -170,6 +170,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
     h.page = engine.page.Page.create(_page.pageMemoryOf(h), document, .{
         .styler = _page.styler(h),
         .fonts = _page.fonts(h),
+        .unicode_base = h.unicode_base,
         .settings = .{
             .dark = dark,
             .dpi = @floatFromInt(@max(1, h.screen.dpi)),

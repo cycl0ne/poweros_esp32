@@ -42,6 +42,7 @@ const Library = struct {
 
     fn open() !Library {
         try kexec.setUp();
+        _ = try host.unicode.makeForTests();
         const made = kexec.InitResident(kexec.SysBase, &host.keymap.keymap_library_tag, null) orelse return error.NoKeymap;
         const sys = kexec.SysBase.iface();
         const kb: *KeymapBase = @ptrCast(sys.OpenLibrary(km.KEYMAPNAME, 0) orelse return error.NoBase);
@@ -52,6 +53,7 @@ const Library = struct {
         kexec.SysBase.iface().CloseLibrary(self.kb.lib());
         kexec.Remove(kexec.SysBase, &self.library.node);
         kexec.freeLibraryMemory(kexec.SysBase, self.library);
+        host.unicode.freeForTests();
         try kexec.expectNoLeaks();
     }
 

@@ -20,6 +20,7 @@ const tt = @import("truetype");
 const shaping = @import("shaping");
 const truetype = sdk.truetype;
 const tts = sdk.truetypeshaping;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const diskfont = sdk.diskfont;
 const graphics = sdk.graphics;
 const document = svg.document;
@@ -160,6 +161,9 @@ pub const Direct = @import("vectordirect").Direct(memory);
 /// PNGs.
 pub const Sources = struct {
     io: Io,
+    /// unicode.library on the host's exec, which the shaping asks what
+    /// each character is.
+    unicode_base: *UnicodeBase,
     /// Liberation's directory; null for no text.
     fonts: ?[]const u8,
     /// The directory of the SVG file being drawn, which the relative
@@ -445,7 +449,7 @@ pub const Sources = struct {
     /// A text shaped as truetypeshaping.library's `ShapeText` shapes it,
     /// with the font's tables and what truetype.library's code reads
     /// from it.
-    pub fn ShapeText(_: *Sources, outline: *truetype.Outline, text: []const u8, direction: u32, language: u32, features: ?[*]const tts.Feature, run: *tts.ShapedRun) i32 {
+    pub fn ShapeText(s: *Sources, outline: *truetype.Outline, text: []const u8, direction: u32, language: u32, features: ?[*]const tts.Feature, run: *tts.ShapedRun) i32 {
         const font = fontOf(outline);
         const context: *anyopaque = @ptrCast(@constCast(font));
         var feature_count: usize = 0;
@@ -454,6 +458,7 @@ pub const Sources = struct {
         }
         const request: shaping.text.Text = .{
             .memory = .{ .context = context, .allocFn = allocate, .freeFn = release },
+            .unicode_base = s.unicode_base,
             .font = .{
                 .gdef = .{ .bytes = tableOf(font, "GDEF") },
                 .gsub = .{ .bytes = tableOf(font, "GSUB") },
@@ -473,7 +478,7 @@ pub const Sources = struct {
     }
     /// A text's bidirectional levels as truetypeshaping.library's
     /// `BidiLevels` finds them.
-    pub fn BidiLevels(_: *Sources, text: []const u8, direction: u32, levels: []u8) i32 {
+    pub fn BidiLevels(s: *Sources, text: []const u8, direction: u32, levels: []u8) i32 {
         const base: shaping.bidi.Base = switch (direction) {
             tts.TTS_LEFT_TO_RIGHT => .left_to_right,
             tts.TTS_RIGHT_TO_LEFT => .right_to_left,
@@ -481,7 +486,7 @@ pub const Sources = struct {
         };
         var context: u8 = 0;
         const lender: shaping.buffer.Memory = .{ .context = &context, .allocFn = allocate, .freeFn = release };
-        if (!shaping.bidi.resolve(lender, text, base, levels)) return tts.TTSERR_NOMEM;
+        if (!shaping.bidi.resolve(lender, s.unicode_base, text, base, levels)) return tts.TTSERR_NOMEM;
         return tts.TTS_OK;
     }
     pub fn GlyphMetrics(_: *Sources, outline: *truetype.Outline, glyph: u32, metrics: *truetype.GlyphMetrics) bool {
@@ -508,6 +513,9 @@ pub const Sources = struct {
         s.FontMetrics(outline, &measures);
         metrics.* = tt.vertical.measure(font, glyph, &box, &measures);
         return true;
+    }
+    pub fn CharOrientation(s: *Sources, code: u32) sdk.unicode.VerticalOrientation {
+        return s.unicode_base.CharOrientation(code);
     }
     pub fn GlyphSegments(_: *Sources, outline: *truetype.Outline, glyph: u32, out: *truetype.Segments) i32 {
         const font = fontOf(outline);

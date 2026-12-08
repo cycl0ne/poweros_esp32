@@ -36,6 +36,7 @@
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const formula = @import("formula.zig");
 const number = @import("number.zig");
 const eval = @import("eval.zig");
@@ -155,6 +156,9 @@ pub const Block = struct {
 
 pub const Sheet = struct {
     sys: *ExecBase,
+    /// unicode.library: a text found case aside, and the formulas' own
+    /// use (`eval.Scratch`).
+    unicode_base: *UnicodeBase,
     slots: [*]Cell = undefined,
     capacity: u32 = 0,
     count: u32 = 0,
@@ -177,14 +181,14 @@ pub const Sheet = struct {
     moved: [max_text]u8 = undefined,
 
     /// A sheet with nothing in it; null with no memory.
-    pub fn create(sys: *ExecBase) ?*Sheet {
+    pub fn create(sys: *ExecBase, unicode_base: *UnicodeBase) ?*Sheet {
         const sheet: *Sheet = @ptrCast(@alignCast(sys.AllocVec(@sizeOf(Sheet), exec.MEMF_ANY) orelse return null));
-        sheet.* = .{ .sys = sys };
+        sheet.* = .{ .sys = sys, .unicode_base = unicode_base };
         const scratch: *eval.Scratch = @ptrCast(@alignCast(sys.AllocVec(@sizeOf(eval.Scratch), exec.MEMF_ANY) orelse {
             sys.FreeVec(sheet);
             return null;
         }));
-        scratch.* = .{};
+        scratch.* = .{ .unicode_base = unicode_base };
         sheet.scratch = scratch;
         if (!sheet.makeTable(64)) {
             sys.FreeVec(scratch);
@@ -1015,7 +1019,7 @@ pub const Sheet = struct {
         for (sheet.slots[0..sheet.capacity]) |*cell| {
             if (cell.key == free_key) continue;
             var out: [number.styled_size]u8 = undefined;
-            if (!holdsText(cell.text(), wanted) and !holdsText(shownIn(cell.value, cell.format, number.max_digits, &out), wanted)) continue;
+            if (!holdsText(sheet.unicode_base, cell.text(), wanted) and !holdsText(sheet.unicode_base, shownIn(cell.value, cell.format, number.max_digits, &out), wanted)) continue;
             // How far on from the start, round the end: the start itself
             // the furthest.
             const distance = if (backwards) start -% cell.key -% 1 else cell.key -% start -% 1;
@@ -1108,24 +1112,23 @@ pub fn compareValues(names: *const sdk.locale.Order, a: Value, b: Value) i32 {
 
 /// Whether `text` holds `wanted`, case not counting: compared a
 /// character at a time by Unicode's folding, from each character on.
-pub fn holdsText(text: []const u8, wanted: []const u8) bool {
+pub fn holdsText(unicode_base: *UnicodeBase, text: []const u8, wanted: []const u8) bool {
     var start: usize = 0;
     while (true) {
-        if (startsWith(text[start..], wanted)) return true;
+        if (startsWith(unicode_base, text[start..], wanted)) return true;
         if (start >= text.len) return false;
         _ = sdk.utility.utf8.next(text, &start);
     }
 }
 
 /// Whether `text` starts with `wanted`, case not counting.
-fn startsWith(text: []const u8, wanted: []const u8) bool {
+fn startsWith(unicode_base: *UnicodeBase, text: []const u8, wanted: []const u8) bool {
     const utf8 = sdk.utility.utf8;
-    const fold = sdk.utility.unicode.fold;
     var at_text: usize = 0;
     var at_wanted: usize = 0;
     while (at_wanted < wanted.len) {
         if (at_text >= text.len) return false;
-        if (fold(utf8.next(wanted, &at_wanted)) != fold(utf8.next(text, &at_text))) return false;
+        if (unicode_base.FoldChar(utf8.next(wanted, &at_wanted)) != unicode_base.FoldChar(utf8.next(text, &at_text))) return false;
     }
     return true;
 }

@@ -31,7 +31,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const utility = @import("sdk").utility;
-const unicode = utility.unicode;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = utility.utf8;
 const entities = @import("html").entities;
 
@@ -49,21 +49,22 @@ pub const Options = struct {
 pub const Error = Allocator.Error;
 
 /// `source` as HTML, as cmark writes it: the body of a page, no more.
-/// The bytes are `gpa`'s, the caller's to free.
-pub fn toHtml(gpa: Allocator, source: []const u8, options: Options) Error![]u8 {
-    return convert(gpa, source, options, false);
+/// The bytes are `gpa`'s, the caller's to free. unicode.library says what
+/// a character is - a space, punctuation - and folds a link's label.
+pub fn toHtml(gpa: Allocator, unicode_base: *UnicodeBase, source: []const u8, options: Options) Error![]u8 {
+    return convert(gpa, unicode_base, source, options, false);
 }
 
 /// `source` as a page of HTML: its head - UTF-8, titled by its first
 /// heading - and the body `toHtml` writes. The bytes are `gpa`'s.
-pub fn toPage(gpa: Allocator, source: []const u8, options: Options) Error![]u8 {
-    return convert(gpa, source, options, true);
+pub fn toPage(gpa: Allocator, unicode_base: *UnicodeBase, source: []const u8, options: Options) Error![]u8 {
+    return convert(gpa, unicode_base, source, options, true);
 }
 
-fn convert(gpa: Allocator, source: []const u8, options: Options, page: bool) Error![]u8 {
+fn convert(gpa: Allocator, unicode_base: *UnicodeBase, source: []const u8, options: Options, page: bool) Error![]u8 {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    var parser: Parser = .{ .arena = arena_state.allocator(), .options = options };
+    var parser: Parser = .{ .arena = arena_state.allocator(), .unicode_base = unicode_base, .options = options };
     try parser.begin();
     try parser.feed(source);
     try parser.finish();
@@ -284,25 +285,25 @@ fn isAlnum(c: u8) bool {
 
 /// Unicode white space as CommonMark says it: a space of any width (Zs),
 /// a tab, a line feed, a form feed, a carriage return.
-fn isUnicodeSpace(char: u32) bool {
+fn isUnicodeSpace(unicode_base: *UnicodeBase, char: u32) bool {
     if (char < 0x80) return char == ' ' or char == '\t' or char == '\n' or char == 0x0C or char == '\r';
-    return unicode.class(char) == .space;
+    return unicode_base.CharClass(char) == .space;
 }
 
 /// Unicode punctuation as CommonMark 0.31 says it: punctuation (P) or a
 /// symbol (S).
-fn isUnicodePunct(char: u32) bool {
+fn isUnicodePunct(unicode_base: *UnicodeBase, char: u32) bool {
     if (char < 0x80) return isPunct(@intCast(char));
-    return switch (unicode.class(char)) {
+    return switch (unicode_base.CharClass(char)) {
         .punctuation, .symbol, .dash, .open => true,
         else => false,
     };
 }
 
 /// Punctuation alone (P), as cmark-gfm's address finder takes it.
-fn isUnicodePunctOnly(char: u32) bool {
+fn isUnicodePunctOnly(unicode_base: *UnicodeBase, char: u32) bool {
     if (char < 0x80) return isPunct(@intCast(char));
-    return switch (unicode.class(char)) {
+    return switch (unicode_base.CharClass(char)) {
         .punctuation, .dash, .open => true,
         else => false,
     };
@@ -323,6 +324,7 @@ const most_backticks = 1000;
 
 const Parser = struct {
     arena: Allocator,
+    unicode_base: *UnicodeBase,
     options: Options,
     root: *Node = undefined,
     /// The innermost open block.
@@ -828,7 +830,7 @@ const Parser = struct {
                 continue;
             }
             var room: [4]u8 = undefined;
-            const length = utf8.encode(unicode.fold(char), &room);
+            const length = utf8.encode(p.unicode_base.FoldChar(char), &room);
             try out.appendSlice(p.arena, room[0..length]);
         }
         if (out.items.len == 0) return null;
@@ -2006,10 +2008,11 @@ const Subject = struct {
         while (s.peek() == c) s.pos += 1;
         const count = s.pos - from;
         const after: u32 = if (s.pos >= s.input.len) '\n' else utf8.read(s.input[s.pos..]).char;
-        const space_before = isUnicodeSpace(before);
-        const space_after = isUnicodeSpace(after);
-        const punct_before = isUnicodePunct(before);
-        const punct_after = isUnicodePunct(after);
+        const unicode_base = s.p.unicode_base;
+        const space_before = isUnicodeSpace(unicode_base, before);
+        const space_after = isUnicodeSpace(unicode_base, after);
+        const punct_before = isUnicodePunct(unicode_base, before);
+        const punct_after = isUnicodePunct(unicode_base, after);
         const left = !space_after and (!punct_after or space_before or punct_before);
         const right = !space_before and (!punct_before or space_after or punct_after);
         if (c == '_') return .{
@@ -2291,8 +2294,8 @@ const Subject = struct {
         if (data.len < 4 or data[1] != '/' or data[2] != '/') return null;
         var rewind: usize = 0;
         while (rewind < s.pos and isAlpha(s.input[s.pos - rewind - 1])) rewind += 1;
-        if (!autolinkSafe(s.input[s.pos - rewind ..])) return null;
-        const domain = checkDomain(data[3..], true);
+        if (!autolinkSafe(s.p.unicode_base, s.input[s.pos - rewind ..])) return null;
+        const domain = checkDomain(s.p.unicode_base, data[3..], true);
         if (domain == 0) return null;
         var end = 3 + domain;
         while (end < data.len and !isSpace(data[end]) and data[end] != '<') end += 1;
@@ -2316,7 +2319,7 @@ const Subject = struct {
         }
         const data = s.input[s.pos..];
         if (data.len < 4 or !std.mem.startsWith(u8, data, "www.")) return null;
-        var end = checkDomain(data, false);
+        var end = checkDomain(s.p.unicode_base, data, false);
         if (end == 0) return null;
         while (end < data.len and !isSpace(data[end]) and data[end] != '<') end += 1;
         end = autolinkDelim(data, end);
@@ -2347,22 +2350,22 @@ fn unput(parent: *Node, count_in: usize) void {
     }
 }
 
-fn validHostChar(text: []const u8) bool {
+fn validHostChar(unicode_base: *UnicodeBase, text: []const u8) bool {
     const found = utf8.read(text);
     if (found.broken) return false;
-    return !isUnicodeSpace(found.char) and !isUnicodePunctOnly(found.char);
+    return !isUnicodeSpace(unicode_base, found.char) and !isUnicodePunctOnly(unicode_base, found.char);
 }
 
-fn autolinkSafe(link: []const u8) bool {
+fn autolinkSafe(unicode_base: *UnicodeBase, link: []const u8) bool {
     for ([_][]const u8{ "http://", "https://", "ftp://" }) |scheme| {
-        if (link.len > scheme.len and startsWithIgnoringCase(link, scheme) and validHostChar(link[scheme.len..])) return true;
+        if (link.len > scheme.len and startsWithIgnoringCase(link, scheme) and validHostChar(unicode_base, link[scheme.len..])) return true;
     }
     return false;
 }
 
 /// A domain at the start of `data`: how far it goes, or 0 where it has an
 /// `_` in its last two parts or (unless `short`) no `.`.
-fn checkDomain(data: []const u8, short: bool) usize {
+fn checkDomain(unicode_base: *UnicodeBase, data: []const u8, short: bool) usize {
     if (data.len == 0) return 0;
     var i: usize = 1;
     var dots: usize = 0;
@@ -2376,7 +2379,7 @@ fn checkDomain(data: []const u8, short: bool) usize {
             underscores_before = underscores;
             underscores = 0;
             dots += 1;
-        } else if (!validHostChar(data[i..]) and data[i] != '-') break;
+        } else if (!validHostChar(unicode_base, data[i..]) and data[i] != '-') break;
     }
     if ((underscores_before > 0 or underscores > 0) and dots <= 10) return 0;
     if (short) return i;
@@ -2777,13 +2780,13 @@ const Writer = struct {
                 try out.append(arena, @intCast(char));
                 continue;
             }
-            const keep = switch (unicode.class(char)) {
+            const keep = switch (w.parser.unicode_base.CharClass(char)) {
                 .upper, .lower, .title, .letter, .mark, .digit, .number => true,
                 else => false,
             };
             if (!keep) continue;
             var room: [4]u8 = undefined;
-            const length = utf8.encode(unicode.lower(char), &room);
+            const length = utf8.encode(w.parser.unicode_base.LowerChar(char), &room);
             try out.appendSlice(arena, room[0..length]);
         }
         const original = out.items;
@@ -2802,31 +2805,39 @@ const Writer = struct {
 // --- tests --------------------------------------------------------------------
 
 const testing = std.testing;
+const host_rom = @import("host_rom");
+const kexec = host_rom.exec;
 
-fn expectHtml(markdown: []const u8, options: Options, expected: []const u8) !void {
-    const got = try toHtml(testing.allocator, markdown, options);
+fn expectHtml(unicode_base: *UnicodeBase, markdown: []const u8, options: Options, expected: []const u8) !void {
+    const got = try toHtml(testing.allocator, unicode_base, markdown, options);
     defer testing.allocator.free(got);
     try testing.expectEqualStrings(expected, got);
 }
 
 test "blocks: headings, paragraphs, a quote, lists, a listing" {
-    try expectHtml("# One\n\nSome *text* and **more**.\n", .{}, "<h1>One</h1>\n<p>Some <em>text</em> and <strong>more</strong>.</p>\n");
-    try expectHtml("> quoted\nlazily\n", .{}, "<blockquote>\n<p>quoted\nlazily</p>\n</blockquote>\n");
-    try expectHtml("- a\n- b\n\n1. c\n", .{}, "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<ol>\n<li>c</li>\n</ol>\n");
-    try expectHtml("```zig\nconst a = 1;\n```\n", .{}, "<pre><code class=\"language-zig\">const a = 1;\n</code></pre>\n");
-    try expectHtml("Title\n=====\n", .{}, "<h1>Title</h1>\n");
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
+    try expectHtml(unicode_base, "# One\n\nSome *text* and **more**.\n", .{}, "<h1>One</h1>\n<p>Some <em>text</em> and <strong>more</strong>.</p>\n");
+    try expectHtml(unicode_base, "> quoted\nlazily\n", .{}, "<blockquote>\n<p>quoted\nlazily</p>\n</blockquote>\n");
+    try expectHtml(unicode_base, "- a\n- b\n\n1. c\n", .{}, "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<ol>\n<li>c</li>\n</ol>\n");
+    try expectHtml(unicode_base, "```zig\nconst a = 1;\n```\n", .{}, "<pre><code class=\"language-zig\">const a = 1;\n</code></pre>\n");
+    try expectHtml(unicode_base, "Title\n=====\n", .{}, "<h1>Title</h1>\n");
 }
 
 test "links, definitions and pictures" {
-    try expectHtml("[a](/u \"t\") ![p](i.png)\n", .{}, "<p><a href=\"/u\" title=\"t\">a</a> <img src=\"i.png\" alt=\"p\" /></p>\n");
-    try expectHtml("[Foo][]\n\n[foo]: /url\n", .{}, "<p><a href=\"/url\">Foo</a></p>\n");
-    try expectHtml("[ẞ]\n\n[SS]: /url\n", .{}, "<p><a href=\"/url\">ẞ</a></p>\n");
-    try expectHtml("<https://example.com/a b>\n", .{}, "<p>&lt;https://example.com/a b&gt;</p>\n");
-    try expectHtml("&auml; &#35; &#x1F600; &nosuch;\n", .{}, "<p>ä # 😀 &amp;nosuch;</p>\n");
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
+    try expectHtml(unicode_base, "[a](/u \"t\") ![p](i.png)\n", .{}, "<p><a href=\"/u\" title=\"t\">a</a> <img src=\"i.png\" alt=\"p\" /></p>\n");
+    try expectHtml(unicode_base, "[Foo][]\n\n[foo]: /url\n", .{}, "<p><a href=\"/url\">Foo</a></p>\n");
+    try expectHtml(unicode_base, "[ẞ]\n\n[SS]: /url\n", .{}, "<p><a href=\"/url\">ẞ</a></p>\n");
+    try expectHtml(unicode_base, "<https://example.com/a b>\n", .{}, "<p>&lt;https://example.com/a b&gt;</p>\n");
+    try expectHtml(unicode_base, "&auml; &#35; &#x1F600; &nosuch;\n", .{}, "<p>ä # 😀 &amp;nosuch;</p>\n");
 }
 
 test "GitHub's extensions" {
-    try expectHtml("| a | b |\n|:-|-:|\n| 1 | 2 |\n", .{ .gfm = true },
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
+    try expectHtml(unicode_base, "| a | b |\n|:-|-:|\n| 1 | 2 |\n", .{ .gfm = true },
         \\<table>
         \\<thead>
         \\<tr>
@@ -2843,14 +2854,16 @@ test "GitHub's extensions" {
         \\</table>
         \\
     );
-    try expectHtml("~~gone~~ www.example.com\n", .{ .gfm = true }, "<p><del>gone</del> <a href=\"http://www.example.com\">www.example.com</a></p>\n");
-    try expectHtml("- [ ] to do\n- [x] done\n", .{ .gfm = true }, "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> to do</li>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> done</li>\n</ul>\n");
-    try expectHtml("mail me@example.com.\n", .{ .gfm = true }, "<p>mail <a href=\"mailto:me@example.com\">me@example.com</a>.</p>\n");
-    try expectHtml("<script>x</script>\n", .{ .gfm = true }, "&lt;script>x&lt;/script>\n");
+    try expectHtml(unicode_base, "~~gone~~ www.example.com\n", .{ .gfm = true }, "<p><del>gone</del> <a href=\"http://www.example.com\">www.example.com</a></p>\n");
+    try expectHtml(unicode_base, "- [ ] to do\n- [x] done\n", .{ .gfm = true }, "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> to do</li>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> done</li>\n</ul>\n");
+    try expectHtml(unicode_base, "mail me@example.com.\n", .{ .gfm = true }, "<p>mail <a href=\"mailto:me@example.com\">me@example.com</a>.</p>\n");
+    try expectHtml(unicode_base, "<script>x</script>\n", .{ .gfm = true }, "&lt;script>x&lt;/script>\n");
 }
 
 test "headings named as GitHub names them" {
-    try expectHtml("# Hello, World!\n## Hello, World!\n### Ärger `im` Büro\n", .{ .heading_ids = true },
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
+    try expectHtml(unicode_base, "# Hello, World!\n## Hello, World!\n### Ärger `im` Büro\n", .{ .heading_ids = true },
         \\<h1 id="hello-world">Hello, World!</h1>
         \\<h2 id="hello-world-1">Hello, World!</h2>
         \\<h3 id="ärger-im-büro">Ärger <code>im</code> Büro</h3>
@@ -2859,20 +2872,24 @@ test "headings named as GitHub names them" {
 }
 
 test "a page: its head titled by its first heading" {
-    const got = try toPage(testing.allocator, "Intro\n\n# The *Name*\n", .{});
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
+    const got = try toPage(testing.allocator, unicode_base, "Intro\n\n# The *Name*\n", .{});
     defer testing.allocator.free(got);
     try testing.expect(std.mem.indexOf(u8, got, "<title>The Name</title>") != null);
     try testing.expect(std.mem.endsWith(u8, got, "<h1>The <em>Name</em></h1>\n</body>\n</html>\n"));
 }
 
 test "deep nesting needs no stack" {
+    const unicode_base = try host_rom.unicode.setUpForTests();
+    defer kexec.deinit();
     const depth = 5000;
     const source = try testing.allocator.alloc(u8, depth + 2);
     defer testing.allocator.free(source);
     @memset(source[0..depth], '>');
     source[depth] = 'x';
     source[depth + 1] = '\n';
-    const got = try toHtml(testing.allocator, source, .{});
+    const got = try toHtml(testing.allocator, unicode_base, source, .{});
     defer testing.allocator.free(got);
     try testing.expect(std.mem.indexOf(u8, got, "<p>x</p>") != null);
 }

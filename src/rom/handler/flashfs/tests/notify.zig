@@ -15,6 +15,7 @@ const MsgPort = exec.MsgPort;
 const disk = @import("../disk.zig");
 const MemMedia = @import("../memmedia.zig").MemMedia;
 const kexec = @import("../../../libs/exec/exec.zig");
+const kunicode = @import("../../../libs/unicode/unicode.zig");
 
 const testing = std.testing;
 const TestFs = disk.FileSystem(MemMedia);
@@ -50,6 +51,7 @@ test "notification: a watcher of a name not there yet, told at the close, on a r
     var media = MemMedia.init(&store, test_sector, test_page);
     var fs = TestFs.init(&media, null);
     try fs.format("System");
+    _ = try kunicode.makeForTests();
     var watchers: notify.Watchers = undefined;
     try testing.expect(watchers.init(sys));
     fs.watchers = &watchers;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What each character is, and its other case, by Unicode's tables
-//! (`sdk.utility.unicode`): the same in every language - what a language
+//! (unicode.library's `CharClass`, `LowerChar` and `UpperChar`): the same
+//! in every language - what a language
 //! decides is the order its letters sort in (compare/).
 //!
 //! The classes come from a character's general category:
@@ -25,7 +26,9 @@
 //! The other case is Unicode's simple one, a character to a character:
 //! `ß` has no capital, `ÿ` has `Ÿ`.
 
-const unicode = @import("sdk").utility.unicode;
+const sdk = @import("sdk");
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
+const Class = sdk.unicode.Class;
 
 pub const cntrl: u16 = 1 << 0;
 pub const space: u16 = 1 << 1;
@@ -38,9 +41,9 @@ pub const punct: u16 = 1 << 7;
 pub const graph: u16 = 1 << 8;
 pub const print: u16 = 1 << 9;
 
-/// The classes of `character`, a code point.
-pub fn classesOf(character: u32) u16 {
-    var bits: u16 = switch (unicode.class(character)) {
+/// The classes of `character`, a code point of the class `class`.
+pub fn classesOf(class: Class, character: u32) u16 {
+    var bits: u16 = switch (class) {
         .unassigned => 0,
         .control => cntrl,
         .upper => upper | alpha | graph | print,
@@ -59,16 +62,26 @@ pub fn classesOf(character: u32) u16 {
 }
 
 /// Whether `character` has any of the classes `bits`.
-pub fn is(character: u32, bits: u16) bool {
-    return classesOf(character) & bits != 0;
+pub fn is(unicode_base: *UnicodeBase, character: u32, bits: u16) bool {
+    return classesOf(unicode_base.CharClass(character), character) & bits != 0;
 }
 
 /// `character` as a small letter, as it is when it has none.
-pub fn toLower(character: u32) u32 {
-    return unicode.lower(character);
+pub fn toLower(unicode_base: *UnicodeBase, character: u32) u32 {
+    return unicode_base.LowerChar(character);
 }
 
 /// `character` as a capital letter, as it is when it has none.
-pub fn toUpper(character: u32) u32 {
-    return unicode.upper(character);
+pub fn toUpper(unicode_base: *UnicodeBase, character: u32) u32 {
+    return unicode_base.UpperChar(character);
+}
+
+/// Whether a character of Latin-1 is a letter: A to Z, a to z, `ª`,
+/// `µ`, `º`, and 0xC0 to 0xFF but for `×` and `÷`. A table made at
+/// compile time asks this of each.
+pub fn latin1Letter(code: u8) bool {
+    return switch (code) {
+        'A'...'Z', 'a'...'z', 0xAA, 0xB5, 0xBA, 0xC0...0xD6, 0xD8...0xF6, 0xF8...0xFF => true,
+        else => false,
+    };
 }

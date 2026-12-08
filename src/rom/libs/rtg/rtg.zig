@@ -71,6 +71,7 @@ const monitors = fixture.monitors;
 const flips = fixture.flips;
 const kexec = fixture.kexec;
 const kutility = fixture.kutility;
+const kunicode = fixture.kunicode;
 const kpens = fixture.kpens;
 const fake = fixture.fake;
 const FakeTimer = fixture.FakeTimer;
@@ -277,6 +278,7 @@ test "drivers: walked by priority, and never twice" {
 test "the drivers of the ROM: read from their tags at the library's init, by their priority" {
     try kexec.setUp();
     defer kexec.deinit();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     try FakeTimer.add();
     // What a boot scan leaves: the tags, a driver's among them.

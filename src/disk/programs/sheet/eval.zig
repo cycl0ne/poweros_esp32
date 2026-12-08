@@ -21,7 +21,7 @@
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const formula = @import("formula.zig");
 const number = @import("number.zig");
 
@@ -89,6 +89,8 @@ pub const Value = struct {
 /// The room a formula is worked out in: its code, its stack of values and
 /// the text it makes. Allocated once and used for every formula in turn.
 pub const Scratch = struct {
+    /// unicode.library: texts compared case aside, UPPER and LOWER.
+    unicode_base: *UnicodeBase,
     ops: [256]Op = undefined,
     values: [64]Value = undefined,
     text: [1024]u8 = undefined,
@@ -166,7 +168,7 @@ fn sameWord(text: []const u8, word: []const u8) bool {
 /// Two values in order: numbers before texts before truth values, texts
 /// without regard to case; an empty cell is what the other side is when it
 /// is nothing - 0, "" or FALSE. -1, 0 or 1.
-fn compare(left_given: Value, right_given: Value) i32 {
+fn compare(unicode_base: *UnicodeBase, left_given: Value, right_given: Value) i32 {
     var left = left_given;
     var right = right_given;
     if (left.kind == .empty) left = emptyLike(right);
@@ -175,7 +177,7 @@ fn compare(left_given: Value, right_given: Value) i32 {
     const right_rank = rankOf(right.kind);
     if (left_rank != right_rank) return if (left_rank < right_rank) -1 else 1;
     if (left.kind == .text) {
-        const order = unicode.compareFolded(left.text, right.text);
+        const order = unicode_base.CompareFolded(left.text.ptr, left.text.len, right.text.ptr, right.text.len);
         return if (order < 0) -1 else if (order > 0) 1 else 0;
     }
     if (left.number == right.number) return 0;
@@ -251,7 +253,7 @@ fn binary(scratch: *Scratch, code: formula.Code, a: Value, b: Value) Value {
             if (a.kind == .err) return a;
             if (b.kind == .err) return b;
             if (a.kind == .range or b.kind == .range) return Value.ofError(.value);
-            const order = compare(a, b);
+            const order = compare(scratch.unicode_base, a, b);
             return Value.ofBoolean(switch (code) {
                 .eq => order == 0,
                 .ne => order != 0,
@@ -429,7 +431,7 @@ fn call(context: anytype, scratch: *Scratch, func: Func, args: []const Value) Va
             while (at < text.len) {
                 const char = utf8.next(text, &at);
                 var bytes: [4]u8 = undefined;
-                const taken = utf8.encode(if (func == .upper) unicode.upper(char) else unicode.lower(char), &bytes);
+                const taken = utf8.encode(if (func == .upper) scratch.unicode_base.UpperChar(char) else scratch.unicode_base.LowerChar(char), &bytes);
                 @memcpy(changed[length..][0..taken], bytes[0..taken]);
                 length += taken;
             }

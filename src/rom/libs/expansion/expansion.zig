@@ -58,6 +58,7 @@ const testing = std.testing;
 const kexec = @import("../exec/exec.zig");
 const kgpio = @import("../../resources/gpio/gpio.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const kdos = @import("../dos/dos.zig");
 const FindBoardPart = @import("part/findboardpart.zig").FindBoardPart;
 const SystemTags = @import("part/systemtags.zig").SystemTags;
@@ -218,6 +219,7 @@ const Board = struct {
 /// `board` - or on no board at all.
 fn setUp(board: ?*Board) !*ExpansionBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     if (board) |it| {
         it.build();

@@ -35,6 +35,9 @@ pub const IntuitionBase = extern struct {
     /// layers.library, opened by the init and kept: a screen's windows and
     /// its title bar are layers of its display.
     layers_base: *LayersBase,
+    /// unicode.library, opened by the init and kept: a string gadget's
+    /// cursor steps over a text's clusters.
+    unicode_base: *sdk.interface.unicode.UnicodeBase,
     /// rtg.library, opened by the init and kept when there is one: a screen
     /// is a buffer of its display's, allocated and shown through it.
     rtg_base: ?*sdk.interface.rtg.RtgBase,

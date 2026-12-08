@@ -25,6 +25,7 @@ const Interface = sdk.interface.graphics.GraphicsBase;
 
 const kexec = @import("rom/libs/exec/exec.zig");
 const kutility = @import("rom/libs/utility/utility.zig");
+const kunicode = @import("rom/libs/unicode/unicode.zig");
 const krtg = @import("rom/libs/rtg/rtg.zig");
 const kgraphics = @import("rom/libs/graphics/graphics.zig");
 
@@ -193,6 +194,7 @@ const cases = [_]Case{
 test "gfx-bench" {
     const io = std.testing.io;
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;

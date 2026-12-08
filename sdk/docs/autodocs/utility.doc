@@ -2554,7 +2554,7 @@ utility.library/ZoneOffset
 	Strnicmp -- Compares at most a given number of bytes of two strings without regard to case.
 
    SYNOPSIS
-	    fn Strnicmp(_: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32
+	    fn Strnicmp(ub: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32
 
    SINCE
 	1.0, UTF-8 since 1.7. LVO -112.
@@ -2691,7 +2691,7 @@ utility.library/ZoneOffset
 	ToLower -- Turns a character into lower case.
 
    SYNOPSIS
-	    fn ToLower(_: *UtilityBase, character: u32) u32
+	    fn ToLower(ub: *UtilityBase, character: u32) u32
 
    SINCE
 	1.0, any code point since 1.7. LVO -120.
@@ -2734,7 +2734,7 @@ utility.library/ZoneOffset
 	ToUpper -- Turns a character into upper case.
 
    SYNOPSIS
-	    fn ToUpper(_: *UtilityBase, character: u32) u32
+	    fn ToUpper(ub: *UtilityBase, character: u32) u32
 
    SINCE
 	1.0, any code point since 1.7. LVO -116.

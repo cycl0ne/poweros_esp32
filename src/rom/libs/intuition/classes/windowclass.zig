@@ -317,7 +317,7 @@ fn keyGadget(ib: *IntuitionBase, p: *Data, said: u32, qualifier: u32, code: ?*u3
     const layout = p.layout orelse return null;
     const window = p.window orelse return null;
     var termination: i32 = 0;
-    var key = gc.GpKey{ .key = said, .qualifier = qualifier, .termination = &termination };
+    var key = gc.GpKey{ .key = said, .folded = ib.unicode_base.FoldChar(said), .qualifier = qualifier, .termination = &termination };
     const answer = it.DoGadgetMethodA(layout, window, null, @ptrCast(&key));
     if (answer == gc.GMKR_NOTHING) return null;
     const worked = key.gadget orelse return null;

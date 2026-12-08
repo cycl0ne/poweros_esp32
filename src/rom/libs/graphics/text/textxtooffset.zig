@@ -105,7 +105,7 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
             shaped.spaceOut(line.placed, bytes, spacing);
             // Counted in the order the text is read.
             if (way.rtl) shaped.reverseClusters(line.placed);
-            return shaped.offsetAt(font, rp.text_style, line.placed, bytes, x);
+            return shaped.offsetAt(gb, font, rp.text_style, line.placed, bytes, x);
         }
         if (way.column() and count != 0) {
             rp.last_error = graphics.GERR_NO_MEMORY;

@@ -18,7 +18,8 @@
 //! appears; a watch follows the object it found until the object is
 //! deleted or renamed.
 //!
-//! **The handler's side** is `Watchers`: one per volume. The handler tells
+//! **The handler's side** is `Watchers`: one per volume, with
+//! unicode.library open for comparing paths. The handler tells
 //! it which of its objects a request's path names, and calls it as objects
 //! change; it sends the messages, takes them back as the programs reply
 //! (on a port of its own, which the handler waits on beside its packets),
@@ -26,8 +27,9 @@
 //! handler's choosing - its node.
 
 const exec = @import("../exec/exec.zig");
-const unicode = @import("../utility/unicode.zig");
+const unicode = @import("../unicode/unicode.zig");
 const ExecBase = @import("../../interface/exec.zig").ExecBase;
+const UnicodeBase = @import("../../interface/unicode.zig").UnicodeBase;
 
 /// How a watcher wants to hear: a NotifyMessage to `port`; a signal to
 /// `task`; with a message, no second one until the first is replied - a
@@ -104,22 +106,31 @@ const Sent = struct {
 /// A volume's watchers.
 pub const Watchers = struct {
     sys: *ExecBase,
+    /// unicode.library, by whose folding two paths are one path.
+    unicode_base: ?*UnicodeBase = null,
     /// Where the programs' replies come back to.
     reply_port: ?*exec.MsgPort = null,
     watches: exec.List = .{},
     sent: exec.List = .{},
 
-    /// Ready to take requests: false without a port for the replies.
+    /// Ready to take requests: false without unicode.library or a port
+    /// for the replies.
     pub fn init(w: *Watchers, sys: *ExecBase) bool {
         w.* = .{ .sys = sys };
         w.watches.init(.unknown);
         w.sent.init(.unknown);
-        w.reply_port = sys.CreateMsgPort() orelse return false;
+        const unicode_lib = sys.OpenLibrary(unicode.UNICODENAME, 1) orelse return false;
+        w.reply_port = sys.CreateMsgPort() orelse {
+            sys.CloseLibrary(unicode_lib);
+            return false;
+        };
+        w.unicode_base = @ptrCast(unicode_lib);
         return true;
     }
 
-    /// Every watch dropped and the port deleted - for a handler that ends;
-    /// a message not replied yet is left to its program.
+    /// Every watch dropped, the port deleted and unicode.library closed -
+    /// for a handler that ends; a message not replied yet is left to its
+    /// program.
     pub fn deinit(w: *Watchers) void {
         const sys = w.sys;
         w.collect();
@@ -130,6 +141,8 @@ pub const Watchers = struct {
         while (w.sent.first()) |node| sys.Remove(node);
         if (w.reply_port) |port| sys.DeleteMsgPort(port);
         w.reply_port = null;
+        if (w.unicode_base) |unicode_base| sys.CloseLibrary(unicode_base.lib());
+        w.unicode_base = null;
     }
 
     /// Whether anyone watches anything here, a message sent and not
@@ -249,7 +262,7 @@ pub const Watchers = struct {
         var it = w.watches.iterator();
         while (it.next()) |node| {
             const watch: *Watch = @fieldParentPtr("node", node);
-            if (watch.key != null or !samePath(pathOf(watch.request), path)) continue;
+            if (watch.key != null or !w.samePath(pathOf(watch.request), path)) continue;
             watch.key = key;
             if (tell_them) w.tell(watch);
         }
@@ -328,6 +341,15 @@ pub const Watchers = struct {
         request.msg_count += 1;
         sys.PutMsg(port, &sent.message.message);
     }
+
+    /// Whether two paths are the same, case aside - by unicode.library's
+    /// folding, as the file systems compare names - and a trailing `/`
+    /// aside.
+    fn samePath(w: *Watchers, a: []const u8, b: []const u8) bool {
+        const one = trimmed(a);
+        const other = trimmed(b);
+        return w.unicode_base.?.CompareFolded(one.ptr, one.len, other.ptr, other.len) == 0;
+    }
 };
 
 /// A handler's node's path from the root, `a/b/c`, in `into`: any node
@@ -350,12 +372,6 @@ pub fn nodePath(node: anytype, into: []u8) []const u8 {
         @memcpy(into[end..][0..length], it.name[0..length]);
     }
     return into[end..];
-}
-
-/// Whether two paths are the same, case aside - by Unicode's folding, as
-/// the file systems compare names - and a trailing `/` aside.
-fn samePath(a: []const u8, b: []const u8) bool {
-    return unicode.equalFolded(trimmed(a), trimmed(b));
 }
 
 fn trimmed(path: []const u8) []const u8 {

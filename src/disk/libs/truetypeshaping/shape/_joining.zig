@@ -4,7 +4,7 @@
 //! apply them.
 //!
 //! **The forms.** Each character has a joining type
-//! (`_joining_table.zig`): it joins on both sides, only to the
+//! (unicode.library's `CharJoining`): it joins on both sides, only to the
 //! character before it, only to the one after, makes those round it
 //! join (the tatweel, the zero width joiner), is passed over (a mark),
 //! or joins none. A letter joins its neighbour where both are willing
@@ -46,7 +46,8 @@ const sdk = @import("sdk");
 const featureTag = sdk.truetypeshaping.featureTag;
 const _plan = @import("_plan.zig");
 const _buffer = @import("_buffer.zig");
-const _table = @import("_joining_table.zig");
+const unicode = sdk.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const Font = @import("_shape.zig").Font;
 const Wanted = _plan.Wanted;
 const Buffer = _buffer.Buffer;
@@ -115,8 +116,8 @@ const stretch_glyphs = 256;
 /// `STRETCH_WORD` for a character a stretch is drawn over, 0 for any
 /// other: a letter of no case, a mark, a number, a symbol, one of no
 /// character or for private use.
-pub fn wordOf(char: u32) u8 {
-    return switch (sdk.utility.unicode.class(char)) {
+pub fn wordOf(unicode_base: *UnicodeBase, char: u32) u8 {
+    return switch (unicode_base.CharClass(char)) {
         .unassigned, .private, .letter, .mark, .digit, .number, .symbol => STRETCH_WORD,
         else => 0,
     };
@@ -158,16 +159,10 @@ pub fn ofScript(first: u32) bool {
     return false;
 }
 
-/// How `char` joins its neighbours: one of `_joining_table`'s types.
-pub fn typeOf(char: u32) u8 {
-    const starts = &_table.starts;
-    var low: usize = 0;
-    var high: usize = starts.len;
-    while (high - low > 1) {
-        const middle = low + (high - low) / 2;
-        if (starts[middle] >> 8 <= char) low = middle else high = middle;
-    }
-    return @truncate(starts[low]);
+/// How `char` joins its neighbours: `UNICODE_JOIN_NONE` to
+/// `UNICODE_JOIN_DALATH_RISH`.
+pub fn typeOf(unicode_base: *UnicodeBase, char: u32) u32 {
+    return unicode_base.CharJoining(char);
 }
 
 /// Gives each of `wanted` its go, in a text of the script tagged
@@ -207,13 +202,13 @@ const Step = struct { before: u8, own: u8, next: u8 };
 
 /// The table's columns: joining none, on the left, on the right, on
 /// both sides, Alaph, Dalath and Rish.
-fn columnOf(kind: u8) usize {
+fn columnOf(kind: u32) usize {
     return switch (kind) {
-        _table.left => 1,
-        _table.right => 2,
-        _table.dual, _table.causing => 3,
-        _table.alaph => 4,
-        _table.dalath_rish => 5,
+        unicode.UNICODE_JOIN_LEFT => 1,
+        unicode.UNICODE_JOIN_RIGHT => 2,
+        unicode.UNICODE_JOIN_DUAL, unicode.UNICODE_JOIN_CAUSING => 3,
+        unicode.UNICODE_JOIN_ALAPH => 4,
+        unicode.UNICODE_JOIN_DALATH_RISH => 5,
         else => 0,
     };
 }
@@ -240,6 +235,8 @@ const states = [7][6]Step{
 /// The forms of a stretch's letters, found one character after another
 /// in the order they are read.
 pub const State = struct {
+    /// What says how each character joins.
+    unicode_base: *UnicodeBase,
     state: u8 = 0,
     /// The place of the last character that was not passed over.
     before: ?usize = null,
@@ -249,8 +246,8 @@ pub const State = struct {
     pub fn next(state: *State, char: u32, items: []_buffer.Item, index: usize) void {
         const item = &items[index];
         item.forms = 0;
-        const kind = typeOf(char);
-        if (kind == _table.transparent) return;
+        const kind = typeOf(state.unicode_base, char);
+        if (kind == unicode.UNICODE_JOIN_TRANSPARENT) return;
         const taken = states[state.state][columnOf(kind)];
         if (taken.before != 0) {
             if (state.before) |place| items[place].forms = taken.before;

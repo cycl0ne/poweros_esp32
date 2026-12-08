@@ -48,6 +48,7 @@ const Rig = struct {
         try kexec.setUp();
         const sys = kexec.SysBase.iface();
         const region = sys.AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
+        _ = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
         const css_made = if (with_css) kexec.InitResident(kexec.SysBase, &css_init.css_library_tag, null) orelse return error.NoCss else null;
         const made = kexec.InitResident(kexec.SysBase, &html_init.html_library_tag, null) orelse return error.NoLibrary;

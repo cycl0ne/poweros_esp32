@@ -99,8 +99,8 @@ const LayersBase = sdk.interface.layers.LayersBase;
 pub const Library = gadgets.ClassLibrary(.{
     .name = rb.RIBBON_CLASS,
     .version = 1,
-    .revision = 7,
-    .date = "21.11.2026",
+    .revision = 8,
+    .date = "08.12.2026",
     .super = classusr.GROUPGCLASS,
     .Instance = Data,
     .dispatch = dispatch,
@@ -1915,9 +1915,9 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const k: *gc.GpKey = @ptrCast(@alignCast(msg));
             if (gc.gadget(o.?).flags & gc.GFLG_DISABLED != 0) return gc.GMKR_NOTHING;
             const own = classes.instData(Data, cl, o.?);
-            const typed = gc.keyOf(k.key);
+            const typed = k.folded;
             if (typed != 0 and own.row != 0) for (0..own.count) |i| {
-                if (!showsTab(own, @intCast(i)) or gc.labelKey(own.tabs.?[i].label) != typed) continue;
+                if (!showsTab(own, @intCast(i)) or gc.labelKey(base.unicode_base, own.tabs.?[i].label) != typed) continue;
                 take(base, cl, o.?, own, k.gadget_info, @intCast(i));
                 if (folded(own, k.gadget_info)) openPage(base, own, o.?, k.gadget_info);
                 k.termination.* = @intCast(own.current);

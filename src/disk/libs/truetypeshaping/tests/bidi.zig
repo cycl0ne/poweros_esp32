@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Host tests of the bidirectional algorithm: the levels of texts of
-//! both directions, lines of Unicode's own test of it, the mirrored
-//! characters and the classes.
+//! both directions, lines of Unicode's own test of it, and the classes
+//! the algorithm reads.
 
 const std = @import("std");
-const utf8 = @import("sdk").utility.utf8;
+const sdk = @import("sdk");
+const utf8 = sdk.utility.utf8;
+const unicode = sdk.unicode;
 const _bidi = @import("../bidi/_bidi.zig");
-const _table = @import("../bidi/_bidi_table.zig");
+const _unicode = @import("_unicode.zig");
 const Memory = @import("../shape/_buffer.zig").Memory;
 const Base = _bidi.Base;
 
@@ -38,7 +40,7 @@ fn memory() Memory {
 /// them to their bytes.
 fn levelsOf(text: []const u8, base: Base, out: []u8) ![]u8 {
     var bytes: [256]u8 = undefined;
-    try testing.expect(_bidi.resolve(memory(), text, base, bytes[0..text.len]));
+    try testing.expect(_bidi.resolve(memory(), _unicode.base(), text, base, bytes[0..text.len]));
     var count: usize = 0;
     var at: usize = 0;
     while (at < text.len) : (count += 1) {
@@ -63,7 +65,7 @@ test "the levels of a text of both directions" {
     // Each paragraph by its own first letter.
     try testing.expectEqualSlices(u8, &.{ 1, 1, 0 }, try levelsOf("\u{05D0}\u{2029}a", .first_strong, &out));
     // Nothing to resolve.
-    try testing.expect(_bidi.resolve(memory(), "", .left_to_right, &out));
+    try testing.expect(_bidi.resolve(memory(), _unicode.base(), "", .left_to_right, &out));
 }
 
 test "lines of Unicode's own test of the algorithm" {
@@ -82,13 +84,11 @@ test "lines of Unicode's own test of the algorithm" {
     for (cases) |case| try testing.expectEqualSlices(u8, case.levels, try levelsOf(case.text, case.base, &out));
 }
 
-test "the mirrored characters, and the class of a character" {
-    try testing.expectEqual(@as(?u32, ')'), _bidi.mirrorOf('('));
-    try testing.expectEqual(@as(?u32, '<'), _bidi.mirrorOf('>'));
-    try testing.expectEqual(@as(?u32, null), _bidi.mirrorOf('a'));
-    try testing.expectEqual(_table.AL, _bidi.classOf(0x0627));
-    try testing.expectEqual(_table.R, _bidi.classOf(0x05D0));
-    try testing.expectEqual(_table.EN, _bidi.classOf('7'));
-    try testing.expectEqual(_table.L, _bidi.classOf('x'));
-    try testing.expectEqual(_table.AL, _bidi.classOf(0x08A0));
+test "the class of a character" {
+    const unicode_base = _unicode.base();
+    try testing.expectEqual(@as(u8, unicode.UNICODE_BIDI_AL), _bidi.classOf(unicode_base, 0x0627));
+    try testing.expectEqual(@as(u8, unicode.UNICODE_BIDI_R), _bidi.classOf(unicode_base, 0x05D0));
+    try testing.expectEqual(@as(u8, unicode.UNICODE_BIDI_EN), _bidi.classOf(unicode_base, '7'));
+    try testing.expectEqual(@as(u8, unicode.UNICODE_BIDI_L), _bidi.classOf(unicode_base, 'x'));
+    try testing.expectEqual(@as(u8, unicode.UNICODE_BIDI_AL), _bidi.classOf(unicode_base, 0x08A0));
 }

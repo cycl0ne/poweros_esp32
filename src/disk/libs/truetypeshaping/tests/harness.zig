@@ -18,6 +18,9 @@
 //! character with a selector, a `kern` table's pairs, advances - the
 //! test lists.
 //!
+//! What each character is, the shaping asks unicode.library on the
+//! host's exec (`_unicode.zig`).
+//!
 //! Both fonts say each glyph's measures in a column (`Column`), as
 //! truetype.library's `GlyphVerticalMetrics` would, unless a test says
 //! they have none.
@@ -30,6 +33,7 @@ const _buffer = @import("../shape/_buffer.zig");
 const _text = @import("../shape/_text.zig");
 const _normal = @import("../shape/_normal.zig");
 const variation = @import("../../truetype/outline/_variation.zig");
+const _unicode = @import("_unicode.zig");
 
 const testing = std.testing;
 
@@ -339,6 +343,7 @@ pub fn shapeText(tables: Tables, text: []const u8, options: TextOptions) Run {
     var font_options = options;
     const request: _text.Text = .{
         .memory = .{ .context = &lender, .allocFn = allocate, .freeFn = release },
+        .unicode_base = _unicode.base(),
         .font = .{
             .gdef = .{ .bytes = tables.gdef },
             .gsub = .{ .bytes = tables.gsub },
@@ -406,7 +411,7 @@ fn listed(text: []const u8, lacking: []const u32, found: []u32, joining: bool) !
     for (text) |byte| {
         if (byte & 0xC0 != 0x80) chars += 1;
     }
-    var list = _normal.List.init(.{ .context = &lender, .allocFn = allocate, .freeFn = release }, &font, chars) orelse
+    var list = _normal.List.init(.{ .context = &lender, .allocFn = allocate, .freeFn = release }, _unicode.base(), &font, chars) orelse
         return error.OutOfMemory;
     defer list.deinit();
     list.joining = joining;

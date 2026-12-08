@@ -44,6 +44,7 @@ const addP4Image = build_kernel.addP4Image;
 const addRv64Image = build_kernel.addRv64Image;
 const addX64Image = build_kernel.addX64Image;
 const findEsptool = build_kernel.findEsptool;
+const unicode_tables_root = build_kernel.unicode_tables_root;
 const addRunSteps = build_qemu.addRunSteps;
 const display_ssh_port = build_qemu.display_ssh_port;
 const display_telnet_port = build_qemu.display_telnet_port;
@@ -71,7 +72,7 @@ pub fn build(b: *std.Build) void {
     const baud = b.option([]const u8, "baud", "Baud rate used by `zig build flash`") orelse "921600";
     const board = b.option(Board, "board", "The board the kernel is built for (default: waveshare_7b)") orelse .waveshare_7b;
     const dh0_size_kib = b.option(u32, "dh0-size", "DH0:'s size in KiB, a multiple of 4; the rest of the flash disk is left for partitions made later with C:RDB ADD (default: all of it)") orelse 0;
-    const disk_offset_kib = b.option(u32, "disk-offset", "Where the flash disk starts, in KiB: a multiple of 64 (default: 2048)") orelse default_disk_offset_kib;
+    const disk_offset_kib = b.option(u32, "disk-offset", std.fmt.comptimePrint("Where the flash disk starts, in KiB: a multiple of 64 (default: {d})", .{default_disk_offset_kib})) orelse default_disk_offset_kib;
     const rdb_size_kib = b.option(u32, "rdb-size", "The flash disk's partition table area before DH0:, in KiB, a multiple of 4 and 64 at least: room for more partitions and for file systems kept in the table (default: 64)") orelse default_rdb_size_kib;
     const cores = b.option(u32, "cores", "How many cores the kernel runs on, 1 or 2 - up to 4 on a RISC-V 64 or AArch64 machine, and as many as an x86-64 machine has (default: what the board's SYSTAG_Cores says, which on a PC is every core it has)") orelse 0;
     const selftest = b.option(bool, "selftest", "ESP32-P4: the boot task checks the chip and runs test tasks instead of the shell (default: false)") orelse false;
@@ -171,9 +172,9 @@ pub fn build(b: *std.Build) void {
     // `List C:`: the ESP32-S3's here, the ESP32-P4's where its package
     // is made, below.
     const disk_dep = if (wifi) |dir|
-        b.dependency("poweros_userland", .{ .optimize = optimize, .wifi = dir })
+        b.dependency("poweros_userland", .{ .optimize = optimize, .wifi = dir, .unicode_tables = b.path(unicode_tables_root) })
     else
-        b.dependency("poweros_userland", .{ .optimize = optimize });
+        b.dependency("poweros_userland", .{ .optimize = optimize, .unicode_tables = b.path(unicode_tables_root) });
     if (chipOf(board) == .esp32s3) {
         for (poweros_userland.programs) |program| {
             if (!poweros_userland.builtFor(program, .esp32s3)) continue;

@@ -44,6 +44,7 @@ const sdk = @import("sdk");
 const dos = sdk.dos;
 const fat = dos.fat;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const ClockData = sdk.utility.ClockData;
 const utf8 = sdk.utility.utf8;
 
@@ -381,28 +382,28 @@ pub const fib_name_max: usize = dos.name_max;
 
 /// Whether two names are the same name: compared without regard to case,
 /// a character at a time by Unicode's simple folding - the compare every
-/// file system and utility.library's `Stricmp` make (sdk.utility.unicode),
-/// so a name is cased here exactly as everywhere else.
-pub fn same(_: *UtilityBase, one: []const u8, other: []const u8) bool {
-    return sdk.utility.unicode.equalFolded(one, other);
+/// file system and utility.library's `Stricmp` make (unicode.library's
+/// `CompareFolded`), so a name is cased here exactly as everywhere else.
+pub fn same(unicode_base: *UnicodeBase, one: []const u8, other: []const u8) bool {
+    return unicode_base.CompareFolded(one.ptr, one.len, other.ptr, other.len) == 0;
 }
 
 /// Whether a watch's request is for this volume: the volume part of its
 /// name is the volume's or the device's, or there is none. A watch named
 /// on another card's volume waits for that card.
-pub fn watchedHere(ub: *UtilityBase, request: *const dos.notify.NotifyRequest, volume: []const u8, device: []const u8) bool {
+pub fn watchedHere(unicode_base: *UnicodeBase, request: *const dos.notify.NotifyRequest, volume: []const u8, device: []const u8) bool {
     const named = dos.notify.Watchers.volumeOf(request);
-    return named.len == 0 or same(ub, named, volume) or same(ub, named, device);
+    return named.len == 0 or same(unicode_base, named, volume) or same(unicode_base, named, device);
 }
 
 /// Whether a path's last part is `name`, case aside; "" stands for any.
-pub fn endsIn(ub: *UtilityBase, path: []const u8, name: []const u8) bool {
+pub fn endsIn(unicode_base: *UnicodeBase, path: []const u8, name: []const u8) bool {
     if (name.len == 0) return true;
     var end = path.len;
     while (end > 0 and path[end - 1] == '/') end -= 1;
     var start = end;
     while (start > 0 and path[start - 1] != '/') start -= 1;
-    return same(ub, path[start..end], name);
+    return same(unicode_base, path[start..end], name);
 }
 
 /// Whether a name may be given to a new entry at all: UTF-8, a length

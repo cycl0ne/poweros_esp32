@@ -575,7 +575,7 @@ test "a load file of one size: the strike, kerning, spacing and the stand-in" {
     const b = fontimage.find(header, 'b').?;
     try testing.expectEqual(@as(i16, -1), b.left);
     try testing.expectEqual(@as(i16, 3), b.advance);
-    try testing.expectEqual(fontimage.find(header, fontimage.MISSING).?, fontimage.glyphFor(header, 'z'));
+    try testing.expectEqual(fontimage.find(header, fontimage.MISSING).?, fontimage.glyphFor(null, header, 'z'));
 }
 
 test "a colour font's load file: planes into indices, the table into the palette" {

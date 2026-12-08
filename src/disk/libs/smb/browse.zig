@@ -22,6 +22,7 @@ const dos = sdk.dos;
 const smb = dos.smb;
 const SocketBase = sdk.interface.bsdsocket.SocketBase;
 const CryptoBase = sdk.interface.crypto.CryptoBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const connection_area = @import("connection.zig");
 const session_area = @import("session.zig");
 const negotiate_area = @import("negotiate.zig");
@@ -53,10 +54,12 @@ pub const Buffers = struct {
 pub const send_size = session_area.send_size;
 pub const receive_size = session_area.receive_size;
 
-/// A session set up on `buffers`, connected to nothing yet.
-pub fn sessionOn(sb: *SocketBase, cb: *CryptoBase, buffers: Buffers) Session {
+/// A session set up on `buffers`, connected to nothing yet; it asks
+/// unicode.library for the user's name in capitals.
+pub fn sessionOn(sb: *SocketBase, cb: *CryptoBase, unicode_base: *UnicodeBase, buffers: Buffers) Session {
     return .{
         .cb = cb,
+        .unicode_base = unicode_base,
         .connection = .{ .sb = sb },
         .send_buffer = buffers.send,
         .receive_buffer = buffers.receive,

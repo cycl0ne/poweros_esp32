@@ -139,9 +139,10 @@
 //!     `text-orientation` or `glyph-orientation-vertical`, every glyph
 //!     upright or every glyph turned (since 1.7). Since 1.14 which
 //!     characters stand upright is Unicode's Vertical_Orientation (UAX
-//!     #50, the SDK's `unicode.verticalOrientation`): those it sets
-//!     upright or in the font's upright form for columns (U, Tu), the
-//!     others turned; 1.7 to 1.13 read a coarser list of blocks.
+//!     #50; since 1.15 asked of unicode.library, `CharOrientation`):
+//!     those it sets upright or in the font's upright form for columns
+//!     (U, Tu), the others turned; 1.7 to 1.13 read a coarser list of
+//!     blocks.
 //!   - `font-kerning`, `font-variant: small-caps` and `text-rendering:
 //!     optimizeSpeed`, edges not smoothed.
 //!   - A text of both directions is read as Unicode's bidirectional
@@ -416,6 +417,9 @@ pub const Without = struct {
     }
     pub fn GlyphVerticalMetrics(_: *Without, _: *sdk.truetype.Outline, _: u32, _: *sdk.truetype.VerticalMetrics) bool {
         return false;
+    }
+    pub fn CharOrientation(_: *Without, _: u32) sdk.unicode.VerticalOrientation {
+        return .rotated;
     }
     pub fn GlyphSegments(_: *Without, _: *sdk.truetype.Outline, _: u32, _: *sdk.truetype.Segments) i32 {
         return sdk.truetype.TRUETYPEERR_GLYPH;
@@ -2736,7 +2740,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             for (clusters) |*cluster| {
                 const middle = (cluster.ascent + cluster.descent) / 2;
                 const stands = switch (p.work.runs[cluster.run].style.orientation) {
-                    .mixed => text_.upright(p.work.characters[cluster.character].code),
+                    .mixed => text_.upright(p.ext.CharOrientation(p.work.characters[cluster.character].code)),
                     .upright => true,
                     .sideways => false,
                 };

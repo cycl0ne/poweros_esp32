@@ -4,6 +4,7 @@
 
 pub const exec = @import("exec.zig");
 pub const utility = @import("utility.zig");
+pub const unicode = @import("unicode.zig");
 pub const timer = @import("timer.zig");
 pub const watchdog = @import("watchdog.zig");
 pub const dma = @import("dma.zig");

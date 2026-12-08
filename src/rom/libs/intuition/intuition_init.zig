@@ -37,6 +37,9 @@ const pointerclass = @import("classes/pointerclass.zig");
 /// The version of utility.library the hook and pack calls are taken from.
 const UTILITY_VERSION = 1;
 
+/// The version of unicode.library the cluster calls are taken from.
+const UNICODE_VERSION = 1;
+
 /// The name it is opened by, and the name in its ROM tag and on exec's
 /// library list. The SDK's, so a caller and the library cannot disagree.
 pub const LIBRARY_NAME = intuition.INTUITIONNAME;
@@ -380,8 +383,11 @@ pub const LIBRARY_VERSION = 1;
 /// default public screen as it is made - deadlocked against a program
 /// whose SetGadgetAttrsTagList disposed of the object, waiting for that
 /// layout, with the screens held.
-pub const LIBRARY_REVISION = 125;
-const BUILD_DATE = "07.12.2026";
+/// 126: a string gadget's clusters asked of unicode.library.
+/// 127: a key typed in a window folded by unicode.library before the
+/// gadgets are asked (GpKey's `folded`), a label's key with it.
+pub const LIBRARY_REVISION = 127;
+const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -431,10 +437,17 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
+    const unicode_lib = sys_base.OpenLibrary(sdk.interface.unicode.NAME, UNICODE_VERSION) orelse {
+        sys_base.CloseLibrary(layers_lib);
+        sys_base.CloseLibrary(graphics_lib);
+        sys_base.CloseLibrary(utility_lib);
+        return null;
+    };
     ib.rtg_base = @ptrCast(@alignCast(sys_base.OpenLibrary(sdk.rtg.RTGNAME, 0)));
     ib.utility_base = @ptrCast(utility_lib);
     ib.graphics_base = @ptrCast(graphics_lib);
     ib.layers_base = @ptrCast(layers_lib);
+    ib.unicode_base = @ptrCast(unicode_lib);
     // The look every part has where nothing else says: constant data.
     ib.default_style = @import("style/_style.zig").defaultStyle();
 
@@ -528,6 +541,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         _ = ib.iface().FreeClass(ib.root_class);
         if (ib.keymap_base) |kb| sys_base.CloseLibrary(@ptrCast(@alignCast(kb)));
         if (ib.rtg_base) |rb| sys_base.CloseLibrary(@ptrCast(@alignCast(rb)));
+        sys_base.CloseLibrary(unicode_lib);
         sys_base.CloseLibrary(layers_lib);
         sys_base.CloseLibrary(graphics_lib);
         sys_base.CloseLibrary(utility_lib);

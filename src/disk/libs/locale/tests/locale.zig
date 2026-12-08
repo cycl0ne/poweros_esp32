@@ -19,6 +19,7 @@ const _dos = @import("../dos/_dos.zig");
 const _datetostr = @import("../dos/datetostr.zig");
 const _strtodate = @import("../dos/strtodate.zig");
 const _fault = @import("../dos/fault.zig");
+const _chars = @import("../chars/_chars.zig");
 
 const testing = std.testing;
 const LocaleBase = sdk.interface.locale.LocaleBase;
@@ -208,6 +209,9 @@ test "characters: Unicode's classes and cases, in any locale" {
     try testing.expectEqual(@as(u32, 0x0178), lb.ConvToUpper(loc, 0xFF));
     try testing.expectEqual(@as(u32, 0x039C), lb.ConvToUpper(loc, 0xB5));
     try testing.expectEqual(@as(u32, 0x263A), lb.ConvToUpper(loc, 0x263A));
+    // The Latin-1 letters the collation's table is made of at compile
+    // time are the ones IsAlpha answers for.
+    for (1..256) |code| try testing.expectEqual(lb.IsAlpha(loc, @intCast(code)), _chars.latin1Letter(@intCast(code)));
 }
 
 /// `order` sorted by `compare_type` in `loc`, StrnCmp's answer and the
@@ -294,7 +298,7 @@ test "StrnCmp and StrConvert: case left out, marks left out, then case and marks
     // Every letter of the block has a place, so none keeps the key of
     // its code point, which is some other character's place.
     for (0x0900..0x0980) |char| {
-        const class = sdk.utility.unicode.class(@intCast(char));
+        const class = rig.real().unicode_base.CharClass(@intCast(char));
         if (class != .letter) continue;
         var letter: [5]u8 = @splat(0);
         _ = sdk.utility.utf8.encode(@intCast(char), letter[0..4]);
@@ -346,8 +350,8 @@ test "Order: names in the locale's order, and by folding without the library" {
     long_two[10] = 'B';
     try testing.expect(order.compare(&long_one, &long_two) < 0);
 
-    // No library: the folded code points, where ä is behind z.
-    const folded: locale.Order = .{};
+    // No locale: the folded code points, where ä is behind z.
+    const folded: locale.Order = .{ .unicode_base = order.unicode_base };
     try testing.expect(folded.compare("äpfel", "Zebra") > 0);
     try testing.expect(folded.compare("apple", "Banana") < 0);
     try testing.expect(folded.compareZ("Note", "notes") < 0);

@@ -110,6 +110,7 @@ const address = @import("address.zig");
 const DosBase = sdk.interface.dos.DosBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const CSSBase = sdk.interface.css.CSSBase;
 const VectorBase = sdk.interface.vector.VectorBase;
@@ -131,7 +132,7 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 14,
+    .revision = 15,
     .date = "08.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
@@ -167,6 +168,9 @@ const diskfont_revision = 16;
 /// locale.library's `LanguageCode`: the user's languages, which
 /// `systemLanguage` is held to.
 const locale_revision = 7;
+/// unicode.library's `CharOrientation`: how a character stands in a
+/// column of vertical text.
+const unicode_revision = 8;
 /// css.library's presentational hints, shadow trees, `transform` and
 /// SVG 1.1's values (1.2: E22 to E25); `translate`, `rotate`, `scale`
 /// and `transform-box` (1.9's `css.Effects`).
@@ -389,6 +393,7 @@ const Sources = struct {
     dt: ?*DataTypesBase = null,
     lb: ?*LocaleBase = null,
     loc: ?*locale.Locale = null,
+    unicode_base: ?*UnicodeBase = null,
     /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
     /// alone.
     as_image: bool = false,
@@ -402,6 +407,7 @@ const Sources = struct {
         s.dt = @ptrCast(sys.OpenLibrary(datatypes.DATATYPESNAME, 0));
         s.lb = @ptrCast(openAt(sys, locale.LOCALENAME, locale_revision));
         if (s.lb) |lb| s.loc = lb.OpenLocale(null);
+        s.unicode_base = @ptrCast(openAt(sys, sdk.unicode.UNICODENAME, unicode_revision));
         return s;
     }
 
@@ -411,6 +417,7 @@ const Sources = struct {
         if (s.sb) |l| sys.CloseLibrary(l.lib());
         if (s.tb) |l| sys.CloseLibrary(l.lib());
         if (s.dt) |l| sys.CloseLibrary(l.lib());
+        if (s.unicode_base) |l| sys.CloseLibrary(l.lib());
         if (s.lb) |lb| {
             lb.CloseLocale(s.loc);
             sys.CloseLibrary(lb.lib());
@@ -486,6 +493,10 @@ const Sources = struct {
     }
     pub fn GlyphVerticalMetrics(s: *Sources, outline: *truetype.Outline, glyph: u32, metrics: *truetype.VerticalMetrics) bool {
         return s.tb.?.GlyphVerticalMetrics(outline, glyph, metrics);
+    }
+    pub fn CharOrientation(s: *Sources, code: u32) sdk.unicode.VerticalOrientation {
+        const unicode_base = s.unicode_base orelse return .rotated;
+        return unicode_base.CharOrientation(code);
     }
     pub fn GlyphSegments(s: *Sources, outline: *truetype.Outline, glyph: u32, segments: *truetype.Segments) i32 {
         return s.tb.?.GlyphSegments(outline, glyph, segments);

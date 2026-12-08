@@ -33,6 +33,7 @@ const upper = subject.upper;
 const testing = std.testing;
 const utility_library = @import("host_rom").utility;
 const kexec = @import("host_rom").exec;
+const unicode_library = @import("host_rom").unicode;
 
 /// The calendar the date tests need. utility.library keeps it, so the
 /// tests bring one up exactly as its own do.
@@ -177,7 +178,8 @@ test "a long-name entry is not a volume label" {
 }
 
 test "a watch is on this volume when its name says so" {
-    const ub = try utilityUp();
+    _ = try utilityUp();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     var on_volume = "holiday:Pictures/One".*;
     var on_device = "SD0:Pictures".*;
@@ -188,20 +190,21 @@ test "a watch is on this volume when its name says so" {
         .{ .full_name = &on_device },
         .{ .full_name = &bare },
     };
-    for (&named) |*request| try testing.expect(subject.watchedHere(ub, request, "Holiday", "SD0"));
+    for (&named) |*request| try testing.expect(subject.watchedHere(unicode_base, request, "Holiday", "SD0"));
     const other: dos.notify.NotifyRequest = .{ .full_name = &elsewhere };
-    try testing.expect(!subject.watchedHere(ub, &other, "Holiday", "SD0"));
+    try testing.expect(!subject.watchedHere(unicode_base, &other, "Holiday", "SD0"));
 }
 
 test "a path's last part, case aside" {
-    const ub = try utilityUp();
+    _ = try utilityUp();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
-    try testing.expect(subject.endsIn(ub, "Pictures/One", "one"));
-    try testing.expect(subject.endsIn(ub, "Pictures/", "PICTURES"));
-    try testing.expect(subject.endsIn(ub, "One", "One"));
-    try testing.expect(!subject.endsIn(ub, "Pictures/One", "Pictures"));
-    try testing.expect(!subject.endsIn(ub, "Pictures/Ones", "One"));
-    try testing.expect(subject.endsIn(ub, "Pictures/One", ""));
+    try testing.expect(subject.endsIn(unicode_base, "Pictures/One", "one"));
+    try testing.expect(subject.endsIn(unicode_base, "Pictures/", "PICTURES"));
+    try testing.expect(subject.endsIn(unicode_base, "One", "One"));
+    try testing.expect(!subject.endsIn(unicode_base, "Pictures/One", "Pictures"));
+    try testing.expect(!subject.endsIn(unicode_base, "Pictures/Ones", "One"));
+    try testing.expect(subject.endsIn(unicode_base, "Pictures/One", ""));
 }
 
 test "upper-casing the letters, and nothing else" {

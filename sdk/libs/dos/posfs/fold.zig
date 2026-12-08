@@ -21,7 +21,6 @@ const layout = @import("layout.zig");
 const fold1 = @import("fold1.zig");
 const posfs = @import("posfs.zig");
 const utf8 = @import("../../utility/utf8.zig");
-const unicode = @import("../../utility/unicode.zig");
 
 // --- UTF-8 ------------------------------------------------------------------------
 
@@ -61,7 +60,27 @@ pub fn foldCode(code: u21) u21 {
     if (code < 0x41) return code;
     if (code <= 0x5A) return code + 32;
     if (code < 0xB5) return code;
-    return @intCast(unicode.mapped(&fold1.runs, code));
+    return @intCast(foldedBy(&fold1.runs, code));
+}
+
+/// What `code` folds to by `runs`: the run it falls in moves it by its
+/// `delta`, and a code point in none stays as it is. The look-up is the
+/// format's as much as the table is, so it is the file system's own.
+fn foldedBy(runs: []const fold1.Run, code: u21) u32 {
+    // The last run that starts at or before the code point.
+    var low: usize = 0;
+    var high: usize = runs.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (runs[middle].first <= code) low = middle + 1 else high = middle;
+    }
+    if (low == 0) return code;
+    const run = runs[low - 1];
+    const distance: u32 = code - @as(u32, run.first);
+    const stride: u32 = run.stride;
+    if (distance % stride != 0 or distance / stride >= run.count) return code;
+    const moved: i64 = @as(i64, code) + run.delta;
+    return @intCast(moved);
 }
 
 /// The hash of a UTF-8 name: the crc32 of its folded form's UTF-8.

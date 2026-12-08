@@ -6,13 +6,15 @@
 //! `./zig build test`.
 //!
 //! A text is cut into the stretches that stand upright and those turned
-//! with the line by graphics' own code (`cut`, the module `column`,
-//! src/rom/libs/graphics/text/_column.zig), so the host and the machine
-//! cut a text alike. A cluster of vertical orientation Tr stands upright
-//! where its font has a form of it for a column (`hasForm`), as graphics
-//! asks a font's hook. An upright stretch of a font a size of which
-//! shapes its text (`shapes`) is shaped down the column by
-//! truetypeshaping's code (`shapeDown`, `TTS_TOP_TO_BOTTOM`) with
+//! with the line by graphics' own code (`cut`, `host_rom`'s
+//! `graphics_column`, src/rom/libs/graphics/text/_column.zig), so the
+//! host and the machine cut a text alike, by what the unicode.library
+//! laid out on the host says of each character. A cluster of vertical
+//! orientation Tr stands upright where its font has a form of it for a
+//! column (`hasForm`), as graphics asks a font's hook. An upright
+//! stretch of a font a size of which shapes its text (`shapes`) is
+//! shaped down the column by truetypeshaping's code (`shapeDown`,
+//! `TTS_TOP_TO_BOTTOM`) with
 //! truetype's measures of a glyph in a column; one of a font that does
 //! not stands each cluster in a cell (`cell`). A stretch turned with the
 //! line is the line's text, its baseline off the column's middle line by
@@ -23,16 +25,20 @@ const std = @import("std");
 const sdk = @import("sdk");
 const tt = @import("truetype");
 const shaping = @import("shaping");
-const cutting = @import("column");
+const host_rom = @import("host_rom");
+const cutting = host_rom.graphics_column;
 const tts = sdk.truetypeshaping;
 const truetype = sdk.truetype;
 const vector = sdk.vector;
 const utf8 = sdk.utility.utf8;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 pub const Orientation = cutting.Orientation;
 pub const Stretch = cutting.Stretch;
-/// The stretches of a text, as graphics cuts it: `context.columnForm`
-/// answers for a cluster of vertical orientation Tr.
+/// The stretches of a text, as graphics cuts it, by what the
+/// unicode.library handed it says of each character:
+/// `context.columnForm` answers for a cluster of vertical orientation
+/// Tr.
 pub const cut = cutting.cut;
 pub const cell = cutting.cell;
 
@@ -59,8 +65,10 @@ pub fn shapes(font: *const tt.outline.Font) bool {
 }
 
 /// How a font's text is shaped down a column: its features and its
-/// language, as across, and where the shaping takes its memory from.
+/// language, as across, where the shaping takes its memory from, and
+/// the unicode.library it asks what each character is.
 pub const Down = struct {
+    unicode_base: *UnicodeBase,
     memory: shaping.buffer.Memory,
     features: []const tts.Feature = &.{},
     language: u32 = tts.TTS_LANGUAGE_DEFAULT,
@@ -78,6 +86,7 @@ pub const Down = struct {
 pub fn shapeDown(font: *const tt.outline.Font, down: Down, text: []const u8, allocator: std.mem.Allocator) ?[]tts.ShapedGlyph {
     const context: *anyopaque = @ptrCast(@constCast(font));
     const request: shaping.text.Text = .{
+        .unicode_base = down.unicode_base,
         .memory = down.memory,
         .font = .{
             .gdef = .{ .bytes = tableOf(font, "GDEF") },
@@ -228,6 +237,13 @@ fn columnIn(context: *anyopaque, glyph: u32) truetype.VerticalMetrics {
 const testing = std.testing;
 const test_options = @import("test_options");
 
+/// unicode.library laid out on the host, as htmlcompare lays it out:
+/// what the cut and the shaping ask of each character.
+var unicode_block: [host_rom.unicode.host_size]u8 align(8) = undefined;
+fn unicodeBase() *UnicodeBase {
+    return host_rom.unicode.makeOnHost(&unicode_block);
+}
+
 /// Memory for the shaping, from the testing allocator: each block's
 /// length kept in the 16 bytes before it.
 const Lender = struct {
@@ -265,9 +281,10 @@ fn fetched(path: []const u8, index: u32, font: *tt.outline.Font) ![]u8 {
 /// What `cut` asks, answered by a font.
 const Forms = struct {
     font: *const tt.outline.Font,
+    unicode_base: *UnicodeBase,
 
     pub fn columnForm(forms: *Forms, cluster: []const u8) bool {
-        return hasForm(forms.font, .{ .memory = Lender.memory() }, cluster, testing.allocator);
+        return hasForm(forms.font, .{ .unicode_base = forms.unicode_base, .memory = Lender.memory() }, cluster, testing.allocator);
     }
 };
 
@@ -276,7 +293,8 @@ test "a column in Noto Sans CJK: its forms for one, advances down it, its stretc
     const bytes = try fetched("noto/NotoSansCJK-Regular.ttc", 0, &font);
     defer testing.allocator.free(bytes);
     try testing.expect(shapes(&font));
-    const down = Down{ .memory = Lender.memory() };
+    const ub = unicodeBase();
+    const down = Down{ .unicode_base = ub, .memory = Lender.memory() };
 
     // The long vowel mark and the full-width bracket (Tr) have forms
     // for a column; an ideograph (U) and a Latin letter (R) have none.
@@ -304,8 +322,8 @@ test "a column in Noto Sans CJK: its forms for one, advances down it, its stretc
     // turned, the bracket upright for its form; turned whole in a
     // sideways column.
     const text = "\u{304B}\u{30FC}abc\u{FF08}\u{6F22}";
-    var forms = Forms{ .font = &font };
-    var stretches = cut(text, .mixed, &forms);
+    var forms = Forms{ .font = &font, .unicode_base = ub };
+    var stretches = cut(ub, text, .mixed, &forms);
     const want = [_]Stretch{
         .{ .start = 0, .end = 6, .upright = true },
         .{ .start = 6, .end = 9, .upright = false },
@@ -313,7 +331,7 @@ test "a column in Noto Sans CJK: its forms for one, advances down it, its stretc
     };
     for (want) |stretch| try testing.expectEqual(stretch, stretches.next().?);
     try testing.expect(stretches.next() == null);
-    var sideways = cut(text, .sideways, &forms);
+    var sideways = cut(ub, text, .sideways, &forms);
     try testing.expectEqual(Stretch{ .start = 0, .end = text.len, .upright = false }, sideways.next().?);
     try testing.expect(sideways.next() == null);
 }
@@ -323,14 +341,15 @@ test "a column in Liberation Sans: shaped down it without vertical metrics - the
     const bytes = try fetched("liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf", 0, &font);
     defer testing.allocator.free(bytes);
     try testing.expect(shapes(&font));
-    const glyphs = shapeDown(&font, .{ .memory = Lender.memory() }, "A", testing.allocator) orelse return error.NotShaped;
+    const ub = unicodeBase();
+    const glyphs = shapeDown(&font, .{ .unicode_base = ub, .memory = Lender.memory() }, "A", testing.allocator) orelse return error.NotShaped;
     defer testing.allocator.free(glyphs);
     try testing.expectEqual(@as(usize, 1), glyphs.len);
     const height = font.ascender - font.descender;
     try testing.expectEqual(height, glyphs[0].advance);
     const box = tt.outline.boxOf(&font, glyphs[0].glyph);
     try testing.expectEqual(-(box[3] + @divFloor(height - (box[3] - box[1]), 2)), glyphs[0].y_offset);
-    try testing.expect(!hasForm(&font, .{ .memory = Lender.memory() }, "(", testing.allocator));
+    try testing.expect(!hasForm(&font, .{ .unicode_base = ub, .memory = Lender.memory() }, "(", testing.allocator));
 }
 
 test "a line turned onto a column: down it clockwise, up it the other way; the baseline off the middle line for a mixed one" {

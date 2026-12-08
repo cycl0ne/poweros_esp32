@@ -28,6 +28,7 @@ const ascii = std.ascii;
 const css = @import("sdk").css;
 const sdk_html = @import("sdk").html;
 const vector = @import("sdk").vector;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -88,6 +89,9 @@ pub const most_address = 2048;
 pub const Options = struct {
     styler: seam.Styler,
     fonts: seam.Fonts,
+    /// unicode.library: what a character is, where a text's clusters,
+    /// words and lines break, its full case.
+    unicode_base: *UnicodeBase,
     /// The screen: its ground, DPI, `medium`, palette; the viewport is
     /// `layOut`'s.
     settings: seam.Settings = .{},
@@ -311,7 +315,7 @@ pub const Page = struct {
             .pictures = .{ .memory = memory, .seam = options.pictures },
             .forms = forms_mod.Forms.init(memory),
         };
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -460,7 +464,7 @@ pub const Page = struct {
                 if (!s.vtable.addSheet(s.context, c, sheet)) return error.OutOfMemory;
             }
         }
-        var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
+        var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.options.unicode_base, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
         b.abort = &page.abort;
         b.describer.user = page.user;

@@ -46,7 +46,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// Where the text's memory comes from: exec's AllocVec and FreeVec in the
 /// gadget, the testing allocator in the tests.
@@ -226,6 +226,9 @@ pub const Positions = struct {
 
 pub const Text = struct {
     memory: Memory,
+    /// unicode.library: where clusters end and start, and the folded case
+    /// a search without regard to case compares.
+    unicode_base: *UnicodeBase,
     bytes: ?[*]u8 = null,
     cap: u32 = 0,
     gap_start: u32 = 0,
@@ -237,8 +240,8 @@ pub const Text = struct {
     widest: u32 = 0,
 
     /// An empty text, with its one line and its one row.
-    pub fn init(memory: Memory) ?Text {
-        var text = Text{ .memory = memory };
+    pub fn init(memory: Memory, unicode_base: *UnicodeBase) ?Text {
+        var text = Text{ .memory = memory, .unicode_base = unicode_base };
         if (!text.lines.append(memory, 0) or !text.rows.append(memory, 0)) {
             text.deinit();
             return null;
@@ -367,7 +370,7 @@ pub const Text = struct {
     /// The whole text replaced with `bytes`. False with nothing changed
     /// when there is no memory for it.
     pub fn setAll(text: *Text, bytes: []const u8) bool {
-        var fresh = Text.init(text.memory) orelse return false;
+        var fresh = Text.init(text.memory, text.unicode_base) orelse return false;
         fresh.layout = text.layout;
         if (bytes.len != 0) {
             if (!fresh.gapAt(0, @intCast(bytes.len))) {
@@ -547,9 +550,9 @@ pub const Text = struct {
     }
 
     /// Where the cluster that starts at `pos` ends: the character there
-    /// with what Unicode keeps with it (`unicode.clusterEnd`) - its
-    /// marks, the consonants a virama joins to it, what a joiner holds
-    /// together - `end` at the most. A tab, a line feed or another
+    /// with what Unicode keeps with it (unicode.library's `ClusterEnd`) -
+    /// its marks, the consonants a virama joins to it, what a joiner
+    /// holds together - `end` at the most. A tab, a line feed or another
     /// control character is one by itself.
     pub fn clusterEnd(text: *const Text, pos: u32, end: u32) u32 {
         if (pos >= end) return end;
@@ -561,7 +564,8 @@ pub const Text = struct {
         var upto = @min(end, pos + cluster_room);
         if (upto < end) upto = text.charStartOf(upto);
         var copy: [cluster_room]u8 = undefined;
-        return pos + @as(u32, @intCast(unicode.clusterEnd(text.stretch(pos, upto, &copy), 0)));
+        const bytes = text.stretch(pos, upto, &copy);
+        return pos + @as(u32, @intCast(text.unicode_base.ClusterEnd(bytes.ptr, bytes.len, 0)));
     }
 
     /// Where the cluster before `pos` starts, the one the character
@@ -583,7 +587,7 @@ pub const Text = struct {
         }
         var copy: [cluster_room]u8 = undefined;
         const bytes = text.stretch(from, pos, &copy);
-        return from + @as(u32, @intCast(unicode.clusterStart(bytes, bytes.len - 1)));
+        return from + @as(u32, @intCast(text.unicode_base.ClusterStart(bytes.ptr, bytes.len, bytes.len - 1)));
     }
 
     /// The part of a piece of text, `width` wide, that is wholly between
@@ -889,7 +893,7 @@ pub const Text = struct {
             if (at >= len) return null;
             const want = utf8.read(needle[offset..]);
             const have = text.charAt(at);
-            const same = if (any_case) unicode.fold(want.char) == unicode.fold(have.char) else want.char == have.char;
+            const same = if (any_case) text.unicode_base.FoldChar(want.char) == text.unicode_base.FoldChar(have.char) else want.char == have.char;
             if (!same) return null;
             offset += want.length;
             at += @intCast(have.length);
@@ -920,6 +924,8 @@ pub const Text = struct {
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = std.testing;
+const host_rom = @import("host_rom");
+const kexec = host_rom.exec;
 
 /// The testing allocator, with each block's size kept in front of it.
 const test_memory = Memory{ .alloc = testAlloc, .free = testFree };
@@ -936,6 +942,16 @@ fn testFree(_: ?*anyopaque, memory: [*]u8) void {
     testing.allocator.free(@as([*]align(8) u8, @alignCast(start))[0 .. size + 8]);
 }
 
+/// An empty text for a test, with exec set up and unicode.library made:
+/// `kexec.deinit` ends them.
+fn testText() !Text {
+    return Text.init(test_memory, try host_rom.unicode.setUpForTests()) orelse error.OutOfMemory;
+}
+
+fn isTestMark(char: u32) bool {
+    return char >= 0x300 and char < 0x370;
+}
+
 fn whole(text: *const Text, into: []u8) []u8 {
     const len = text.length();
     text.copyOut(0, len, into.ptr);
@@ -950,7 +966,8 @@ fn rowText(text: *const Text, row: u32, into: []u8) []u8 {
 }
 
 test "the gap buffer: text put in and taken out anywhere reads back whole" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     var buffer: [64]u8 = undefined;
     try testing.expect(text.insert(0, "world"));
@@ -967,7 +984,8 @@ test "the gap buffer: text put in and taken out anywhere reads back whole" {
 }
 
 test "lines follow every edit: line feeds put in, taken out, and the starts after them" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     try testing.expect(text.setAll("one\ntwo\nthree"));
     try testing.expectEqual(@as(u32, 3), text.lineCount());
@@ -992,7 +1010,8 @@ test "lines follow every edit: line feeds put in, taken out, and the starts afte
 }
 
 test "wrap: rows broken after the last space that fits, or where a word stops fitting" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     text.layout.wrap_width = 10;
     try testing.expect(text.setAll("the quick brown fox\nabcdefghijklmnopqrstuvwxyz\n"));
@@ -1020,7 +1039,8 @@ test "wrap: rows broken after the last space that fits, or where a word stops fi
 }
 
 test "positions and widths: tabs to the next stop, a press nearest a byte's edge" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     try testing.expect(text.setAll("ab\tc\nxy"));
     try testing.expectEqual(@as(u32, 2), text.xOf(2));
@@ -1036,17 +1056,17 @@ test "positions and widths: tabs to the next stop, a press nearest a byte's edge
 }
 
 /// A font for the tests that shapes its text: every letter 4 wide, an
-/// `A` before a `V` 2 narrower, and a mark that takes no room and has no
-/// place before it.
+/// `A` before a `V` 2 narrower, and a mark (U+0300 to U+036F) that takes
+/// no room and has no place before it.
 fn shapedPlace(_: ?*anyopaque, bytes: []const u8, offset: u32) u32 {
     var upto: usize = @min(offset, bytes.len);
-    while (upto < bytes.len and unicode.width(utf8.read(bytes[upto..]).char) == 0) upto += utf8.read(bytes[upto..]).length;
+    while (upto < bytes.len and isTestMark(utf8.read(bytes[upto..]).char)) upto += utf8.read(bytes[upto..]).length;
     var x: u32 = 0;
     var at: usize = 0;
     while (at < upto) {
         const found = utf8.read(bytes[at..]);
         at += found.length;
-        if (unicode.width(found.char) != 0) x += 4;
+        if (!isTestMark(found.char)) x += 4;
         if (found.char == 'A' and at < bytes.len and bytes[at] == 'V') x -= 2;
     }
     return x;
@@ -1056,7 +1076,7 @@ fn shapedNearest(context: ?*anyopaque, bytes: []const u8, x: i32) u32 {
     var at: usize = 0;
     while (at < bytes.len) {
         var next = at + utf8.read(bytes[at..]).length;
-        while (next < bytes.len and unicode.width(utf8.read(bytes[next..]).char) == 0) next += utf8.read(bytes[next..]).length;
+        while (next < bytes.len and isTestMark(utf8.read(bytes[next..]).char)) next += utf8.read(bytes[next..]).length;
         const here = shapedPlace(context, bytes, @intCast(at));
         const there = shapedPlace(context, bytes, @intCast(next));
         if (2 * @as(i64, x) < here + there) return @intCast(at);
@@ -1066,7 +1086,8 @@ fn shapedNearest(context: ?*anyopaque, bytes: []const u8, x: i32) u32 {
 }
 
 test "a font that shapes: a position is where its piece is drawn, a press the nearest place" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     text.layout.place = shapedPlace;
     text.layout.nearest = shapedNearest;
@@ -1106,7 +1127,8 @@ test "a font that shapes: a position is where its piece is drawn, a press the ne
 }
 
 test "pieces: text between tabs, a long stretch cut before a word or a letter, and what of one is in view" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     text.layout.place = shapedPlace;
     text.layout.nearest = shapedNearest;
@@ -1161,7 +1183,8 @@ test "pieces: text between tabs, a long stretch cut before a word or a letter, a
 }
 
 test "words, and finding text forwards, backwards, in any case and round the end" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     try testing.expect(text.setAll("Hello, wide world. Hello again"));
     try testing.expectEqual(@as(u32, 7), text.wordBefore(10));
@@ -1179,7 +1202,8 @@ test "words, and finding text forwards, backwards, in any case and round the end
 }
 
 test "UTF-8: characters stepped over whole, measured, wrapped, words and finding by folded case" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     // € past U+00FF is measured: three wide here.
     text.layout.measure = &struct {
@@ -1218,7 +1242,8 @@ test "UTF-8: characters stepped over whole, measured, wrapped, words and finding
 }
 
 test "clusters: a syllable and a joined sequence are one step, one piece and never broken across rows" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     // क्ष is three characters of three bytes, one cluster; ति is two.
     try testing.expect(text.setAll("aक्षति b"));
@@ -1231,9 +1256,10 @@ test "clusters: a syllable and a joined sequence are one step, one piece and nev
     try testing.expectEqual(@as(u32, 0), text.clusterBefore(1, 0));
     try testing.expectEqual(@as(u32, 17), text.clusterBefore(18, 0));
     // Never past the bounds asked for, and what is between them is
-    // taken by itself: a consonant behind a virama that joins nothing.
+    // taken by itself: a virama at its start still joins the consonant
+    // behind it.
     try testing.expectEqual(@as(u32, 7), text.clusterEnd(1, 7));
-    try testing.expectEqual(@as(u32, 7), text.clusterBefore(10, 4));
+    try testing.expectEqual(@as(u32, 4), text.clusterBefore(10, 4));
     try testing.expectEqual(@as(u32, 4), text.clusterBefore(7, 4));
 
     // The same with the gap inside the syllable: an edit there and one
@@ -1297,7 +1323,8 @@ test "clusters: a syllable and a joined sequence are one step, one piece and nev
 }
 
 test "a line for a third press, and the indentation Return carries on" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     try testing.expect(text.setAll("top\n  \tin it\n    \nend"));
     const second = text.lineAround(7);
@@ -1318,7 +1345,8 @@ test "a line for a third press, and the indentation Return carries on" {
 }
 
 test "a long text set at once, and many lines put in one edit" {
-    var text = Text.init(test_memory).?;
+    var text = try testText();
+    defer kexec.deinit();
     defer text.deinit();
     var big: [6000]u8 = undefined;
     for (&big, 0..) |*byte, at| byte.* = if (at % 10 == 9) '\n' else 'a' + @as(u8, @intCast(at % 10));

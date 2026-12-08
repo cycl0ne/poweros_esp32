@@ -172,7 +172,7 @@ pub fn fontsDir(b: *std.Build) ?[]const u8 {
 /// are made from.
 pub fn unicodeDir(b: *std.Build) ?[]const u8 {
     const io = b.graph.io;
-    const path = b.pathFromRoot("toolchain/unicode/16.0.0");
+    const path = b.pathFromRoot("toolchain/unicode/18.0.0");
     var dir = std.Io.Dir.cwd().openDir(io, path, .{}) catch return null;
     dir.close(io);
     return path;

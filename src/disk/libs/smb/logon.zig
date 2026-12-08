@@ -94,7 +94,7 @@ pub fn logon(session: *Session, identity: *const ntlm.Identity, inventions: *con
     request.on_tree = false;
     const second_blob_at = setupFields(&request, session.previous_id);
     const response = spnego.beginResponse(&request.writer);
-    const session_key = ntlm.authenticate(cb, &request.writer, identity, &challenge, inventions);
+    const session_key = ntlm.authenticate(cb, session.unicode_base, &request.writer, identity, &challenge, inventions);
     spnego.endResponse(&request.writer, response);
     finishSetup(&request, second_blob_at);
     replies = session_area.noReplies();

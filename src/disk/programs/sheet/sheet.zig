@@ -188,8 +188,8 @@ const max_rows = formula.max_rows;
 const max_cols = formula.max_cols;
 
 pub const COMMAND_NAME = "Sheet";
-const VERSION = "1.12";
-const VERSION_STRING = "\x00$VER: Sheet " ++ VERSION ++ " (12.11.2026)\r\n";
+const VERSION = "1.13";
+const VERSION_STRING = "\x00$VER: Sheet " ++ VERSION ++ " (08.12.2026)\r\n";
 /// What the screen's title bar says while the window is the active one.
 const SCREEN_TITLE = "Sheet " ++ VERSION;
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
@@ -2206,7 +2206,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer text.close();
 
     // The libraries, open until the window object is gone.
-    const names = [_][*:0]const u8{ intuition.INTUITIONNAME, graphics.GRAPHICSNAME, st.STRING_LIBRARY, tx.TEXT_LIBRARY, cv.CANVAS_LIBRARY, sr.SCROLLER_LIBRARY };
+    const names = [_][*:0]const u8{ intuition.INTUITIONNAME, graphics.GRAPHICSNAME, st.STRING_LIBRARY, tx.TEXT_LIBRARY, cv.CANVAS_LIBRARY, sr.SCROLLER_LIBRARY, sdk.unicode.UNICODENAME };
     var libraries: [names.len]*exec.Library = undefined;
     var opened: usize = 0;
     defer {
@@ -2268,7 +2268,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer ib.UnlockPubScreen(null, screen);
     const draw_info = ib.GetScreenDrawInfo(screen);
 
-    const sheet = cells.Sheet.create(sys) orelse {
+    const sheet = cells.Sheet.create(sys, @ptrCast(libraries[6])) orelse {
         ib.FreeScreenDrawInfo(screen, draw_info);
         _ = text.printf(dl, .MSG_NOMEMORY, .{});
         return dos.RETURN_FAIL;

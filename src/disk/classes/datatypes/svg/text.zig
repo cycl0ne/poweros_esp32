@@ -25,7 +25,6 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 const values = @import("values.zig");
 
 /// CSS's generic families, by the number diskfont.library's
@@ -216,15 +215,16 @@ fn lastByte(piece: *const Piece, bytes: []const u8) u8 {
     return if (piece.end > piece.start) bytes[piece.end - 1] else 0;
 }
 
-/// Whether a character stands upright in a column of vertical text:
-/// since 1.14 as Unicode's Vertical_Orientation has it (UAX #50, the
-/// SDK's `unicode.verticalOrientation`) - the ideographs, kana, Hangul,
-/// the symbols and pictographs it sets upright (U), and those it sets in
-/// the font's form for columns else upright (Tu), which stand as they
-/// are, the form not asked for. The others, Latin and the brackets and
-/// dashes among the ideographs, turn with the line.
-pub fn upright(code: u32) bool {
-    return switch (unicode.verticalOrientation(@intCast(@min(code, utf8.last + 1)))) {
+/// Whether a character of `orientation` stands upright in a column of
+/// vertical text: since 1.14 as Unicode's Vertical_Orientation has it
+/// (UAX #50; since 1.15 unicode.library's `CharOrientation`, asked
+/// through the `ext`) - the ideographs, kana, Hangul, the symbols and
+/// pictographs it sets upright (U), and those it sets in the font's form
+/// for columns else upright (Tu), which stand as they are, the form not
+/// asked for. The others, Latin and the brackets and dashes among the
+/// ideographs, turn with the line.
+pub fn upright(orientation: sdk.unicode.VerticalOrientation) bool {
+    return switch (orientation) {
         .upright, .transformed_upright => true,
         .rotated, .transformed_rotated => false,
     };
@@ -308,13 +308,10 @@ test "white space: one between words, none at the start or the end, kept when as
     at = 0;
     try testing.expect(!collapse(&small, &at, "ab\u{e4}", false, &last));
     try testing.expectEqual(@as(u32, 2), at);
-    // Upright as Unicode's Vertical_Orientation has it (since 1.14): the
-    // ideographs and the small kana, not Latin or the brackets; nor the
-    // full-width colon or the half-width katakana, and the per mille
-    // sign upright, which 1.13's list of blocks had the other way round.
-    try testing.expect(upright(0x65E5) and upright(0x3041) and !upright('A') and !upright(0x3008));
-    try testing.expect(!upright(0xFF1A) and !upright(0xFF76) and upright(0x2030));
-    try testing.expect(!upright(0x110000));
+    // Upright as Unicode's Vertical_Orientation has it (since 1.14): U
+    // and Tu stand, R and Tr turn - Tr's form for a column not asked for.
+    try testing.expect(upright(.upright) and upright(.transformed_upright));
+    try testing.expect(!upright(.rotated) and !upright(.transformed_rotated));
     try testing.expect(!spaceable(0x0628) and spaceable('A'));
     try testing.expect(separatesWords(' ') and !separatesWords('a'));
     var code_at: usize = 0;

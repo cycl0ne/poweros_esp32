@@ -54,7 +54,7 @@ const digests = @import("digests.zig");
 const Algorithm = digests.Algorithm;
 
 pub const COMMAND_NAME = "Hash";
-const VERSION_STRING = "\x00$VER: Hash 1.4 (14.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Hash 1.5 (08.12.2026)\r\n";
 
 const template = "FILE/M,ALGO/K,CHECK/S,TO/K,ALL/S,QUIET/S";
 const arg_file = 0;
@@ -92,6 +92,8 @@ const Anchor = extern struct {
 const Run = struct {
     sys: *ExecBase,
     dl: *DosBase,
+    /// unicode.library, by whose folding two names are one name.
+    unicode_base: *sdk.interface.unicode.UnicodeBase,
     /// crypto.library once an algorithm of its has been asked for.
     crypto_lib: ?*exec.Library,
     compression_lib: ?*exec.Library,
@@ -152,6 +154,11 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         };
     }
 
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        _ = dl.PrintFault(dos.ERROR_INVALID_RESIDENT_LIBRARY, COMMAND_NAME);
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(unicode_lib);
     const memory = sys.AllocVec(@sizeOf(Run), exec.MEMF_ANY) orelse {
         _ = dl.PrintFault(dos.ERROR_NO_FREE_STORE, COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -160,6 +167,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const run: *Run = @ptrCast(@alignCast(memory));
     run.sys = sys;
     run.dl = dl;
+    run.unicode_base = @ptrCast(unicode_lib);
     run.crypto_lib = null;
     run.compression_lib = null;
     run.algorithm = algorithm;
@@ -298,7 +306,7 @@ fn entryDirectory(ap: *dos.AnchorPath) ?*dos.FileLock {
 /// Whether the entry is the list TO is writing.
 fn isList(run: *Run, ap: *dos.AnchorPath) bool {
     const parent = run.to_parent orelse return false;
-    if (!sameName(@ptrCast(&ap.info.file_name), @ptrCast(&run.to_info.file_name))) return false;
+    if (!sameName(run, @ptrCast(&ap.info.file_name), @ptrCast(&run.to_info.file_name))) return false;
     var directory = entryDirectory(ap);
     if (directory == null) {
         directory = run.dl.CurrentDir(null);
@@ -308,9 +316,11 @@ fn isList(run: *Run, ap: *dos.AnchorPath) bool {
 }
 
 /// Two dos names alike, case aside, by Unicode's folding as dos
-/// compares them.
-fn sameName(left: [*:0]const u8, right: [*:0]const u8) bool {
-    return sdk.utility.unicode.equalFolded(spanOf(left), spanOf(right));
+/// compares them (unicode.library's `CompareFolded`).
+fn sameName(run: *Run, left: [*:0]const u8, right: [*:0]const u8) bool {
+    const one = spanOf(left);
+    const other = spanOf(right);
+    return run.unicode_base.CompareFolded(one.ptr, one.len, other.ptr, other.len) == 0;
 }
 
 /// One file's line, into the list.

@@ -51,7 +51,7 @@ const _chars = @import("_chars.zig");
 /// var after = at;
 /// while (at < text.len and lb.IsXDigit(loc, utf8.next(text, &after))) at = after;
 /// ```
-pub fn IsXDigit(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsXDigit(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.xdigit);
+    return _chars.is(lb.unicode_base, character, _chars.xdigit);
 }

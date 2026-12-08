@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The bidirectional algorithm of Unicode's Annex 9: the level of each
 //! character of a text, even for one read from left to right and odd
-//! for one read from right to left, and the character a mirrored one is
-//! drawn as.
+//! for one read from right to left.
 //!
-//! `resolve` needs nothing of the system but memory, so a tool on the
-//! host resolves with the same code. It works on the characters of one
-//! text at a time, cut into paragraphs after each paragraph separator:
+//! `resolve` needs nothing of the system but memory and unicode.library,
+//! which gives each character's class (`CharBidi`) and the bracket it
+//! pairs with (`BracketPair`), so a tool on the host resolves with the
+//! same code. It works on the characters of one text at a time, cut
+//! into paragraphs after each paragraph separator:
 //!
 //!   - A paragraph's level is the one asked for, or by its first letter
 //!     of a direction, past the isolates (P2, P3); left to right where it
@@ -30,32 +31,33 @@
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
+const unicode = sdk.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const Memory = @import("../shape/_buffer.zig").Memory;
-const _table = @import("_bidi_table.zig");
 
-const L = _table.L;
-const R = _table.R;
-const AL = _table.AL;
-const EN = _table.EN;
-const ES = _table.ES;
-const ET = _table.ET;
-const AN = _table.AN;
-const CS = _table.CS;
-const NSM = _table.NSM;
-const BN = _table.BN;
-const B = _table.B;
-const S = _table.S;
-const WS = _table.WS;
-const ON = _table.ON;
-const LRE = _table.LRE;
-const LRO = _table.LRO;
-const RLE = _table.RLE;
-const RLO = _table.RLO;
-const PDF = _table.PDF;
-const LRI = _table.LRI;
-const RLI = _table.RLI;
-const FSI = _table.FSI;
-const PDI = _table.PDI;
+const L: u8 = unicode.UNICODE_BIDI_L;
+const R: u8 = unicode.UNICODE_BIDI_R;
+const AL: u8 = unicode.UNICODE_BIDI_AL;
+const EN: u8 = unicode.UNICODE_BIDI_EN;
+const ES: u8 = unicode.UNICODE_BIDI_ES;
+const ET: u8 = unicode.UNICODE_BIDI_ET;
+const AN: u8 = unicode.UNICODE_BIDI_AN;
+const CS: u8 = unicode.UNICODE_BIDI_CS;
+const NSM: u8 = unicode.UNICODE_BIDI_NSM;
+const BN: u8 = unicode.UNICODE_BIDI_BN;
+const B: u8 = unicode.UNICODE_BIDI_B;
+const S: u8 = unicode.UNICODE_BIDI_S;
+const WS: u8 = unicode.UNICODE_BIDI_WS;
+const ON: u8 = unicode.UNICODE_BIDI_ON;
+const LRE: u8 = unicode.UNICODE_BIDI_LRE;
+const LRO: u8 = unicode.UNICODE_BIDI_LRO;
+const RLE: u8 = unicode.UNICODE_BIDI_RLE;
+const RLO: u8 = unicode.UNICODE_BIDI_RLO;
+const PDF: u8 = unicode.UNICODE_BIDI_PDF;
+const LRI: u8 = unicode.UNICODE_BIDI_LRI;
+const RLI: u8 = unicode.UNICODE_BIDI_RLI;
+const FSI: u8 = unicode.UNICODE_BIDI_FSI;
+const PDI: u8 = unicode.UNICODE_BIDI_PDI;
 
 /// The deepest an embedding goes.
 pub const max_depth = 125;
@@ -68,47 +70,8 @@ const bracket_depth = 63;
 pub const Base = enum { left_to_right, right_to_left, first_strong };
 
 /// The class `char` has.
-pub fn classOf(char: u32) u8 {
-    const starts = &_table.starts;
-    var low: usize = 0;
-    var high: usize = starts.len;
-    while (high - low > 1) {
-        const middle = low + (high - low) / 2;
-        if (starts[middle] >> 8 <= char) low = middle else high = middle;
-    }
-    return @truncate(starts[low]);
-}
-
-/// The character `char` is drawn as where it is read from right to left;
-/// null for one that is not mirrored.
-pub fn mirrorOf(char: u32) ?u32 {
-    return sdk.utility.unicode.mirrorOf(char);
-}
-
-/// The second of the pair `char` is the first of, in `pairs`.
-fn pairedWith(pairs: []const u64, char: u32) ?u32 {
-    var low: usize = 0;
-    var high: usize = pairs.len;
-    while (low < high) {
-        const middle = low + (high - low) / 2;
-        const first: u32 = @intCast(pairs[middle] >> 21);
-        if (first == char) return @intCast(pairs[middle] & 0x1F_FFFF);
-        if (first < char) low = middle + 1 else high = middle;
-    }
-    return null;
-}
-
-/// The closing bracket `char` opens; null for one that opens none.
-fn closingOf(char: u32) ?u32 {
-    return pairedWith(&_table.brackets, char);
-}
-
-/// Whether `char` closes a bracket.
-fn closes(char: u32) bool {
-    for (_table.brackets) |pair| {
-        if (pair & 0x1F_FFFF == char) return true;
-    }
-    return false;
+pub fn classOf(unicode_base: *UnicodeBase, char: u32) u8 {
+    return @intCast(unicode_base.CharBidi(char));
 }
 
 /// The two angle brackets that are canonically the same as two others,
@@ -126,6 +89,8 @@ const none: u32 = 0xFFFF_FFFF;
 /// The work of one call, a block of memory cut into arrays of a
 /// character each.
 const Work = struct {
+    /// What says each character's class and the bracket it pairs with.
+    unicode_base: *UnicodeBase,
     chars: []u32,
     /// Where each character's bytes start in the text, and its class
     /// now and as it was.
@@ -176,7 +141,7 @@ fn directionOf(level: u8) u8 {
 
 /// Resolves the levels of `text` (UTF-8) into `levels`, a byte each: each
 /// byte of a character gets its level. False without the memory.
-pub fn resolve(memory: Memory, text: []const u8, base: Base, levels: []u8) bool {
+pub fn resolve(memory: Memory, unicode_base: *UnicodeBase, text: []const u8, base: Base, levels: []u8) bool {
     // How many characters.
     var count: usize = 0;
     var at: usize = 0;
@@ -190,6 +155,7 @@ pub fn resolve(memory: Memory, text: []const u8, base: Base, levels: []u8) bool 
     var place: usize = 0;
     const words: [*]u32 = @ptrCast(@alignCast(block));
     const work: Work = .{
+        .unicode_base = unicode_base,
         .chars = words[0..count],
         .starts = words[count .. 2 * count],
         .matching = words[2 * count .. 3 * count],
@@ -206,7 +172,7 @@ pub fn resolve(memory: Memory, text: []const u8, base: Base, levels: []u8) bool 
         const read = utf8.read(text[at..]);
         work.chars[place] = read.char;
         work.starts[place] = @intCast(at);
-        work.original[place] = classOf(read.char);
+        work.original[place] = classOf(unicode_base, read.char);
         at += read.length;
     }
     @memcpy(work.classes, work.original);
@@ -542,11 +508,13 @@ fn brackets(work: *const Work, places: []const u32, sos: u8, embedding: u8) void
     find: for (places, 0..) |place, at| {
         if (classes[place] != ON) continue;
         const char = work.chars[place];
-        if (closingOf(char)) |closing| {
+        var other: u32 = undefined;
+        const kind = work.unicode_base.BracketPair(char, &other);
+        if (kind == unicode.UNICODE_BRACKET_OPEN) {
             if (depth == bracket_depth) break :find;
-            open[depth] = .{ .closing = canonical(closing), .at = @intCast(at) };
+            open[depth] = .{ .closing = canonical(other), .at = @intCast(at) };
             depth += 1;
-        } else if (closes(char)) {
+        } else if (kind == unicode.UNICODE_BRACKET_CLOSE) {
             var level = depth;
             while (level > 0) {
                 level -= 1;

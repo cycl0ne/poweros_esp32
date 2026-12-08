@@ -324,6 +324,7 @@ pub fn ShapeText(sb: *TrueTypeShapingBase, outline: *truetype.Outline, text: [*]
     }
     const request: _text.Text = .{
         .memory = source.memory(),
+        .unicode_base = sb.unicode_base,
         .font = source.font(),
         .bytes = text[0..length],
         .backward = direction == truetypeshaping.TTS_RIGHT_TO_LEFT,

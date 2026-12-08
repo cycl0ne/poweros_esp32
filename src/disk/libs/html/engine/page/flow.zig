@@ -57,6 +57,7 @@ const grid = @import("grid.zig");
 const shape_mod = @import("shape.zig");
 const fields = @import("fields.zig");
 const transform = @import("transform.zig");
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const columns = @import("columns.zig");
 const frame_mod = @import("frame.zig");
 
@@ -77,6 +78,8 @@ pub const Layout = struct {
     /// again.
     pool: *Pool,
     fonts: seam.Fonts,
+    /// unicode.library (`page.Options.unicode_base`).
+    unicode_base: *UnicodeBase,
     styler: seam.Styler,
     /// The fonts opened, one for each font group the cascade made.
     faces: PointerMap(*Face) = .{},
@@ -2391,7 +2394,7 @@ fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.
         fields.labelOf(o, &w);
         var text: []const u8 = room[0..@min(w.len, room.len)];
         var changed: [1536]u8 = undefined;
-        if (transform.active(t)) text = transformed(t, text, &changed);
+        if (transform.active(t)) text = transformed(l.unicode_base, t, text, &changed);
         if (text.len > 0) widest = @max(widest, l.fonts.width(face.font, text, .{}));
     }
     return widest;
@@ -2399,13 +2402,13 @@ fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.
 
 /// `text` as `text-transform` writes it, into `out`: a word's first
 /// letter in title case for `capitalize`.
-fn transformed(t: css.TextTransform, text: []const u8, out: []u8) []const u8 {
+fn transformed(unicode_base: *UnicodeBase, t: css.TextTransform, text: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
     var word_start = true;
     var it = (std.unicode.Utf8View.init(text) catch return text).iterator();
     while (it.nextCodepoint()) |c| {
         var into: [3]u32 = undefined;
-        for (transform.apply(t, c, word_start and t.kind == .capitalize, false, &into)) |d| {
+        for (transform.apply(unicode_base, t, c, word_start and t.kind == .capitalize, false, &into)) |d| {
             if (n + 4 > out.len) return out[0..n];
             n += std.unicode.utf8Encode(@intCast(d), out[n..]) catch 0;
         }

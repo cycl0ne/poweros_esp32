@@ -9,6 +9,7 @@ const _buffer = @import("../shape/_buffer.zig");
 const Wanted = @import("../shape/_plan.zig").Wanted;
 const _shape = @import("../shape/_shape.zig");
 const harness = @import("harness.zig");
+const _unicode = @import("_unicode.zig");
 const featureTag = tts.featureTag;
 
 const testing = std.testing;
@@ -16,7 +17,7 @@ const testing = std.testing;
 fn formsOf(comptime chars: []const u32) [chars.len]u8 {
     var items: [chars.len]_buffer.Item = undefined;
     for (&items) |*item| item.* = .{ .glyph = 0, .cluster = 0, .mask = 0 };
-    var state: _joining.State = .{};
+    var state: _joining.State = .{ .unicode_base = _unicode.base() };
     for (chars, 0..) |char, index| state.next(char, &items, index);
     var result: [chars.len]u8 = undefined;
     for (&result, items) |*form, item| form.* = item.forms;
@@ -87,7 +88,7 @@ fn widthOf(context: *anyopaque, glyph: u32) i32 {
 /// `stch` leaves it: the pieces made of one glyph.
 fn stretchRun(buffer: *_buffer.Buffer, letters: u32) void {
     for (0..3) |place| buffer.append(.{ .glyph = @intCast(place + 1), .cluster = 0, .mask = 0, .advance = 100, .part = @intCast(place), .flags = _buffer.ITEM_MULTIPLIED | _buffer.ITEM_SUBSTITUTED });
-    for (0..letters) |index| buffer.append(.{ .glyph = 4, .cluster = @intCast(index + 1), .mask = 0, .advance = 300, .stretch = _joining.wordOf(0x0710) });
+    for (0..letters) |index| buffer.append(.{ .glyph = 4, .cluster = @intCast(index + 1), .mask = 0, .advance = 300, .stretch = _joining.wordOf(_unicode.base(), 0x0710) });
     buffer.append(.{ .glyph = 5, .cluster = 9, .mask = 0, .advance = 300 });
 }
 

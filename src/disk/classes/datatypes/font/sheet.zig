@@ -19,6 +19,7 @@ const sdk = @import("sdk");
 const fontimage = sdk.graphics.fontimage;
 const FontImage = fontimage.FontImage;
 const Glyph = fontimage.Glyph;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// The sheet's colours, 0xRRGGBB.
 pub const paper: u32 = 0xFFFFFF;
@@ -49,6 +50,9 @@ pub const Size = struct {
 
 /// What the sheet shows.
 pub const Sheet = struct {
+    /// unicode.library, by which a letter a font lacks is drawn as the
+    /// letter it is written on; null: as the font's default character.
+    unicode_base: ?*UnicodeBase = null,
     /// The font the name, the note and the sizes' numbers are in.
     caption: *const FontImage,
     /// The file's name, and what the font is.
@@ -95,11 +99,11 @@ const shownMost = (126 - 33 + 1) + (255 - 161 + 1);
 
 /// How far a text reaches from where it starts: the point's travel, or
 /// the ink past it where the last glyph hangs over.
-pub fn widthOf(image: *const FontImage, text: []const u8) u32 {
+pub fn widthOf(unicode_base: ?*UnicodeBase, image: *const FontImage, text: []const u8) u32 {
     var x: i32 = 0;
     var right: i32 = 0;
     for (text) |c| {
-        const glyph = fontimage.glyphFor(image, c);
+        const glyph = fontimage.glyphFor(unicode_base, image, c);
         if (glyph.width != 0) right = @max(right, x + glyph.left + glyph.width);
         x += glyph.advance;
     }
@@ -147,7 +151,7 @@ fn rowsOf(a: *const FontImage, b: *const FontImage) struct { above: u32, below: 
 /// Where the sizes' lines start: past the widest number.
 fn sampleLeft(sheet: *const Sheet) u32 {
     var widest: u32 = 0;
-    for (sheet.sizes) |size| widest = @max(widest, widthOf(sheet.caption, size.label));
+    for (sheet.sizes) |size| widest = @max(widest, widthOf(sheet.unicode_base, sheet.caption, size.label));
     return margin + widest + label_gap;
 }
 
@@ -171,8 +175,8 @@ pub fn lay(sheet: *const Sheet, lines: []Line) Layout {
     const caption = sheet.caption;
     add(lines, &count, &top, &tallest, .{ .what = .title, .top = 0, .height = caption.height + lead, .baseline = lead / 2 + caption.baseline });
     add(lines, &count, &top, &tallest, .{ .what = .note, .top = 0, .height = caption.height + lead, .baseline = lead / 2 + caption.baseline });
-    width = @max(width, widthOf(caption, sheet.title));
-    width = @max(width, widthOf(caption, sheet.note));
+    width = @max(width, widthOf(sheet.unicode_base, caption, sheet.title));
+    width = @max(width, widthOf(sheet.unicode_base, caption, sheet.note));
 
     const table = sheet.table;
     const characters = shownCount(table);
@@ -192,7 +196,7 @@ pub fn lay(sheet: *const Sheet, lines: []Line) Layout {
         for (sheet.sizes, 0..) |size, i| {
             const rows = rowsOf(size.image, caption);
             add(lines, &count, &top, &tallest, .{ .what = .size, .top = 0, .height = rows.above + rows.below + lead, .baseline = lead / 2 + rows.above, .index = @intCast(i) });
-            width = @max(width, left + widthOf(size.image, sample));
+            width = @max(width, left + widthOf(sheet.unicode_base, size.image, sample));
         }
     }
     add(lines, &count, &top, &tallest, .{ .what = .space, .top = 0, .height = margin });
@@ -201,6 +205,8 @@ pub fn lay(sheet: *const Sheet, lines: []Line) Layout {
 
 /// Rows of RGB the width of the sheet, one line of it at a time.
 pub const Band = struct {
+    /// What `Sheet.unicode_base` is.
+    unicode_base: ?*UnicodeBase = null,
     rgb: []u8,
     width: u32,
     height: u32,
@@ -272,7 +278,7 @@ pub const Band = struct {
         var point = x;
         const line_top = baseline - @as(i32, image.baseline);
         for (words) |c| {
-            const g = fontimage.glyphFor(image, c);
+            const g = fontimage.glyphFor(band.unicode_base, image, c);
             if (g.width != 0) band.glyph(image, g, point, line_top, colour);
             point += g.advance;
         }
@@ -338,8 +344,8 @@ fn testImage() *const FontImage {
 
 test "font.datatype: a text's width is the point's travel, or its ink past it" {
     const image = testImage();
-    try testing.expectEqual(@as(u32, 8), widthOf(image, "AA"));
-    try testing.expectEqual(@as(u32, 0), widthOf(image, ""));
+    try testing.expectEqual(@as(u32, 8), widthOf(null, image, "AA"));
+    try testing.expectEqual(@as(u32, 0), widthOf(null, image, ""));
 }
 
 test "font.datatype: the table shows printable characters the font has, not the default" {
@@ -371,8 +377,8 @@ test "font.datatype: the sheet is laid out top to bottom with every line in it" 
     try testing.expectEqual(Line.What.size, lines[7].what);
     try testing.expectEqual(@as(u32, 1), lines[7].index);
     // The widest line is a size's: its number, the gap, the sample.
-    const sample_width = widthOf(image, sample);
-    try testing.expectEqual(margin + widthOf(image, "8") + label_gap + sample_width + margin, layout.width);
+    const sample_width = widthOf(null, image, sample);
+    try testing.expectEqual(margin + widthOf(null, image, "8") + label_gap + sample_width + margin, layout.width);
 }
 
 test "font.datatype: a line is drawn on paper, its glyphs in the ink" {

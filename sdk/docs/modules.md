@@ -69,6 +69,7 @@ flowchart TB
     m_thermal_resource["thermal.resource"]
     m_timer_device["timer.device"]
     m_touch_device["touch.device"]
+    m_unicode_library["unicode.library"]
     m_usbport_resource["usbport.resource"]
     m_usbserial_device["usbserial.device"]
     m_vchiq_resource["vchiq.resource"]
@@ -90,12 +91,14 @@ flowchart TB
     m_con_handler --> m_intuition_library
     m_con_handler --> m_serial_device
     m_con_handler --> m_timer_device
+    m_con_handler --> m_unicode_library
     m_con_handler --> m_usbserial_device
     m_console_device --> m_graphics_library
     m_console_device --> m_input_device
     m_console_device --> m_intuition_library
     m_console_device --> m_keymap_library
     m_console_device --> m_layers_library
+    m_console_device --> m_unicode_library
     m_display_drivers --> m_amdgpu_resource
     m_display_drivers --> m_dma_resource
     m_display_drivers --> m_dos_library
@@ -109,7 +112,9 @@ flowchart TB
     m_flashfs_handler --> m_dos_library
     m_flashfs_handler -.-> m_flash_device
     m_flashfs_handler -.-> m_timer_device
+    m_flashfs_handler --> m_unicode_library
     m_graphics_library --> m_rtg_library
+    m_graphics_library --> m_unicode_library
     m_i2c_device --> m_gpio_resource
     m_input_device --> m_keyboard_device
     m_input_device --> m_mouse_device
@@ -124,6 +129,7 @@ flowchart TB
     m_intuition_library --> m_motion_library
     m_intuition_library --> m_rtg_library
     m_intuition_library --> m_timer_device
+    m_intuition_library --> m_unicode_library
     m_jpeg_resource --> m_amdgpu_resource
     m_jpeg_resource --> m_dma_resource
     m_jpeg_resource --> m_timer_device
@@ -131,6 +137,7 @@ flowchart TB
     m_jpeg_resource --> m_watchdog_resource
     m_keyboard_device --> m_timer_device
     m_keymap_library --> m_dos_library
+    m_keymap_library --> m_unicode_library
     m_layers_library --> m_graphics_library
     m_layers_library --> m_rtg_library
     m_motion_library --> m_timer_device
@@ -171,7 +178,7 @@ flowchart TB
     m_videodec_resource --> m_vchiq_resource
 
     classDef lib fill:#dbeafe,stroke:#2563eb,color:#111827
-    class m_display_drivers,m_dos_library,m_graphics_library,m_intuition_library,m_keymap_library,m_layers_library,m_motion_library,m_ramlib_library,m_rta_library,m_rtg_library,m_sound_drivers lib
+    class m_display_drivers,m_dos_library,m_graphics_library,m_intuition_library,m_keymap_library,m_layers_library,m_motion_library,m_ramlib_library,m_rta_library,m_rtg_library,m_sound_drivers,m_unicode_library lib
     classDef dev fill:#dcfce7,stroke:#16a34a,color:#111827
     class m_audio_device,m_console_device,m_flash_device,m_i2c_device,m_input_device,m_keyboard_device,m_mouse_device,m_serial_device,m_timer_device,m_touch_device,m_usbserial_device dev
     classDef res fill:#fef3c7,stroke:#d97706,color:#111827
@@ -297,6 +304,7 @@ flowchart TB
     m_truetype_library["truetype.library"]
     m_truetypeshaping_library["truetypeshaping.library"]
     m_uac_device["uac.device"]
+    m_unicode_library["unicode.library"]
     m_update_library["update.library"]
     m_usb_library["usb.library"]
     m_usbotg_device["usbotg.device"]
@@ -333,6 +341,7 @@ flowchart TB
     m_anvil_library --> m_layers_library
     m_anvil_library --> m_platform_resource
     m_anvil_library --> m_timer_device
+    m_anvil_library --> m_unicode_library
     m_asl_library -.-> m_anvil_library
     m_asl_library --> m_diskfont_library
     m_asl_library --> m_dos_library
@@ -413,6 +422,7 @@ flowchart TB
     m_fat_handler --> m_input_device
     m_fat_handler -.-> m_sdcard_device
     m_fat_handler -.-> m_timer_device
+    m_fat_handler --> m_unicode_library
     m_filter_library --> m_bsdsocket_library
     m_filter_library --> m_timer_device
     m_flac_acodec --> m_media_library
@@ -432,6 +442,7 @@ flowchart TB
     m_html_library --> m_timer_device
     m_html_library --> m_truetype_library
     m_html_library --> m_truetypeshaping_library
+    m_html_library --> m_unicode_library
     m_html_library --> m_vector_library
     m_http_library --> m_compression_library
     m_http_library --> m_tls_library
@@ -444,6 +455,7 @@ flowchart TB
     m_intelnet_device --> m_timer_device
     m_json_library --> m_dos_library
     m_locale_library --> m_dos_library
+    m_locale_library --> m_unicode_library
     m_media_library --> m_compression_library
     m_media_library --> m_dos_library
     m_mkv_container --> m_compression_library
@@ -491,6 +503,7 @@ flowchart TB
     m_smb_handler --> m_crypto_library
     m_smb_handler --> m_dos_library
     m_smb_handler --> m_timer_device
+    m_smb_handler --> m_unicode_library
     m_ssh_device --> m_bsdsocket_library
     m_ssh_device --> m_crypto_library
     m_ssh_device --> m_timer_device
@@ -500,6 +513,7 @@ flowchart TB
     m_tls_library --> m_dos_library
     m_truetype_library --> m_compression_library
     m_truetypeshaping_library --> m_truetype_library
+    m_truetypeshaping_library --> m_unicode_library
     m_uac_device --> m_rta_library
     m_uac_device --> m_usb_library
     m_update_library --> m_bsdsocket_library
@@ -538,7 +552,7 @@ flowchart TB
     classDef cls fill:#ede9fe,stroke:#7c3aed,color:#111827
     class m_datatype_classes,m_gadget_classes cls
     classDef rom fill:#f3f4f6,stroke:#9ca3af,color:#374151
-    class m_battery_resource,m_dma_resource,m_dos_library,m_expander_resource,m_flash_device,m_gpio_resource,m_graphics_library,m_input_device,m_intuition_library,m_keyboard_device,m_keymap_library,m_layers_library,m_mouse_device,m_platform_resource,m_rta_library,m_rtg_library,m_serial_device,m_timer_device,m_usbport_resource,m_usbserial_device,m_videodec_resource rom
+    class m_battery_resource,m_dma_resource,m_dos_library,m_expander_resource,m_flash_device,m_gpio_resource,m_graphics_library,m_input_device,m_intuition_library,m_keyboard_device,m_keymap_library,m_layers_library,m_mouse_device,m_platform_resource,m_rta_library,m_rtg_library,m_serial_device,m_timer_device,m_unicode_library,m_usbport_resource,m_usbserial_device,m_videodec_resource rom
 ```
 <!-- modchart end -->
 
@@ -627,6 +641,7 @@ flowchart TB
     m_toolbutton_gadget["toolbutton.gadget"]
     m_truetype_library["truetype.library"]
     m_truetypeshaping_library["truetypeshaping.library"]
+    m_unicode_library["unicode.library"]
     m_vector_library["vector.library"]
     m_videocodec_datatype["videocodec.datatype"]
     m_videocodec_library["videocodec.library"]
@@ -737,6 +752,7 @@ flowchart TB
     m_svg_datatype --> m_picture_datatype
     m_svg_datatype --> m_truetype_library
     m_svg_datatype --> m_truetypeshaping_library
+    m_svg_datatype --> m_unicode_library
     m_svg_datatype --> m_vector_library
     m_tapedeck_gadget --> m_media_image
     m_text_datatype --> m_datatypes_library
@@ -763,7 +779,7 @@ flowchart TB
     classDef cls fill:#ede9fe,stroke:#7c3aed,color:#111827
     class m_8svx_datatype,m_animation_datatype,m_ascii_datatype,m_audiocodec_datatype,m_bmp_datatype,m_calendar_gadget,m_checkbox_gadget,m_chooser_gadget,m_cycle_gadget,m_font_datatype,m_fuelgauge_gadget,m_gif_datatype,m_gifanim_datatype,m_html_datatype,m_html1_datatype,m_ico_datatype,m_ilbm_datatype,m_integer_gadget,m_jpeg_datatype,m_keyboard_gadget,m_listbrowser_gadget,m_listview_gadget,m_lottie_datatype,m_markdown_datatype,m_markdown2_datatype,m_model_datatype,m_obj_datatype,m_palette_gadget,m_picture_datatype,m_png_datatype,m_ribbon_gadget,m_scroller_gadget,m_scrollgroup_gadget,m_sound_datatype,m_spinner_gadget,m_string_gadget,m_svg_datatype,m_tapedeck_gadget,m_text_datatype,m_text_gadget,m_textedit_gadget,m_toolbutton_gadget,m_videocodec_datatype,m_webp_datatype,m_webpanim_datatype cls
     classDef rom fill:#f3f4f6,stroke:#9ca3af,color:#374151
-    class m_audio_device,m_dos_library,m_input_device,m_intuition_library,m_jpeg_resource,m_keymap_library,m_layers_library,m_motion_library,m_timer_device rom
+    class m_audio_device,m_dos_library,m_input_device,m_intuition_library,m_jpeg_resource,m_keymap_library,m_layers_library,m_motion_library,m_timer_device,m_unicode_library rom
 ```
 <!-- modchart end -->
 

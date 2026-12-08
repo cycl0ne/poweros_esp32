@@ -55,7 +55,7 @@ const _chars = @import("_chars.zig");
 /// var after = at;
 /// while (at < text.len and lb.IsPunct(loc, utf8.next(text, &after))) at = after;
 /// ```
-pub fn IsPunct(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsPunct(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.punct);
+    return _chars.is(lb.unicode_base, character, _chars.punct);
 }

@@ -28,6 +28,7 @@
 const sdk = @import("sdk");
 const crypto = sdk.crypto;
 const CryptoBase = sdk.interface.crypto.CryptoBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const wire = @import("wire.zig");
 const Writer = wire.Writer;
 
@@ -136,11 +137,13 @@ pub const Inventions = struct {
 ///
 /// INPUTS:
 /// - `cb` - crypto.library, for HMAC-MD5.
+/// - `unicode_base` - unicode.library, which puts the user's name in
+///   capitals.
 /// - `writer` - where the message goes.
 /// - `identity` - who logs on.
 /// - `challenge` - the server's.
 /// - `inventions` - the client's random bytes and its time.
-pub fn authenticate(cb: *CryptoBase, writer: *Writer, identity: *const Identity, challenge: *const Challenge, inventions: *const Inventions) ?[16]u8 {
+pub fn authenticate(cb: *CryptoBase, unicode_base: *UnicodeBase, writer: *Writer, identity: *const Identity, challenge: *const Challenge, inventions: *const Inventions) ?[16]u8 {
     const flags = (offered & challenge.flags) | (if (identity.anonymous()) NEGOTIATE_ANONYMOUS else 0);
     const start = writer.at;
     writer.raw(signature);
@@ -193,7 +196,7 @@ pub fn authenticate(cb: *CryptoBase, writer: *Writer, identity: *const Identity,
         return null;
     }
 
-    const response_key = responseKey(cb, identity.nt_hash orelse emptyPassword(cb), identity.user, identity.domain);
+    const response_key = responseKey(cb, unicode_base, identity.nt_hash orelse emptyPassword(cb), identity.user, identity.domain);
     const time = challenge.timestamp orelse inventions.time;
 
     // LM: 24 zeros when the server sent its time, else LMv2.
@@ -249,13 +252,14 @@ fn writeBlob(writer: *Writer, time: u64, client_challenge: *const [8]u8, target_
 ///
 /// INPUTS:
 /// - `cb` - crypto.library.
+/// - `unicode_base` - unicode.library, for the capitals.
 /// - `nt_hash` - the password's.
 /// - `user` - the user's name as given, put in capitals here.
 /// - `domain` - the domain as given.
-pub fn responseKey(cb: *CryptoBase, nt_hash: [16]u8, user: []const u8, domain: []const u8) [16]u8 {
+pub fn responseKey(cb: *CryptoBase, unicode_base: *UnicodeBase, nt_hash: [16]u8, user: []const u8, domain: []const u8) [16]u8 {
     var text: [2 * (sdk.dos.smb.SMB_USER_MAX + sdk.dos.smb.SMB_DOMAIN_MAX)]u8 = undefined;
     var writer: Writer = .{ .bytes = &text };
-    wire.utf16Upper(&writer, user);
+    wire.utf16Upper(unicode_base, &writer, user);
     wire.utf16(&writer, domain);
     return hmacMd5(cb, &nt_hash, &.{writer.written()});
 }

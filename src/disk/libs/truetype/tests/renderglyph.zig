@@ -191,7 +191,7 @@ test "RenderGlyph: a glyph by its number is the glyph of a font image, byte for 
             try expectSame(tb, outline, code - 'A' + 1, rows, image, expected);
         }
         // Glyph 0 has no ink: the image's default glyph.
-        const missing = fontimage.glyphFor(image, 'z');
+        const missing = fontimage.glyphFor(null, image, 'z');
         try testing.expectEqual(@as(u16, 0), missing.width);
         try expectSame(tb, outline, 0, rows, image, missing);
     }

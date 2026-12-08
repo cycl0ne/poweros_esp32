@@ -25,6 +25,7 @@ const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
 const Image = build_kernel.Image;
 const addKernel = build_kernel.addKernel;
+const addUnicodeTables = build_kernel.addUnicodeTables;
 const addReport = build_release.addReport;
 
 /// What `addCheckSteps` takes from the build so far.
@@ -138,12 +139,14 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The kernel's reader of the firmware's SMBIOS tables is a root of its
     // own: it is the kernel's (src/arch/), which no module imports, and
     // its tests run on tables written down.
+    const unicode_tables = addUnicodeTables(b, sdk);
     for ([_][]const u8{ "src/tests.zig", "src/rom/devs/timer/timeval.zig", "src/arch/x64uefi/smbios.zig" }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = b.graph.host,
         });
         test_mod.addImport("sdk", sdk);
+        test_mod.addImport("unicode_tables", unicode_tables);
         test_mod.addImport("gpu_test_code", gpu_test_code);
         test_mod.addImport("amd_engine_code", amd_engine_code);
         test_mod.addOptions("test_options", test_options);
@@ -154,12 +157,15 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // utility.library: those they reach through `host_rom`.
     const host_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host });
     host_rom.addImport("sdk", sdk);
+    host_rom.addImport("unicode_tables", unicode_tables);
     const disk_test_mod = b.createModule(.{
         .root_source_file = disk_dep.path("tests.zig"),
         .target = b.graph.host,
     });
     disk_test_mod.addImport("sdk", sdk);
     disk_test_mod.addImport("host_rom", host_rom);
+    // The keymaps read the tables as they are compiled.
+    disk_test_mod.addImport("unicode_tables", unicode_tables);
     // anvil.library's strings, which its files import as `strings`, and
     // http.library's, which its own import as `http_strings`: the modules
     // of the disk's tests that have a catalog.
@@ -194,6 +200,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const html_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host });
     html_mod.addImport("sdk", sdk);
     html_mod.addImport("test_options", test_options_mod);
+    // unicode.library, which a page's layout calls, on the ROM's exec.
+    html_mod.addImport("host_rom", host_rom);
     html_mod.addImport("css", css_mod);
     disk_test_mod.addImport("html", html_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);
@@ -308,9 +316,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const column_tests_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host });
     column_tests_shaping.addImport("sdk", sdk);
     column_tests.addImport("shaping", column_tests_shaping);
-    const column_tests_cut = b.createModule(.{ .root_source_file = b.path("src/rom/libs/graphics/text/_column.zig"), .target = b.graph.host });
-    column_tests_cut.addImport("sdk", sdk);
-    column_tests.addImport("column", column_tests_cut);
+    // graphics' cut, and unicode.library it asks: both `host_rom`'s.
+    column_tests.addImport("host_rom", host_rom);
     column_tests.addOptions("test_options", test_options);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = column_tests })).step);
     // emojigen's own tests: the list and the names it makes, read back

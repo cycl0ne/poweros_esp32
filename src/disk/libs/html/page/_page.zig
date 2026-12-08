@@ -3,7 +3,8 @@
 //! module's page (`engine/page/`), the libraries it was made with, open
 //! for as long as it lives, and the two seams over them: css.library's
 //! calls for its styles, and diskfont.library's fonts, measured and
-//! drawn by graphics.library, for its text.
+//! drawn by graphics.library, for its text. unicode.library, open with
+//! them, says what each character is and where a text breaks.
 //!
 //! **A font** is the one a style's `font-family` list asks for, found as
 //! svg.datatype finds it: CSS's generic families as font.prefs names
@@ -45,6 +46,7 @@ const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const DosBase = sdk.interface.dos.DosBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
 const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
@@ -121,6 +123,7 @@ pub const Held = struct {
     /// For the measures only an outline has; null without truetype.library.
     tb: ?*TrueTypeBase,
     ub: *UtilityBase,
+    unicode_base: *UnicodeBase,
     /// What text is measured on: a RastPort on a pixel of its own.
     rp: *graphics.RastPort,
     pixel: u32 = 0,
@@ -250,10 +253,18 @@ pub fn openLibraries(h: *Held) bool {
         sys.CloseLibrary(css_lib);
         return false;
     };
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        sys.CloseLibrary(ut_lib);
+        sys.CloseLibrary(df_lib);
+        sys.CloseLibrary(gfx_lib);
+        sys.CloseLibrary(css_lib);
+        return false;
+    };
     const too_old = (css_lib.version == css.CSS_VERSION and css_lib.revision < CSS_REVISION) or
         (gfx_lib.version == graphics.GRAPHICS_VERSION and gfx_lib.revision < GRAPHICS_REVISION) or
         (df_lib.version == diskfont.DISKFONT_VERSION and df_lib.revision < DISKFONT_REVISION);
     if (too_old) {
+        sys.CloseLibrary(unicode_lib);
         sys.CloseLibrary(ut_lib);
         sys.CloseLibrary(df_lib);
         sys.CloseLibrary(gfx_lib);
@@ -264,6 +275,7 @@ pub fn openLibraries(h: *Held) bool {
     h.gb = @ptrCast(gfx_lib);
     h.db = @ptrCast(df_lib);
     h.ub = @ptrCast(ut_lib);
+    h.unicode_base = @ptrCast(unicode_lib);
     h.tb = if (sys.OpenLibrary(truetype.TRUETYPENAME, truetype.TRUETYPE_VERSION)) |l| @ptrCast(l) else null;
     return true;
 }
@@ -274,6 +286,7 @@ pub fn closeLibraries(h: *Held) void {
     if (h.tsb) |tsb| sys.CloseLibrary(@ptrCast(@alignCast(tsb)));
     if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
     if (h.tb) |tb| sys.CloseLibrary(@ptrCast(@alignCast(tb)));
+    sys.CloseLibrary(h.unicode_base.lib());
     sys.CloseLibrary(@ptrCast(@alignCast(h.ub)));
     sys.CloseLibrary(@ptrCast(@alignCast(h.db)));
     sys.CloseLibrary(@ptrCast(@alignCast(h.gb)));
@@ -828,7 +841,7 @@ fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face 
         closeFace(h, small);
         return base;
     };
-    split_caps.* = .{ .base = base, .small = small, .all = all };
+    split_caps.* = .{ .base = base, .small = small, .all = all, .unicode_base = h.unicode_base };
     face.* = .{ .font = base.font, .caps = split_caps };
     return face;
 }

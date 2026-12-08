@@ -5,7 +5,6 @@ const sdk = @import("sdk");
 const dos = sdk.dos;
 const utility = sdk.utility;
 const utf8 = utility.utf8;
-const unicode = utility.unicode;
 const locale = sdk.locale;
 const _base = @import("../locale_base.zig");
 const _chars = @import("../chars/_chars.zig");
@@ -237,8 +236,8 @@ const Reading = struct {
         var in_word: usize = 0;
         while (in_word < word.len) {
             if (in_text >= reading.text.len) return null;
-            const one = unicode.fold(utf8.next(reading.text, &in_text));
-            if (one != unicode.fold(utf8.next(word, &in_word))) return null;
+            const one = reading.lb.unicode_base.FoldChar(utf8.next(reading.text, &in_text));
+            if (one != reading.lb.unicode_base.FoldChar(utf8.next(word, &in_word))) return null;
         }
         return in_text - reading.at;
     }
@@ -267,7 +266,7 @@ const Reading = struct {
         reading.skipBlanks();
         const start = reading.at;
         var after = reading.at;
-        while (reading.at < reading.text.len and _chars.is(utf8.next(reading.text, &after), _chars.alpha)) reading.at = after;
+        while (reading.at < reading.text.len and _chars.is(reading.lb.unicode_base, utf8.next(reading.text, &after), _chars.alpha)) reading.at = after;
         return reading.at > start;
     }
 };

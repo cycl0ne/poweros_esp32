@@ -63,7 +63,7 @@ The header's measures:
 font may start and stop anywhere and leave gaps. A code in no range that
 is a Latin, Greek or Cyrillic letter with marks is drawn as its base
 letter when the font has that - `Ā` as `A`, `Ǻ` as `Å` or else `A`, `ἀ`
-as `α` (`utility.unicode.base`) - and anything else as `default_char`,
+as `α` (unicode.library's `BaseLetter`) - and anything else as `default_char`,
 which every image must have. A font whose stand-in is no character of
 its own, a box or the outline's missing glyph, gives it the code
 `fontimage.MISSING`, one past the last code point, so no text names it.
@@ -97,8 +97,8 @@ nothing of it is the pen's.
 table inside it, ranges sorted, the default character there);
 `fontimage.sound(block, size)` whether its checksum is right.
 `fontimage.find` looks a code up, `glyphFor` the glyph it is drawn with
-(its own, a base letter's, or the default); `pixelsOf` finds a glyph's
-rows.
+(its own, a base letter's by the unicode.library it is given, or the
+default); `pixelsOf` finds a glyph's rows.
 
 ## Drawing text
 
@@ -132,9 +132,9 @@ gb.Text(rp, "Hello", 5);
   one they make**, where no font's layout tables shape them: `e` and
   U+0301 are the font's `é` - before a fallback that has the two is
   asked - and in a font without `é` its `e`, where the mark by itself
-  would be the default character (`utility.unicode.compose`, Unicode's
-  canonical pairs of the BMP, a letter with two marks made a mark at a
-  time). The text keeps its bytes: a place inside such a letter is
+  would be the default character (unicode.library's `ComposeChars`,
+  Unicode's canonical pairs - on the ESP32s those of the BMP -, a letter
+  with two marks made a mark at a time). The text keeps its bytes: a place inside such a letter is
   behind it, and `TextFit` cuts before or after it.
 - **A font may hold more glyphs than its image.** A font with a
   `render` hook - every size diskfont makes from an outline - is asked
@@ -162,7 +162,7 @@ gb.Text(rp, "Hello", 5);
   and answer places between clusters - a letter with the marks that
   follow it is one, as are the consonants a virama joins with their
   vowel sign, a flag's two characters and the pictographs a joiner
-  makes one (`utility.unicode.clusterEnd` cuts a text into them) - so
+  makes one (unicode.library's `ClusterEnd` cuts a text into them) - so
   a cursor never stands between a letter and its mark or inside a
   conjunct. They work with every font.
 - **The glyphs a text is drawn with** are `TextGlyphs`' to tell (since
@@ -209,7 +209,8 @@ gb.Text(rp, "Hello", 5);
   `TEXTORIENT_UPRIGHT`) or on the turned baseline (`TEXTORIENT_SIDEWAYS`,
   and `TEXTORIENT_SIDEWAYS_LEFT`, which reads up), and `Text` moves it
   down the column. In a mixed column each cluster stands as Unicode's
-  vertical orientation has it (UAX #50, `utility.unicode.verticalOrientation`):
+  vertical orientation has it (UAX #50, unicode.library's
+  `CharOrientation`):
   ideographs, kana and Hangul upright, shaped by the font's hook down
   the column (`TEXTDIR_TOP_TO_BOTTOM`; diskfont 1.20's sizes give the
   font's forms for a column and its advances down it), a bracket or the
@@ -1069,6 +1070,12 @@ the order they are drawn from left to right. A ligature has the lowest
 cluster of its parts, so a caret or a selection still finds the text a
 glyph stands for.
 
+What each character of a text is - its script, how it joins its
+neighbours, its class in the bidirectional algorithm, the bracket it
+pairs with, the characters it is made of - the library asks
+unicode.library, whose tables for these only the 64-bit machines' ROMs
+carry: truetypeshaping.library is on their disks alone (since 1.13).
+
 The script and the language are the font's four-letter names
 (`scriptTag("latn")`, `languageTag("TRK ")`), or the defaults. The
 features are a list ended by a tag of 0: each with its tag, a `value` -
@@ -1128,9 +1135,10 @@ and draws a line shaped at each place a font names.
 **A text** (since 1.1). `ShapeText(outline, text, length, direction,
 language, features, run)` takes the text itself, in UTF-8, and does what
 a caller of `ShapeGlyphs` would do by hand. It cuts the text into
-stretches of one script - a space, a digit, a comma and a mark belong to
-the stretch before them - and shapes each by what the font lists for
-that script. A stretch is first made the characters the font draws it
+stretches of one script (unicode.library's `CharScript`, a code point
+of none read as its neighbours) - a space, a digit, a comma and a mark
+belong to the stretch before them - and shapes each by what the font
+lists for that script. A stretch is first made the characters the font draws it
 with: a letter and a mark behind it become the one character there is
 for the two where the font has its glyph, a character the font lacks
 becomes its parts where it has those, and the marks on a letter are put
@@ -1198,7 +1206,7 @@ the other characters Unicode mirrors drawn as their mirror images
 (since 1.11). Since 1.11 a stretch of Arabic, Syriac, N'Ko, Mongolian
 or another script whose letters join is shaped with its joined forms:
 each letter takes `isol`, `init`, `medi` or `fina` by its neighbours'
-joining types, the marks between them passed over, Syriac's Alaph also
+joining types (`CharJoining`), the marks between them passed over, Syriac's Alaph also
 `fin2`, `fin3` and `med2`, and each form's lookups are applied before
 the next form's and before the ligatures. The marks of Arabic that
 change their letter - the hamza above and below, the small high seen
@@ -1587,7 +1595,7 @@ mine.font.shape = &mine.shaper; // before AddFont, and never again
   height.
 - **`cluster`** is the byte of the text the glyph came of - of several
   characters drawn as one glyph, the first. graphics cuts the text
-  into its own clusters (`utility.unicode.clusterEnd`: a letter with
+  into its own clusters (unicode.library's `ClusterEnd`: a letter with
   its marks, a conjunct with its vowel sign, a flag, pictographs a
   joiner makes one) and takes a glyph for the cluster the byte it
   names lies in: a cluster is drawn from one font, fits or does not

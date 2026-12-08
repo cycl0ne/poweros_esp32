@@ -291,6 +291,7 @@ test "notification: a watcher of a name not there yet, told at the close, on a r
     var live = true;
     errdefer if (live) setup.deinit();
     const fs = &setup.fs;
+    _ = try host_rom.unicode.makeForTests();
     var watchers: notify.Watchers = undefined;
     try testing.expect(watchers.init(sys));
     fs.watchers = &watchers;
@@ -358,6 +359,7 @@ test "notification: a watcher of a name not there yet, told at the close, on a r
     sys.DeleteMsgPort(port);
     setup.deinit();
     live = false;
+    host_rom.unicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 
@@ -436,6 +438,7 @@ test "a medium that goes and comes back: locks parked and working again, handles
         try beta.unmount();
         beta.deinit();
     }
+    _ = try host_rom.unicode.makeForTests();
     var watchers: notify.Watchers = undefined;
     try testing.expect(watchers.init(sys));
     fs.watchers = &watchers;
@@ -509,5 +512,6 @@ test "a medium that goes and comes back: locks parked and working again, handles
     sys.DeleteMsgPort(port);
     setup.deinit();
     live = false;
+    host_rom.unicode.freeForTests();
     try kexec.expectNoLeaks();
 }

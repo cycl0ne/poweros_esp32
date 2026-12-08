@@ -64,7 +64,7 @@ const LocaleBase = _base.LocaleBase;
 /// var key: [3 * 108 + 2]u8 = undefined;
 /// _ = lb.StrConvert(loc, name, &key, key.len, locale.SC_COLLATE2);
 /// ```
-pub fn StrConvert(_: *LocaleBase, loc: *const locale.Locale, string: [*:0]const u8, buffer: [*]u8, buffer_size: u32, compare_type: u32) u32 {
+pub fn StrConvert(lb: *LocaleBase, loc: *const locale.Locale, string: [*:0]const u8, buffer: [*]u8, buffer_size: u32, compare_type: u32) u32 {
     if (buffer_size == 0) return 0;
     const ext = _base.extOf(loc);
     const order = _compare.orderOf(compare_type);
@@ -75,7 +75,7 @@ pub fn StrConvert(_: *LocaleBase, loc: *const locale.Locale, string: [*:0]const 
     var at: usize = 0;
     var whole = true;
     while (true) {
-        const key = _compare.nextKey(ext, text, &at, first);
+        const key = _compare.nextKey(lb.unicode_base, ext, text, &at, first);
         if (key == 0) break;
         var bytes: [4]u8 = undefined;
         const count = _compare.keyBytes(key, first, &bytes);
