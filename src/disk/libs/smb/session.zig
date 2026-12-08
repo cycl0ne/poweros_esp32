@@ -69,6 +69,7 @@ const sdk = @import("sdk");
 const smb = sdk.dos.smb;
 const crypto = sdk.crypto;
 const CryptoBase = sdk.interface.crypto.CryptoBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const wire = @import("wire.zig");
 const signing = @import("signing.zig");
 const crypt = @import("crypt.zig");
@@ -200,6 +201,9 @@ pub const Request = struct {
 
 pub const Session = struct {
     cb: *CryptoBase,
+    /// unicode.library: names compared case aside, and the user's name
+    /// in capitals for the logon.
+    unicode_base: *UnicodeBase,
     connection: Connection,
     /// `send_size` and `receive_size` bytes.
     send_buffer: []u8,
@@ -287,6 +291,7 @@ pub const Session = struct {
         session.connection.abort();
         const kept: Session = .{
             .cb = session.cb,
+            .unicode_base = session.unicode_base,
             .connection = session.connection,
             .send_buffer = session.send_buffer,
             .receive_buffer = session.receive_buffer,

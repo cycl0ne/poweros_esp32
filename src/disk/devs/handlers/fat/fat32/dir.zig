@@ -33,6 +33,7 @@ const names = @import("names.zig");
 const Error = _fat.Error;
 const Geometry = layout.Geometry;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// The most entries a directory may have: the format keeps a directory
 /// under 2 MiB so that an entry's number fits sixteen bits.
@@ -79,9 +80,9 @@ pub const Found = struct {
     }
 
     /// Whether `wanted` is this entry's long name or its short one.
-    pub fn named(found: *const Found, ub: *UtilityBase, wanted: []const u8) bool {
-        if (found.long_len != 0 and _fat.same(ub, found.long_buf[0..found.long_len], wanted)) return true;
-        return _fat.same(ub, found.short_buf[0..found.short_len], wanted);
+    pub fn named(found: *const Found, unicode_base: *UnicodeBase, wanted: []const u8) bool {
+        if (found.long_len != 0 and _fat.same(unicode_base, found.long_buf[0..found.long_len], wanted)) return true;
+        return _fat.same(unicode_base, found.short_buf[0..found.short_len], wanted);
     }
 };
 
@@ -116,6 +117,8 @@ pub fn Directory(comptime Media: type) type {
         table: *Table,
         geo: *const Geometry,
         ub: *UtilityBase,
+        /// unicode.library, by whose folding a name is found.
+        unicode_base: *UnicodeBase,
 
         fn entriesPerCluster(self: *const Self) u32 {
             return self.geo.cluster_bytes / entry_size;
@@ -213,7 +216,7 @@ pub fn Directory(comptime Media: type) type {
             var cursor = Cursor.at(first);
             var index: u32 = 0;
             while (try self.next(&cursor, &index, found)) {
-                if (found.named(self.ub, wanted)) return true;
+                if (found.named(self.unicode_base, wanted)) return true;
             }
             return false;
         }

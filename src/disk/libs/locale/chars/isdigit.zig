@@ -52,7 +52,7 @@ const _chars = @import("_chars.zig");
 /// var after = at;
 /// while (at < text.len and lb.IsDigit(loc, utf8.next(text, &after))) at = after;
 /// ```
-pub fn IsDigit(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsDigit(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.digit);
+    return _chars.is(lb.unicode_base, character, _chars.digit);
 }

@@ -52,7 +52,7 @@ const _chars = @import("_chars.zig");
 /// ```zig
 /// if (!lb.IsGraph(loc, key)) return; // a blank or a control character
 /// ```
-pub fn IsGraph(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsGraph(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.graph);
+    return _chars.is(lb.unicode_base, character, _chars.graph);
 }

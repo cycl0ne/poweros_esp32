@@ -50,7 +50,7 @@ const _chars = @import("_chars.zig");
 /// ```zig
 /// const shown: u32 = if (lb.IsCntrl(loc, char)) '.' else char;
 /// ```
-pub fn IsCntrl(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsCntrl(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.cntrl);
+    return _chars.is(lb.unicode_base, character, _chars.cntrl);
 }

@@ -19,7 +19,7 @@
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// The header's size, which is where every command's own fields begin.
 pub const header_size: usize = 64;
@@ -288,20 +288,21 @@ pub const Writer = struct {
 
 /// `text` as UTF-16, written little-endian.
 pub fn utf16(writer: *Writer, text: []const u8) void {
-    writeText(writer, text, false);
+    writeText(writer, text, null);
 }
 
 /// `text` in capitals as UTF-16, each character by Unicode's simple
-/// upper case: how NTLMv2 hashes a user's name.
-pub fn utf16Upper(writer: *Writer, text: []const u8) void {
-    writeText(writer, text, true);
+/// upper case (unicode.library's `UpperChar`): how NTLMv2 hashes a
+/// user's name.
+pub fn utf16Upper(unicode_base: *UnicodeBase, writer: *Writer, text: []const u8) void {
+    writeText(writer, text, unicode_base);
 }
 
-fn writeText(writer: *Writer, text: []const u8, capitals: bool) void {
+fn writeText(writer: *Writer, text: []const u8, capitals: ?*UnicodeBase) void {
     var at: usize = 0;
     while (at < text.len) {
         var char = utf8.next(text, &at);
-        if (capitals) char = unicode.upper(char);
+        if (capitals) |unicode_base| char = unicode_base.UpperChar(char);
         var units: [2]u16 = undefined;
         for (units[0..unitsOf(char, &units)]) |unit| writer.uint16(unit);
     }
@@ -329,7 +330,7 @@ pub fn unitsOf(char: u32, into: *[2]u16) usize {
 
 const testing = @import("std").testing;
 
-test "text goes out in UTF-16: past U+FFFF as a pair, no UTF-8 as U+FFFD, capitals by Unicode" {
+test "text goes out in UTF-16: past U+FFFF as a pair, no UTF-8 as U+FFFD" {
     var room: [64]u8 = undefined;
     var writer: Writer = .{ .bytes = &room };
     utf16(&writer, "Gr\xC3\xBCn\xE2\x82\xAC\xF0\x9F\x98\x80");
@@ -337,9 +338,6 @@ test "text goes out in UTF-16: past U+FFFF as a pair, no UTF-8 as U+FFFD, capita
     var latin: Writer = .{ .bytes = &room };
     utf16(&latin, "Gr\xFCn");
     try testing.expectEqualSlices(u8, &.{ 'G', 0, 'r', 0, 0xFD, 0xFF, 'n', 0 }, latin.written());
-    var capitals: Writer = .{ .bytes = &room };
-    utf16Upper(&capitals, "j\xC3\xBCrgen\xCF\x89");
-    try testing.expectEqualSlices(u8, &.{ 'J', 0, 0xDC, 0, 'R', 0, 'G', 0, 'E', 0, 'N', 0, 0xA9, 0x03 }, capitals.written());
     try testing.expectEqual(@as(usize, 6), utf16Length("Gr\xC3\xBCn\xF0\x9F\x98\x80"));
 }
 

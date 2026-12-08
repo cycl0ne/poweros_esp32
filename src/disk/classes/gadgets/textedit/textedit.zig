@@ -26,7 +26,7 @@
 //!
 //! **The text is UTF-8.** The cursor and the anchor stand where a
 //! character starts: the cursor keys step over a cluster
-//! (`utility.unicode.clusterEnd`) - a letter with its marks, a syllable
+//! (unicode.library's `ClusterEnd`) - a letter with its marks, a syllable
 //! whose consonants a virama joins, a sequence a joiner holds together -
 //! Delete takes a cluster out and Backspace one character, the one last
 //! typed and not the cluster it belongs to. A key's character goes in as
@@ -136,9 +136,9 @@ pub const Library = gadgets.ClassLibrary(.{
     // the cursor's block are as wide and as high as their characters'
     // rows, no pixel short, and with text selected the cursor is a bar.
     // 10: a character typed by no key (IECLASS_CHARACTER) goes into the
-    // text.
-    .revision = 10,
-    .date = "12.11.2026",
+    // text. 11: clusters and folded case asked of unicode.library.
+    .revision = 11,
+    .date = "08.12.2026",
     .super = classusr.GADGETCLASS,
     .Instance = Data,
     .dispatch = dispatch,
@@ -1296,7 +1296,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             own.* = .{};
             const memory = memoryOf(base);
             own.history = undo.History.init(memory);
-            if (Text.init(memory)) |text| {
+            if (Text.init(memory, base.unicode_base)) |text| {
                 own.text = text;
                 own.text.layout.measure = measureWide;
                 own.text.layout.context = &own.wide;

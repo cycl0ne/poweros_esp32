@@ -304,6 +304,7 @@ flowchart TB
     m_truetype_library["truetype.library"]
     m_truetypeshaping_library["truetypeshaping.library"]
     m_uac_device["uac.device"]
+    m_unicode_library["unicode.library"]
     m_update_library["update.library"]
     m_usb_library["usb.library"]
     m_usbotg_device["usbotg.device"]
@@ -340,6 +341,7 @@ flowchart TB
     m_anvil_library --> m_layers_library
     m_anvil_library --> m_platform_resource
     m_anvil_library --> m_timer_device
+    m_anvil_library --> m_unicode_library
     m_asl_library -.-> m_anvil_library
     m_asl_library --> m_diskfont_library
     m_asl_library --> m_dos_library
@@ -420,6 +422,7 @@ flowchart TB
     m_fat_handler --> m_input_device
     m_fat_handler -.-> m_sdcard_device
     m_fat_handler -.-> m_timer_device
+    m_fat_handler --> m_unicode_library
     m_filter_library --> m_bsdsocket_library
     m_filter_library --> m_timer_device
     m_flac_acodec --> m_media_library
@@ -439,6 +442,7 @@ flowchart TB
     m_html_library --> m_timer_device
     m_html_library --> m_truetype_library
     m_html_library --> m_truetypeshaping_library
+    m_html_library --> m_unicode_library
     m_html_library --> m_vector_library
     m_http_library --> m_compression_library
     m_http_library --> m_tls_library
@@ -451,6 +455,7 @@ flowchart TB
     m_intelnet_device --> m_timer_device
     m_json_library --> m_dos_library
     m_locale_library --> m_dos_library
+    m_locale_library --> m_unicode_library
     m_media_library --> m_compression_library
     m_media_library --> m_dos_library
     m_mkv_container --> m_compression_library
@@ -498,6 +503,7 @@ flowchart TB
     m_smb_handler --> m_crypto_library
     m_smb_handler --> m_dos_library
     m_smb_handler --> m_timer_device
+    m_smb_handler --> m_unicode_library
     m_ssh_device --> m_bsdsocket_library
     m_ssh_device --> m_crypto_library
     m_ssh_device --> m_timer_device
@@ -545,7 +551,7 @@ flowchart TB
     classDef cls fill:#ede9fe,stroke:#7c3aed,color:#111827
     class m_datatype_classes,m_gadget_classes cls
     classDef rom fill:#f3f4f6,stroke:#9ca3af,color:#374151
-    class m_battery_resource,m_dma_resource,m_dos_library,m_expander_resource,m_flash_device,m_gpio_resource,m_graphics_library,m_input_device,m_intuition_library,m_keyboard_device,m_keymap_library,m_layers_library,m_mouse_device,m_platform_resource,m_rta_library,m_rtg_library,m_serial_device,m_timer_device,m_usbport_resource,m_usbserial_device,m_videodec_resource rom
+    class m_battery_resource,m_dma_resource,m_dos_library,m_expander_resource,m_flash_device,m_gpio_resource,m_graphics_library,m_input_device,m_intuition_library,m_keyboard_device,m_keymap_library,m_layers_library,m_mouse_device,m_platform_resource,m_rta_library,m_rtg_library,m_serial_device,m_timer_device,m_unicode_library,m_usbport_resource,m_usbserial_device,m_videodec_resource rom
 ```
 <!-- modchart end -->
 

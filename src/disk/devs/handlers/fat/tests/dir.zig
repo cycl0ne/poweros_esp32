@@ -19,6 +19,7 @@ const TestMedia = @import("../testmedia.zig").TestMedia;
 const testvolume = @import("../fat32/testvolume.zig");
 const utility_library = @import("host_rom").utility;
 const kexec = @import("host_rom").exec;
+const unicode_library = @import("host_rom").unicode;
 const TestDir = Directory(TestMedia);
 const TestTable = table_area.Table(TestMedia);
 
@@ -35,7 +36,7 @@ const Rig = struct {
         rig.volume = try testvolume.Volume.init(options);
         rig.table = TestTable.init(&rig.volume.cache, &rig.volume.geo);
         try rig.table.loadHints();
-        rig.dir = .{ .cache = &rig.volume.cache, .table = &rig.table, .geo = &rig.volume.geo, .ub = ub.iface() };
+        rig.dir = .{ .cache = &rig.volume.cache, .table = &rig.table, .geo = &rig.volume.geo, .ub = ub.iface(), .unicode_base = try unicode_library.makeForTests() };
     }
 
     fn deinit(rig: *Rig) void {

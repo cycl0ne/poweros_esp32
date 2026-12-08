@@ -154,7 +154,7 @@ const Fixture = struct {
 
     fn init() !Fixture {
         const rom_ub = try host.utility.setUp();
-        const sheet = cells.Sheet.create(kexec.SysBase.iface()) orelse return error.OutOfMemory;
+        const sheet = cells.Sheet.create(kexec.SysBase.iface(), try host.unicode.makeForTests()) orelse return error.OutOfMemory;
         return .{ .sheet = sheet, .rom_ub = rom_ub, .ub = @ptrCast(rom_ub) };
     }
 
@@ -578,9 +578,9 @@ test "Sheet: the region round a cell, finding, and AutoSum's ranges" {
     try testing.expectEqual(@as(u32, 2), sheet.findText("$1.50", 0, 0, false).?.row);
     try testing.expect(sheet.findText("nothing", 0, 0, false) == null);
     // Finding compares characters, case aside.
-    try testing.expect(cells.holdsText("Straße in Grün", "GRÜN"));
-    try testing.expect(cells.holdsText("ΩMEGA", "ωm"));
-    try testing.expect(!cells.holdsText("Grun", "grün"));
+    try testing.expect(cells.holdsText(sheet.unicode_base, "Straße in Grün", "GRÜN"));
+    try testing.expect(cells.holdsText(sheet.unicode_base, "ΩMEGA", "ωm"));
+    try testing.expect(!cells.holdsText(sheet.unicode_base, "Grun", "grün"));
 
     // Above, then left; none.
     try testing.expectEqual(cells.Area{ .top = 2, .left = 1, .bottom = 3, .right = 1 }, sheet.sumRun(4, 1).?);

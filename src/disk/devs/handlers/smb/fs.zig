@@ -143,6 +143,7 @@ const notify = dos.notify;
 const record = dos.record;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const DosPacket = dos.DosPacket;
 const FileInfoBlock = dos.FileInfoBlock;
@@ -493,7 +494,7 @@ pub const FileSystem = struct {
     /// The key for `path`, if there is one.
     fn findKey(fs: *FileSystem, path: []const u8) ?*Key {
         var it = fs.keys;
-        while (it) |key| : (it = key.next) if (names.samePath(key.path(), path)) return key;
+        while (it) |key| : (it = key.next) if (names.samePath(fs.session.unicode_base, key.path(), path)) return key;
         return null;
     }
 
@@ -744,7 +745,7 @@ pub const FileSystem = struct {
         var entries = fs.batchEntries();
         while (true) {
             while (entries.next()) |entry| {
-                if (entry.name.len <= into.len and names.standsFor(entry.name, wanted)) {
+                if (entry.name.len <= into.len and names.standsFor(fs.session.unicode_base, entry.name, wanted)) {
                     @memcpy(into[0..entry.name.len], entry.name);
                     return into[0..entry.name.len];
                 }
@@ -2080,7 +2081,7 @@ pub const FileSystem = struct {
     fn renameAt(fs: *FileSystem) Error!u32 {
         const from = fs.path.slice();
         const to = fs.target.slice();
-        if (to.len > from.len and names.within(to, from)) return error.InUse;
+        if (to.len > from.len and names.within(fs.session.unicode_base, to, from)) return error.InUse;
         if (fs.findKey(from)) |key| if (fs.otherLock(key, null, true)) return error.InUse;
         fs.endScansWithin(from);
         return fs.change(from, commands.DELETE, .{ .rename = to });
@@ -2092,7 +2093,7 @@ pub const FileSystem = struct {
     fn endScansWithin(fs: *FileSystem, path: []const u8) void {
         var it = fs.locks;
         while (it) |lock| : (it = lock.nextLock()) {
-            if (lock.scan != null and names.within(lock.path(), path)) fs.endScan(lock);
+            if (lock.scan != null and names.within(fs.session.unicode_base, lock.path(), path)) fs.endScan(lock);
         }
     }
 
@@ -2100,7 +2101,7 @@ pub const FileSystem = struct {
     fn openWithin(fs: *FileSystem, path: []const u8) bool {
         var it = fs.locks;
         while (it) |lock| : (it = lock.nextLock()) {
-            if (lock.open and names.within(lock.path(), path)) return true;
+            if (lock.open and names.within(fs.session.unicode_base, lock.path(), path)) return true;
         }
         return false;
     }
@@ -2111,7 +2112,7 @@ pub const FileSystem = struct {
         var it = fs.keys;
         while (it) |key| : (it = key.next) {
             const path = key.path();
-            if (!names.within(path, from)) continue;
+            if (!names.within(fs.session.unicode_base, path, from)) continue;
             fs.spare.set(to) catch continue;
             fs.spare.append(path[from.len..]) catch continue;
             fs.setPath(key, fs.spare.slice()) catch {};
@@ -2192,7 +2193,7 @@ pub const FileSystem = struct {
         name: []const u8,
 
         fn find(arrival: Arrival, request: *notify.NotifyRequest) ?*anyopaque {
-            if (!endsIn(notify.Watchers.pathOf(request), arrival.name)) return null;
+            if (!endsIn(arrival.fs.session.unicode_base, notify.Watchers.pathOf(request), arrival.name)) return null;
             return arrival.fs.watchKey(request);
         }
     };
@@ -2201,7 +2202,7 @@ pub const FileSystem = struct {
     /// when it is not there, or the request names another volume.
     fn watchKey(fs: *FileSystem, request: *notify.NotifyRequest) ?*Key {
         const named = notify.Watchers.volumeOf(request);
-        if (named.len != 0 and !names.same(named, fs.volume_name) and !names.same(named, fs.device_name)) return null;
+        if (named.len != 0 and !names.same(fs.session.unicode_base, named, fs.volume_name) and !names.same(fs.session.unicode_base, named, fs.device_name)) return null;
         const path = &fs.spare;
         names.resolve("", notify.Watchers.pathOf(request), path) catch return null;
         const is_dir = path.len == 0 or (fs.probe(path) catch return null).isDir();
@@ -2351,7 +2352,7 @@ pub const FileSystem = struct {
             .same_lock => {
                 const one = fs.pathArg(raw[0]) catch |err| return no(err);
                 const two = fs.pathArg(raw[1]) catch |err| return no(err);
-                return .{ .res1 = if (names.samePath(one, two)) dos.DOSTRUE else dos.DOSFALSE, .res2 = 0 };
+                return .{ .res1 = if (names.samePath(fs.session.unicode_base, one, two)) dos.DOSTRUE else dos.DOSFALSE, .res2 = 0 };
             },
             .examine_object, .examine_next => {
                 fs.examine(pkt.args.examine, pkt.getAction() == .examine_next) catch |err| return no(err);
@@ -2514,12 +2515,12 @@ fn span(text: [*:0]const u8) []const u8 {
 }
 
 /// Whether a dos path's last name is `name`, case aside.
-fn endsIn(path: []const u8, name: []const u8) bool {
+fn endsIn(unicode_base: *UnicodeBase, path: []const u8, name: []const u8) bool {
     var end = path.len;
     while (end > 0 and path[end - 1] == '/') end -= 1;
     var start = end;
     while (start > 0 and path[start - 1] != '/') start -= 1;
-    return names.same(path[start..end], name);
+    return names.same(unicode_base, path[start..end], name);
 }
 
 /// The `*` a QUERY_DIRECTORY lists everything with.

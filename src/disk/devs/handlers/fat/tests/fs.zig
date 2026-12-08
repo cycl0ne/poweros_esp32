@@ -14,6 +14,7 @@ const FileInfoBlock = sdk.dos.FileInfoBlock;
 const FileLock = sdk.dos.FileLock;
 const FileSystem = subject.FileSystem;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const dos = sdk.dos;
 const exec = sdk.exec;
 const fat = dos.fat;
@@ -40,6 +41,7 @@ const TestMedia = @import("../testmedia.zig").TestMedia;
 const testvolume = @import("../fat32/testvolume.zig");
 const utility_library = @import("host_rom").utility;
 const kexec = @import("host_rom").exec;
+const unicode_library = @import("host_rom").unicode;
 const TestFs = FileSystem(TestMedia);
 
 /// A volume and the file system mounted on it. Made in place: the file
@@ -47,20 +49,22 @@ const TestFs = FileSystem(TestMedia);
 const Rig = struct {
     volume: *testvolume.Volume,
     ub: *UtilityBase,
+    unicode_base: *UnicodeBase,
     fs: TestFs,
 
     pub fn init(rig: *Rig, options: testvolume.Options) !void {
         const utility = try utility_library.setUp();
         rig.ub = utility.iface();
+        rig.unicode_base = try unicode_library.makeForTests();
         rig.volume = try testvolume.Volume.init(options);
-        rig.fs = TestFs.init(&rig.volume.media, rig.ub, null);
+        rig.fs = TestFs.init(&rig.volume.media, rig.ub, rig.unicode_base, null);
         try rig.fs.mount();
     }
 
     /// The file system taken down and mounted again, as after a restart.
     fn remount(rig: *Rig) !void {
         rig.fs.deinit();
-        rig.fs = TestFs.init(&rig.volume.media, rig.ub, null);
+        rig.fs = TestFs.init(&rig.volume.media, rig.ub, rig.unicode_base, null);
         try rig.fs.mount();
     }
 
@@ -146,7 +150,7 @@ const Rig = struct {
     /// The size `name`'s entry has on the medium itself, as another mount
     /// of it reads it: what a card pulled now would show.
     fn sizeOnMedium(rig: *Rig, name: [*:0]const u8) !u64 {
-        var other = TestFs.init(&rig.volume.media, rig.ub, null);
+        var other = TestFs.init(&rig.volume.media, rig.ub, rig.unicode_base, null);
         defer other.deinit();
         try other.mount();
         var locate = DosPacket.init(.locate_object, .{ .raw = .{ 0, @bitCast(@intFromPtr(name)), dos.SHARED_LOCK, 0, 0, 0, 0 } });
@@ -243,7 +247,7 @@ const Rig = struct {
         rig.volume.media.budget = 0;
         rig.fs.deinit();
         rig.volume.media.budget = null;
-        rig.fs = TestFs.init(&rig.volume.media, rig.ub, null);
+        rig.fs = TestFs.init(&rig.volume.media, rig.ub, rig.unicode_base, null);
         try rig.fs.mount();
     }
 
@@ -779,7 +783,7 @@ test "the same card back, changed elsewhere: a lock on what is gone stays no goo
     try testing.expect(rig.fs.checkMedium());
     // Another machine has the card meanwhile, and deletes one of them.
     rig.volume.media.in = true;
-    var other = TestFs.init(&rig.volume.media, rig.ub, null);
+    var other = TestFs.init(&rig.volume.media, rig.ub, rig.unicode_base, null);
     try other.mount();
     var pkt = DosPacket.init(.delete_object, .{ .raw = .{ 0, @bitCast(@intFromPtr("gone")), 0, 0, 0, 0, 0 } });
     try testing.expectEqual(dos.DOSTRUE, other.answer(&pkt).res1);

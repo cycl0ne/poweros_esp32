@@ -14,6 +14,8 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const CryptoBase = sdk.interface.crypto.CryptoBase;
 const crypto_init = @import("../../crypto/crypto_init.zig");
 const kexec = @import("host_rom").exec;
+const host_unicode = @import("host_rom").unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const client = @import("smbclient");
 const wire = client.wire;
 const ntlm = client.ntlm;
@@ -28,6 +30,7 @@ const Rig = struct {
     sys: *ExecBase,
     library: *sdk.exec.Library,
     cb: *CryptoBase,
+    unicode_base: *UnicodeBase,
 
     fn init() !Rig {
         try kexec.setUp();
@@ -35,12 +38,13 @@ const Rig = struct {
         const made = kexec.InitResident(kexec.SysBase, &crypto_init.crypto_library_tag, null) orelse return error.NoLibrary;
         const library: *sdk.exec.Library = @ptrCast(@alignCast(made));
         const opened = sys.OpenLibrary(crypto.CRYPTONAME, 1) orelse return error.NoBase;
-        return .{ .sys = sys, .library = library, .cb = @ptrCast(opened) };
+        return .{ .sys = sys, .library = library, .cb = @ptrCast(opened), .unicode_base = try host_unicode.makeForTests() };
     }
 
     fn deinit(rig: *Rig) !void {
         rig.sys.CloseLibrary(rig.cb.lib());
         _ = rig.sys.RemLibrary(rig.library);
+        host_unicode.freeForTests();
         try kexec.expectNoLeaks();
         kexec.deinit();
     }
@@ -88,7 +92,7 @@ test "NTLMv2: MS-NLMP 4.2.4's keys and responses" {
 
     const nt_hash = ntlm.ntHash(cb, "Password");
     try testing.expectEqualSlices(u8, &hex("a4f49c406510bdcab6824ee7c30fd852"), &nt_hash);
-    const key = ntlm.responseKey(cb, nt_hash, "User", "Domain");
+    const key = ntlm.responseKey(cb, rig.unicode_base, nt_hash, "User", "Domain");
     try testing.expectEqualSlices(u8, &hex("0c868a403bfd7a93a3001ef22ef02e3f"), &key);
 
     var challenge_bytes: [128]u8 = undefined;
@@ -102,7 +106,7 @@ test "NTLMv2: MS-NLMP 4.2.4's keys and responses" {
     };
     var room: [512]u8 = undefined;
     var writer: wire.Writer = .{ .bytes = &room };
-    const session_key = ntlm.authenticate(cb, &writer, &identity, &challenge, &inventions).?;
+    const session_key = ntlm.authenticate(cb, rig.unicode_base, &writer, &identity, &challenge, &inventions).?;
     try testing.expectEqualSlices(u8, &([_]u8{0x55} ** 16), &session_key);
 
     const message = writer.written();
@@ -147,14 +151,14 @@ test "NTLMv2: a server's time in the target info, and an anonymous logon" {
     var room: [512]u8 = undefined;
     var out: wire.Writer = .{ .bytes = &room };
     const identity: ntlm.Identity = .{ .user = "User", .domain = "Domain", .nt_hash = ntlm.ntHash(cb, "Password") };
-    _ = ntlm.authenticate(cb, &out, &identity, &challenge, &inventions).?;
+    _ = ntlm.authenticate(cb, rig.unicode_base, &out, &identity, &challenge, &inventions).?;
     // With the server's time, LM is 24 zeros and the blob has that time.
     try testing.expectEqualSlices(u8, &([_]u8{0} ** 24), fieldOf(out.written(), 12));
     try testing.expectEqualSlices(u8, &hex("0102030405060708"), fieldOf(out.written(), 20)[24..32]);
 
     out = .{ .bytes = &room };
     const nobody: ntlm.Identity = .{};
-    try testing.expect(ntlm.authenticate(cb, &out, &nobody, &challenge, &inventions) == null);
+    try testing.expect(ntlm.authenticate(cb, rig.unicode_base, &out, &nobody, &challenge, &inventions) == null);
     const anonymous = out.written();
     try testing.expectEqualSlices(u8, &.{0}, fieldOf(anonymous, 12));
     try testing.expectEqual(@as(usize, 0), fieldOf(anonymous, 20).len);
@@ -162,6 +166,43 @@ test "NTLMv2: a server's time in the target info, and an anonymous logon" {
     // Under KEY_EXCH the random key goes RC4'd with the anonymous base
     // key, sixteen zeros.
     try testing.expectEqualSlices(u8, &hex("8b4ddc14f662086fdf534b32023bc738"), fieldOf(anonymous, 52));
+}
+
+// --- names and capitals, by unicode.library ---------------------------------------
+
+fn utf16(comptime text: []const u8) []const u8 {
+    const units = comptime std.unicode.utf8ToUtf16LeStringLiteral(text);
+    return std.mem.sliceAsBytes(units);
+}
+
+test "names, paths and a stand-in compared case aside; a user's name in capitals" {
+    var rig = try Rig.init();
+    defer rig.deinit() catch {};
+    const ub = rig.unicode_base;
+    const names = client.names;
+
+    try testing.expect(names.same(ub, "Grün", "GRÜN"));
+    try testing.expect(!names.same(ub, "Gr\xFCn", "GRÜN"));
+    try testing.expect(!names.same(ub, "Grün", "Grun"));
+    try testing.expect(names.samePath(ub, utf16("Ab\\ä"), utf16("aB\\Ä")));
+    try testing.expect(names.samePath(ub, utf16("Ωμέγα"), utf16("ΩΜΈΓΑ")));
+    try testing.expect(!names.samePath(ub, utf16("ab"), utf16("abc")));
+    try testing.expect(names.within(ub, utf16("a\\b\\c"), utf16("A\\b")));
+    try testing.expect(names.within(ub, utf16("a\\b"), utf16("a\\B")));
+    try testing.expect(names.within(ub, utf16("a"), utf16("")));
+    try testing.expect(!names.within(ub, utf16("a\\bc"), utf16("a\\b")));
+    try testing.expect(!names.within(ub, utf16("a"), utf16("a\\b")));
+
+    var into: [names.name_max]u8 = undefined;
+    const broken = [_]u8{ 'a', 0, 0x00, 0xD8, '.', 0, 't', 0, 'x', 0, 't', 0 };
+    const shown_name = names.toDos(&broken, &into);
+    try testing.expect(names.standsFor(ub, &broken, shown_name));
+    try testing.expect(!names.standsFor(ub, utf16("a.txt"), shown_name));
+
+    var room: [64]u8 = undefined;
+    var capitals: wire.Writer = .{ .bytes = &room };
+    wire.utf16Upper(ub, &capitals, "j\xC3\xBCrgen\xCF\x89");
+    try testing.expectEqualSlices(u8, &.{ 'J', 0, 0xDC, 0, 'R', 0, 'G', 0, 'E', 0, 'N', 0, 0xA9, 0x03 }, capitals.written());
 }
 
 test "RC4's known answers" {
@@ -279,6 +320,7 @@ test "a reconnection's logon names the first session lost, until a logon has nam
     var receive: [16]u8 = undefined;
     var session: session_area.Session = .{
         .cb = rig.cb,
+        .unicode_base = rig.unicode_base,
         .connection = .{ .sb = undefined },
         .send_buffer = &send,
         .receive_buffer = &receive,

@@ -87,7 +87,7 @@ const TopBox = struct {
     backdrop: ?*Box,
     order: usize,
 };
-const unicode = @import("sdk").utility.unicode;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
 
 const Box = box_mod.Box;
@@ -190,6 +190,8 @@ pub const Builder = struct {
     memory: Memory,
     pool: *Pool,
     styler: seam.Styler,
+    /// unicode.library (`page.Options.unicode_base`).
+    unicode_base: *UnicodeBase,
     cascade: *css.Cascade,
     describer: walk.Describer,
     open: List(Open) = .{},
@@ -253,11 +255,12 @@ pub const Builder = struct {
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
 
-    pub fn init(memory: Memory, pool: *Pool, styler: seam.Styler, cascade: *css.Cascade, settings: *const seam.Settings, html_document: bool) Builder {
+    pub fn init(memory: Memory, pool: *Pool, styler: seam.Styler, unicode_base: *UnicodeBase, cascade: *css.Cascade, settings: *const seam.Settings, html_document: bool) Builder {
         return .{
             .memory = memory,
             .pool = pool,
             .styler = styler,
+            .unicode_base = unicode_base,
             .cascade = cascade,
             .settings = settings,
             .describer = .{ .memory = memory, .html_document = html_document },
@@ -881,7 +884,7 @@ pub const Builder = struct {
         const shows = showsText(run);
         if (b.letterBlock(at)) |block| {
             const words = run.text[run.text_from..];
-            const length = firstLetterLength(words, preservesBreaks(run.style), &b.letter_state);
+            const length = firstLetterLength(b.unicode_base, words, preservesBreaks(run.style), &b.letter_state);
             if (length > 0 and b.letter_state == .started) {
                 // Punctuation alone so far: its letter may be in the next
                 // text.
@@ -903,7 +906,7 @@ pub const Builder = struct {
         const s = b.styler;
         const style = s.vtable.styleOver(s.context, b.cascade, .first_letter, b.upTo(block), base) orelse return;
         var state: LetterState = .not_started;
-        const length = firstLetterLength(run.text[run.text_from..], preservesBreaks(run.style), &state);
+        const length = firstLetterLength(b.unicode_base, run.text[run.text_from..], preservesBreaks(run.style), &state);
         if (length == 0) return;
         const end: u32 = run.text_from + @as(u32, @intCast(length));
         const box = try b.newBox(.@"inline", b.open.items()[block].node, style);
@@ -2350,7 +2353,7 @@ fn insertBefore(next: *Box, box: *Box) void {
 /// where it has none - spaces alone, or what follows the punctuation is
 /// a space. `state` goes on from text to text: punctuation alone
 /// leaves it `started`, the letter it is in the next text.
-fn firstLetterLength(text: []const u8, preserve_breaks: bool, state: *LetterState) usize {
+fn firstLetterLength(unicode_base: *UnicodeBase, text: []const u8, preserve_breaks: bool, state: *LetterState) usize {
     var length: usize = 0;
     if (text.len == 0) return 0;
     if (state.* == .not_started) {
@@ -2359,25 +2362,25 @@ fn firstLetterLength(text: []const u8, preserve_breaks: bool, state: *LetterStat
     }
     while (length < text.len) {
         const char = charAt(text, length);
-        const class = unicode.class(char);
+        const class = unicode_base.CharClass(char);
         const punctuation = class == .punctuation or class == .dash or class == .open;
         const space = state.* == .started and class == .space and char != 0x3000;
         if (!punctuation and !space) break;
-        length = unicode.clusterEnd(text, length);
+        length = unicode_base.ClusterEnd(text.ptr, text.len, length);
         state.* = .started;
     }
     if (length == text.len and state.* == .started) return length;
     state.* = .finished;
     if (isLetterSpace(text, length, preserve_breaks) or text[length] == '\n' or text[length] == '\r') return 0;
-    length = unicode.clusterEnd(text, length);
+    length = unicode_base.ClusterEnd(text.ptr, text.len, length);
     var with_space = length;
     while (with_space < text.len) {
         const char = charAt(text, with_space);
-        const class = unicode.class(char);
+        const class = unicode_base.CharClass(char);
         if (class == .space and !isWordSeparator(char) and char != 0x3000) {
-            with_space = unicode.clusterEnd(text, with_space);
+            with_space = unicode_base.ClusterEnd(text.ptr, text.len, with_space);
         } else if (class == .punctuation) {
-            with_space = unicode.clusterEnd(text, with_space);
+            with_space = unicode_base.ClusterEnd(text.ptr, text.len, with_space);
             length = with_space;
         } else break;
     }
@@ -2435,6 +2438,7 @@ fn quoteOf(style: *const css.Style, depth: u32, open: bool) []const u8 {
 
 test "the first letter: the punctuation around it, from text to text" {
     const testing = std.testing;
+    const unicode_base = @import("../tests/_unicode.zig").base();
     const Case = struct { text: []const u8, length: usize, state: LetterState = .finished };
     const cases = [_]Case{
         .{ .text = "Hello", .length = 1 },
@@ -2462,13 +2466,13 @@ test "the first letter: the punctuation around it, from text to text" {
     };
     for (cases) |case| {
         var state: LetterState = .not_started;
-        try testing.expectEqual(case.length, firstLetterLength(case.text, false, &state));
+        try testing.expectEqual(case.length, firstLetterLength(unicode_base, case.text, false, &state));
         try testing.expectEqual(case.state, state);
     }
     // A kept line feed is no space before it.
     var state: LetterState = .not_started;
-    try testing.expectEqual(@as(usize, 0), firstLetterLength("\nx", true, &state));
+    try testing.expectEqual(@as(usize, 0), firstLetterLength(unicode_base, "\nx", true, &state));
     // Punctuation from a text before, its letter in this one.
     state = .started;
-    try testing.expectEqual(@as(usize, 1), firstLetterLength("Before", false, &state));
+    try testing.expectEqual(@as(usize, 1), firstLetterLength(unicode_base, "Before", false, &state));
 }

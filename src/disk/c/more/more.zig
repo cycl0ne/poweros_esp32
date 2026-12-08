@@ -43,10 +43,10 @@ const DosBase = sdk.interface.dos.DosBase;
 const FileHandle = dos.FileHandle;
 const rdargs = dos.rdargs;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 const NAME = "More";
-const VERSION_STRING = "\x00$VER: More 1.1 (10.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: More 1.2 (08.12.2026)\r\n";
 
 /// How much is read at a time.
 const read_size = 4096;
@@ -87,6 +87,8 @@ const Escape = enum { none, esc, csi };
 const Text = struct {
     sys: *ExecBase,
     dl: *DosBase,
+    /// unicode.library, which says the cells a character takes.
+    unicode_base: *UnicodeBase,
     file: ?*FileHandle,
     cols: u32,
     /// The file's size, 0 when it is not known (a pipe).
@@ -227,7 +229,7 @@ const Text = struct {
                     }
                     const found = utf8.read(rest);
                     text.scanned = at + @as(u32, @intCast(found.length));
-                    const width = unicode.width(found.char);
+                    const width = text.unicode_base.CharWidth(found.char);
                     if (width > 0 and text.open_width + width > text.cols) {
                         if (!text.closeRow(at, at)) return false;
                     }
@@ -434,7 +436,7 @@ const Pager = struct {
                 0x08, 0x7F => if (len > 0) {
                     const last = utf8.readLast(into[0..len]);
                     len -= last.length;
-                    for (0..unicode.width(last.char)) |_| pager.put("\x08 \x08");
+                    for (0..pager.text.unicode_base.CharWidth(last.char)) |_| pager.put("\x08 \x08");
                 },
                 0x03, 0x1B => return null,
                 else => if (byte >= 0x20 and len < into.len) {
@@ -633,6 +635,11 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        _ = dl.PrintFault(dos.ERROR_INVALID_RESIDENT_LIBRARY, NAME);
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(unicode_lib);
     var argv: [1]usize = @splat(0);
     const rda = dl.ReadArgs("FILE", &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), NAME);
@@ -674,7 +681,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     var cols: u32 = 80;
     askSize(dl, out, keys, &rows, &cols);
 
-    var text: Text = .{ .sys = sys, .dl = dl, .file = file, .cols = cols };
+    var text: Text = .{ .sys = sys, .dl = dl, .unicode_base = @ptrCast(unicode_lib), .file = file, .cols = cols };
     defer text.free();
     if (opened != null) {
         var fib: dos.FileInfoBlock = .{};

@@ -14,11 +14,11 @@
 //!   byte after those, then the code point as three digits of base 254,
 //!   each from 2 up;
 //! - every Latin letter, with the letter of the alphabet it is written on
-//!   (`unicode.base`), its case and marks left out - `æ` with `a`, `ð`
-//!   with `d`, `ß` with `s`, `œ` with `o`, `ª` with `a`, `º` with `o`, and
-//!   `þ` after `z` - and the letters a language sorts after one of the
-//!   alphabet's in their own places (`AFTER_Z=Å,ÄÆ,ÖØ`): a byte each, in
-//!   the language's order;
+//!   (unicode.library's `BaseLetter`), its case and marks left out -
+//!   `æ` with `a`, `ð` with `d`, `ß` with `s`, `œ` with `o`, `ª` with
+//!   `a`, `º` with `o`, and `þ` after `z` - and the letters a language
+//!   sorts after one of the alphabet's in their own places
+//!   (`AFTER_Z=Å,ÄÆ,ÖØ`): a byte each, in the language's order;
 //! - every other letter - Greek, Cyrillic, Hangul, the ideographs -
 //!   folded and without its marks, in the order of its code point: 255,
 //!   then the code point as the second kind's.
@@ -55,7 +55,7 @@
 const sdk = @import("sdk");
 const locale = sdk.locale;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const _base = @import("../locale_base.zig");
 const _chars = @import("../chars/_chars.zig");
 const _devanagari = @import("_devanagari.zig");
@@ -72,7 +72,7 @@ const latin1_keys: [256]u8 = blk: {
     var table: [256]u8 = @splat(0);
     var key: u8 = 2;
     for (1..256) |code| {
-        if (_chars.is(code, _chars.alpha)) continue;
+        if (_chars.latin1Letter(code)) continue;
         table[code] = key;
         key += 1;
     }
@@ -124,11 +124,11 @@ pub fn bounded(string: [*:0]const u8, length: i32) []const u8 {
 /// every character. SC_ASCII's key is the capital's code point,
 /// SC_COLLATE1's its key bytes as a number, the first the highest, a
 /// one-byte key in the top byte; a character with no key is passed over.
-pub fn nextKey(ext: *const ExtLocale, text: []const u8, at: *usize, order: u32) u32 {
+pub fn nextKey(unicode_base: *UnicodeBase, ext: *const ExtLocale, text: []const u8, at: *usize, order: u32) u32 {
     while (at.* < text.len) {
         const char = utf8.next(text, at);
-        if (order == locale.SC_ASCII) return unicode.upper(char);
-        if (keyOf(ext, char)) |key| return key;
+        if (order == locale.SC_ASCII) return unicode_base.UpperChar(char);
+        if (keyOf(unicode_base, ext, char)) |key| return key;
     }
     return 0;
 }
@@ -141,20 +141,20 @@ pub fn sign(one: u32, other: u32) i32 {
 /// The SC_COLLATE1 key of `char` (not the NUL) as a number, the first
 /// byte the highest; null for a format character and for a mark that is
 /// none of the Devanagari block's with a place, which have none.
-pub fn keyOf(ext: *const ExtLocale, char: u32) ?u32 {
+pub fn keyOf(unicode_base: *UnicodeBase, ext: *const ExtLocale, char: u32) ?u32 {
     if (char < 0x100 and latin1_keys[char] != 0) return @as(u32, latin1_keys[char]) << 24;
     if (devanagariKey(char)) |key| return key;
     if (kanaKey(char)) |key| return key;
     // The marks that voice a halfwidth katakana: letters by their class,
     // marks by what they do.
     if (char == 0xFF9E or char == 0xFF9F) return null;
-    switch (unicode.class(char)) {
+    switch (unicode_base.CharClass(char)) {
         .mark, .format => return null,
         .upper, .lower, .title, .letter => {},
         else => return digits(beyond_latin1, char),
     }
-    if (placeOf(ext, char)) |place| return @as(u32, ext.letter_keys[place]) << 24;
-    return digits(other_letters, bare(char));
+    if (placeOf(unicode_base, ext, char)) |place| return @as(u32, ext.letter_keys[place]) << 24;
+    return digits(other_letters, bare(unicode_base, char));
 }
 
 /// The key of a character of the Devanagari block that has a place in
@@ -212,13 +212,15 @@ fn digits(first: u8, value: u32) u32 {
 /// slot`): the place the language gives it or the letter it is written
 /// on, asked of the letter and of each it is written on in turn; null
 /// for a letter that is no Latin one.
-pub fn placeOf(ext: *const ExtLocale, char: u32) ?usize {
-    var letter = unicode.fold(char);
+pub fn placeOf(unicode_base: *UnicodeBase, ext: *const ExtLocale, char: u32) ?usize {
+    var letter = unicode_base.FoldChar(char);
     while (true) {
         for (ext.placed[0..ext.placed_count]) |placed| {
             if (placed.char == letter) return placed.place;
         }
-        letter = unicode.fold(unicode.base(letter) orelse break);
+        const under = unicode_base.BaseLetter(letter);
+        if (under == 0) break;
+        letter = unicode_base.FoldChar(under);
     }
     const alphabet: usize = switch (letter) {
         'a'...'z' => letter - 'a',
@@ -233,8 +235,11 @@ pub fn placeOf(ext: *const ExtLocale, char: u32) ?usize {
 }
 
 /// `char` folded, and without the marks it is written with.
-fn bare(char: u32) u32 {
-    var letter = unicode.fold(char);
-    while (unicode.base(letter)) |under| letter = unicode.fold(under);
-    return letter;
+fn bare(unicode_base: *UnicodeBase, char: u32) u32 {
+    var letter = unicode_base.FoldChar(char);
+    while (true) {
+        const under = unicode_base.BaseLetter(letter);
+        if (under == 0) return letter;
+        letter = unicode_base.FoldChar(under);
+    }
 }

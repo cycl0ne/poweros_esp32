@@ -21,6 +21,7 @@ const pictures_mod = @import("../page/pictures.zig");
 const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
 const data = @import("../data.zig");
+const unicode_tests = @import("_unicode.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -291,6 +292,7 @@ const Laid = struct {
         laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
             .styler = laid.styler.styler(),
             .fonts = laid.fixed.fonts(),
+            .unicode_base = unicode_tests.base(),
             .settings = .{ .dark = with.dark },
             .system = with.system,
             .pictures = laid.pictures.pictures(),
@@ -1421,6 +1423,7 @@ test "a <base> is what a <link>'s address is read against" {
     const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = fixed.fonts(),
+        .unicode_base = unicode_tests.base(),
         .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release, .resolve = Fetched.resolve },
     });
     defer page.destroy();
@@ -1560,6 +1563,7 @@ test "a picture in a <link>'s sheet is read against the sheet's address, one els
     const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = fixed.fonts(),
+        .unicode_base = unicode_tests.base(),
         .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release, .resolve = Fetched.resolve },
         .pictures = pictures.pictures(),
     });
@@ -1615,7 +1619,7 @@ test "memory running out at every block: the page made or not, a layout cut shor
     var cut: usize = 0;
     while (budget < 10_000) : (budget += 1) {
         var failing = Failing{ .left = budget };
-        const page = page_mod.Page.create(failing.memory(), &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts(), .pictures = pictures.pictures() }) catch continue;
+        const page = page_mod.Page.create(failing.memory(), &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts(), .unicode_base = unicode_tests.base(), .pictures = pictures.pictures() }) catch continue;
         defer page.destroy();
         page.layOut(400, 300) catch {
             cut += 1;
@@ -3516,6 +3520,7 @@ test "a link followed: its address read against the page's with the place it nam
     const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = fixed.fonts(),
+        .unicode_base = unicode_tests.base(),
         .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release, .resolve = Fetched.resolve },
     });
     defer page.destroy();
@@ -3695,7 +3700,7 @@ test "page: a layout stopped mid-way (html.library 1.17): the abort set as a tex
         \\<p>one</p><p>STOP</p><div id=after></div><div id=last></div>
     , .{})).doc;
     defer doc.destroy();
-    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = stopping.fonts() });
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = stopping.fonts(), .unicode_base = unicode_tests.base() });
     defer page.destroy();
     stopping.page = page;
     try testing.expectError(error.Aborted, page.layOut(200, 100));
@@ -3733,7 +3738,7 @@ test "page: flex boxes nested deep, a heading for screen readers absolute in eac
     try markup.appendSlice(testing.allocator, "</div>");
     const doc = (try parse.parse(memory_mod.test_memory, markup.items, .{})).doc;
     defer doc.destroy();
-    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts() });
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts(), .unicode_base = unicode_tests.base() });
     defer page.destroy();
 
     var at_300: [depth][2]page_mod.Rect = undefined;

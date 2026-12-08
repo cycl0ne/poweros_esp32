@@ -392,6 +392,10 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     });
     htmlcompare.root_module.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("html", htmlcompare_html);
+    // The ROM's exec and unicode.library, which a page's layout calls.
+    const htmlcompare_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_rom.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("host_rom", htmlcompare_rom);
     htmlcompare.root_module.addImport("css", svgcompare_css);
     htmlcompare.root_module.addImport("vector", svgcompare_vector);
     htmlcompare.root_module.addImport("vectordirect", vectordirect);

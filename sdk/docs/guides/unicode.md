@@ -20,7 +20,14 @@ gadgets are asked -, keymap.library, console.device, con-handler and
 flashfs-handler ask it what a character is: each opens it at its start
 and keeps it. So does every class library (`sdk.gadgets.Base`), a
 volume's watchers (`dos.notify.Watchers`) and a sort's `locale.Order`.
-A call goes through the
+On the disk, fat-handler and smb-handler compare names by it - and
+smb-handler writes a user's name in capitals by it for NTLM -;
+locale.library takes its classes, its case and an order's base letters
+from it, anvil.library a drawer a drag goes into, textedit.gadget its
+clusters and a search without case, html.library and markdown.datatype
+what each character is, a text's case and where it breaks; `More`,
+`Mount`, `Hash`, `MountShare`, Shares and Sheet open it for what each
+needs. A call goes through the
 jump table; `C:test/UniBench` times it against the same look-up compiled
 into a program - the width, class and folding of each character of a
 text, the text's clusters, and two names compared once folded - and

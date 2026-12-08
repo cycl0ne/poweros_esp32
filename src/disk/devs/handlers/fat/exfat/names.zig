@@ -27,6 +27,7 @@ const fat = sdk.dos.fat;
 const _fat = @import("../_fat.zig");
 const Upcase = @import("upcase.zig").Upcase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const utf8 = sdk.utility.utf8;
 
 /// The longest extension a stand-in keeps, its dot included, in units.
@@ -157,7 +158,7 @@ pub const Wanted = struct {
     /// Whether an entry named `name`, whose stream carries `hash`, is the
     /// one wanted: the same name through the up-case table, or - for a
     /// name dos is given a stand-in for - the same stand-in.
-    pub fn matches(wanted: *const Wanted, ub: *UtilityBase, upcase: *const Upcase, name: []const u16, hash: u16) bool {
+    pub fn matches(wanted: *const Wanted, unicode_base: *UnicodeBase, upcase: *const Upcase, name: []const u16, hash: u16) bool {
         if (fits(name)) {
             if (hash != wanted.hash) return false;
             return upcase.same(wanted.units[0..wanted.len], name);
@@ -165,7 +166,7 @@ pub const Wanted = struct {
         const tag = wanted.tag orelse return false;
         if (tag != hash) return false;
         var buffer: [_fat.fib_name_max]u8 = undefined;
-        return _fat.same(ub, standIn(name, hash, &buffer), wanted.name);
+        return _fat.same(unicode_base, standIn(name, hash, &buffer), wanted.name);
     }
 };
 

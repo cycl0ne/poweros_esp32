@@ -25,7 +25,8 @@
 
 const std = @import("std");
 const css = @import("sdk").css;
-const unicode = @import("sdk").utility.unicode;
+const unicode = @import("sdk").unicode;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
@@ -44,18 +45,18 @@ pub fn active(t: css.TextTransform) bool {
 /// The characters `char` comes to under `t`: as many as three by its case,
 /// each then in full width and full size. `title` says the character
 /// begins a word `capitalize` puts in title case (`capitals`), `final`
-/// that it is a capital sigma at the end of a word (utility's
-/// `finalSigma`). Written to `into`; the answer is the part written.
-pub fn apply(t: css.TextTransform, char: u32, title: bool, final: bool, into: *[3]u32) []const u32 {
+/// that it is a capital sigma at the end of a word (unicode.library's
+/// `IsFinalSigma`). Written to `into`; the answer is the part written.
+pub fn apply(unicode_base: *UnicodeBase, t: css.TextTransform, char: u32, title: bool, final: bool, into: *[3]u32) []const u32 {
     var out: []const u32 = switch (t.kind) {
-        .uppercase => unicode.upperFull(char, into),
-        .lowercase => unicode.lowerFull(char, final, into),
-        .capitalize => if (title) unicode.titleFull(char, into) else one(char, into),
+        .uppercase => into[0..unicode_base.FullCase(char, unicode.UNICODE_UPPER, into)],
+        .lowercase => into[0..unicode_base.FullCase(char, if (final) unicode.UNICODE_LOWER_FINAL else unicode.UNICODE_LOWER, into)],
+        .capitalize => if (title) into[0..unicode_base.FullCase(char, unicode.UNICODE_TITLE, into)] else one(char, into),
         .none, .math_auto => one(char, into),
     };
     if (t.full_width or t.full_size_kana) {
         for (into[0..out.len]) |*c| {
-            if (t.full_width) c.* = unicode.fullWidth(c.*);
+            if (t.full_width) c.* = unicode_base.FullWidthChar(c.*);
             if (t.full_size_kana) c.* = fullSize(c.*);
         }
         out = into[0..out.len];
@@ -75,7 +76,7 @@ const reach_back = 256;
 /// `before`, what the block holds so far - of the characters
 /// `capitalize` puts in title case: the first letter or number of each
 /// word, where it is no capital. Appended to `marks`, in order.
-pub fn capitals(m: Memory, before: []const u8, text: []const u8, marks: *List(u32)) Error!void {
+pub fn capitals(m: Memory, unicode_base: *UnicodeBase, before: []const u8, text: []const u8, marks: *List(u32)) Error!void {
     // The word the text begins in, from the last space before it.
     var from = before.len;
     while (from > 0 and before.len - from < reach_back and before[from - 1] != ' ' and before[from - 1] != '\t') from -= 1;
@@ -86,27 +87,28 @@ pub fn capitals(m: Memory, before: []const u8, text: []const u8, marks: *List(u3
     @memcpy(joined[0..tail.len], tail);
     @memcpy(joined[tail.len..], text);
 
-    var bounds = unicode.wordBreaks(joined);
+    var bounds: unicode.WordBreaker = .{ .text = joined };
     var start: usize = 0;
-    while (bounds.next()) |end| : (start = end) {
+    var end: usize = undefined;
+    while (unicode_base.NextWordBreak(&bounds, &end)) : (start = end) {
         if (end <= tail.len) continue;
         // The word's first letter or number.
         var at = start;
         while (at < end) {
             const char = utf8.read(joined[at..end]).char;
-            if (isLetterUnit(char)) {
-                if (at >= tail.len and unicode.class(char) != .upper) try marks.append(m, @intCast(at - tail.len));
+            if (isLetterUnit(unicode_base, char)) {
+                if (at >= tail.len and unicode_base.CharClass(char) != .upper) try marks.append(m, @intCast(at - tail.len));
                 break;
             }
-            at = unicode.clusterEnd(joined[0..end], at);
+            at = unicode_base.ClusterEnd(joined.ptr, end, at);
         }
     }
 }
 
 /// Whether a cluster that begins with `char` is a typographic letter
 /// unit: a letter or a number (general categories L and N).
-fn isLetterUnit(char: u32) bool {
-    return switch (unicode.class(char)) {
+fn isLetterUnit(unicode_base: *UnicodeBase, char: u32) bool {
+    return switch (unicode_base.CharClass(char)) {
         .upper, .lower, .title, .letter, .digit, .number => true,
         else => false,
     };

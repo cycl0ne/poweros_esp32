@@ -44,6 +44,9 @@
 //! (`page/colourglyph.zig`). A system face is shaped only where its look
 //! asks for features or a language, unkerned unless it asks for that
 //! too, and small capitals a font has none of are made of its capitals.
+//! What each character is and where a text breaks the layout asks
+//! unicode.library, made on the ROM's exec brought up on the host
+//! (`host_rom`).
 //!
 //! **What a page names** - a `<link>`'s sheet, a picture - is read from
 //! the checkout (`--wpt`): an address from `/` from its top, one with a
@@ -142,6 +145,8 @@ const look_mod = @import("look");
 const colourglyph = @import("colourglyph");
 const fontfiles = @import("fontfiles");
 const brotli = @import("brotli");
+const host_rom = @import("host_rom");
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const css = sdk.css;
 const tts = sdk.truetypeshaping;
 const compression = sdk.compression;
@@ -2501,6 +2506,8 @@ const Context = struct {
     /// The checkout.
     root: []const u8,
     fonts: Fonts = .{},
+    /// unicode.library, which a page's layout asks (`unicodeOnHost`).
+    unicode_base: *UnicodeBase,
     /// The page being drawn: its path from the top of the checkout.
     page: []const u8 = "/",
     width: u32 = view_width,
@@ -2799,6 +2806,7 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     const page = try page_mod.Page.create(page_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = ctx.fonts.fonts(),
+        .unicode_base = ctx.unicode_base,
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
@@ -4284,6 +4292,7 @@ fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Ca
     const page = page_mod.Page.create(page_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = ctx.fonts.fonts(),
+        .unicode_base = ctx.unicode_base,
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
@@ -4586,6 +4595,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
     const page = try page_mod.Page.create(page_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = ctx.fonts.fonts(),
+        .unicode_base = ctx.unicode_base,
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
@@ -4705,6 +4715,7 @@ fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []co
     const page = try page_mod.Page.create(page_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = ctx.fonts.fonts(),
+        .unicode_base = ctx.unicode_base,
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
@@ -4959,11 +4970,18 @@ fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, deta
 
 // --- main -----------------------------------------------------------------------------
 
+/// unicode.library as the system has it: exec brought up on the host, the
+/// library made on it and opened.
+fn unicodeOnHost() !*UnicodeBase {
+    try host_rom.exec.setUp();
+    return host_rom.unicode.makeForTests();
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var ctx = Context{ .io = io, .root = "." };
+    var ctx = Context{ .io = io, .root = ".", .unicode_base = try unicodeOnHost() };
     var report: ?[]const u8 = null;
     var summary: ?[]const u8 = null;
     var draw: ?[]const u8 = null;

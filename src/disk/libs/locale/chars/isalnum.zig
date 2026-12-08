@@ -52,7 +52,7 @@ const _chars = @import("_chars.zig");
 /// var after = at;
 /// while (at < name.len and lb.IsAlNum(loc, utf8.next(name, &after))) at = after;
 /// ```
-pub fn IsAlNum(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsAlNum(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.alpha | _chars.digit);
+    return _chars.is(lb.unicode_base, character, _chars.alpha | _chars.digit);
 }

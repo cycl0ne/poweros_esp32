@@ -142,6 +142,7 @@ const inputevent = sdk.devices.inputevent;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const DosPacket = dos.DosPacket;
 const Process = dos.Process;
 const MsgPort = exec.MsgPort;
@@ -153,8 +154,8 @@ const cache_area = @import("cache.zig");
 
 pub const HANDLER_NAME = "fat-handler";
 const HANDLER_VERSION = 1;
-const HANDLER_REVISION = 19;
-const BUILD_DATE = "16.11.2026";
+const HANDLER_REVISION = 20;
+const BUILD_DATE = "08.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++
@@ -339,8 +340,8 @@ const Bodies = struct {
 
     const Which = enum { fat32, exfat };
 
-    fn init(media: *DeviceMedia, ub: *UtilityBase, port: *MsgPort) Bodies {
-        return .{ .fat32 = Fat32.init(media, ub, port), .exfat = Exfat.init(media, ub, port) };
+    fn init(media: *DeviceMedia, ub: *UtilityBase, unicode_base: *UnicodeBase, port: *MsgPort) Bodies {
+        return .{ .fat32 = Fat32.init(media, ub, unicode_base, port), .exfat = Exfat.init(media, ub, unicode_base, port) };
     }
 
     /// The card offered to each; the one whose format it is mounts it.
@@ -469,6 +470,8 @@ const Bodies = struct {
 /// Everything the process keeps, in one allocation.
 const State = struct {
     ub: *UtilityBase,
+    /// unicode.library, by whose folding names are compared.
+    unicode_base: *UnicodeBase,
     media: DeviceMedia,
     bodies: Bodies,
     io: exec.IOStdReq,
@@ -660,7 +663,7 @@ noinline fn begin(sys: *ExecBase, dl: *DosBase, me: *Process, node: *?*dos.DosLi
         return null;
     };
 
-    st.bodies = Bodies.init(&st.media, st.ub, &me.msg_port);
+    st.bodies = Bodies.init(&st.media, st.ub, st.unicode_base, &me.msg_port);
     // The mountlist's Buffers, when it gives any; before a card is
     // mounted, so this cannot fail.
     if (fssm) |startup_msg| if (startup_msg.environ) |env| {
@@ -733,11 +736,14 @@ noinline fn ending(sys: *ExecBase, dl: *DosBase, st: *State, node: ?*dos.DosList
     st.input.close(sys);
     sys.CloseDevice(&st.io.req);
     // The state's own block last, and what is still needed out of it
-    // first: the port the device answered on, and utility.library.
+    // first: the port the device answered on, utility.library and
+    // unicode.library.
     const device_port = st.io.req.message.reply_port;
     const utility = st.ub.lib();
+    const unicode_lib = st.unicode_base.lib();
     sys.FreeVec(st);
     if (device_port) |one| sys.DeleteMsgPort(one);
+    sys.CloseLibrary(unicode_lib);
     sys.CloseLibrary(utility);
     if (asking) |pkt| dl.ReplyPkt(pkt, dos.DOSTRUE, 0);
 }
@@ -786,8 +792,8 @@ fn handle(dl: *DosBase, st: *State, pkt: *DosPacket, port: *MsgPort) void {
     st.label.apply(dl, st.volume);
 }
 
-/// What the handler runs on: utility.library, a port, its state and the
-/// device the startup message names. Null, with the dos error in `code`,
+/// What the handler runs on: utility.library, unicode.library, a port, its
+/// state and the device the startup message names. Null, with the dos error in `code`,
 /// when any of it cannot be had - and then whatever was had is given
 /// back first.
 fn start(sys: *ExecBase, dl: *DosBase, fssm: ?*const dos.FileSysStartupMsg, code: *i32) ?*State {
@@ -795,19 +801,27 @@ fn start(sys: *ExecBase, dl: *DosBase, fssm: ?*const dos.FileSysStartupMsg, code
         code.* = dos.ERROR_INVALID_RESIDENT_LIBRARY;
         return null;
     };
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        sys.CloseLibrary(utility);
+        code.* = dos.ERROR_INVALID_RESIDENT_LIBRARY;
+        return null;
+    };
     const port = sys.CreateMsgPort() orelse {
+        sys.CloseLibrary(unicode_lib);
         sys.CloseLibrary(utility);
         code.* = dos.ERROR_NO_FREE_STORE;
         return null;
     };
     const block = sys.AllocVec(@sizeOf(State), exec.MEMF_CLEAR) orelse {
         sys.DeleteMsgPort(port);
+        sys.CloseLibrary(unicode_lib);
         sys.CloseLibrary(utility);
         code.* = dos.ERROR_NO_FREE_STORE;
         return null;
     };
     const st: *State = @ptrCast(@alignCast(block));
     st.ub = @ptrCast(utility);
+    st.unicode_base = @ptrCast(unicode_lib);
     st.io = .{ .req = .{ .message = .{ .reply_port = port, .length = @sizeOf(exec.IOStdReq) } } };
     st.media = .{ .sys = sys, .dl = dl, .ub = st.ub, .io = &st.io };
 
@@ -818,6 +832,7 @@ fn start(sys: *ExecBase, dl: *DosBase, fssm: ?*const dos.FileSysStartupMsg, code
     if (device[0] == 0 or sys.OpenDevice(device, unit, &st.io.req, flags) != 0) {
         sys.FreeVec(block);
         sys.DeleteMsgPort(port);
+        sys.CloseLibrary(unicode_lib);
         sys.CloseLibrary(utility);
         code.* = dos.ERROR_DEVICE_NOT_MOUNTED;
         return null;
@@ -1018,7 +1033,7 @@ fn addVolume(dl: *DosBase, st: *State, port: *MsgPort) void {
     const label = st.bodies.volumeName();
     for (&st.gone) |*slot| {
         const entry = slot.* orelse continue;
-        if (!_fat.same(st.ub, std.mem.span(entry.name), label)) continue;
+        if (!_fat.same(st.unicode_base, std.mem.span(entry.name), label)) continue;
         entry.task = port;
         slot.* = null;
         st.volume = entry;

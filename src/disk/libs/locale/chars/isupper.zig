@@ -51,7 +51,7 @@ const _chars = @import("_chars.zig");
 /// ```zig
 /// if (lb.IsUpper(loc, key)) shifted = true;
 /// ```
-pub fn IsUpper(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsUpper(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.upper);
+    return _chars.is(lb.unicode_base, character, _chars.upper);
 }

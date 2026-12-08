@@ -51,7 +51,7 @@ const _chars = @import("_chars.zig");
 /// ```zig
 /// const small = lb.ConvToLower(loc, message.code); // a VANILLAKEY
 /// ```
-pub fn ConvToLower(_: *LocaleBase, loc: *const locale.Locale, character: u32) u32 {
+pub fn ConvToLower(lb: *LocaleBase, loc: *const locale.Locale, character: u32) u32 {
     _ = loc;
-    return _chars.toLower(character);
+    return _chars.toLower(lb.unicode_base, character);
 }

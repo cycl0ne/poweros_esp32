@@ -25,6 +25,7 @@ const locale = sdk.locale;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// The bytes a locale keeps its strings in: a country's formats and a
 /// language's 50 words, with room to spare.
@@ -102,6 +103,8 @@ pub const LocaleBase = extern struct {
     dos_base: *DosBase,
     /// utility.library: the hooks, the calendar, the settings' pairs.
     utility_base: *UtilityBase,
+    /// unicode.library: what each character is, its case and its letter.
+    unicode_base: *UnicodeBase,
     /// Taken while a count, the default or the catalog list changes.
     lock: exec.SignalSemaphore = .{},
     /// The default locale, which OpenLocale(null) answers.

@@ -190,6 +190,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const html_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host });
     html_mod.addImport("sdk", sdk);
     html_mod.addImport("test_options", test_options_mod);
+    // unicode.library, which a page's layout calls, on the ROM's exec.
+    html_mod.addImport("host_rom", host_rom);
     html_mod.addImport("css", css_mod);
     disk_test_mod.addImport("html", html_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);

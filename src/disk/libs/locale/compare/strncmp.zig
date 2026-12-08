@@ -73,7 +73,7 @@ const LocaleBase = _base.LocaleBase;
 /// ```zig
 /// if (lb.StrnCmp(loc, left.name, right.name, -1, locale.SC_COLLATE2) > 0) swap(left, right);
 /// ```
-pub fn StrnCmp(_: *LocaleBase, loc: *const locale.Locale, string1: [*:0]const u8, string2: [*:0]const u8, length: i32, compare_type: u32) i32 {
+pub fn StrnCmp(lb: *LocaleBase, loc: *const locale.Locale, string1: [*:0]const u8, string2: [*:0]const u8, length: i32, compare_type: u32) i32 {
     const ext = _base.extOf(loc);
     const order = _compare.orderOf(compare_type);
     const first = if (order == locale.SC_COLLATE2) locale.SC_COLLATE1 else order;
@@ -82,8 +82,8 @@ pub fn StrnCmp(_: *LocaleBase, loc: *const locale.Locale, string1: [*:0]const u8
     var at_one: usize = 0;
     var at_two: usize = 0;
     while (true) {
-        const mine = _compare.nextKey(ext, one, &at_one, first);
-        const theirs = _compare.nextKey(ext, two, &at_two, first);
+        const mine = _compare.nextKey(lb.unicode_base, ext, one, &at_one, first);
+        const theirs = _compare.nextKey(lb.unicode_base, ext, two, &at_two, first);
         if (mine != theirs) return _compare.sign(mine, theirs);
         if (mine == 0) break;
     }
