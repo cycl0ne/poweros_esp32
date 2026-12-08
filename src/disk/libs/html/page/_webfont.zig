@@ -314,6 +314,7 @@ fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.M
                 var fm: truetype.FontMetrics = .{};
                 tb.FontMetrics(opened.outline, &fm);
                 _page.outlineMeasures(fm, em, metrics);
+                _page.widthMeasures(fm, _page.outlineWidths(tb, opened.outline), metrics);
             }
         }
     }

@@ -345,6 +345,34 @@ pub fn charWidth(metrics: seam.Metrics, size: i32) i32 {
     return if (metrics.zero > 0) metrics.zero else @divTrunc(size, 2);
 }
 
+/// How long a field of `n` characters is along its lines, in whole
+/// pixels as 64ths, as Blink's `PreferredContentLogicalWidth` measures
+/// it (since 1.35): a line of text (`line`) `n` of the font's average
+/// characters and what its widest has past one of them, a text field of
+/// lines `n` of them. The average is the font's own (`Metrics.average`),
+/// rounded where that makes it larger; the widest its box's width,
+/// rounded. A font with no average, or one as wide as its full-width
+/// characters (a CJK font's, as Blink's heuristic has it), counts in
+/// the advance of `0` with nothing past it.
+pub fn fieldLength(metrics: seam.Metrics, size: i32, n: u32, line: bool) i32 {
+    const unit: f64 = @floatFromInt(seam.unit);
+    const count: f64 = @floatFromInt(n);
+    // In pixels at the em the font is drawn at, its 64ths.
+    const scale = @as(f64, @floatFromInt(size)) / unit / @as(f64, @floatFromInt(@max(metrics.units_per_em, 1)));
+    const a = @as(f64, @floatFromInt(metrics.average)) * scale;
+    const full = @as(f64, @floatFromInt(if (metrics.ideograph > 0) metrics.ideograph else size)) / unit;
+    var length: f64 = 0;
+    if (metrics.units_per_em > 0 and a > 0 and a < full * 0.9) {
+        const char = @max(a, @round(a));
+        const widest = @round(@as(f64, @floatFromInt(metrics.widest)) * scale);
+        length = if (line and widest > 0) char * (count - 1) + widest else char * count;
+    } else {
+        length = @as(f64, @floatFromInt(charWidth(metrics, size))) / unit * count;
+    }
+    // Whole pixels, up.
+    return @as(i32, @intFromFloat(@ceil(length - 1e-6))) * seam.unit;
+}
+
 /// The room a select's arrow takes at its end, in 64ths: as Blink's
 /// menu list has it for a font of `size`.
 pub fn arrowRoom(size: i32) i32 {

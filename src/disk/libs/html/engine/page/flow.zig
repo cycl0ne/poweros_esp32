@@ -2428,7 +2428,8 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
 
 /// A field's own width, its content box's (`fields.zig`): `size`
 /// characters of a line of text, `cols` of a text field of lines with
-/// room for a bar, 34 of a file field; a select's widest option with
+/// room for a bar - counted as Blink counts them since 1.35
+/// (`fields.fieldLength`) -, 34 of a file field; a select's widest option with
 /// the room for its arrow. Null for one as wide as what it holds - a
 /// button, a list (its options, with room for a bar), a field sized by
 /// its content (`field-sizing: content`).
@@ -2440,8 +2441,8 @@ fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
     const face = try l.face(st.font);
     const ch = fields.charWidth(face.metrics, face.size);
     return switch (box.field) {
-        .text => ch * @as(i32, @intCast(@min(fields.textSize(node), 4096))),
-        .textarea => ch * @as(i32, @intCast(@min(fields.sizeOf(node, "cols", 20), 4096))) + barRoom(st),
+        .text => fields.fieldLength(face.metrics, face.size, @min(fields.textSize(node), 4096), true),
+        .textarea => fields.fieldLength(face.metrics, face.size, @min(fields.sizeOf(node, "cols", 20), 4096), false) + barRoom(st),
         .file => ch * 34,
         .menu => try widestOption(l, node, face, st.text.text_transform) + fields.menu_start + fields.arrowRoom(face.size),
         else => null,

@@ -1077,6 +1077,12 @@ const Fonts = struct {
             .strikeout_offset = scaled(font.strikeout_position, em, upem),
             .strikeout_thickness = scaled(font.strikeout_thickness, em, upem),
         };
+        // Its widths from its tables, as the machine reads them
+        // (`page/_page.zig`'s `outlineWidths`).
+        const widths = seam.tableWidths(tableOf(font, "OS/2"), tableOf(font, "head"));
+        face.metrics.average = widths[0];
+        face.metrics.widest = widths[1];
+        face.metrics.units_per_em = @intCast(@min(font.units_per_em, std.math.maxInt(i32)));
         face.metrics.space = measure(face, " ", .{});
         // Measured as the machine measures them, through its fallback
         // where the font has none.

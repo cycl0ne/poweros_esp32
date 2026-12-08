@@ -4957,3 +4957,22 @@ test "forms used (1.35): a range read right to left - a press at its right end i
     try testing.expect(w.rtl);
     try testing.expectEqual(@as(?f32, 1), w.value);
 }
+
+test "fields (1.35): a line of text and a text field of lines as long as Blink measures them - the font's average, rounded where that makes it larger, and its widest past one; a CJK font's 0" {
+    const fields_mod = @import("../page/fields.zig");
+    // Liberation Sans at 13.333 pixels - 853 64ths, as FreeType takes
+    // it -: an average of 7.72 counted as 8, its box 25 wide.
+    var sans = seam.Metrics{ .ascent = 0, .descent = 0, .zero = 7 * seam.unit, .average = 1187, .widest = 3780, .units_per_em = 2048 };
+    try testing.expectEqual(@as(i32, 177 * seam.unit), fields_mod.fieldLength(sans, 853, 20, true));
+    try testing.expectEqual(@as(i32, 25 * seam.unit), fields_mod.fieldLength(sans, 853, 1, true));
+    try testing.expectEqual(@as(i32, 160 * seam.unit), fields_mod.fieldLength(sans, 853, 20, false));
+    // At 16 an average of 9.27, as it is: 92.7 and 30 past one, up.
+    try testing.expectEqual(@as(i32, 114 * seam.unit), fields_mod.fieldLength(sans, 16 * seam.unit, 10, true));
+    try testing.expectEqual(@as(i32, 93 * seam.unit), fields_mod.fieldLength(sans, 16 * seam.unit, 10, false));
+    // No average: ten of its 0.
+    sans.average = 0;
+    try testing.expectEqual(@as(i32, 70 * seam.unit), fields_mod.fieldLength(sans, 853, 10, true));
+    // Noto Sans CJK's average as wide as an ideograph: its 0 of 7.4.
+    const cjk = seam.Metrics{ .ascent = 0, .descent = 0, .zero = 473, .ideograph = 853, .average = 979, .widest = 3930, .units_per_em = 1000 };
+    try testing.expectEqual(@as(i32, 74 * seam.unit), fields_mod.fieldLength(cjk, 853, 10, true));
+}

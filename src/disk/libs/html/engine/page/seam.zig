@@ -65,6 +65,13 @@ pub const Metrics = struct {
     space: i32 = 0,
     zero: i32 = 0,
     ideograph: i32 = 0,
+    /// The font's own average advance (`OS/2`'s `xAvgCharWidth`) and how
+    /// wide its box is (`head`'s `xMax` less its `xMin`), in its units,
+    /// and the units of its em; 0 where it does not say. What a field's
+    /// `size` and `cols` count in (`fields.fieldLength`, since 1.35).
+    average: i32 = 0,
+    widest: i32 = 0,
+    units_per_em: i32 = 0,
 
     /// `line-height: normal`: the ascent, the descent and the gap, each
     /// in whole pixels.
@@ -72,6 +79,15 @@ pub const Metrics = struct {
         return m.ascent + m.descent + roundPixels(m.line_gap);
     }
 };
+
+/// What a font's `OS/2` and `head` tables, as its file has them, say of
+/// its widths, in its units (`Metrics.average`, `Metrics.widest`): 0
+/// where a table is missing or too short.
+pub fn tableWidths(os2: []const u8, head: []const u8) [2]i32 {
+    const average: i32 = if (os2.len >= 4) std.mem.readInt(i16, os2[2..4], .big) else 0;
+    const widest: i32 = if (head.len >= 42) @as(i32, std.mem.readInt(i16, head[40..42], .big)) - std.mem.readInt(i16, head[36..38], .big) else 0;
+    return .{ @max(average, 0), @max(widest, 0) };
+}
 
 /// 64ths of a pixel rounded to whole pixels, the half away from zero.
 pub fn roundPixels(value: i32) i32 {
