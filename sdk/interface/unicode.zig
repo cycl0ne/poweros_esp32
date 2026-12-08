@@ -44,6 +44,8 @@ pub const LVO = struct {
     pub const IsSpace = libraries.lvo(30);
     pub const IsSoftDotted = libraries.lvo(31);
     pub const CombiningClass = libraries.lvo(32);
+    pub const NormalizeText = libraries.lvo(33);
+    pub const IsNormalized = libraries.lvo(34);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -78,6 +80,8 @@ pub const Fn = struct {
     pub const IsSpace = *const fn (*UnicodeBase, u32) callconv(.c) bool;
     pub const IsSoftDotted = *const fn (*UnicodeBase, u32) callconv(.c) bool;
     pub const CombiningClass = *const fn (*UnicodeBase, u32) callconv(.c) u32;
+    pub const NormalizeText = *const fn (*UnicodeBase, [*]const u8, usize, u32, ?[*]u8, usize) callconv(.c) usize;
+    pub const IsNormalized = *const fn (*UnicodeBase, [*]const u8, usize, u32) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -231,5 +235,15 @@ pub const UnicodeBase = opaque {
     /// The order a mark is sorted in among the marks of a letter: 0 to 254.
     pub fn CombiningClass(self: *UnicodeBase, char: u32) u32 {
         return libraries.call(self, LVO.CombiningClass, Fn.CombiningClass, .{char});
+    }
+
+    /// A text in a normal form (UNICODE_NFC, _NFD, _NFKC, _NFKD) into `into`: the bytes it takes.
+    pub fn NormalizeText(self: *UnicodeBase, text: [*]const u8, length: usize, form: u32, into: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.NormalizeText, Fn.NormalizeText, .{ text, length, form, into, size });
+    }
+
+    /// Whether a text is in a normal form already.
+    pub fn IsNormalized(self: *UnicodeBase, text: [*]const u8, length: usize, form: u32) bool {
+        return libraries.call(self, LVO.IsNormalized, Fn.IsNormalized, .{ text, length, form });
     }
 };

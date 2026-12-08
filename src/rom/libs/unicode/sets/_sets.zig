@@ -13,7 +13,7 @@ pub const Kind = table.Kind;
 pub const Binary = table.Binary;
 
 /// The last code point.
-pub const last_char: u32 = 0x10FFFF;
+const last_char: u32 = 0x10FFFF;
 
 /// The properties with values, as the names of kind `.property` number
 /// them.

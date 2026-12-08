@@ -73,4 +73,9 @@ bool IsSpace(u32 char)
 bool IsSoftDotted(u32 char)
 /// The order a mark is sorted in among the marks of a letter: 0 to 254.
 u32 CombiningClass(u32 char)
+// Normal forms
+/// A text in a normal form (UNICODE_NFC, _NFD, _NFKC, _NFKD) into `into`: the bytes it takes.
+usize NormalizeText([*]const u8 text, usize length, u32 form, ?[*]u8 into, usize size)
+/// Whether a text is in a normal form already.
+bool IsNormalized([*]const u8 text, usize length, u32 form)
 ##end

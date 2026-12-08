@@ -3,14 +3,15 @@
 //! case, its class, the cells it takes, how it stands to the emoji, the
 //! letter under its marks, its mirror, what two characters compose to -
 //! and of a text, where its clusters, lines and words break and how two
-//! texts compare once folded; and the sets of characters a property
-//! names.
+//! texts compare once folded, and its normal forms; and the sets of
+//! characters a property names.
 //!
 //! The calls answer from constant tables, Unicode 18.0.0, which
 //! tools/foldgen writes; they keep no state, so any task, and an
-//! interrupt, may call them at once (`FoldCharSet`, which allocates,
-//! aside). Each call is a file of its own in the folder of its area -
-//! `case/`, `chars/`, `clusters/`, `compare/`, `breaks/`, `sets/`. The jump table is unicode_lvo.zig, the ROM tag and init
+//! interrupt, may call them at once (`FoldCharSet` and the normal
+//! forms, which may allocate, aside). Each call is a file of its own in the folder of its area -
+//! `case/`, `chars/`, `clusters/`, `compare/`, `breaks/`, `sets/`,
+//! `normal/`. The jump table is unicode_lvo.zig, the ROM tag and init
 //! unicode_init.zig, the base unicode_base.zig. This file holds the
 //! names the rest of the kernel reaches the library by, and the tests of
 //! the calls.
@@ -784,6 +785,140 @@ test "what a character is, further: every code point against Unicode's files" {
         if (length != folds[at][0] or !std.mem.eql(u32, into[0..length], folds[at][1 .. 1 + length])) {
             std.debug.print("U+{X}: folds to {d} characters\n", .{ code, length });
             return error.FoldDiffers;
+        }
+    }
+    try tearDown(ub);
+}
+
+/// A text in a normal form, in the test's own memory.
+fn normalized(ub: *sdk.interface.unicode.UnicodeBase, text: []const u8, form: u32) ![]u8 {
+    const size = ub.NormalizeText(text.ptr, text.len, form, null, 0);
+    if (size >= unicode.NORMAL_NOMEMORY) return error.NoForm;
+    const into = try testing.allocator.alloc(u8, size);
+    errdefer testing.allocator.free(into);
+    try testing.expectEqual(size, ub.NormalizeText(text.ptr, text.len, form, into.ptr, size));
+    return into;
+}
+
+test "normal forms: composed, taken apart, compatibility, a buffer too small, through the jump table" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const cases = [_]struct { text: []const u8, nfc: []const u8, nfd: []const u8, nfkc: []const u8, nfkd: []const u8 }{
+        .{ .text = "e\u{301}", .nfc = "\u{E9}", .nfd = "e\u{301}", .nfkc = "\u{E9}", .nfkd = "e\u{301}" },
+        .{ .text = "\u{1E69}", .nfc = "\u{1E69}", .nfd = "s\u{323}\u{307}", .nfkc = "\u{1E69}", .nfkd = "s\u{323}\u{307}" }, // ṩ
+        .{ .text = "s\u{307}\u{323}", .nfc = "\u{1E69}", .nfd = "s\u{323}\u{307}", .nfkc = "\u{1E69}", .nfkd = "s\u{323}\u{307}" },
+        .{ .text = "\u{FB01}", .nfc = "\u{FB01}", .nfd = "\u{FB01}", .nfkc = "fi", .nfkd = "fi" }, // ﬁ
+        .{ .text = "\u{D55C}", .nfc = "\u{D55C}", .nfd = "\u{1112}\u{1161}\u{11AB}", .nfkc = "\u{D55C}", .nfkd = "\u{1112}\u{1161}\u{11AB}" }, // 한
+        .{ .text = "\u{1112}\u{1161}\u{11AB}", .nfc = "\u{D55C}", .nfd = "\u{1112}\u{1161}\u{11AB}", .nfkc = "\u{D55C}", .nfkd = "\u{1112}\u{1161}\u{11AB}" },
+        .{ .text = "\u{212B}", .nfc = "\u{C5}", .nfd = "A\u{30A}", .nfkc = "\u{C5}", .nfkd = "A\u{30A}" }, // Å, the Ångström sign
+        .{ .text = "x\xFFy", .nfc = "x\u{FFFD}y", .nfd = "x\u{FFFD}y", .nfkc = "x\u{FFFD}y", .nfkd = "x\u{FFFD}y" },
+        .{ .text = "", .nfc = "", .nfd = "", .nfkc = "", .nfkd = "" },
+    };
+    for (cases) |case| {
+        const forms = [_]struct { form: u32, expected: []const u8 }{
+            .{ .form = unicode.UNICODE_NFC, .expected = case.nfc },
+            .{ .form = unicode.UNICODE_NFD, .expected = case.nfd },
+            .{ .form = unicode.UNICODE_NFKC, .expected = case.nfkc },
+            .{ .form = unicode.UNICODE_NFKD, .expected = case.nfkd },
+        };
+        for (forms) |one| {
+            const got = try normalized(ub, case.text, one.form);
+            defer testing.allocator.free(got);
+            try testing.expectEqualStrings(one.expected, got);
+            try testing.expectEqual(std.mem.eql(u8, got, case.text), ub.IsNormalized(case.text.ptr, case.text.len, one.form));
+        }
+    }
+    // Whole characters as far as they reach.
+    var small: [4]u8 = @splat(0xAA);
+    const text = "\u{1112}\u{1161}\u{11AB}a";
+    try testing.expectEqual(@as(usize, 4), ub.NormalizeText(text.ptr, text.len, unicode.UNICODE_NFC, &small, 3));
+    try testing.expectEqualSlices(u8, "\u{D55C}\xAA", &small);
+    try testing.expectEqual(@as(usize, 1), ub.NormalizeText("a", 1, unicode.UNICODE_NFC, &small, 0));
+    try testing.expectEqual(unicode.NORMAL_UNKNOWN, ub.NormalizeText("a", 1, 9, null, 0));
+    try testing.expect(!ub.IsNormalized("a", 1, 9));
+    try testing.expect(ub.IsNormalized("plain", 5, unicode.UNICODE_NFKD));
+    // A run of 100 marks, past the 32 on the stack, sorted all the same.
+    var marks: [1 + 100 * 2]u8 = undefined;
+    marks[0] = 'a';
+    for (0..100) |at| {
+        const mark: []const u8 = if (at % 2 == 0) "\u{301}" else "\u{316}"; // 230, 220
+        @memcpy(marks[1 + at * 2 ..][0..2], mark);
+    }
+    const sorted = try normalized(ub, &marks, unicode.UNICODE_NFD);
+    defer testing.allocator.free(sorted);
+    try testing.expectEqualSlices(u8, "\u{316}" ** 50 ++ "\u{301}" ** 50, sorted[1..]);
+    const composed = try normalized(ub, &marks, unicode.UNICODE_NFC);
+    defer testing.allocator.free(composed);
+    try testing.expectEqualSlices(u8, "\u{E1}" ++ "\u{316}" ** 50 ++ "\u{301}" ** 49, composed); // á takes the first acute
+    try tearDown(ub);
+}
+
+test "normal forms: every line of Unicode's NormalizationTest.txt in all four, and every other character as it is" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const listing = try ucdFile("NormalizationTest.txt") orelse return error.SkipZigTest;
+    defer allocator.free(listing);
+    const listed = try allocator.alloc(bool, 0x110000);
+    defer allocator.free(listed);
+    @memset(listed, false);
+    var part: u32 = 0;
+    var checked: usize = 0;
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.startsWith(u8, raw, "@Part")) {
+            part = raw[5] - '0';
+            continue;
+        }
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        // c1;c2;c3;c4;c5: the text, NFC, NFD, NFKC, NFKD.
+        var columns: [5][]u8 = undefined;
+        var fields = std.mem.splitScalar(u8, line, ';');
+        for (&columns) |*column| {
+            var bytes: std.ArrayList(u8) = .empty;
+            var words = std.mem.tokenizeScalar(u8, fields.next().?, ' ');
+            while (words.next()) |word| {
+                const char = try std.fmt.parseInt(u21, word, 16);
+                if (part == 1) listed[char] = true;
+                var encoded: [4]u8 = undefined;
+                try bytes.appendSlice(allocator, encoded[0..try std.unicode.utf8Encode(char, &encoded)]);
+            }
+            column.* = try bytes.toOwnedSlice(allocator);
+        }
+        defer for (columns) |column| allocator.free(column);
+        // NFC: c2 of c1, c2, c3; c4 of c4, c5. NFD: c3 of c1, c2, c3; c5
+        // of c4, c5. NFKC: c4 of all. NFKD: c5 of all.
+        const expected = [4][5]u8{ .{ 1, 1, 1, 3, 3 }, .{ 2, 2, 2, 4, 4 }, .{ 3, 3, 3, 3, 3 }, .{ 4, 4, 4, 4, 4 } };
+        const forms = [4]u32{ unicode.UNICODE_NFC, unicode.UNICODE_NFD, unicode.UNICODE_NFKC, unicode.UNICODE_NFKD };
+        for (forms, expected) |form, wanted| {
+            for (columns, wanted) |column, column_wanted| {
+                const got = try normalized(ub, column, form);
+                defer allocator.free(got);
+                if (!std.mem.eql(u8, got, columns[column_wanted])) {
+                    std.debug.print("NormalizationTest.txt: {s} (form {d})\n", .{ line, form });
+                    return error.FormDiffers;
+                }
+                if (ub.IsNormalized(column.ptr, column.len, form) != std.mem.eql(u8, column, got)) {
+                    std.debug.print("NormalizationTest.txt: {s} (form {d}) IsNormalized\n", .{ line, form });
+                    return error.CheckDiffers;
+                }
+            }
+        }
+        checked += 1;
+    }
+    try testing.expect(checked > 19000);
+    // Part 1 lists every character that changes; every other is itself.
+    var bytes: [4]u8 = undefined;
+    for (0..0x110000) |at| {
+        if (listed[at] or (at >= 0xD800 and at <= 0xDFFF)) continue;
+        const length = try std.unicode.utf8Encode(@intCast(at), &bytes);
+        for ([_]u32{ unicode.UNICODE_NFC, unicode.UNICODE_NFD, unicode.UNICODE_NFKC, unicode.UNICODE_NFKD }) |form| {
+            var into: [8]u8 = undefined;
+            if (ub.NormalizeText(&bytes, length, form, &into, into.len) != length or !std.mem.eql(u8, into[0..length], bytes[0..length])) {
+                std.debug.print("U+{X} changes in form {d}\n", .{ at, form });
+                return error.FormDiffers;
+            }
         }
     }
     try tearDown(ub);

@@ -23,8 +23,10 @@ pub const layout_tables = @sizeOf(usize) == 8;
 
 /// Whether the tables of Unicode's properties are in the library: the
 /// sets `GetCharSet`, `GetCharStrings` and `FoldCharSet` hand out, which
-/// the regular expressions of the 64-bit machines ask for. Where they
-/// are not, those calls answer `CHARSET_ABSENT`.
+/// the regular expressions of the 64-bit machines ask for, the
+/// properties `IsIdStart`, `IsIdContinue`, `IsSpace`, `IsSoftDotted` and
+/// `CombiningClass` answer, the full folding and the normal forms. Where
+/// they are not, those calls answer as their documentation says.
 pub const property_tables = @sizeOf(usize) == 8;
 
 /// LibExpunge: a module in the ROM stays, and every part of the system

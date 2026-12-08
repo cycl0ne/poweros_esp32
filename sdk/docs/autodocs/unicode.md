@@ -29,6 +29,7 @@ Generated from the source by `./zig build autodoc`.
 - [IsFinalSigma](#isfinalsigma) - Whether a capital sigma ends a word.
 - [IsIdContinue](#isidcontinue) - Whether a character may go on in an identifier.
 - [IsIdStart](#isidstart) - Whether a character may start an identifier.
+- [IsNormalized](#isnormalized) - Whether a text is in one of Unicode's normal forms.
 - [IsPictured](#ispictured) - Whether a cluster is drawn as a picture.
 - [IsSoftDotted](#issoftdotted) - Whether a character's dot goes when a mark is put above it.
 - [IsSpace](#isspace) - Whether a character is white space.
@@ -36,6 +37,7 @@ Generated from the source by `./zig build autodoc`.
 - [MirrorChar](#mirrorchar) - The character a character is mirrored to.
 - [NextLineBreak](#nextlinebreak) - The next place a line may break at.
 - [NextWordBreak](#nextwordbreak) - The next place a word begins or ends at.
+- [NormalizeText](#normalizetext) - A text in one of Unicode's four normal forms.
 - [TitleChar](#titlechar) - A character's simple title case.
 - [UpperChar](#upperchar) - A character's simple upper case.
 
@@ -1309,6 +1311,71 @@ None known.
 if (!ub.IsIdStart(first)) return error.NoName;
 ```
 
+## IsNormalized
+
+Whether a text is in one of Unicode's normal forms.
+
+**SYNOPSIS**
+
+```zig
+fn IsNormalized(ub: *UnicodeBase, text: [*]const u8, length: usize, form: u32) bool
+```
+
+**SINCE**
+
+1.4. LVO -140.
+
+**INPUTS**
+
+- `text`, `length`: the text, UTF-8.
+- `form`: `UNICODE_NFC`, `UNICODE_NFD`, `UNICODE_NFKC` or
+  `UNICODE_NFKD`.
+
+**RESULT**
+
+True when `NormalizeText` would give the text back as it is; false
+when it would not, for a text that is no UTF-8, and for a `form`
+that is none of the four.
+
+**BEHAVIOR**
+
+Unicode's quick check first: a mark out of the order of its class,
+or a character the form never holds (NFD_QC, NFC_QC, NFKD_QC,
+NFKC_QC of No), answers false at once; a text with none that the
+form may not hold (Maybe) answers true. Otherwise the text is walked
+to its form and compared as it comes, nothing copied.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no - a run of more than 32 marks allocates.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is kept.
+
+**NOTES**
+
+A text of ASCII alone is in every form. On the ESP32s, whose ROM has
+no normal forms, the answer is true for such a text and false for
+any other.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NormalizeText`
+
+**EXAMPLES**
+
+```zig
+if (!ub.IsNormalized(name.ptr, name.len, sdk.unicode.UNICODE_NFC)) return error.NotComposed;
+```
+
 ## IsPictured
 
 Whether a cluster is drawn as a picture.
@@ -1741,6 +1808,87 @@ None known.
 var breaker: sdk.unicode.WordBreaker = .{ .text = text };
 var at: usize = undefined;
 while (ub.NextWordBreak(&breaker, &at)) { ... } // 5, 6, 10, 11 of "Don't stop."
+```
+
+## NormalizeText
+
+A text in one of Unicode's four normal forms.
+
+**SYNOPSIS**
+
+```zig
+fn NormalizeText(ub: *UnicodeBase, text: [*]const u8, length: usize, form: u32, into: ?[*]u8, size: usize) usize
+```
+
+**SINCE**
+
+1.4. LVO -136.
+
+**INPUTS**
+
+- `text`, `length`: the text, UTF-8.
+- `form`: `UNICODE_NFC` (composed), `UNICODE_NFD` (taken apart),
+  `UNICODE_NFKC` or `UNICODE_NFKD` (the same with the compatibility
+  decompositions: `ﬁ` is `fi`, `²` is `2`, a full-width letter the
+  letter).
+- `into`: where the text in its form goes; null to measure it. Not
+  `text`, nor any part of it.
+- `size`: the bytes `into` holds.
+
+**RESULT**
+
+The bytes the text takes in its form, all of them written when
+`size` is that many or more; with fewer, the whole characters that
+fit. `NORMAL_UNKNOWN` for a `form` that is none of the four,
+`NORMAL_NOMEMORY` when a run of marks found no memory,
+`NORMAL_ABSENT` where the ROM has no normal forms.
+
+**BEHAVIOR**
+
+Unicode's normalization (UAX #15): every character taken apart -
+canonically, and for NFKC and NFKD by its compatibility
+decomposition too -, Hangul's syllables by their arithmetic; the
+marks after a starter sorted by `CombiningClass`, marks of one class
+in their order; for NFC and NFKC each part put together again where
+a composition exists and the composition exclusions allow it. A
+byte that is no UTF-8 is read as U+FFFD.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no - a run of more than 32 marks allocates.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is kept: memory a long run of marks takes is freed before it
+returns. `into` is the caller's.
+
+**NOTES**
+
+Two texts are canonically the same - `é` and `e` with U+0301 - when
+their NFC (or NFD) is; NFKC makes `ﬁ`, `fi` and `ｆｉ` one. A text
+grows by up to three times in NFD, and one character by up to 18 in
+NFKD (U+FDFA). `IsNormalized` answers whether a text already is in a
+form, mostly without walking it. The normal forms are in the ROM of
+the 64-bit machines only.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsNormalized`, `CombiningClass`, `ComposeChars`
+
+**EXAMPLES**
+
+```zig
+const size = ub.NormalizeText(text.ptr, text.len, sdk.unicode.UNICODE_NFC, null, 0);
+if (size >= sdk.unicode.NORMAL_NOMEMORY) return error.NoForm;
+const composed: [*]u8 = @ptrCast(sys.AllocVec(size, sdk.exec.MEMF_ANY) orelse return error.NoMemory);
+_ = ub.NormalizeText(text.ptr, text.len, sdk.unicode.UNICODE_NFC, composed, size);
 ```
 
 ## TitleChar

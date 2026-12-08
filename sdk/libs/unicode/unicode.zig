@@ -43,6 +43,20 @@ pub const CHARSET_LOOSE: u32 = 1 << 0;
 pub const CHARSET_FOLD: u32 = 0;
 pub const CHARSET_UPPER: u32 = 1;
 
+/// The normal forms `NormalizeText` brings a text to: composed, taken
+/// apart, and the same with the compatibility decompositions.
+pub const UNICODE_NFC: u32 = 0;
+pub const UNICODE_NFD: u32 = 1;
+pub const UNICODE_NFKC: u32 = 2;
+pub const UNICODE_NFKD: u32 = 3;
+
+/// What `NormalizeText` answers instead of a size: a form that is none
+/// of the four, no normal forms in this machine's ROM (the ESP32s), no
+/// memory for a long run of marks.
+pub const NORMAL_UNKNOWN: usize = ~@as(usize, 0);
+pub const NORMAL_ABSENT: usize = ~@as(usize, 0) - 1;
+pub const NORMAL_NOMEMORY: usize = ~@as(usize, 0) - 2;
+
 /// The variation selectors behind an emoji: its text form, its picture.
 pub const TEXT_SELECTOR: u32 = 0xFE0E;
 pub const PICTURE_SELECTOR: u32 = 0xFE0F;

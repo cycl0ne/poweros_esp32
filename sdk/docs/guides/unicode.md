@@ -3,8 +3,9 @@
 What each character is, by Unicode's tables: its case, its class, the
 cells of a console it takes, how it stands to the emoji, the letter
 under its marks, its mirror, what two characters compose to - and of a
-text, where its clusters, lines and words break, and how two texts
-compare once folded; and the sets of characters a property names. Every call is in
+text, where its clusters, lines and words break, how two texts compare
+once folded, and its normal forms; and the sets of characters a
+property names. Every call is in
 [`autodocs/unicode.md`](../autodocs/unicode.md).
 
 The library is in the ROM of every machine. Its tables are Unicode
@@ -22,8 +23,9 @@ text out, those calls answer from what is there: `NextLineBreak` and
 the 64-bit ROMs only too: on the ESP32s the set calls answer
 `CHARSET_ABSENT`, `IsIdStart` is a letter, `IsIdContinue` a letter, a
 mark, a digit or `_`, `IsSpace` a space, a separator or TAB to CR,
-`IsSoftDotted` `i` and `j`, `CombiningClass` 0, and `UNICODE_FOLD` the
-simple folding.
+`IsSoftDotted` `i` and `j`, `CombiningClass` 0, `UNICODE_FOLD` the
+simple folding, `NormalizeText` `NORMAL_ABSENT`, and `IsNormalized` is
+true for a text of ASCII alone.
 
 ```zig
 const ub: *sdk.interface.unicode.UnicodeBase = @ptrCast(sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse return error.NoUnicode);
@@ -119,6 +121,34 @@ while (ub.NextWordBreak(&words, &at)) { ... } // 5, 6, 10, 11
 `tailoring` holds CSS's `line-break` strictness, `word-break` and
 whether a soft hyphen is a place to break at. A text stays the
 caller's, unchanged until its walk is done.
+
+## Normal forms
+
+One text can be written in more than one way: `é` as one character or
+as `e` and U+0301, a letter's marks in either order. `NormalizeText`
+brings a text to one of Unicode's four normal forms, and texts that are
+the same come out the same:
+
+| Form | The text |
+| --- | --- |
+| `UNICODE_NFC` | composed: every letter with its marks one character where there is one |
+| `UNICODE_NFD` | taken apart: a letter and its marks, the marks in the order of their classes |
+| `UNICODE_NFKC`, `UNICODE_NFKD` | the same, with the compatibility characters made what they stand for: `ﬁ` is `fi`, `²` is `2`, `Ａ` is `A` |
+
+```zig
+const size = ub.NormalizeText(text.ptr, text.len, sdk.unicode.UNICODE_NFC, null, 0);
+if (size >= sdk.unicode.NORMAL_NOMEMORY) return error.NoForm; // unknown, absent, no memory
+const composed: [*]u8 = @ptrCast(sys.AllocVec(size, sdk.exec.MEMF_ANY) orelse return error.NoMemory);
+defer sys.FreeVec(composed);
+_ = ub.NormalizeText(text.ptr, text.len, sdk.unicode.UNICODE_NFC, composed, size);
+```
+
+With a smaller buffer the whole characters that fit are written and
+the answer is still the size. `IsNormalized` says whether a text
+already is in a form - mostly by Unicode's quick check alone, else by
+walking it to the form and comparing as it goes, nothing copied. A run
+of more than 32 marks on one letter takes memory of its own for as long
+as the call lasts.
 
 ## Sets
 

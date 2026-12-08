@@ -40,6 +40,8 @@ const IsIdContinue = @import("chars/isidcontinue.zig").IsIdContinue;
 const IsSpace = @import("chars/isspace.zig").IsSpace;
 const IsSoftDotted = @import("chars/issoftdotted.zig").IsSoftDotted;
 const CombiningClass = @import("chars/combiningclass.zig").CombiningClass;
+const NormalizeText = @import("normal/normalizetext.zig").NormalizeText;
+const IsNormalized = @import("normal/isnormalized.zig").IsNormalized;
 
 /// unicode.library's interface, as the SDK generates it from
 /// sdk/fd/unicode_lib.fd.
@@ -93,6 +95,8 @@ const contract_files = [_][]const u8{
     @embedFile("chars/isspace.zig"),
     @embedFile("chars/issoftdotted.zig"),
     @embedFile("chars/combiningclass.zig"),
+    @embedFile("normal/normalizetext.zig"),
+    @embedFile("normal/isnormalized.zig"),
 };
 
 fn lvoFoldChar(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
@@ -182,6 +186,12 @@ fn lvoIsSoftDotted(ub: *UnicodeBase, char: u32) callconv(.c) bool {
 fn lvoCombiningClass(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
     return CombiningClass(ub, char);
 }
+fn lvoNormalizeText(ub: *UnicodeBase, text: [*]const u8, length: usize, form: u32, into: ?[*]u8, size: usize) callconv(.c) usize {
+    return NormalizeText(ub, text, length, form, into, size);
+}
+fn lvoIsNormalized(ub: *UnicodeBase, text: [*]const u8, length: usize, form: u32) callconv(.c) bool {
+    return IsNormalized(ub, text, length, form);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -219,6 +229,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoIsSpace),
     vec(lvoIsSoftDotted),
     vec(lvoCombiningClass),
+    vec(lvoNormalizeText),
+    vec(lvoIsNormalized),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
