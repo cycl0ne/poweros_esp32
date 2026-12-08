@@ -32,15 +32,18 @@ const _page = @import("_page.zig");
 /// where anything else changed, or nothing did.
 ///
 /// BEHAVIOR:
-/// A box whose animations or transitions run, that is in no box that
-/// scrolls, is fixed or sticky, and holds none, and that no group of
-/// the page's around it fades, turns or filters, is drawn apart where
-/// nothing bound to the viewport, or drawn over that, may be where it
-/// lands: `HDPL_PAGE` leaves it out, and `HDPL_MOVING` draws it, from
-/// pixels the page keeps of all it holds, moved and faded as it is now.
-/// What is drawn after it where it may be is drawn over it, with what is
-/// bound (`HDPL_VIEWPORT`). Where a box swept before, as it goes round,
-/// is where it is taken to be: what is drawn over it changes no more.
+/// A box whose animations or transitions run, that holds no box that
+/// scrolls, is fixed or sticky, is in none fixed to the viewport or
+/// sticky in it, and that no group of the page's around it fades, turns
+/// or filters, is drawn apart where nothing bound to the viewport, or
+/// drawn over that, may be where it lands - in a box that scrolls,
+/// anywhere in that box as it is scrolled: `HDPL_PAGE` leaves it out,
+/// and `HDPL_MOVING` draws it, from pixels the page keeps of all it
+/// holds, moved and faded as it is now. What is drawn after it where it
+/// may be is drawn over it, with what is bound (`HDPL_VIEWPORT`) - what
+/// the box that scrolls it holds where it is in that box, which scrolls
+/// with it. Where a box swept before, as it goes round, is where it is
+/// taken to be: what is drawn over it changes no more.
 ///
 /// A frame of an animation of `transform`, `translate`, `rotate`, `scale`
 /// or `opacity` - a spinner, a box that fades in - and a `:hover` that

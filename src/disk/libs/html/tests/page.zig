@@ -1812,3 +1812,73 @@ test "html: the boxes that move drawn apart (1.20): what scrolls with the page, 
         }
     }
 }
+
+test "html: the boxes that move drawn apart in a box that scrolls: wherever it is scrolled, the page's part, the box that turns in it (HDPL_MOVING) over that and what is bound over that make the page drawn whole - what is drawn after it in the box over it where it is there, and after the box where the box is -; its pixels kept where the page reaches round it no further than it did" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What draws the groups - the box turned, its layer kept.
+    const vector_init = @import("../../vector/vector_init.zig");
+    const painter = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoVector;
+    const vector_lib: *exec.Library = @ptrCast(@alignCast(painter));
+    defer _ = Rig.sys().RemLibrary(vector_lib);
+    // The box that turns far down the box that scrolls: at its start more
+    // than the page's height below the page's top, where what the page
+    // draws round it is cut (`reachOf`); a red strip over its corner, a
+    // badge after the box over its bottom, a bar fixed to the viewport.
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#box { margin: 10px 0 0 10px; width: 70px; height: 60px; overflow: auto; background: #FFFFFF }
+        \\#s { width: 30px; height: 30px; margin: 185px 0 0 15px; background: #0000FF; animation: spin 1s linear infinite }
+        \\#near { position: relative; height: 10px; margin-top: -20px; background: #FF0000 } .s { height: 200px; background: #00FF00 }
+        \\#badge { position: relative; top: -25px; left: 50px; width: 40px; height: 10px; background: #FF00FF }
+        \\#fix { position: fixed; left: 0; top: 0; width: 100px; height: 8px; background: #FFFF00; z-index: 2 }</style>
+        \\<div id=box><div id=s>AB</div><div id=near>C</div><div class=s>ABC</div></div><div id=badge>D</div><div id=fix>CC</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var damage: graphics.Rect = .{};
+    try testing.expect(hb.AnimatePage(page, &damage) > 0);
+    const box = hb.FindHTMLElement(document, "box").?;
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    const moving_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
+    const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+    var view: Canvas(100, 100) = .{};
+    try view.up(gb, 0xFF000000);
+    defer view.down(gb);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    var alone: Canvas(100, 100) = .{};
+    try alone.up(gb, 0xFF000000);
+    defer alone.down(gb);
+    const area = graphics.Rect{ .max_x = 100, .max_y = 100 };
+    for ([_]i32{ 0, 7, 170, 180, 200, 1000, 160 }) |at| {
+        _ = hb.ScrollNode(page, box, 0, at, &damage);
+        whole.fill(gb, 0xFF000000);
+        hb.DrawPage(page, whole.rp, 0, 0, &area);
+        view.fill(gb, 0xFF000000);
+        alone.fill(gb, 0xFF000000);
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, 0, &area, &page_part));
+        try testing.expect(hb.DrawPageTagList(page, alone.rp, 0, 0, &area, &page_part));
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, 0, &area, &moving_part));
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, 0, &area, &viewport_part));
+        if (firstDifference(&whole.pixels, &view.pixels)) |i| {
+            std.debug.print("the box scrolled {d}: pixel ({d}, {d}) is {x} drawn whole, {x} in parts\n", .{ at, i % 100, i / 100, whole.pixels[i], view.pixels[i] });
+            return error.TestUnexpectedResult;
+        }
+        // Scrolled to it, the box that turns shows - drawn apart: the
+        // page's part has no blue, nor the red strip over it, nor the
+        // badge over the box.
+        if (at == 170) {
+            var blue: usize = 0;
+            for (whole.pixels) |p| blue += @intFromBool(p == 0xFF0000FF);
+            try testing.expect(blue > 400);
+            for (alone.pixels) |p| try testing.expect(p != 0xFF0000FF and p != 0xFFFF0000 and p != 0xFFFF00FF);
+        }
+    }
+}

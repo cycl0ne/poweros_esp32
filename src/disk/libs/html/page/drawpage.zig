@@ -742,15 +742,17 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 const g = h.page.fx.effects.items()[item.effect].group;
                 // One that moves, in the moving part: laid from the layer
                 // kept of it, as it is now; where none is, what it holds
-                // drawn on one, whole and unturned, kept at its end.
+                // drawn on one, whole and unturned, kept at its end. One
+                // a box that scrolls has taken where the page reaches
+                // round it otherwise (`reachOf`), drawn again.
                 var keep = false;
                 if (part == .moving and h.page.layers.movesAt(index)) {
-                    if (keptAt(h, index)) |k| {
+                    if (keptAt(h, index)) |k| if (sameSpan(keptSource(h, g, left, top), k.source)) {
                         past = movingEnd(h, index);
                         const kept = Open{ .rp = to, .surface = surface, .x = ox, .y = oy, .current = current, .cull = cull, .layer = .{ .surface = k.surface.?, .canvas = k.canvas.? }, .layer_rp = undefined, .left = left, .top = top, .source = k.source, .effect = item.effect };
                         if (e.pathOf()) |path| layGroup(e, h, kept, g, path, to, surface, ox, oy, current);
                         continue;
-                    }
+                    };
                     keep = true;
                 }
                 // One with nothing of its own to do, where nothing on the
@@ -763,10 +765,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 }
                 const within_clip = fx.Span{ current.min_x - (ox + left), current.min_y - (oy + top), current.max_x - (ox + left), current.max_y - (oy + top) };
                 // One kept: all it holds, unturned, wherever it moves.
-                var unturned = g;
-                unturned.matrix = null;
-                const everywhere = fx.Span{ -(1 << 24), -(1 << 24), 1 << 24, 1 << 24 };
-                const source = fx.groupSource(if (keep) unturned else g, if (keep) everywhere else within_clip, reachOf(left, top, page_width, page_height), fx.filterReach(&h.page.fx, g)) orelse {
+                const source = (if (keep) keptSource(h, g, left, top) else fx.groupSource(g, within_clip, reachOf(left, top, page_width, page_height), fx.filterReach(&h.page.fx, g))) orelse {
                     hidden += 1;
                     continue;
                 };
@@ -1218,6 +1217,21 @@ fn keptAt(h: *const _page.Held, index: usize) ?_page.Kept {
         if (k.surface != null and k.index == index and k.drawing == h.page.drawing) return k;
     }
     return null;
+}
+
+/// What the layer kept of a group that moves holds, its corner at the
+/// page's (`left`, `top`): all of it, unturned, wherever it moves - as
+/// far round the page as a group is drawn (`reachOf`); null for nothing.
+fn keptSource(h: *const _page.Held, g: fx.Group, left: i32, top: i32) ?fx.Span {
+    var unturned = g;
+    unturned.matrix = null;
+    const everywhere = fx.Span{ -(1 << 24), -(1 << 24), 1 << 24, 1 << 24 };
+    return fx.groupSource(unturned, everywhere, reachOf(left, top, pixels(h.page.width), pixels(h.page.height)), fx.filterReach(&h.page.fx, g));
+}
+
+fn sameSpan(a: ?fx.Span, b: fx.Span) bool {
+    const s = a orelse return false;
+    return std.mem.eql(i32, &s, &b);
 }
 
 /// Where the group that moves at `index` ends in the list, past its

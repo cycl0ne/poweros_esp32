@@ -3865,7 +3865,7 @@ fn expectSetInPlace(laid: *Laid, id: []const u8, set: u32) !void {
     }
 }
 
-test "a page drawn in parts (html.library 1.20): a box whose animation turns it is drawn apart, as a layer that moves (Layers.moving) - what is drawn after it where it lands over it, in the viewport's part -; a frame that turns it moves it alone (moved_apart); one in a box that scrolls, and one that holds one, are not" {
+test "a page drawn in parts (html.library 1.20): a box whose animation turns it is drawn apart, as a layer that moves (Layers.moving) - what is drawn after it where it lands over it, in the viewport's part -; a frame that turns it moves it alone (moved_apart); one in a box that scrolls is too - what is drawn after it in that box over it where it is there, at any scroll, what is drawn after the box where the box is -, one that holds a box that scrolls is not" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
@@ -3911,14 +3911,62 @@ test "a page drawn in parts (html.library 1.20): a box whose animation turns it 
     try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
     try testing.expect(!laid.page.moved_apart);
 
-    // In a box that scrolls, and holding one: in the page's part,
-    // and a frame that turns them moves what is not drawn apart.
+    // In a box that scrolls: drawn apart too. What is drawn after it in
+    // that box - which scrolls with it - is over it where it is there:
+    // the red strip over its corner, not the green one below it, though
+    // each is positioned, drawn in the box's shifts opened again; what is
+    // drawn after the box, where the box is - the blue badge over its
+    // top -, at any scroll; the cyan strip past the box is not.
+    var inner: Laid = undefined;
+    try inner.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#box { height: 40px; overflow: auto } #in { width: 10px; height: 10px; margin: 5px; background: #000000; animation: spin 1s linear infinite }
+        \\#below { position: relative; height: 10px; margin-top: 30px; background: #00FF00 } #near { position: relative; top: -52px; height: 6px; background: #FF0000 }
+        \\#badge { position: relative; top: -40px; height: 5px; background: #0000FF } #past { height: 10px; background: #00FFFF } #later { position: relative; height: 10px; background: #808080 }</style>
+        \\<div id=box><div id=in></div><div id=below></div><div id=near></div><div id=later></div><div style="height: 100px"></div></div>
+        \\<div id=badge></div><div id=past></div><div style="height: 500px"></div>
+    , 100, 100);
+    defer inner.deinit();
+    inner.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    clock.t = 0.1;
+    try inner.page.layOut(100, 100);
+    for ([_]f64{ 0.2, 0.3, 0.4 }, 0..) |t, i| {
+        clock.t = t;
+        try testing.expect(try inner.page.animate() > 0);
+        try testing.expectEqual(page_mod.Redrawn.painted, inner.page.redrawn);
+        if (i > 0) try testing.expect(inner.page.moved_apart);
+        // The box scrolled between frames: what is drawn apart, and over
+        // it, is the same at any scroll.
+        if (i == 1) try testing.expect(try inner.page.scrollNode(byId(&inner, "box"), 0, 20 * 64) != null);
+    }
+    const inner_layers = &inner.page.layers;
+    try testing.expect(inner_layers.apart);
+    try testing.expectEqual(@as(u32, 1), inner_layers.moving_count);
+    const inner_items = inner.page.display.items();
+    try testing.expect(inner_items[inner_layers.moving[0][0]].box.node == byId(&inner, "in"));
+    var inner_above = paint.AboveWalk{ .layers = inner_layers };
+    var seen = [5]bool{ false, false, false, false, false };
+    var over = [5]bool{ false, false, false, false, false };
+    for (inner_items, 0..) |item, index| {
+        if (!paint.draws(item.kind) or item.box.node == null) continue;
+        const in_above = inner_above.holds(index);
+        for ([_][]const u8{ "near", "below", "later", "badge", "past" }, 0..) |name, k| {
+            if (item.box.node != byId(&inner, name)) continue;
+            seen[k] = true;
+            over[k] = over[k] or in_above;
+        }
+    }
+    try testing.expectEqual([5]bool{ true, true, true, true, true }, seen);
+    // The grey strip after the red one in the box is over neither where
+    // it is there - wherever the box puts the red one on the page.
+    try testing.expectEqual([5]bool{ true, false, false, true, false }, over);
+
+    // Holding a box that scrolls: in the page's part, and a frame that
+    // turns it moves what is not drawn apart.
     var other: Laid = undefined;
     try other.init(
         \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
-        \\#box { height: 40px; overflow: auto } #in { width: 10px; height: 10px; animation: spin 1s linear infinite }
         \\#holds { width: 10px; height: 10px; animation: spin 1s linear infinite } #scrolls { height: 10px; overflow: auto }</style>
-        \\<div id=box><div id=in></div><div style="height: 100px"></div></div>
         \\<div id=holds><div id=scrolls><div style="height: 50px"></div></div></div><div style="height: 500px"></div>
     , 100, 100);
     defer other.deinit();
@@ -3931,6 +3979,32 @@ test "a page drawn in parts (html.library 1.20): a box whose animation turns it 
         try testing.expectEqual(page_mod.Redrawn.painted, other.page.redrawn);
         try testing.expect(!other.page.moved_apart);
         try testing.expectEqual(@as(u32, 0), other.page.layers.moving_count);
+    }
+
+    // Where what is drawn after it, where the box that scrolls it may
+    // take it, is more than the viewport's part holds - seventy squares
+    // over the box, each after a strip that is not -, it is not drawn
+    // apart: the page is drawn in parts as without it.
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(testing.allocator);
+    try source.appendSlice(testing.allocator,
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#box { height: 40px; overflow: auto } #in { width: 10px; height: 10px; background: #000000; animation: spin 1s linear infinite }
+        \\.o { position: absolute; left: 0; top: 0; width: 5px; height: 5px; background: #FF0000 } .n { position: relative; height: 2px; background: #00FF00 }</style>
+        \\<div id=box><div id=in></div><div style="height: 100px"></div></div>
+    );
+    for (0..70) |_| try source.appendSlice(testing.allocator, "<div class=o></div><div class=n></div>");
+    var many: Laid = undefined;
+    try many.init(source.items, 100, 100);
+    defer many.deinit();
+    many.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    clock.t = 0.1;
+    try many.page.layOut(100, 100);
+    for ([_]f64{ 0.2, 0.3 }) |t| {
+        clock.t = t;
+        try testing.expect(try many.page.animate() > 0);
+        try testing.expect(many.page.layers.apart);
+        try testing.expectEqual(@as(u32, 0), many.page.layers.moving_count);
     }
 }
 

@@ -296,9 +296,11 @@ pub const Layers = struct {
     /// (`fx.Group.moving`), each whole: drawn apart from both parts, in
     /// the moving part (`DrawPageTagList`'s `HDPL_MOVING`), over the
     /// page's and under the viewport's. In order. Each is in no shift
-    /// and no group that does something, where nothing bound, or drawn
-    /// over it, may be; what is drawn after it where it may be is drawn
-    /// over it, in the viewport's part (`above`).
+    /// bound to the viewport and no group that does something, where
+    /// nothing bound, or drawn over it, may be - in a box that scrolls,
+    /// anywhere in its clip -; what is drawn after it where it may be is
+    /// drawn over it, in the viewport's part (`above`): in the box that
+    /// scrolls it, where it is there, which moves with it.
     moving: [most_moving][2]u32 = undefined,
     moving_count: u32 = 0,
 
@@ -493,14 +495,161 @@ fn landingOf(g: fx_mod.Group, item: *const Item, range: ?[4]i32, clip: Reach) Re
     return meet(movedBy(r, range), clip);
 }
 
+/// A shift open as `layersOf` reads a list: whether what it holds is
+/// bound, how far it may move from where the list has it - null for as
+/// far as a box that scrolls takes it -, and the item's box and kind,
+/// which say how far it moves what it holds: the shifts open as a box's
+/// are opened again around what is drawn of it later - what is
+/// positioned in a box that scrolls - move it as far.
+const Level = struct {
+    bound: bool,
+    range: ?[4]i32,
+    kind: Kind = .scroll,
+    box: ?*const Box = null,
+
+    /// How far it may move what it holds within the shift it is in: as
+    /// far as its box keeps to what it is sticky in; as far as a box
+    /// that scrolls takes it, null.
+    fn local(l: Level) ?[4]i32 {
+        return if (l.kind == .sticky) stickyRange(l.box.?) else null;
+    }
+};
+
+/// How far what is in the shift `levels[to]` may move within the one
+/// `levels[from]` it is in: null for as far as a box that scrolls
+/// between them takes it.
+fn rangeWithin(levels: []const Level, from: usize, to: usize) ?[4]i32 {
+    var r = [4]i32{ 0, 0, 0, 0 };
+    for (levels[from + 1 .. to + 1]) |l| {
+        const m = l.local() orelse return null;
+        r = .{ r[0] +| m[0], r[1] +| m[1], r[2] +| m[2], r[3] +| m[3] };
+    }
+    return r;
+}
+
+/// Whether two rectangles meet, as `Rects.meets` has it: anywhere for
+/// null, nowhere for an empty `a`.
+fn reachesMeet(a: Reach, b: Reach) bool {
+    const x = a orelse return true;
+    const y = b orelse return true;
+    return x[2] > x[0] and y[0] < x[2] and x[0] < y[2] and y[1] < x[3] and x[1] < y[3];
+}
+
+/// The groups that move, as `layersOf` finds them: where each may land
+/// on the page, at any scroll; and, for one in a box that scrolls, where
+/// it lands in the shifts it is in (`local`, the boxes of `depth` of
+/// them in `shifts`) - what is drawn later in the same shifts scrolls
+/// with it, and is over it only where it is drawn there, wherever the
+/// box is scrolled.
+const Movers = struct {
+    at: [Layers.most_moving]Mover = undefined,
+    count: usize = 0,
+
+    /// How deep in shifts a group that moves is followed as it is in
+    /// them; deeper, what is drawn later is taken as anywhere in the
+    /// clip it is in.
+    const most_followed = 4;
+
+    const Mover = struct {
+        lands: Reach,
+        local: Reach,
+        depth: usize,
+        shifts: [most_followed]?*const Box,
+
+        fn of(lands: Reach, local: Reach, levels: []const Level, depth: usize) Mover {
+            var m = Mover{ .lands = lands, .local = local, .depth = depth, .shifts = @splat(null) };
+            if (depth > most_followed) m.depth = 0;
+            for (1..m.depth + 1) |k| m.shifts[k - 1] = levels[k].box;
+            return m;
+        }
+
+        /// Whether what is at `depth` of `levels` is in the shifts it is
+        /// in: those of the same boxes - a box is a shift of one kind at
+        /// a depth, sticky in what holds it, scrolling what it holds -
+        /// move what they hold alike.
+        fn with(m: *const Mover, levels: []const Level, depth: usize) bool {
+            if (m.depth == 0 or depth < m.depth) return false;
+            for (m.shifts[0..m.depth], levels[1 .. m.depth + 1]) |b, l| {
+                if (b != l.box) return false;
+            }
+            return true;
+        }
+    };
+
+    /// Whether what is drawn at `depth` of `levels` - none past the most
+    /// kept beyond them - may be where a group that moves is: what is on
+    /// the page at any scroll `page`, and `own` - where it is in the
+    /// list, not moved by the shifts it is in, unclipped; null for not
+    /// known.
+    fn meets(m: *const Movers, levels: []const Level, depth: usize, beyond: usize, page: Reach, own: Reach) bool {
+        for (m.at[0..m.count]) |*g| {
+            if (beyond > 0 or !g.with(levels, depth)) {
+                if (reachesMeet(g.lands, page)) return true;
+                continue;
+            }
+            const r = own orelse return true;
+            if (reachesMeet(g.local, movedBy(r, rangeWithin(levels, g.depth, depth)))) return true;
+        }
+        return false;
+    }
+
+    /// What is drawn over what is bound or moves at `depth` of `levels`
+    /// - on the page at any scroll `page`, `own` in the list -, kept as
+    /// it is in the shifts of a group of `movers` that moves in a box
+    /// that scrolls, with what is kept before it in the same shifts:
+    /// what is drawn later there is over it only where it meets it there.
+    /// False where it is in no such shifts, or there is no room.
+    fn keep(f: *Movers, movers: *const Movers, levels: []const Level, depth: usize, beyond: usize, page: Reach, own: Reach) bool {
+        if (beyond > 0) return false;
+        const r = own orelse return false;
+        for (movers.at[0..movers.count]) |*m| {
+            if (!m.with(levels, depth)) continue;
+            const local = movedBy(r, rangeWithin(levels, m.depth, depth)) orelse return false;
+            if (f.count > 0) {
+                const last = &f.at[f.count - 1];
+                if (last.depth == m.depth and std.mem.eql(?*const Box, &last.shifts, &m.shifts)) {
+                    last.lands = joinedReach(last.lands, page);
+                    last.local = joinedReach(last.local, local);
+                    return true;
+                }
+            }
+            if (f.count == f.at.len) return false;
+            f.at[f.count] = .{ .lands = page, .local = local, .depth = m.depth, .shifts = m.shifts };
+            f.count += 1;
+            return true;
+        }
+        return false;
+    }
+};
+
+/// Both `a` and `b`: null for anywhere; an empty one adds nothing.
+fn joinedReach(a: Reach, b: Reach) Reach {
+    const x = a orelse return null;
+    const y = b orelse return null;
+    if (y[2] <= y[0] or y[3] <= y[1]) return x;
+    if (x[2] <= x[0] or x[3] <= x[1]) return y;
+    return .{ @min(x[0], y[0]), @min(x[1], y[1]), @max(x[2], y[2]), @max(x[3], y[3]) };
+}
+
 /// A display list's `Layers`: read through once as it is made, for a
-/// page `size` large in 64ths and a viewport `port` large.
+/// page `size` large in 64ths and a viewport `port` large. A group that
+/// moves in a box that scrolls may be anywhere in its clip as the box is
+/// scrolled, and what is drawn after it there - but for what scrolls
+/// with it - is drawn over it: where that is more than the viewport's
+/// part holds, read again without them, so that the page is drawn in
+/// parts still.
 pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32) Layers {
+    var scrolled = false;
+    const layers = layersWith(items, fx, size, port, true, &scrolled);
+    if (!layers.apart and scrolled) return layersWith(items, fx, size, port, false, &scrolled);
+    return layers;
+}
+
+/// `layersOf`, the groups that move in boxes that scroll drawn apart
+/// with `in_scrolls`, and whether any is put in `scrolled`.
+fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32, in_scrolls: bool, scrolled: *bool) Layers {
     var layers: Layers = .{};
-    // The shifts open, as deep as they are kept: whether what they hold
-    // is bound, and how far it may move from where the list has it -
-    // null for as far as a box that scrolls takes it.
-    const Level = struct { bound: bool, range: ?[4]i32 };
+    // The shifts open, as deep as they are kept (`Level`).
     var levels: [most_shifts + 1]Level = undefined;
     levels[0] = .{ .bound = false, .range = .{ 0, 0, 0, 0 } };
     var depth: usize = 0;
@@ -524,16 +673,19 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
     var above_depth: usize = 0;
     var above_from: usize = 0;
     // Where what is bound may be, at any scroll - a rectangle for each
-    // box bound -; and what is drawn above it.
+    // box bound -; and what is drawn above it: what is drawn in the
+    // shifts of a group that moves in a box that scrolls where it is in
+    // them (`Movers.keep`).
     var bound = Rects{};
     var above = Rects{};
+    var framed = Movers{};
     var first_bound = true;
     // The groups that move: where each may be, and how deep in one the
     // list is - what it holds goes with it, whole -, where it began.
-    var moving = Rects{};
+    var moving = Movers{};
     var moving_depth: usize = 0;
     var moving_from: usize = 0;
-    var moving_lands: Reach = null;
+    var mover: Movers.Mover = undefined;
     var moving_pixels: u64 = 0;
     for (items, 0..) |*item, index| {
         const level = levels[depth];
@@ -569,6 +721,8 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                         } else null,
                         else => null,
                     },
+                    .kind = item.kind,
+                    .box = item.box,
                 };
             },
             .unshift => {
@@ -632,16 +786,22 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                 // or what is above it, may be.
                 if (above_depth == 0 and held == 0 and doing and (!first_bound or layers.moving_count > 0)) {
                     open.lands = landingOf(g, item, level.range, clips[clip_depth]);
-                    open.above = bound.meets(open.lands) or above.meets(open.lands) or moving.meets(open.lands);
+                    const own = landingOf(g, item, .{ 0, 0, 0, 0 }, null);
+                    open.above = bound.meets(open.lands) or above.meets(open.lands) or
+                        framed.meets(&levels, depth, beyond, open.lands, own) or moving.meets(&levels, depth, beyond, open.lands, own);
                 }
                 // One that reads what is under it, drawn over what is
                 // bound: in the viewport's part, it would read that alone.
                 if (reads and (open.above or above_depth > 0)) layers.apart = false;
                 // One that moves, where nothing it would be drawn under
-                // is in another part: drawn apart, whole.
-                if (g.moving and !reads and !open.above and above_depth == 0 and held == 0 and depth == 0 and beyond == 0 and layers.moving_count < Layers.most_moving) moves: {
+                // is in another part: drawn apart, whole. In a box that
+                // scrolls - which is in no shift bound to the viewport -
+                // it may be anywhere in its clip, as the box is scrolled,
+                // and moves with what is drawn in it.
+                if (g.moving and !reads and !open.above and above_depth == 0 and held == 0 and (depth == 0 or in_scrolls) and beyond == 0 and layers.moving_count < Layers.most_moving) moves: {
                     const lands = landingOf(g, item, level.range, clips[clip_depth]) orelse break :moves;
-                    if (bound.meets(lands) or above.meets(lands)) break :moves;
+                    const own = landingOf(g, item, .{ 0, 0, 0, 0 }, null);
+                    if (bound.meets(lands) or above.meets(lands) or framed.meets(&levels, depth, beyond, lands, own)) break :moves;
                     const ink = g.ink orelse break :moves;
                     const area = @as(u64, @intCast(ink[2] - ink[0])) * @as(u64, @intCast(ink[3] - ink[1]));
                     if (moving_pixels + area > Layers.most_moving_pixels) break :moves;
@@ -650,7 +810,8 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     group_depth += 1;
                     moving_depth = 1;
                     moving_from = index;
-                    moving_lands = lands;
+                    mover = Movers.Mover.of(lands, own, &levels, depth);
+                    if (depth > 0) scrolled.* = true;
                     continue;
                 }
                 group_stack[group_depth] = open;
@@ -673,8 +834,8 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                 if (moving_depth > 0) {
                     moving_depth -= 1;
                     if (moving_depth == 0) {
-                        moving.begin();
-                        moving.add(moving_lands);
+                        moving.at[moving.count] = mover;
+                        moving.count += 1;
                         layers.moving[layers.moving_count] = .{ @intCast(moving_from), @intCast(index + 1) };
                         layers.moving_count += 1;
                     }
@@ -700,9 +861,12 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                 }
                 // Drawn after what is bound or moves and where it, or
                 // what is drawn over it, may be: over it too.
-                if (bound.meets(reach) or above.meets(reach) or moving.meets(reach)) {
-                    if (!layers.joins(index)) above.begin();
-                    above.add(reach);
+                const own = inkOf(item);
+                if (bound.meets(reach) or above.meets(reach) or framed.meets(&levels, depth, beyond, reach, own) or moving.meets(&levels, depth, beyond, reach, own)) {
+                    if (!framed.keep(&moving, &levels, depth, beyond, reach, own)) {
+                        if (!layers.joins(index)) above.begin();
+                        above.add(reach);
+                    }
                     if (!layers.addAbove(index, index + 1)) layers.apart = false;
                 }
             },
