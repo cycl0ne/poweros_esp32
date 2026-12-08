@@ -1048,18 +1048,39 @@ pub const Page = struct {
         const ground = if (page.cascade) |c| s.vtable.systemColour(s.context, c, root.style, .canvas) else 0xFFFFFFFF;
         if (page.cascade) |c| p.accent = s.vtable.systemColour(s.context, c, root.style, .accent_color);
         defer p.deinit();
+        const canvas_size = [2]i32{ page.width, page.height };
         try p.page(root, page.width, page.height, ground);
         page.painted_caret = p.caret;
         page.canvas_from = p.canvas_from;
         page.drawing +%= 1;
         page.moved_apart = false;
         page.reachOfDisplay();
+        page.growCanvas(p.canvas_items, canvas_size);
         page.inkOfGroups();
         if (page.fx.backdrops) page.markIsolating();
         page.markMoving();
         const v = page.viewportRect();
         page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] });
         page.options.fonts.painted();
+    }
+
+    /// The canvas as large as the page is, once what it draws has been
+    /// reached (`reachOfDisplay`): its colours - the ground and the
+    /// background the root gave it - painted `was` large, as large as the
+    /// root and the viewport, made as large as all the page reaches. A
+    /// root as high as the viewport (`html, body { height: 100% }`, as
+    /// Wikipedia has it) under a page that goes on past it had the
+    /// canvas end there, and nothing under the page's margins below it
+    /// (since 1.26; CSS Backgrounds 3's 2.11.1 has the canvas reach as
+    /// far as the page does). A picture or gradient on the canvas keeps
+    /// the size it was painted at.
+    fn growCanvas(page: *Page, span: [2]usize, was: [2]i32) void {
+        if (page.width == was[0] and page.height == was[1]) return;
+        for (page.display.items()[span[0]..span[1]]) |*item| {
+            if (item.kind != .rect or item.x != 0 or item.y != 0 or item.width != was[0] or item.height != was[1]) continue;
+            item.width = page.width;
+            item.height = page.height;
+        }
     }
 
     /// The viewport held to the page as large as it is now.

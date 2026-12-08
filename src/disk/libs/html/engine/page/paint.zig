@@ -1358,6 +1358,9 @@ pub const Painter = struct {
     paths: ?seam.Paths = null,
     /// The box whose background the canvas took: it draws none itself.
     canvas_from: ?*const Box = null,
+    /// The items of the display list the canvas was painted as (`page`),
+    /// from and up to: its ground and the background it took.
+    canvas_items: [2]usize = .{ 0, 0 },
     /// The root's opacity is the root element group's, laid over its
     /// background and its content together: its own group then fades
     /// nothing.
@@ -2386,6 +2389,7 @@ pub const Painter = struct {
             }
         }
         p.canvas_from = from;
+        const canvas_start = p.list.len;
         try p.rect(root, 0, 0, width, height, ground);
         // The root element group (Compositing 1's §3.3) starts here: the
         // root's background in it, the canvas's own ground not.
@@ -2402,6 +2406,7 @@ pub const Painter = struct {
         }
         const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
         try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
+        p.canvas_items = .{ canvas_start, p.list.len };
         try p.unit(root, root.x, root.y, null, &.{});
         // Its transform and filter over what is on the canvas, not the
         // canvas's background.

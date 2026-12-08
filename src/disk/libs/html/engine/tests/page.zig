@@ -4319,3 +4319,23 @@ test "vertical-rl (row 17): a vertical-lr root in a page that <body> makes verti
     defer laid.deinit();
     try expectRect(&laid, "body", .{ 350, 0, 50, 300 });
 }
+
+test "the canvas reaches as far as the page does, past a root as high as the viewport (1.26)" {
+    // Wikipedia's: the root and the body as high as the viewport, the
+    // page going on past them. The canvas - its ground and the body's
+    // colour it took - as large as the page, not as the root.
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html, body { height: 100%; margin: 0 } body { background-color: #f8f9fa } div { height: 500px; margin: 0 20px; background: white }</style><body><div></div>
+    , 100, 100);
+    defer laid.deinit();
+    const items = laid.page.display.items();
+    try testing.expect(laid.page.height >= 500 * seam.unit);
+    try testing.expectEqual(paint.Kind.rect, items[0].kind);
+    try testing.expectEqual(laid.page.width, items[0].width);
+    try testing.expectEqual(laid.page.height, items[0].height);
+    try testing.expectEqual(paint.Kind.rect, items[1].kind);
+    try testing.expectEqual(@as(u32, 0xFFF8F9FA), items[1].colour);
+    try testing.expectEqual(laid.page.width, items[1].width);
+    try testing.expectEqual(laid.page.height, items[1].height);
+}
