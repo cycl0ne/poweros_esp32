@@ -171,7 +171,17 @@ pub const Flags = packed struct(u32) {
     /// container, its child: across all its columns, between the
     /// column sets before and after it; a flow root.
     spanner: bool = false,
-    _: u9 = 0,
+    /// A ruby pair (CSS Ruby 1, `ruby.zig`): an anonymous inline box in
+    /// its ruby's style around a base and the annotations paired with
+    /// it, laid out on its line as one piece.
+    ruby_column: bool = false,
+    /// A ruby annotation in a pair: an atomic box laid out apart, over or
+    /// under its base, that takes no room along the line.
+    ruby_annotation: bool = false,
+    /// It holds a ruby's base or annotation out of a ruby, which gets one
+    /// as the builder leaves it (`ruby.adopt`).
+    ruby_orphans: bool = false,
+    _: u6 = 0,
 };
 
 /// Whether a box and what it holds lay out the same whatever height

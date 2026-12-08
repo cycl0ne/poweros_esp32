@@ -1,0 +1,1051 @@
+// SPDX-License-Identifier: MIT
+//! Ruby (CSS Ruby 1), laid out across, in horizontal lines. Since 1.27.
+//!
+//! **The boxes** (`form`, CSS Ruby 1's 2): a ruby container's children -
+//! an inline `ruby`'s or a `block ruby`'s - are put in pairs once the
+//! builder leaves it. A run of bases - each an `rb`, or a run of other
+//! content, an anonymous base; an `rbc` is looked through - and the
+//! annotations after them - a run of `rt`s, or an `rtc` - make a
+//! segment, and in each segment the annotations of each level pair with
+//! the bases in order; an `rtc` with no `rt` in it spans them all. White
+//! space at the ends of the ruby, of its bases and of its annotations,
+//! and between annotations, goes; white space between segments and
+//! between bases stays between the pairs. Each base that has an
+//! annotation goes into a ruby column (`Flags.ruby_column`) with its
+//! annotations: an anonymous inline box in the ruby's style, the base's
+//! boxes first and the annotations after them, each an atomic box of its
+//! own (`Flags.ruby_annotation`); an annotation with no base left for it
+//! gets a column with an empty base, and a base without one stays what
+//! it was, inline content of the line. A spanning annotation goes into a
+//! column around its whole segment. In a ruby a block is an inline block
+//! (`inContext`, 2.1), and an `rt` or an `rtc` out of a ruby gets an
+//! anonymous one of its own (`adopt`, 2.2).
+//!
+//! **On the line** (the hooks `line.zig` marks "Ruby"): a column is an
+//! inline box whose content, the base, is laid out with the line's -
+//! broken where Unicode's rules break it, reordered by the bidirectional
+//! algorithm, justified, measured and drawn as any text of the line -;
+//! its annotations are laid out apart, each as wide as its content, and
+//! take no room along the line and no place in its text. No line breaks
+//! inside a column (`fit`); one may between columns, where the ruby
+//! wraps, though its `rb`s do not (`line.zig`'s `wrapsBetween`), and a
+//! ruby's text keeps no line feed (`suppressBreaks`). Where an
+//! annotation is wider than its base, the column takes its width: the
+//! room left is shared out as the base's `ruby-align` says (`shares`) -
+//! at the ends, and between its
+//! characters for `space-around` and `space-between`, where a line of
+//! `text-align: justify` would widen it: after a space, beside a CJK
+//! character - and the annotation hangs over text beside it as Blink
+//! has it: at most half its font's size, no further than that end's
+//! share of the room, over text of the ruby's size or less, and not over
+//! another column. Where the base is wider, the annotation takes the
+//! column's width, its content set in it as its own `ruby-align` says
+//! (`place`). An annotation sits on the base (`vertical`): over the
+//! content areas of its base, the ruby's own font among them, and over
+//! the annotations before it - those of a ruby in the base too -, or
+//! under them for `ruby-position: under`; the line grows where the
+//! annotations reach past its half-leading. Over or under inline blocks
+//! of the base at the line's top or bottom, it goes there with them, the
+//! one set apart from the other (`setApart`).
+//!
+//! An annotation is painted, hit - before the base's text under it - and
+//! given in the page's text as the inline block it is, after its base.
+//!
+//! Not yet: ruby in vertical lines (the plan's row 17, after C2),
+//! `inter-character` (it sits over), `ruby-merge`, the annotations of a
+//! spanning segment stacked otherwise than level by level from the
+//! base's pairs out, a column cut by a forced break in its base laid out
+//! as such.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const utf8 = @import("sdk").utility.utf8;
+const memory_mod = @import("../memory.zig");
+const Memory = memory_mod.Memory;
+const List = memory_mod.List;
+const Pool = memory_mod.Pool;
+const seam = @import("seam.zig");
+const box_mod = @import("box.zig");
+const flow = @import("flow.zig");
+const line = @import("line.zig");
+
+const Box = box_mod.Box;
+const Item = box_mod.Item;
+const Fragment = box_mod.Fragment;
+const Layout = flow.Layout;
+const Error = memory_mod.Error;
+const left = box_mod.left;
+const right = box_mod.right;
+
+// --- the boxes -----------------------------------------------------------------
+
+/// A ruby container: the box of `display: ruby` or `block ruby`.
+pub fn isContainer(box: *const Box) bool {
+    const d = box.style.box.display;
+    if (d.internal != .none or d.inside != .ruby or box.flags.anonymous) return false;
+    if (box.kind != .@"inline" and box.kind != .block) return false;
+    return box.part == .none and box.field == .none and !box.flags.replaced;
+}
+
+/// Whether what goes into `box` is in a ruby's context, where a block is
+/// an inline block (CSS Ruby 1's 2.1): a ruby container, a base, an
+/// annotation or a container of either - or an inline box in one, as
+/// the browsers inlinify through them.
+pub fn inContext(box: *const Box) bool {
+    var at: ?*const Box = box;
+    while (at) |b| : (at = b.parent) {
+        if (isContainer(b)) return true;
+        if (b.kind != .@"inline") return false;
+        if (!b.flags.anonymous and isInternal(b.style.box.display)) return true;
+    }
+    return false;
+}
+
+fn isInternal(d: css.Display) bool {
+    return switch (d.internal) {
+        .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
+        else => false,
+    };
+}
+
+/// Whether `box`, just left, is a base, an annotation or a container of
+/// either out of its place (CSS Ruby 1's 2.2): its parent no ruby
+/// container - nor a base container in one -, and for an annotation no
+/// annotation container either. Its parent gets an anonymous ruby
+/// around it as it is left (`adopt`).
+pub fn isOrphan(box: *const Box) bool {
+    if (box.kind != .@"inline" or box.flags.anonymous) return false;
+    const internal = box.style.box.display.internal;
+    if (!isInternal(box.style.box.display)) return false;
+    var parent = box.parent orelse return false;
+    if (parent.kind == .@"inline" and !parent.flags.anonymous) {
+        const of = parent.style.box.display.internal;
+        if (internal == .ruby_text and of == .ruby_text_container) return false;
+        if (of == .ruby_base_container and internal != .ruby_base_container) parent = parent.parent orelse return true;
+    }
+    return !isContainer(parent);
+}
+
+/// What a ruby container's child is to its pairs.
+const Role = enum { other, space, base, bases, annotation, annotations };
+
+fn roleOf(box: *const Box) Role {
+    if (box.kind == .text) return if (isCollapsibleSpace(box)) .space else .other;
+    if (box.kind != .@"inline" or box.flags.anonymous or box.out != .none) return .other;
+    return switch (box.style.box.display.internal) {
+        .ruby_base => .base,
+        .ruby_base_container => .bases,
+        .ruby_text => .annotation,
+        .ruby_text_container => .annotations,
+        else => .other,
+    };
+}
+
+/// A text of white space alone that collapses.
+fn isCollapsibleSpace(box: *const Box) bool {
+    return box.style.text.white_space_collapse == .collapse and isSpaceText(box);
+}
+
+/// A text of white space alone.
+fn isSpaceText(box: *const Box) bool {
+    if (box.kind != .text or box.pseudo != .none) return false;
+    for (box.text[box.text_from..]) |c| switch (c) {
+        ' ', '\t', '\n', '\r', '\x0C' => {},
+        else => return false,
+    };
+    return true;
+}
+
+/// A base of a segment: a run of the ruby's children; white space
+/// between two bases is one too, but pairs with nothing.
+const Base = struct { first: u32, end: u32, paired: bool = true };
+
+/// A level of a segment's annotations: an `rtc`, or a run of `rt`s - the
+/// children from `first` to `end`, the white space among them dropped.
+const Level = struct { container: ?*Box = null, first: u32 = 0, end: u32 = 0 };
+
+/// A ruby's segments formed, as the builder leaves its container
+/// `ruby`: its children put in pairs, each in a column, in its place.
+pub fn form(memory: Memory, pool: *Pool, ruby: *Box) Error!void {
+    var f = Former{ .memory = memory, .pool = pool, .holder = ruby };
+    defer f.deinit();
+    try f.pair();
+}
+
+/// The bases, annotations and containers of either out of their place
+/// among `parent`'s children (`isOrphan`): each run of them, with the
+/// white space between, in an anonymous ruby of `parent`'s style, put
+/// in pairs, as CSS Ruby 1's 2.2 makes it.
+pub fn adopt(memory: Memory, pool: *Pool, parent: *Box) Error!void {
+    var at = parent.first;
+    while (at) |first| {
+        if (!isLost(first)) {
+            at = first.next;
+            continue;
+        }
+        // The run: to its last box of ruby, past white space between.
+        var last = first;
+        var scan = first.next;
+        while (scan) |x| : (scan = x.next) {
+            if (isLost(x)) {
+                last = x;
+            } else if (!isSpaceText(x)) break;
+        }
+        const after = last.next;
+        var before: ?*Box = null;
+        if (parent.first != first) {
+            var p = parent.first;
+            while (p) |x| : (p = x.next) {
+                if (x.next == first) {
+                    before = x;
+                    break;
+                }
+            }
+        }
+        const ruby = pool.create(Box) orelse return error.OutOfMemory;
+        ruby.* = .{ .kind = .@"inline", .style = parent.style, .flags = .{ .anonymous = true } };
+        var move: ?*Box = first;
+        while (move) |x| {
+            move = if (x == last) null else x.next;
+            ruby.append(x);
+        }
+        ruby.parent = parent;
+        ruby.next = after;
+        if (before) |b| b.next = ruby else parent.first = ruby;
+        if (after == null) parent.last = ruby;
+        var f = Former{ .memory = memory, .pool = pool, .holder = ruby };
+        defer f.deinit();
+        try f.pair();
+        at = after;
+    }
+}
+
+/// A box of ruby out of its place among its parent's children.
+fn isLost(box: *const Box) bool {
+    return switch (roleOf(box)) {
+        .base, .bases, .annotation, .annotations => isOrphan(box),
+        else => false,
+    };
+}
+
+const Former = struct {
+    memory: Memory,
+    pool: *Pool,
+    /// The ruby container whose children are put in pairs.
+    holder: *Box,
+    /// Its children, an `rbc`'s in its place.
+    kids: List(*Box) = .{},
+    bases: List(Base) = .{},
+    levels: List(Level) = .{},
+    /// What the holder holds once its pairs are made, in order.
+    out: List(*Box) = .{},
+    /// The annotations of a segment's levels, level by level, and where
+    /// each level's begin; and those that span it.
+    annotations: List(*Box) = .{},
+    level_starts: List(u32) = .{},
+    spanning: List(*Box) = .{},
+    segment: List(*Box) = .{},
+
+    fn deinit(f: *Former) void {
+        const m = f.memory;
+        f.kids.deinit(m);
+        f.bases.deinit(m);
+        f.levels.deinit(m);
+        f.out.deinit(m);
+        f.annotations.deinit(m);
+        f.level_starts.deinit(m);
+        f.spanning.deinit(m);
+        f.segment.deinit(m);
+    }
+
+    fn pair(f: *Former) Error!void {
+        const m = f.memory;
+        try suppressBreaks(f.pool, f.holder);
+        var at = f.holder.first;
+        while (at) |kid| : (at = kid.next) {
+            if (roleOf(kid) == .bases) {
+                var inner = kid.first;
+                while (inner) |x| : (inner = x.next) try f.kids.append(m, x);
+            } else try f.kids.append(m, kid);
+        }
+        const kids = f.kids.items();
+        const n: u32 = @intCast(kids.len);
+        var annotating = false;
+        var run_start: ?u32 = null;
+        var i: u32 = 0;
+        while (i < n) {
+            switch (roleOf(kids[i])) {
+                .space => {
+                    var j = i + 1;
+                    while (j < n and roleOf(kids[j]) == .space) j += 1;
+                    const next: ?Role = if (j < n) roleOf(kids[j]) else null;
+                    const to_annotation = next != null and (next.? == .annotation or next.? == .annotations);
+                    if (annotating) {
+                        // Between annotations, or at the end: gone.
+                        // Between segments: kept between them.
+                        if (next != null and !to_annotation) {
+                            try f.endSegment();
+                            annotating = false;
+                            for (kids[i..j]) |kid| try f.out.append(m, kid);
+                        }
+                    } else if (run_start != null and next != null and next.? == .other) {
+                        // Inside an anonymous base.
+                    } else {
+                        try f.endRun(&run_start, i);
+                        // At the start, or before the annotations: gone;
+                        // between bases, kept between them.
+                        if (next != null and !to_annotation and f.bases.len > 0) {
+                            try f.bases.append(m, .{ .first = i, .end = j, .paired = false });
+                        }
+                    }
+                    i = j;
+                    continue;
+                },
+                .other => {
+                    if (annotating) {
+                        try f.endSegment();
+                        annotating = false;
+                    }
+                    if (run_start == null) run_start = i;
+                },
+                .base, .bases => {
+                    if (annotating) {
+                        try f.endSegment();
+                        annotating = false;
+                    }
+                    try f.endRun(&run_start, i);
+                    try f.bases.append(m, .{ .first = i, .end = i + 1 });
+                },
+                .annotation => {
+                    try f.endRun(&run_start, i);
+                    annotating = true;
+                    const levels = f.levels.items();
+                    if (levels.len > 0 and levels[levels.len - 1].container == null) {
+                        levels[levels.len - 1].end = i + 1;
+                    } else try f.levels.append(m, .{ .first = i, .end = i + 1 });
+                },
+                .annotations => {
+                    try f.endRun(&run_start, i);
+                    annotating = true;
+                    try f.levels.append(m, .{ .container = kids[i] });
+                },
+            }
+            i += 1;
+        }
+        try f.endRun(&run_start, n);
+        try f.endSegment();
+        f.holder.first = null;
+        f.holder.last = null;
+        for (f.out.items()) |box| f.holder.append(box);
+    }
+
+    /// An anonymous base ends before `at`.
+    fn endRun(f: *Former, run_start: *?u32, at: u32) Error!void {
+        const from = run_start.* orelse return;
+        run_start.* = null;
+        // White space at its end is the base container's: gone.
+        var end = at;
+        while (end > from and roleOf(f.kids.items()[end - 1]) == .space) end -= 1;
+        if (end > from) try f.bases.append(f.memory, .{ .first = from, .end = end });
+    }
+
+    /// The segment of the bases and levels gathered put in pairs, into
+    /// `out`.
+    fn endSegment(f: *Former) Error!void {
+        const m = f.memory;
+        defer {
+            f.bases.len = 0;
+            f.levels.len = 0;
+        }
+        const kids = f.kids.items();
+        // The bases' white space at the segment's end pairs with nothing
+        // and shows nothing: gone.
+        while (f.bases.len > 0 and !f.bases.items()[f.bases.len - 1].paired) f.bases.len -= 1;
+        f.annotations.len = 0;
+        f.level_starts.len = 0;
+        f.spanning.len = 0;
+        f.segment.len = 0;
+        var most: usize = 0;
+        for (f.levels.items()) |level| {
+            const start: u32 = @intCast(f.annotations.len);
+            try f.level_starts.append(m, start);
+            if (level.container) |rtc| {
+                if (holdsAnnotation(rtc)) {
+                    try f.annotationsIn(rtc);
+                } else {
+                    try f.spanning.append(m, rtc);
+                }
+            } else {
+                for (kids[level.first..level.end]) |kid| {
+                    if (roleOf(kid) == .annotation) try f.annotations.append(m, kid);
+                }
+            }
+            most = @max(most, f.annotations.len - start);
+        }
+        try f.level_starts.append(m, @intCast(f.annotations.len));
+        var paired: usize = 0;
+        for (f.bases.items()) |base| {
+            if (!base.paired) {
+                for (kids[base.first..base.end]) |kid| try f.segment.append(m, kid);
+                continue;
+            }
+            if (paired < most) {
+                const column = try f.newColumn();
+                for (kids[base.first..base.end]) |kid| column.append(kid);
+                f.annotate(column, paired);
+                try f.segment.append(m, column);
+            } else {
+                for (kids[base.first..base.end]) |kid| try f.segment.append(m, kid);
+            }
+            paired += 1;
+        }
+        // Annotations past the bases: over empty ones.
+        while (paired < most) : (paired += 1) {
+            const column = try f.newColumn();
+            f.annotate(column, paired);
+            try f.segment.append(m, column);
+        }
+        if (f.spanning.len > 0) {
+            const column = try f.newColumn();
+            for (f.segment.items()) |box| column.append(box);
+            for (f.spanning.items()) |rtc| {
+                makeAnnotation(rtc);
+                column.append(rtc);
+            }
+            f.segment.len = 0;
+            try f.segment.append(m, column);
+        }
+        try f.out.appendSlice(m, f.segment.items());
+    }
+
+    /// The annotations of each level paired with the base `index` put in
+    /// `column`, after its base.
+    fn annotate(f: *Former, column: *Box, index: usize) void {
+        const starts = f.level_starts.items();
+        for (starts[0 .. starts.len - 1], starts[1..]) |start, end| {
+            if (start + index >= end) continue;
+            const a = f.annotations.items()[start + index];
+            makeAnnotation(a);
+            column.append(a);
+        }
+    }
+
+    /// The annotations of an `rtc` that holds an `rt`: its `rt`s, and
+    /// each run of other content in it an anonymous one; its white space
+    /// between them gone, and it no box of its own any more.
+    fn annotationsIn(f: *Former, rtc: *Box) Error!void {
+        const m = f.memory;
+        var at = rtc.first;
+        var run: ?*Box = null;
+        while (at) |kid| {
+            at = kid.next;
+            switch (roleOf(kid)) {
+                .annotation => {
+                    run = null;
+                    try f.annotations.append(m, kid);
+                },
+                .space => if (run) |r| r.append(kid),
+                else => {
+                    if (run == null) {
+                        const anonymous = f.pool.create(Box) orelse return error.OutOfMemory;
+                        anonymous.* = .{ .kind = .@"inline", .node = rtc.node, .style = rtc.style, .line = rtc.line, .flags = .{ .anonymous = true } };
+                        try f.annotations.append(m, anonymous);
+                        run = anonymous;
+                    }
+                    run.?.append(kid);
+                },
+            }
+        }
+        // A run's white space at its end goes.
+        for (f.annotations.items()) |a| {
+            if (!a.flags.anonymous or a.node != rtc.node) continue;
+            trimEnd(a);
+        }
+    }
+
+    fn newColumn(f: *Former) Error!*Box {
+        const column = f.pool.create(Box) orelse return error.OutOfMemory;
+        column.* = .{ .kind = .@"inline", .style = f.holder.style, .line = f.holder.line, .flags = .{ .anonymous = true, .ruby_column = true } };
+        return column;
+    }
+};
+
+/// The line feeds white space keeps in a ruby's text spaces (CSS Ruby
+/// 1's 3.3, as Blink and Gecko suppress them): in what `box` holds, the
+/// inline boxes in it and its bases' and annotations' content - the
+/// texts copied, of the same length.
+fn suppressBreaks(pool: *Pool, box: *Box) Error!void {
+    var at = box.first;
+    while (at) |kid| : (at = kid.next) {
+        switch (kid.kind) {
+            .text => {
+                const keeps = switch (kid.style.text.white_space_collapse) {
+                    .collapse, .preserve_spaces => false,
+                    else => true,
+                };
+                if (!keeps or std.mem.indexOfScalarPos(u8, kid.text, kid.text_from, '\n') == null) continue;
+                const copy = pool.alloc(u8, kid.text.len) orelse return error.OutOfMemory;
+                for (kid.text, copy) |c, *d| d.* = if (c == '\n') ' ' else c;
+                kid.text = copy;
+            },
+            .@"inline" => try suppressBreaks(pool, kid),
+            .inline_block => if (kid.flags.ruby_annotation) try suppressBreaks(pool, kid),
+            else => {},
+        }
+    }
+}
+
+/// Whether an `rtc` holds an `rt`.
+fn holdsAnnotation(rtc: *const Box) bool {
+    var at = rtc.first;
+    while (at) |kid| : (at = kid.next) {
+        if (roleOf(kid) == .annotation) return true;
+    }
+    return false;
+}
+
+/// A box's white space at its end dropped.
+fn trimEnd(box: *Box) void {
+    while (true) {
+        const last = box.last orelse return;
+        if (roleOf(last) != .space) return;
+        var at = box.first;
+        if (at == last) {
+            box.first = null;
+            box.last = null;
+            return;
+        }
+        while (at) |x| : (at = x.next) {
+            if (x.next == last) {
+                x.next = null;
+                box.last = x;
+                break;
+            }
+        }
+    }
+}
+
+/// An annotation made an atomic box, laid out apart: a flow root of
+/// lines, what it holds being inline.
+fn makeAnnotation(box: *Box) void {
+    box.kind = .inline_block;
+    box.flags.flow_root = true;
+    box.flags.ruby_annotation = true;
+    box.flags.lines = box.first != null;
+}
+
+// --- on the line ---------------------------------------------------------------
+
+/// Whether `item` is an annotation of the column `column`.
+fn annotationOf(item: Item, column: *const Box) bool {
+    return item.kind == .atomic and item.box.flags.ruby_annotation and item.box.parent == column;
+}
+
+/// How an annotation sits on its line: on the base of the column it is
+/// in, whose `open` item is `column` and whose content is the items
+/// after it - over their content areas, the column's own font among
+/// them, the annotations of rubies in it and those before it in the
+/// column too, or under them -; `outer` its margin box's height.
+pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u32, outer: i32, under: bool) line.Vertical {
+    const cv = verticals[column];
+    // From the block's baseline, up and down.
+    var above: i32 = cv.font_ascent - cv.shift;
+    var below: i32 = cv.font_descent + cv.shift;
+    // The tallest of its inline blocks at the line's top, and at its
+    // bottom.
+    var top: i32 = 0;
+    var bottom: i32 = 0;
+    for (items[column + 1 ..], verticals[column + 1 ..]) |item, v| {
+        switch (item.kind) {
+            .text, .open => {
+                above = @max(above, v.font_ascent - v.shift);
+                below = @max(below, v.font_descent + v.shift);
+            },
+            .atomic => switch (v.edge) {
+                .no => {
+                    above = @max(above, v.ascent - v.shift);
+                    below = @max(below, v.descent + v.shift);
+                },
+                .top => top = @max(top, v.ascent + v.descent),
+                .bottom => bottom = @max(bottom, v.ascent + v.descent),
+            },
+            else => {},
+        }
+    }
+    // A base at the line's top or bottom: the annotation there with it,
+    // the line as tall as both (`place` sets them apart).
+    if (top > 0) return .{ .parent = column, .edge = .top, .ascent = top + outer };
+    if (bottom > 0) return .{ .parent = column, .edge = .bottom, .descent = bottom + outer };
+    if (under) return .{ .parent = column, .shift = cv.shift, .ascent = cv.shift - below, .descent = below + outer - cv.shift };
+    return .{ .parent = column, .shift = cv.shift, .ascent = above + cv.shift + outer, .descent = -above - cv.shift };
+}
+
+/// How the room a column's annotation leaves past its base is shared
+/// out: before the base, at each opportunity in it, and after it.
+pub const Shares = struct { start: i32 = 0, gap: i32 = 0, end: i32 = 0 };
+
+/// `ruby-align` (CSS Ruby 1's 4.3): `extra` shared out over a content of
+/// `n` opportunities - for `space-around` half a gap at each end, for
+/// `space-between` none; either centred where there is no opportunity.
+pub fn shares(extra: i32, n: u32, how: css.RubyAlign) Shares {
+    if (extra <= 0) return .{};
+    const count: i32 = @intCast(n);
+    switch (how) {
+        .start => return .{ .end = extra },
+        .center => {},
+        .space_between => if (count > 0) {
+            const gap = @divTrunc(extra, count);
+            return .{ .gap = gap, .end = extra - gap * count };
+        },
+        .space_around => if (count > 0) {
+            const share = @divTrunc(extra, 2 * count + 2);
+            return .{ .start = share, .gap = 2 * share, .end = extra - share - 2 * share * count };
+        },
+    }
+    const half = @divTrunc(extra, 2);
+    return .{ .start = half, .end = extra - half };
+}
+
+/// Whether text in a base or an annotation may widen between `a` and
+/// `b`, as `text-align: justify` would: after white space, and beside a
+/// CJK character (Gecko's ranges of them).
+fn opportunity(a: u32, b: u32) bool {
+    if (b == ' ') return false;
+    if (a == ' ') return true;
+    return isCjk(a) or isCjk(b);
+}
+
+fn isCjk(c: u32) bool {
+    return (c >= 0x1100 and c <= 0x11FF) or (c >= 0x2E80 and c <= 0x312F) or (c >= 0x3190 and c <= 0xABFF) or
+        (c >= 0xAC00 and c <= 0xD7AF) or (c >= 0xF900 and c <= 0xFAFF) or (c >= 0xFF5E and c <= 0xFF9F) or
+        (c >= 0x20000 and c <= 0x3FFFF);
+}
+
+const no_char: u32 = std.math.maxInt(u32);
+
+/// The opportunities in `text`, `prev` the character before it, and
+/// left the last of it.
+fn opportunitiesIn(text: []const u8, prev: *u32) u32 {
+    var n: u32 = 0;
+    var at: usize = 0;
+    while (at < text.len) {
+        const c = utf8.next(text, &at);
+        if (prev.* != no_char and opportunity(prev.*, c)) n += 1;
+        prev.* = c;
+    }
+    return n;
+}
+
+/// Each column of a block's content made one piece for breaking - no
+/// line breaks inside it -, as wide as its widest annotation where that
+/// is wider than its base: its base's `ruby-align` sets the room left at
+/// its ends, less what the annotation hangs over text beside it, in the
+/// column's padding, the opportunities' gaps put with its end (`spread`
+/// puts them in place). An annotation's width is in `least`; it breaks
+/// nothing and takes nothing, for the least width too.
+pub fn fit(text: []const u8, items: []Item, units: []line.Unit, least: []const i32) void {
+    for (units, 0..) |u, i| {
+        const column = items[u.item].box;
+        if (items[u.item].kind != .open or !column.flags.ruby_column) continue;
+        var j = i + 1;
+        while (j < units.len) : (j += 1) {
+            const it = items[units[j].item];
+            if (it.kind == .close and it.box == column) break;
+        }
+        if (j == units.len) continue;
+        units[j].break_before = false;
+        var base: i32 = 0;
+        var widest: i32 = 0;
+        var widest_box: ?*Box = null;
+        var n: u32 = 0;
+        var prev = no_char;
+        var based = false;
+        for (units[i + 1 .. j]) |*v| {
+            v.break_before = false;
+            const it = items[v.item];
+            if (annotationOf(it, column)) {
+                if (widest_box == null or least[v.item] > widest) {
+                    widest = least[v.item];
+                    widest_box = it.box;
+                }
+                v.least = 0;
+                continue;
+            }
+            if (v.tab != null) continue;
+            base += v.width;
+            switch (it.kind) {
+                .text => {
+                    n += opportunitiesIn(text[v.start..v.end], &prev);
+                    if (v.end > v.start) based = true;
+                },
+                .atomic => {
+                    prev = no_char;
+                    based = true;
+                },
+                else => {},
+            }
+        }
+        const extra = widest - base;
+        if (extra <= 0) continue;
+        const s = shares(extra, n, column.style.text.ruby_align);
+        const size = column.style.font.size;
+        const half = @divTrunc(seam.fromPx(widest_box.?.style.font.size), 2);
+        // Over an empty base, nothing hangs.
+        const before = if (based) textBeside(items, units, i, -1, size) else null;
+        const after = if (based) textBeside(items, units, j, 1, size) else null;
+        const hang_start = if (before) |w| @min(@min(s.start, half), w) else 0;
+        const hang_end = if (after) |w| @min(@min(s.end, half), w) else 0;
+        const rtl = column.style.text.direction == .rtl;
+        const start_side: usize = if (rtl) right else left;
+        const end_side: usize = if (rtl) left else right;
+        column.padding[start_side] = s.start - hang_start;
+        column.padding[end_side] = s.end - hang_end + s.gap * @as(i32, @intCast(n));
+        items[units[i].item].width = column.padding[start_side];
+        items[units[j].item].width = column.padding[end_side];
+        units[i].width = column.padding[start_side];
+        units[i].least = units[i].width;
+        units[j].width = column.padding[end_side];
+        units[j].least = units[j].width;
+    }
+}
+
+/// The width of the text beside the unit `at`, before it (`step` -1) or
+/// after it (1), that an annotation may hang over: past the edges of
+/// inline boxes but a column's, of a size no larger than `size`.
+fn textBeside(items: []const Item, units: []const line.Unit, at: usize, step: isize, size: f32) ?i32 {
+    var k: isize = @intCast(at);
+    while (true) {
+        k += step;
+        if (k < 0 or k >= units.len) return null;
+        const u = units[@intCast(k)];
+        const it = items[u.item];
+        switch (it.kind) {
+            .open, .close => if (it.box.flags.ruby_column) return null,
+            .text => {
+                if (u.tab != null or u.end == u.start or it.style.font.size > size) return null;
+                return u.width;
+            },
+            else => return null,
+        }
+    }
+}
+
+/// A line just built, from `first` of `fragments`: each column on it
+/// whole spread over its width - its base's pieces moved apart at their
+/// opportunities where its annotation is wider, the base's `ruby-align`
+/// sharing out the room as `fit` did -, and its annotations put over
+/// the column, as wide as it. `least` holds each annotation's width.
+pub fn spread(l: *Layout, text: []const u8, items: []const Item, least: []const i32, fragments: *List(Fragment), first: u32) Error!void {
+    var k: usize = first;
+    while (k < fragments.len) : (k += 1) {
+        const f = fragments.items()[k];
+        if (f.kind != .box or !f.has_start or !f.has_end) continue;
+        const column = items[f.item].box;
+        if (!column.flags.ruby_column) continue;
+        // A column bidi cut in parts keeps its pieces where they are.
+        var parts: usize = 0;
+        for (fragments.items()[first..]) |g| {
+            if (g.kind == .box and g.item == f.item) parts += 1;
+        }
+        if (parts != 1) continue;
+        try spreadColumn(l, text, items, least, fragments, first, k);
+    }
+}
+
+fn spreadColumn(l: *Layout, text: []const u8, items: []const Item, least: []const i32, fragments: *List(Fragment), first: u32, at: usize) Error!void {
+    const m = l.memory;
+    const f = fragments.items()[at];
+    const open = f.item;
+    const column = items[open].box;
+    var close = open + 1;
+    while (close < items.len and !(items[close].kind == .close and items[close].box == column)) close += 1;
+    const inside = struct {
+        fn of(item: u32, o: u32, c: u32) bool {
+            return item > o and item < c;
+        }
+    }.of;
+    const rtl = column.style.text.direction == .rtl;
+    const base_left = f.x + column.padding[left];
+    const base_width = f.width - column.padding[left] - column.padding[right];
+    var widest: i32 = 0;
+    for (fragments.items()[first..]) |g| {
+        if (g.kind == .atomic and inside(g.item, open, close) and annotationOf(items[g.item], column)) widest = @max(widest, least[g.item]);
+    }
+    const extra = widest - base_width;
+    var region_left = base_left;
+    var region_width = base_width;
+    if (extra > 0) {
+        // The base's pieces, from the left; its text cut at its
+        // opportunities.
+        var pieces: List(u32) = .{};
+        defer pieces.deinit(m);
+        var k: usize = first;
+        while (k < fragments.len) : (k += 1) {
+            const g = fragments.items()[k];
+            if (!inside(g.item, open, close) or annotationOf(items[g.item], column)) continue;
+            if (g.kind == .text and !g.rtl() and !g.hyphen and !g.tab) k += try cutAtOpportunities(l, text, items, fragments, k);
+        }
+        k = first;
+        while (k < fragments.len) : (k += 1) {
+            const g = fragments.items()[k];
+            if (g.kind == .text and inside(g.item, open, close)) try pieces.append(m, @intCast(k));
+        }
+        sortByX(fragments.items(), pieces.items());
+        // Where the opportunities are, from the left.
+        var marks: List(i32) = .{};
+        defer marks.deinit(m);
+        var prev = no_char;
+        for (pieces.items()) |p| {
+            const g = fragments.items()[p];
+            const bytes = text[g.start..g.end];
+            if (bytes.len == 0) continue;
+            var c_at: usize = 0;
+            const c = utf8.next(bytes, &c_at);
+            if (prev != no_char and opportunity(prev, c)) try marks.append(m, g.x);
+            var last_at: usize = 0;
+            var last = c;
+            while (last_at < bytes.len) last = utf8.next(bytes, &last_at);
+            prev = if (g.rtl()) c else last;
+        }
+        const n: u32 = @intCast(marks.len);
+        const s = shares(extra, n, column.style.text.ruby_align);
+        region_left = base_left - if (rtl) s.end + s.gap * @as(i32, @intCast(n)) else s.start;
+        region_width = base_width + extra;
+        if (s.gap > 0) {
+            for (fragments.items()[first..]) |*g| {
+                if (!inside(g.item, open, close) or annotationOf(items[g.item], column)) continue;
+                const x0 = shifted(marks.items(), g.x, s.gap, rtl, false);
+                if (g.kind == .box) {
+                    const x1 = shifted(marks.items(), g.x + g.width, s.gap, rtl, true);
+                    g.width = g.width + x1 - x0;
+                }
+                g.x += x0;
+            }
+        }
+        // Over the ends of its line: not hung over what is not there.
+        var line_left: i32 = std.math.maxInt(i32);
+        var line_right: i32 = std.math.minInt(i32);
+        for (fragments.items()[first..]) |g| {
+            if (g.kind == .atomic and items[g.item].box.flags.ruby_annotation) continue;
+            if (g.kind == .out) continue;
+            line_left = @min(line_left, g.x);
+            line_right = @max(line_right, g.x + g.width);
+        }
+        if (region_left + region_width > line_right) region_left = line_right - region_width;
+        if (region_left < line_left) region_left = line_left;
+    }
+    for (fragments.items()[first..]) |*g| {
+        if (g.kind != .atomic or !inside(g.item, open, close) or !annotationOf(items[g.item], column)) continue;
+        const b = items[g.item].box;
+        g.x = region_left + b.margin[left];
+        g.width = @max(b.width, region_width - b.margin[left] - b.margin[right]);
+    }
+}
+
+/// How far what begins at `x` moves: `gap` for each opportunity left of
+/// it, one at `x` too - for content read from right to left, back for
+/// each right of it. What ends at `x` (`end`) is before one there.
+fn shifted(marks: []const i32, x: i32, gap: i32, rtl: bool, end: bool) i32 {
+    var count: i32 = 0;
+    for (marks) |mark| {
+        if (rtl) {
+            if (mark > x or (mark == x and end)) count += 1;
+        } else {
+            if (mark < x or (mark == x and !end)) count += 1;
+        }
+    }
+    return if (rtl) -gap * count else gap * count;
+}
+
+/// The fragments at `indices` put in order of where they are, from the
+/// left.
+fn sortByX(fragments: []const Fragment, indices: []u32) void {
+    const Context = struct {
+        frags: []const Fragment,
+        fn less(ctx: @This(), a: u32, b: u32) bool {
+            return ctx.frags[a].x < ctx.frags[b].x;
+        }
+    };
+    std.sort.insertion(u32, indices, Context{ .frags = fragments }, Context.less);
+}
+
+/// The text fragment at `at`, read from left to right, cut into pieces
+/// at its opportunities, each measured; how many were put in after it.
+fn cutAtOpportunities(l: *Layout, text: []const u8, items: []const Item, fragments: *List(Fragment), at: usize) Error!usize {
+    const m = l.memory;
+    const f = fragments.items()[at];
+    const item = items[f.item];
+    const face = item.face orelse return 0;
+    const spacing = line.spacingOf(l, item.style);
+    var cuts: [64]u32 = undefined;
+    var count: usize = 0;
+    var prev = no_char;
+    var i: usize = f.start;
+    while (i < f.end and count < cuts.len) {
+        const here = i;
+        const c = utf8.next(text[0..f.end], &i);
+        if (prev != no_char and opportunity(prev, c)) {
+            cuts[count] = @intCast(here);
+            count += 1;
+        }
+        prev = c;
+    }
+    if (count == 0) return 0;
+    var x = f.x;
+    var from = f.start;
+    for (0..count + 1) |p| {
+        const to = if (p < count) cuts[p] else f.end;
+        var piece = f;
+        piece.start = from;
+        piece.end = to;
+        piece.x = x;
+        piece.width = l.fonts.widthRead(face.font, text[from..to], spacing, false);
+        if (p == 0) fragments.items()[at] = piece else try fragments.insert(m, at + p, piece);
+        x += piece.width;
+        from = to;
+    }
+    return count;
+}
+
+/// The annotations on the lines of a block just laid out: each as wide
+/// as `spread` made its fragment, what it holds set in that room as its
+/// own `ruby-align` says.
+pub fn place(l: *Layout, out: *box_mod.Lines) Error!void {
+    for (out.lines) |ln| {
+        const frags = out.fragments[ln.first..][0..ln.count];
+        for (frags) |*f| {
+            if (f.kind != .atomic) continue;
+            const b = out.items[f.item].box;
+            if (!b.flags.ruby_annotation) continue;
+            setApart(out.items, frags, f);
+            if (f.width <= b.width) continue;
+            b.width = f.width;
+            if (b.lines) |lines| try alignContent(l, b, lines);
+        }
+    }
+}
+
+/// An annotation `a` put on the line's top or bottom with inline blocks
+/// of its base there (`vertical`), and those inline blocks, set apart:
+/// the one over or under the others.
+fn setApart(items: []const Item, frags: []Fragment, a: *Fragment) void {
+    const b = items[a.item].box;
+    var open = a.item;
+    while (open > 0 and !(items[open].kind == .open and items[open].box == b.parent)) open -= 1;
+    var top: i32 = 0;
+    var bottom: i32 = 0;
+    for (frags) |g| {
+        if (g.kind != .atomic or g.item <= open or g.item >= a.item) continue;
+        const x = items[g.item].box;
+        if (x.flags.ruby_annotation) continue;
+        const height = x.margin[box_mod.top] + x.height + x.margin[box_mod.bottom];
+        switch (x.style.box.vertical_align.kind) {
+            .top => top = @max(top, height),
+            .bottom => bottom = @max(bottom, height),
+            else => {},
+        }
+    }
+    if (top == 0 and bottom == 0) return;
+    const outer = if (b.style.text.visibility == .collapse) 0 else b.margin[box_mod.top] + b.height + b.margin[box_mod.bottom];
+    const under = b.style.text.ruby_position == .under;
+    const edge: css.VerticalAlignKind = if (top > 0) .top else .bottom;
+    // Over the base: it goes down past the annotation at the top, stays
+    // at the bottom; under it: the annotation goes down past it, and the
+    // base up at the bottom.
+    if (under) a.y += if (top > 0) top else bottom;
+    const shift: i32 = if (!under and top > 0) outer else if (under and top == 0) -outer else 0;
+    if (shift == 0) return;
+    for (frags) |*g| {
+        if (g.kind != .atomic or g.item <= open or g.item >= a.item) continue;
+        const x = items[g.item].box;
+        if (!x.flags.ruby_annotation and x.style.box.vertical_align.kind == edge) g.y += shift;
+    }
+}
+
+/// An annotation's lines set in its content box, wider than they were
+/// laid out in: each line's room shared out as its `ruby-align` says.
+fn alignContent(l: *Layout, b: *Box, lines: *box_mod.Lines) Error!void {
+    const m = l.memory;
+    const how = b.style.text.ruby_align;
+    const rtl = b.style.text.direction == .rtl;
+    var all: List(Fragment) = .{};
+    defer all.deinit(m);
+    const new_lines = l.pool.alloc(box_mod.Line, lines.lines.len) orelse return error.OutOfMemory;
+    for (lines.lines, new_lines) |ln, *nl| {
+        nl.* = ln;
+        nl.first = @intCast(all.len);
+        const first: u32 = @intCast(all.len);
+        try all.appendSlice(m, lines.fragments[ln.first..][0..ln.count]);
+        var k: usize = first;
+        while (k < all.len) : (k += 1) {
+            const g = all.items()[k];
+            if (g.kind == .text and !g.rtl() and !g.hyphen and !g.tab) k += try cutAtOpportunities(l, lines.text, lines.items, &all, k);
+        }
+        nl.count = @as(u32, @intCast(all.len)) - first;
+        const frags = all.items()[first..];
+        var pieces: List(u32) = .{};
+        defer pieces.deinit(m);
+        for (frags, 0..) |g, p| {
+            if (g.kind == .text) try pieces.append(m, @intCast(p));
+        }
+        sortByX(frags, pieces.items());
+        var marks: List(i32) = .{};
+        defer marks.deinit(m);
+        var prev = no_char;
+        for (pieces.items()) |p| {
+            const g = frags[p];
+            const bytes = lines.text[g.start..g.end];
+            if (bytes.len == 0) continue;
+            var c_at: usize = 0;
+            const c = utf8.next(bytes, &c_at);
+            if (prev != no_char and opportunity(prev, c)) try marks.append(m, g.x);
+            var last_at: usize = 0;
+            var last = c;
+            while (last_at < bytes.len) last = utf8.next(bytes, &last_at);
+            prev = if (g.rtl()) c else last;
+        }
+        const n: u32 = @intCast(marks.len);
+        // What the line had of its room, and what it has now.
+        var used: i32 = 0;
+        for (frags) |g| used = @max(used, g.x + g.width);
+        const room = b.contentWidth() - used;
+        const s = shares(room, n, how);
+        const lead = if (rtl) s.end + s.gap * @as(i32, @intCast(n)) else s.start;
+        for (frags) |*g| {
+            const x0 = lead + shifted(marks.items(), g.x, s.gap, rtl, false);
+            if (g.kind == .box) {
+                const x1 = lead + shifted(marks.items(), g.x + g.width, s.gap, rtl, true);
+                g.width = g.width + x1 - x0;
+            }
+            g.x += x0;
+            if (g.kind == .atomic) lines.items[g.item].box.x += x0;
+        }
+    }
+    const fragments = l.pool.alloc(Fragment, all.len) orelse return error.OutOfMemory;
+    @memcpy(fragments, all.items());
+    lines.fragments = fragments;
+    lines.lines = new_lines;
+}
+
+// --- tests ---------------------------------------------------------------------
+
+test "ruby-align shares the room as Gecko and the spec do" {
+    const t = std.testing;
+    try t.expectEqual(Shares{ .start = 32, .end = 32 }, shares(64, 0, .space_around));
+    try t.expectEqual(Shares{ .start = 16, .gap = 32, .end = 16 }, shares(64, 1, .space_around));
+    try t.expectEqual(Shares{ .gap = 32, .end = 0 }, shares(64, 2, .space_between));
+    try t.expectEqual(Shares{ .start = 32, .end = 32 }, shares(64, 0, .space_between));
+    try t.expectEqual(Shares{ .end = 64 }, shares(64, 3, .start));
+    try t.expectEqual(Shares{ .start = 32, .end = 32 }, shares(64, 3, .center));
+    try t.expectEqual(Shares{}, shares(-5, 3, .center));
+}
+
+test "opportunities: after a space, beside a CJK character" {
+    const t = std.testing;
+    var prev = no_char;
+    try t.expectEqual(@as(u32, 2), opportunitiesIn("X X X", &prev));
+    prev = no_char;
+    try t.expectEqual(@as(u32, 2), opportunitiesIn("漢字か", &prev));
+    prev = no_char;
+    try t.expectEqual(@as(u32, 0), opportunitiesIn("base", &prev));
+}

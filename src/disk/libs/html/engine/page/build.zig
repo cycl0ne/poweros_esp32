@@ -79,6 +79,7 @@ const forms_mod = @import("forms.zig");
 const top_mod = @import("top.zig");
 const restyle = @import("restyle.zig");
 const animate = @import("animate.zig");
+const ruby = @import("ruby.zig");
 
 /// A box of the top layer, kept until the root's box takes it, last:
 /// its `::backdrop` before it, those of the layer in the order shown.
@@ -495,6 +496,9 @@ pub const Builder = struct {
         } else {
             made = try b.newBox(kindOf(display), node, style);
             const box = made.?;
+            // A block in a ruby's context is an inline block (CSS Ruby
+            // 1's 2.1, `ruby.zig`); one out of the flow a block again.
+            if (box.kind == .block and display.internal == .none and parent != null and ruby.inContext(parent.?.into)) box.kind = .inline_block;
             if (box.kind == .inline_block) box.flags.flow_root = true;
             if (box.kind == .block and establishesFlowRoot(style, parent == null, !to_viewport)) box.flags.flow_root = true;
             box.part = partOf(display);
@@ -961,13 +965,27 @@ pub const Builder = struct {
             if (b.open.len == 0) {
                 if (b.root) |root| try b.attachTops(root);
             }
+            // Ruby (`ruby.zig`): a base or an annotation out of a ruby
+            // gets one as its parent is left; a ruby's content is put in
+            // pairs.
+            if (ruby.isOrphan(box)) box.parent.?.flags.ruby_orphans = true;
             if (box.kind == .block or box.kind == .inline_block) {
+                try b.rubyOf(box);
                 try b.finish(box);
                 if (box.part == .table) try b.finish(box.parent.?);
             } else if (box.kind == .@"inline") {
                 try b.wrapTables(box, .inline_block);
+                try b.rubyOf(box);
             }
         }
+    }
+
+    /// The ruby in a box being left (`ruby.zig`): anonymous rubies around
+    /// the bases and annotations out of a ruby in it, its pairs where it
+    /// is a ruby container.
+    fn rubyOf(b: *Builder, box: *Box) Error!void {
+        if (box.flags.ruby_orphans) try ruby.adopt(b.memory, b.pool, box);
+        if (ruby.isContainer(box)) try ruby.form(b.memory, b.pool, box);
     }
 
     /// A box of the top layer (`top.zig`) kept for the root's box, not
@@ -2113,7 +2131,13 @@ fn dropSpaces(box: *Box, tabular: bool) void {
 
 /// The box a `display` makes.
 fn kindOf(display: css.Display) box_mod.Kind {
-    if (display.internal != .none) return .block;
+    switch (display.internal) {
+        .none => {},
+        // A ruby's bases and annotations are inline boxes as they are
+        // made; `ruby.zig` pairs them as their ruby is left.
+        .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => return .@"inline",
+        else => return .block,
+    }
     return switch (display.outside) {
         .block, .run_in => .block,
         .@"inline" => switch (display.inside) {

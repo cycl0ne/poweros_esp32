@@ -116,6 +116,7 @@ const counters = @import("counters.zig");
 const transform = @import("transform.zig");
 const wrap = @import("wrap.zig");
 const position = @import("position.zig");
+const ruby = @import("ruby.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -147,7 +148,7 @@ const Later = struct {
 
 /// How an item sits on the line: its ascent and descent with their
 /// leading, and its baseline's distance below the block's.
-const Vertical = struct {
+pub const Vertical = struct {
     /// The inline box it is in (an `open` item's index), or `none` for
     /// the block's own.
     parent: u32 = none,
@@ -262,6 +263,8 @@ const Content = struct {
     /// The paragraphs - the content to a forced break, and after the
     /// last -, each by its first item, with its level.
     paragraphs: List(Paragraph) = .{},
+    /// Ruby: a ruby's annotation is in the content (`addAnnotation`).
+    ruby: bool = false,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -584,7 +587,8 @@ const Content = struct {
                 const end = b.margin[end_side] + b.border[end_side] + b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
             },
-            .inline_block => {
+            // Ruby: an annotation (`ruby.zig`).
+            .inline_block => if (b.flags.ruby_annotation) try c.addAnnotation(b) else {
                 try c.reachSwitch();
                 const at: u32 = @intCast(c.text.len);
                 try c.text.appendSlice(c.l.memory, "\u{FFFC}");
@@ -625,6 +629,30 @@ const Content = struct {
             },
             .block => {},
         }
+    }
+
+    /// Ruby: an annotation of the column it ends (`ruby.zig`), an atomic
+    /// item laid out apart, over or under the column's base, that takes
+    /// no room along the line and no place in its text; its width kept
+    /// as its least, for `ruby.fit`.
+    fn addAnnotation(c: *Content, b: *Box) Error!void {
+        try c.reachSwitch();
+        c.ruby = true;
+        const at: u32 = @intCast(c.text.len);
+        var width: i32 = 0;
+        var v = Vertical{ .parent = c.parentIndex() };
+        // One of `visibility: collapse` takes no room at all.
+        const collapsed = b.style.text.visibility == .collapse;
+        if (c.sizing) {
+            if (!collapsed) width = (try flow.contributionOf(c.l, b)).max;
+        } else {
+            try flow.layoutAtomic(c.l, b, c.inner);
+            if (!collapsed) width = b.margin[left] + b.width + b.margin[right];
+            const outer = if (collapsed) 0 else b.margin[top] + b.height + b.margin[bottom];
+            if (v.parent != none) v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, outer, c.styleOf(b).text.ruby_position == .under);
+        }
+        const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = at }, v);
+        c.least.items()[index] = width;
     }
 
     /// A box out of the flow where it stands: an item that takes no
@@ -1044,7 +1072,7 @@ fn placeVertically(l: *Layout, v: *Vertical, style: *const css.Style, parent: *c
 /// A piece the content is cut into for breaking: an edge, an inline
 /// block, a forced break, or text from one soft wrap opportunity to
 /// the next within one item.
-const Unit = struct {
+pub const Unit = struct {
     item: u32,
     start: u32 = 0,
     end: u32 = 0,
@@ -1134,7 +1162,7 @@ fn hangAfter(u: Unit, width: i32, before: i32) i32 {
     return u.hang;
 }
 
-fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
+pub fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
     const t = style.text;
     const size = seam.fromPx(style.font.size);
     return .{
@@ -1332,6 +1360,15 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     for (items, 0..) |item, index| {
         const i: u32 = @intCast(index);
         switch (item.kind) {
+            // Ruby: an annotation is no place a line breaks, and takes no
+            // room (`ruby.fit`).
+            .atomic => if (item.box.flags.ruby_annotation) {
+                try units.append(m, .{ .item = i, .start = item.start, .end = item.end, .least = c.least.items()[index], .edge = true });
+                continue;
+            },
+            else => {},
+        }
+        switch (item.kind) {
             .open, .atomic => {
                 var u = Unit{ .item = i, .start = item.start, .end = item.end, .width = item.width, .least = c.least.items()[index], .edge = item.kind == .open };
                 while (next_break < breaks.len and breaks.items()[next_break] < item.start) next_break += 1;
@@ -1417,6 +1454,8 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
             },
         }
     }
+    // Ruby: each column one piece, as wide as it is laid out.
+    if (c.ruby) ruby.fit(text, c.items.items(), units.items(), c.least.items());
 }
 
 /// The lines: each a range of units, and how far in it begins.
@@ -1913,6 +1952,8 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     }
     block.lines = out;
     result.height = y;
+    // Ruby: the annotations as wide as their columns.
+    if (c.ruby) try ruby.place(l, out);
 
     // The boxes positioned relatively moved, what is in them with them.
     shiftRelative(&c, out);
@@ -2340,9 +2381,11 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
         f.right_edge = false;
         try ranges.append(m, .{ .box = s.fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
     }
-    if (!c.bidi) return x;
     const at = if (units.len > 0) units[0].item else 0;
-    return reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, c.paragraphLevel(at));
+    const used = if (c.bidi) try reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, c.paragraphLevel(at)) else x;
+    // Ruby: each column's base and annotations spread across it.
+    if (c.ruby) try ruby.spread(l, text, items, c.least.items(), fragments, line_first);
+    return used;
 }
 
 /// An inline box's part on a line being built: its fragment, and the
@@ -2421,7 +2464,8 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
         for (frags, levels[0..n]) |f, *level| {
             level.* = switch (f.kind) {
                 .text => f.level,
-                .atomic => c.levelAt(items[f.item].start),
+                // Ruby: an annotation, of no text, at its base's end's.
+                .atomic => c.levelAt(if (items[f.item].start == items[f.item].end) items[f.item].start -| 1 else items[f.item].start),
                 .out => c.itemLevel(f.item),
                 .box => opaque_level,
             };
@@ -2532,7 +2576,8 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
             .atomic => {
                 const b = items[f.item].box;
                 f.x = x + b.margin[left];
-                x += b.margin[left] + f.width + b.margin[right];
+                // Its margin box, or no room for a ruby's annotation.
+                x += items[f.item].width;
             },
             .out => f.x = x,
             .box => {},

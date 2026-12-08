@@ -7,9 +7,11 @@
 //! `center`'s descendants - is `hints.zig`'s and the layout's.
 //!
 //! The rules are the standard's, written out here, with the one CSS
-//! Lists asks of every user agent for a list's markers; the parts the
-//! engine does not lay out yet (tables, forms, ruby) are read all the
-//! same, so a later row finds them in place.
+//! Lists asks of every user agent for a list's markers, and for ruby
+//! those of the browsers' own sheets - an `rb` that does not wrap, as
+//! Gecko has it - (`ruby.zig`, since 1.27); the parts the engine does
+//! not lay out yet (tables, forms) are read all the same, so a later
+//! row finds them in place.
 //!
 //! And the system's look for documents (`System`): text.datatype's
 //! GitHub look as a sheet, for a page with no look of its own
@@ -113,7 +115,12 @@ pub const standard =
     \\sup { vertical-align: super; }
     \\sub, sup { line-height: normal; font-size: smaller; }
     \\ruby { display: ruby; }
+    \\rb { display: ruby-base; white-space: nowrap; }
     \\rt { display: ruby-text; }
+    \\rtc { display: ruby-text-container; }
+    \\rtc, rt { white-space: nowrap; font-size: 50%; line-height: 1; text-emphasis: none; }
+    \\rtc > rt { font-size: unset; }
+    \\ruby, rb, rt, rtc { unicode-bidi: isolate; text-indent: 0; }
     \\:link { color: #0000EE; }
     \\:visited { color: #551A8B; }
     \\:link:active, :visited:active { color: #FF0000; }

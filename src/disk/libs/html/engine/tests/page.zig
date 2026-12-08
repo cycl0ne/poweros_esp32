@@ -4353,3 +4353,116 @@ test "a line breaks between two boxes that do not wrap in one that does, as the 
     // In a block that does not wrap, the two on one line.
     try expectRect(&laid, "c", .{ 16, 32, 16, 16 });
 }
+
+// Ruby (row 17's D, `page/ruby.zig`): the test font's characters are half
+// their size across - 8 pixels at 16, 4 at an annotation's 8 -, its
+// ascent 13 pixels at 16 and its descent 3.
+
+test "ruby (row 17): an annotation over its base, or under it, as wide as the base, the line grown by it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=d><ruby>abcd<rt id=t>xy</rt></ruby>e</div>
+        \\<div id=u style="ruby-position: under"><ruby>abcd<rt id=v>xy</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Over the base's content area, 13 pixels over its baseline: the line
+    // 8 pixels taller, 24 high, the annotation 8 high at its top, as wide
+    // as the base.
+    try expectRect(&laid, "t", .{ 0, 0, 32, 8 });
+    try expectRect(&laid, "d", .{ 0, 0, 400, 24 });
+    // Under it, 3 pixels under its baseline.
+    try expectRect(&laid, "u", .{ 0, 24, 400, 24 });
+    try expectRect(&laid, "v", .{ 0, 40, 32, 8 });
+}
+
+test "ruby (row 17): a wider annotation's room shared out by ruby-align, and hung over the text beside it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div><span id=p>p</span><ruby><rb id=b>a</rb><rt id=t>wxyz</rt></ruby><span id=n>n</span></div>
+        \\<div style="ruby-align: start"><ruby><rb id=b2>a</rb><rt id=t2>wxyz</rt></ruby><span id=n2>n</span></div>
+        \\<div style="ruby-align: space-between"><ruby><rb id=b3>一二</rb><rt id=t3>wxyzwxyz</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // 8 pixels left past the base: 4 at each end for space-around, a base
+    // with no place to widen centred; each end hangs over the text beside
+    // it by half the annotation's size.
+    try expectRect(&laid, "p", .{ 0, 8, 8, 16 });
+    try expectRect(&laid, "t", .{ 4, 0, 16, 8 });
+    try expectRect(&laid, "b", .{ 8, 8, 8, 16 });
+    try expectRect(&laid, "n", .{ 16, 8, 8, 16 });
+    // All 8 at the end for start, 4 of them over the text after it.
+    try expectRect(&laid, "t2", .{ 0, 24, 16, 8 });
+    try expectRect(&laid, "b2", .{ 0, 32, 8, 16 });
+    try expectRect(&laid, "n2", .{ 12, 32, 8, 16 });
+    // space-between: the 16 pixels between the two ideographs.
+    try expectRect(&laid, "t3", .{ 0, 48, 32, 8 });
+    try expectRect(&laid, "b3", .{ 0, 56, 32, 16 });
+}
+
+test "ruby (row 17): no line breaks inside a pair, one may between pairs" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div style="width: 28px"><ruby><rb id=b1>一二</rb><rt>x</rt><rb id=b2>三四</rb><rt id=t2>y</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Three ideographs would fit the first line: the second pair goes
+    // whole to the next.
+    try expectRect(&laid, "b1", .{ 0, 8, 16, 16 });
+    try expectRect(&laid, "b2", .{ 0, 32, 16, 16 });
+    try expectRect(&laid, "t2", .{ 0, 24, 16, 8 });
+}
+
+test "ruby (row 17): bases and annotations paired in order, a spanning rtc over them all, an rt out of a ruby given one" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div><ruby>a<rb>b</rb><rt id=t1>x</rt><rt id=t2>y</rt></ruby></div>
+        \\<div><ruby><rb>a</rb><rb>b</rb><rtc id=s>xyz</rtc></ruby></div>
+        \\<div><rt id=o>x</rt>b</div>
+        \\<div><ruby><div id=blk>a</div><rt>x</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The anonymous base "a" with the first, the rb with the second.
+    try expectRect(&laid, "t1", .{ 0, 0, 8, 8 });
+    try expectRect(&laid, "t2", .{ 8, 0, 8, 8 });
+    // An rtc of no rt spans both bases.
+    try expectRect(&laid, "s", .{ 0, 24, 16, 8 });
+    // An rt alone: over an empty base, hanging over nothing.
+    try expectRect(&laid, "o", .{ 0, 48, 4, 8 });
+    // A block in a ruby an inline block, as wide as what it holds.
+    try expectRect(&laid, "blk", .{ 0, 80, 8, 16 });
+}
+
+test "ruby (row 17): an rp hidden, the page's text the base's then the annotation's, an annotation hit" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=d><ruby>漢<rp id=rp>(</rp><rt id=t>kan</rt><rp>)</rp></ruby>字</div>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expect(laid.page.nodeBox(byId(&laid, "rp")) == null);
+    try expectRect(&laid, "t", .{ 0, 0, 12, 8 });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("漢kan字", out.items());
+    const hit = laid.page.hit(6 * 64, 4 * 64).?;
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t")), hit.node);
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t").first.?), hit.place.node);
+}
+
+test "ruby (row 17): a ruby as wide as its widest annotation for min-content and max-content" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } div { width: min-content }</style>
+        \\<div id=m><ruby>a<rt>wxyzwxyz</rt></ruby></div>
+        \\<div id=x style="width: max-content"><ruby>a<rt>wxyzwxyz</rt></ruby>b</div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "m", .{ 0, 0, 32, 24 });
+    // Its end hangs 4 pixels over the "b" after it.
+    try expectRect(&laid, "x", .{ 0, 24, 36, 24 });
+}

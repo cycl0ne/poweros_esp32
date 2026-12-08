@@ -2244,6 +2244,12 @@ const Hitter = struct {
             if (h.y >= cy + l.top) ln = l;
         }
         const frags = ls.fragments[ln.first..][0..ln.count];
+        // Ruby: an annotation over or under its base's text, found before
+        // it (`ruby.zig`).
+        for (frags) |f| {
+            const b = ls.items[f.item].box;
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+        }
         // The text the point is in; else the nearest left of it, at its
         // right end, or with none the nearest right of it, at its left -
         // in the order they are drawn in, which in a line of

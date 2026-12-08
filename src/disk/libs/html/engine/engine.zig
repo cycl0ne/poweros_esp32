@@ -70,5 +70,6 @@ test {
     _ = @import("page/space.zig");
     _ = @import("page/sources.zig");
     _ = @import("page/build.zig");
+    _ = @import("page/ruby.zig");
     _ = @import("tests/page.zig");
 }
