@@ -2201,9 +2201,10 @@ or to go back.
   Space does what a press does, Enter too but on a checkbox.
 - On a link, Enter follows it.
 - The arrows go round a radio button's group, choosing as they go,
-  step a range, and choose a select's next option or the one before;
-  Space or Alt and an arrow opens a select's list, Space or Enter
-  closes it.
+  step a range - up by Up and Right, by Left where it is read right
+  to left (since 1.35), as Blink has it -, and choose a select's next
+  option or the one before; Space or Alt and an arrow opens a
+  select's list, Space or Enter closes it.
 - In a field set down a column - its writing mode vertical, since
   1.32 -, the arrows are turned with it, as Blink's and Gecko's are:
   Down moves on along the column (Up in `sideways-lr`), Left and

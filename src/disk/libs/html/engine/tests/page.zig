@@ -4930,3 +4930,30 @@ test "text combined (row 17's F): across as one upright unit an em long down its
     try testing.expectEqual(@as(?*const Node, s), after.place.node);
     try testing.expectEqual(@as(u32, 2), after.place.offset);
 }
+
+test "forms used (1.35): a range read right to left - a press at its right end its least, at its left its most; Left and Up step it up, Right and Down down" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0 }</style>
+        \\<input id=rg type=range min=0 max=10 value=5 dir=rtl>
+    , 400, 300);
+    defer laid.deinit();
+    const node = byId(&laid, "rg");
+    const r = laid.page.nodeBox(node).?;
+    _ = try laid.page.activate(node, r.x + r.width, r.y + seam.unit);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "rg", "1");
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    try expectValue(&laid, "rg", "2");
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.activate(node, r.x, r.y + seam.unit);
+    try expectValue(&laid, "rg", "10");
+    // Drawn from its right, its thumb where the press put it.
+    const w = widgetOf(&laid, "rg").?;
+    try testing.expect(w.rtl);
+    try testing.expectEqual(@as(?f32, 1), w.value);
+}

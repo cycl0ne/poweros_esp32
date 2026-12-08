@@ -176,15 +176,16 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
     if (mem.eql(u8, t, "range")) {
         if (labelled) return .{};
         const r = page.nodeBox(node) orelse return .{};
-        // Down a column (since 1.32): from its top, or its bottom where
-        // its inline-start side is there.
+        // From its inline-start side, where its thumb starts: its left,
+        // its right right to left (since 1.35); down a column (since
+        // 1.32) its top, or its bottom where its inline-start side is
+        // there.
         const column = columnOf(page, node);
         const along: [2]i32 = if (column != null) .{ y - r.y, r.height } else .{ x - r.x, r.width };
         if (along[1] <= 0) return .{};
         var share = std.math.clamp(@as(f64, @floatFromInt(along[0])) / @as(f64, @floatFromInt(along[1])), 0, 1);
-        if (column) |c| if (c.start_down) {
-            share = 1 - share;
-        };
+        const back = if (column) |c| c.start_down else rtlOf(page, node);
+        if (back) share = 1 - share;
         const lo = fields.number(tree.attributeValue(node, "min") orelse "0") orelse 0;
         var hi = fields.number(tree.attributeValue(node, "max") orelse "100") orelse 100;
         if (hi < lo) hi = lo;
@@ -583,11 +584,7 @@ pub fn key(page: *Page, k: u32) Error!u32 {
         return finish(page, true, NONE);
     }
     if (mem.eql(u8, t, "range")) {
-        const step: ?bool = if (columnOf(page, focus)) |c| c.rangeStep(code) else switch (code) {
-            sdk_html.HTMLKEY_RIGHT, sdk_html.HTMLKEY_UP => true,
-            sdk_html.HTMLKEY_LEFT, sdk_html.HTMLKEY_DOWN => false,
-            else => null,
-        };
+        const step: ?bool = if (columnOf(page, focus)) |c| c.rangeStep(code) else rangeStepAcross(rtlOf(page, focus), code);
         const up = step orelse return NONE;
         return finish(page, try stepRange(page, focus, up), NONE);
     }
@@ -731,6 +728,23 @@ const Column = struct {
         return null;
     }
 };
+
+/// A range's step by an arrow across, as Blink maps them: up by Up and
+/// by the arrow toward its inline-end side - Left right to left (since
+/// 1.35) -, down by Down and the other.
+fn rangeStepAcross(rtl: bool, code: u32) ?bool {
+    const end = if (rtl) sdk_html.HTMLKEY_LEFT else sdk_html.HTMLKEY_RIGHT;
+    const start = if (rtl) sdk_html.HTMLKEY_RIGHT else sdk_html.HTMLKEY_LEFT;
+    if (code == end or code == sdk_html.HTMLKEY_UP) return true;
+    if (code == start or code == sdk_html.HTMLKEY_DOWN) return false;
+    return null;
+}
+
+/// Whether a field is read right to left.
+fn rtlOf(page: *Page, node: *const Node) bool {
+    const st = scrolling.styleOf(page, node) orelse return false;
+    return st.text.direction == .rtl;
+}
 
 /// A field's writing mode where it is vertical; null across.
 fn columnOf(page: *Page, node: *const Node) ?Column {
