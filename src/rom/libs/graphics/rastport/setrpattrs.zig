@@ -25,7 +25,8 @@ const draw = @import("../draw/_draw.zig");
 ///
 /// SINCE: 0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
 /// 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
-/// `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58). LVO -32.
+/// `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
+/// `RPTAG_TextOrientation` since 0.65. LVO -32.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to change.
@@ -41,6 +42,9 @@ const draw = @import("../draw/_draw.zig");
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 ///     pixel) - what the text calls put after each cluster, and after
 ///     each word separator as well.
+///   - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
+///     passed over) - whether the text drawn through the RastPort runs
+///     along a line or down a column, and how its glyphs stand there.
 ///   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
 ///     buffer it draws into from then on: a board's, or plain memory.
 ///     Null is passed over.
@@ -125,6 +129,9 @@ pub fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             graphics.RPTAG_TextStyle => rp.text_style = @truncate(item.data),
             graphics.RPTAG_TextDirection => {
                 if (item.data <= graphics.TEXTDIR_RIGHT_TO_LEFT) rp.text_direction = @intCast(item.data);
+            },
+            graphics.RPTAG_TextOrientation => {
+                if (item.data <= graphics.TEXTORIENT_SIDEWAYS_LEFT) rp.text_orientation = @intCast(item.data);
             },
             graphics.RPTAG_LetterSpacing => rp.letter_spacing = @bitCast(@as(u32, @truncate(item.data))),
             graphics.RPTAG_WordSpacing => rp.word_spacing = @bitCast(@as(u32, @truncate(item.data))),

@@ -92,6 +92,44 @@ pub const Spacing = struct {
 /// P3), 0 where it has none.
 pub const Base = enum(u8) { left_to_right, right_to_left, first_strong };
 
+/// How the clusters of a column of vertical text stand (CSS's
+/// `text-orientation`, and `sideways-lr`'s text turned the other way):
+/// graphics.library 0.65's `TEXTORIENT_` values.
+pub const Orientation = enum(u8) {
+    /// Ideographs, kana and the like upright, Latin and the like turned
+    /// a quarter clockwise with the middle of their line on the column's
+    /// middle line (UAX #50's vertical orientation).
+    mixed = 1,
+    /// Every cluster upright.
+    upright = 2,
+    /// Every cluster turned a quarter clockwise, the baseline on the
+    /// point.
+    sideways = 3,
+    /// Every cluster turned a quarter counter-clockwise, read up.
+    sideways_left = 4,
+
+    /// Whether its line's measures are split about the column's middle
+    /// line - the central baseline -, as the upright clusters stand on
+    /// it, rather than about the turned alphabetic baseline.
+    pub fn central(o: Orientation) bool {
+        return o == .mixed or o == .upright;
+    }
+
+    /// How far a font's text set so reaches from the line it stands on
+    /// toward the line's over side and its under side, in 64ths, each
+    /// a whole number of pixels: its ascent and descent about the
+    /// alphabetic baseline turned with it; about the central one, the
+    /// two halves of the font's line - the larger toward the over side
+    /// -, as Blink splits them (`FontMetrics::Ascent(kCentralBaseline)`).
+    /// Since html.library 1.29.
+    pub fn sides(o: Orientation, m: *const Metrics) [2]i32 {
+        if (!o.central()) return .{ m.ascent, m.descent };
+        const whole = @divFloor(m.ascent + m.descent, unit);
+        const half = @divFloor(whole, 2) * unit;
+        return .{ whole * unit - half, half };
+    }
+};
+
 /// The text seam.
 pub const Fonts = struct {
     context: *anyopaque,
@@ -107,12 +145,24 @@ pub const Fonts = struct {
         /// pixel: read from right to left where `rtl`, shaped and
         /// mirrored so, as it is drawn.
         width: *const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32,
+        /// How far `text` moves the point along a column of vertical
+        /// text, in 64ths of a pixel - down it, or up it for
+        /// `.sideways_left` -: its clusters standing as `orientation`
+        /// says, read from right to left where `rtl`, as it is drawn
+        /// (graphics.library 0.65's `RPTAG_TextOrientation`). Null where
+        /// the seam sets no columns.
+        column: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, orientation: Orientation, rtl: bool) i32 = null,
         /// The level of each byte of `text` (UTF-8) by Unicode's
         /// bidirectional algorithm, its paragraphs - each ended by a
         /// separator, a line feed - at levels as `base` says, into
         /// `levels`, as long as the text. False where they cannot be
         /// had; null where the seam has none.
         levels: ?*const fn (context: *anyopaque, text: []const u8, base: Base, levels: []u8) bool = null,
+        /// Told each time the page is painted, its display list made
+        /// anew, on the task that painted it: for the seam to make ready
+        /// what drawing the list takes, so that a drawing opens nothing
+        /// itself. Null where the seam has nothing to make.
+        painted: ?*const fn (context: *anyopaque) void = null,
     };
 
     pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
@@ -132,12 +182,31 @@ pub const Fonts = struct {
         if (text.len == 0) return 0;
         return f.vtable.width(f.context, font, text, spacing, rtl);
     }
+    /// How far `text` moves the point along a column set as
+    /// `orientation` says, read from right to left where `rtl`; where
+    /// the seam sets no columns, as far as across - the text turned
+    /// with the line.
+    pub fn columnLength(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, orientation: Orientation, rtl: bool) i32 {
+        if (text.len == 0) return 0;
+        const along = f.vtable.column orelse return f.vtable.width(f.context, font, text, spacing, rtl);
+        return along(f.context, font, text, spacing, orientation, rtl);
+    }
+    /// How far `text` moves the point: down a column set as
+    /// `orientation` says where there is one, else across.
+    pub fn lengthIn(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, column: ?Orientation, rtl: bool) i32 {
+        const o = column orelse return f.widthRead(font, text, spacing, rtl);
+        return f.columnLength(font, text, spacing, o, rtl);
+    }
     /// The bidirectional levels of `text` into `out`; false where the
     /// seam has none or they cannot be had.
     pub fn levels(f: Fonts, text: []const u8, base: Base, out: []u8) bool {
         const find = f.vtable.levels orelse return false;
         if (text.len == 0) return true;
         return find(f.context, text, base, out);
+    }
+    /// The seam told the page was painted.
+    pub fn painted(f: Fonts) void {
+        if (f.vtable.painted) |ready| ready(f.context);
     }
 };
 

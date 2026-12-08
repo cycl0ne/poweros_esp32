@@ -20,15 +20,16 @@ const _text = @import("_text.zig");
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
 /// word spacing since 0.58 (counted as `Text` puts it), text read from
-/// right to left since 0.61. LVO -168.
+/// right to left since 0.61, text in a column since 0.65. LVO -168.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font, text style and text direction
-///   decide the answer.
+/// - `rp` - the RastPort. Its font, text style, text direction and text
+///   orientation decide the answer.
 /// - `string` - the text, UTF-8, as `Text` takes it.
 /// - `count` - its length in bytes.
 /// - `out` - where the answer goes. All zeroes with no font set, and the
-///   error is then `GERR_NO_FONT`.
+///   error is then `GERR_NO_FONT`; all zeroes too for a text in a column
+///   that could not be laid out, and `GERR_NO_MEMORY`.
 ///
 /// RESULT:
 /// Nothing; the answer is in `out`.
@@ -57,6 +58,19 @@ const _text = @import("_text.zig");
 /// as `Text` draws it, and its point is its right end: the extent lies
 /// left of the point, from `-width` on, and `width` is how far the
 /// point moves to the left.
+///
+/// A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+/// as `Text` sets it there. `width` is how far the point moves along
+/// the column - what `TextLength` answers -, `height` the font's height,
+/// which is how broad the column is, and `extent` the box `Text` draws
+/// in, from the point in the RastPort's own directions: across, the
+/// line's rows turned - from half the line left of the middle line to
+/// half right for `TEXTORIENT_MIXED` and `TEXTORIENT_UPRIGHT`, the
+/// ascent right of the point for `TEXTORIENT_SIDEWAYS` and left of it
+/// for `TEXTORIENT_SIDEWAYS_LEFT` -; along, the advances and the ink,
+/// below the point or, for a text read up the column, above it. A glyph
+/// of a fallback taller than the line, or upright and wider than it, is
+/// cut to that box as `Text` cuts it.
 ///
 /// Half-open like every rectangle here, so the height is `max_y - min_y`
 /// and there is no `+ 1` anywhere.
@@ -102,8 +116,17 @@ pub fn TextExtent(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
         rp.last_error = graphics.GERR_NO_FONT;
         return;
     };
-    const rtl = _text.rightToLeft(rp);
-    const room = _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp), rtl);
+    const way = _text.wayOf(rp);
+    const rtl = way.rtl;
+    const room = _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp), way) orelse {
+        out.* = .{};
+        rp.last_error = graphics.GERR_NO_MEMORY;
+        return;
+    };
+    if (way.column()) {
+        out.* = _text.columnExtent(font, way, room);
+        return;
+    }
     const height: i32 = font.image.height;
     const base: i32 = font.image.baseline;
     // Read from right to left, the point is the text's right end.

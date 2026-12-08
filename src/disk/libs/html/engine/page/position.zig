@@ -32,6 +32,7 @@ const std = @import("std");
 const css = @import("sdk").css;
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
+const frame_mod = @import("frame.zig");
 const memory_mod = @import("../memory.zig");
 
 const Box = box_mod.Box;
@@ -361,7 +362,14 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     }
     // The side it is at there: the start of the block it was met in
     // (CSS 2's 10.3.7) - the left of an area it is put in.
-    const static_rtl = area == null and w.container.style.text.direction == .rtl;
+    var static_rtl = area == null and w.container.style.text.direction == .rtl;
+    if (box.flags.placed_across) {
+        const s = staticAcross(l, w, frame);
+        static_x = s.x;
+        static_y = s.y;
+        area = s.area;
+        static_rtl = s.rtl;
+    }
 
     const margins = st.edges.margin;
     const ml_auto = margins[left].kind == .auto;
@@ -372,6 +380,12 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     const r_in = insetOf(l, inset[right], W);
     const t_in = insetOf(l, inset[top], H);
     const b_in = insetOf(l, inset[bottom], H);
+    // An orthogonal flow: as wide as its content makes it laid out down
+    // the room its insets leave it (CSS Writing Modes 3's 7.3), its
+    // margins in that room.
+    const crossing_kept = l.crossing;
+    defer l.crossing = crossing_kept;
+    if (frame_mod.crossing(l, box)) l.crossing = .{ .box = box, .room = @max(0, H - (t_in orelse 0) - (b_in orelse 0)) };
 
     // --- across (10.3.7, 10.3.8) ---
     var replaced_size: ?[2]i32 = null;
@@ -500,11 +514,58 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     }
     box.margin[top] = mt;
     box.margin[bottom] = mb;
+    if (box.flags.placed_across) {
+        // Kept from its containing block's border box, in that block's
+        // frame, till the page is put onto the physical frame
+        // (`frame.placeBack`).
+        box.x = frame.x + across.x + across.margin_left;
+        box.y = frame.y + y + mt;
+        return;
+    }
     // Placed in its container - the box its place is kept in -: the
     // frame's place there, and its own in the frame.
     const container_in_anchor = originIn(w.container, frame.anchor);
     box.x = frame.x - container_in_anchor[0] + across.x + across.margin_left;
     box.y = frame.y - container_in_anchor[1] + y + mt;
+}
+
+/// The static position of a box placed across frames (`frame.zig`) in
+/// its containing block's `frame`: the area it has in the block it was
+/// met in - a point where none, at its start sides there -, put into
+/// that block's frame, the sides it goes at turned with it (as Blink
+/// turns them, CSS Position 3's 4.1). `rtl`: a point it is put at the
+/// left of.
+fn staticAcross(l: *Layout, w: Waiting, frame: Frame) struct { x: i32, y: i32, area: Area, rtl: bool } {
+    const met: Area = w.area orelse .{ .width = 0, .height = 0, .across = if (w.container.style.text.direction == .rtl) .end else .start };
+    const r = frame_mod.toAnchor(l, w.container, .{ .x = w.x, .y = w.y, .width = met.width, .height = met.height }, frame.anchor);
+    const from = w.container.frame;
+    const to = if (frame.anchor) |a| a.frame else l.principal;
+    const shares = [2]Share{ met.across, met.down };
+    const safe = [2]?Share{ met.safe_across, met.safe_down };
+    var a = Area{ .width = r.width, .height = r.height };
+    inline for (.{ 0, 1 }) |axis| {
+        const m = frame_mod.axisFrom(from, to, axis);
+        const share = if (m.flipped) flipShare(shares[m.axis]) else shares[m.axis];
+        const fallback: ?Share = if (safe[m.axis]) |s| (if (m.flipped) flipShare(s) else s) else null;
+        if (axis == 0) {
+            a.across = share;
+            a.safe_across = fallback;
+        } else {
+            a.down = share;
+            a.safe_down = fallback;
+        }
+    }
+    const x = r.x - frame.x;
+    const rtl = a.width == 0 and a.across == .end;
+    return .{ .x = x, .y = r.y - frame.y, .area = a, .rtl = rtl };
+}
+
+fn flipShare(s: Share) Share {
+    return switch (s) {
+        .start => .end,
+        .center => .center,
+        .end => .start,
+    };
 }
 
 /// What CSS 2's 10.3.7 makes of a box positioned absolutely across its

@@ -27,8 +27,9 @@ const _bidi = @import("_bidi.zig");
 /// - `levels` - room for `length` levels, one for each byte.
 ///
 /// RESULT:
-/// `TTS_OK`; `TTSERR_DIRECTION` for a direction of no such number;
-/// `TTSERR_NOMEM` without the memory, `levels` then as it was.
+/// `TTS_OK`; `TTSERR_DIRECTION` for a direction of no such number, and
+/// for `TTS_TOP_TO_BOTTOM`, which is no direction of a paragraph's
+/// levels; `TTSERR_NOMEM` without the memory, `levels` then as it was.
 ///
 /// BEHAVIOR:
 /// The text is cut into paragraphs after each paragraph separator

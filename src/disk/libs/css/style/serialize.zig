@@ -1513,6 +1513,20 @@ fn hasFunction(matches: []const Match) bool {
     return false;
 }
 
+/// A keyword a value is written without where it says nothing: a basic
+/// shape's `border-box`, the box it is on anyway; and (1.21) emphasis
+/// marks' `right`, the side they are on unless `left` is given, and
+/// `filled` beside a shape, which is filled unless it is `open`.
+fn droppedWord(name: []const u8, matches: []const Match) ?[]const u8 {
+    if ((std.mem.eql(u8, name, "clip-path") or std.mem.eql(u8, name, "offset-path")) and hasFunction(matches)) return "border-box";
+    if (std.mem.eql(u8, name, "text-emphasis-position")) return "right";
+    if (std.mem.eql(u8, name, "text-emphasis-style")) {
+        var list: [8][]const u8 = undefined;
+        if (keywords(matches, &list) == 2) return "filled";
+    }
+    return null;
+}
+
 /// A longhand's specified value written back.
 pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, property: properties.Id, value: properties.Specified) Error!void {
     const p = properties.get(property);
@@ -1637,7 +1651,7 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 .commas = std.mem.eql(u8, name, "stroke-dasharray"),
                 .percent_as_number = isOpacity(name),
                 .empty_names = matches.len > 0 and isWord(matches[0], "subgrid"),
-                .drop_word = if ((std.mem.eql(u8, name, "clip-path") or std.mem.eql(u8, name, "offset-path")) and hasFunction(matches)) "border-box" else null,
+                .drop_word = droppedWord(name, matches),
             };
             try context.range(matches, 0, matches.len);
         },
@@ -1873,4 +1887,13 @@ test "specified values written back" {
     try expectSpecified("font-style", "oblique 0deg", "normal");
     try expectSpecified("quotes", "'a' \"b\"", "\"a\" \"b\"");
     try expectSpecified("clip-path", "url(#a)", "url(\"#a\")");
+    // Emphasis marks (1.21): `right` and `filled` beside a shape left
+    // out, over or under first.
+    try expectSpecified("text-emphasis-position", "right under", "under");
+    try expectSpecified("text-emphasis-position", "left OVER", "over left");
+    try expectSpecified("text-emphasis-style", "sesame filled", "sesame");
+    try expectSpecified("text-emphasis-style", "sesame open", "open sesame");
+    try expectSpecified("text-emphasis-style", "filled", "filled");
+    try expectSpecified("text-emphasis-style", "'\\25B2'", "\"\u{25B2}\"");
+    try expectSpecified("text-orientation", "sideways-right", "sideways-right");
 }

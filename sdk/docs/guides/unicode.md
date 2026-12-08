@@ -117,6 +117,7 @@ that are to compare as one however they are written - `Straße` and
 | `CharJoining` | how a letter joins its neighbours: none, on the right, on the left, on both sides, making them join, passed over; Syriac's Alaph and Dalath and Rish |
 | `CharBidi` | the class in the bidirectional algorithm: `UNICODE_BIDI_L`, `_R`, `_AL`, `_EN`, ... `_PDI` |
 | `BracketPair(char, other)` | whether it opens or closes a pair of brackets, and into `other` the one it pairs with |
+| `CharOrientation` | how it stands in a column of vertical text (UAX #50): `.rotated` with the line as Latin, `.upright` as ideographs and kana, `.transformed_rotated` or `.transformed_upright` in the font's form for a column where it has one, else turned or upright |
 
 `UNICODE_SCRIPT_NEIGHBOURS` reads a code point Unicode gives no script
 - private use, what is not assigned yet - as the characters on both

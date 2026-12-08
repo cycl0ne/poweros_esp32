@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! What a page's texts measured in its fonts, kept: how far each moves
 //! the point, by the face it is in, its letter and word spacing, its
-//! direction and its bytes.
+//! direction - and since 1.29 the column it is set down, if any - and
+//! its bytes.
 //!
 //! A page's layout measures the same words over and over - every layout
 //! of a box measures its text again, a flex in a flex lays its items out
@@ -33,6 +34,13 @@ const most_text = 1 << 21;
 /// The room the table is made with first, in entries: a power of two.
 const first_room = 1024;
 
+/// Which way a text is read, as a measure is kept by: 1 where it is
+/// read from right to left, and above that bit the `TEXTORIENT_` value
+/// of the column it is set down (since 1.29), 0 along a line.
+pub fn way(rtl: bool, column: u8) u8 {
+    return @intFromBool(rtl) | column << 1;
+}
+
 const Entry = struct {
     /// The face, null for an empty slot.
     face: ?*const anyopaque = null,
@@ -40,7 +48,8 @@ const Entry = struct {
     /// Where its bytes are in `text`, and how many.
     at: u32 = 0,
     length: u8 = 0,
-    rtl: bool = false,
+    /// Which way it is read (`way`).
+    way: u8 = 0,
     letter: i32 = 0,
     word: i32 = 0,
     width: i32 = 0,
@@ -59,25 +68,26 @@ pub const Measures = struct {
         m.* = .{};
     }
 
-    fn hashOf(face: *const anyopaque, text: []const u8, spacing: Spacing, rtl: bool) u32 {
+    fn hashOf(face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8) u32 {
         var h = std.hash.Wyhash.init(@intFromPtr(face));
         h.update(text);
         h.update(std.mem.asBytes(&spacing.letter));
         h.update(std.mem.asBytes(&spacing.word));
-        h.update(&.{@intFromBool(rtl)});
+        h.update(&.{how});
         return @truncate(h.final());
     }
 
-    /// How far `text` moved the point in `face`, if it is kept.
-    pub fn get(m: *const Measures, face: *const anyopaque, text: []const u8, spacing: Spacing, rtl: bool) ?i32 {
+    /// How far `text` moved the point in `face`, if it is kept; read
+    /// the `way` it was.
+    pub fn get(m: *const Measures, face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8) ?i32 {
         if (m.count == 0 or text.len > most_bytes) return null;
-        const hash = hashOf(face, text, spacing, rtl);
+        const hash = hashOf(face, text, spacing, how);
         const mask = m.entries.len - 1;
         var at: usize = hash & mask;
         while (true) : (at = (at + 1) & mask) {
             const e = &m.entries[at];
             const f = e.face orelse return null;
-            if (e.hash == hash and f == face and e.length == text.len and e.rtl == rtl and
+            if (e.hash == hash and f == face and e.length == text.len and e.way == how and
                 e.letter == spacing.letter and e.word == spacing.word and
                 std.mem.eql(u8, m.text[e.at..][0..e.length], text)) return e.width;
         }
@@ -85,18 +95,18 @@ pub const Measures = struct {
 
     /// `width` kept as how far `text` moves the point in `face`; nothing
     /// where there is no memory for it.
-    pub fn put(m: *Measures, memory: Memory, face: *const anyopaque, text: []const u8, spacing: Spacing, rtl: bool, width: i32) void {
+    pub fn put(m: *Measures, memory: Memory, face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8, width: i32) void {
         if (text.len > most_bytes) return;
         if (m.count >= most_entries or m.text_used + text.len > most_text) m.clear();
         if ((m.count + 1) * 2 > m.entries.len and !m.grow(memory)) return;
         if (m.text_used + text.len > m.text.len and !m.growText(memory, text.len)) return;
-        const hash = hashOf(face, text, spacing, rtl);
+        const hash = hashOf(face, text, spacing, how);
         m.insert(.{
             .face = face,
             .hash = hash,
             .at = @intCast(m.text_used),
             .length = @intCast(text.len),
-            .rtl = rtl,
+            .way = how,
             .letter = spacing.letter,
             .word = spacing.word,
             .width = width,
@@ -158,30 +168,34 @@ test "measures kept: found again by face, spacing, direction and bytes; let go a
     defer m.deinit(memory);
     var a: u8 = 0;
     var b: u8 = 0;
-    try testing.expectEqual(@as(?i32, null), m.get(&a, "word", .{}, false));
-    m.put(memory, &a, "word", .{}, false, 640);
-    m.put(memory, &a, "word", .{ .letter = 64 }, false, 896);
-    m.put(memory, &b, "word", .{}, false, 512);
-    m.put(memory, &a, "word", .{}, true, 650);
-    try testing.expectEqual(@as(?i32, 640), m.get(&a, "word", .{}, false));
-    try testing.expectEqual(@as(?i32, 896), m.get(&a, "word", .{ .letter = 64 }, false));
-    try testing.expectEqual(@as(?i32, 512), m.get(&b, "word", .{}, false));
-    try testing.expectEqual(@as(?i32, 650), m.get(&a, "word", .{}, true));
-    try testing.expectEqual(@as(?i32, null), m.get(&a, "words", .{}, false));
+    try testing.expectEqual(@as(?i32, null), m.get(&a, "word", .{}, way(false, 0)));
+    m.put(memory, &a, "word", .{}, way(false, 0), 640);
+    m.put(memory, &a, "word", .{ .letter = 64 }, way(false, 0), 896);
+    m.put(memory, &b, "word", .{}, way(false, 0), 512);
+    m.put(memory, &a, "word", .{}, way(true, 0), 650);
+    // Down a column, kept apart from across (1.29).
+    m.put(memory, &a, "word", .{}, way(false, 1), 700);
+    try testing.expectEqual(@as(?i32, 640), m.get(&a, "word", .{}, way(false, 0)));
+    try testing.expectEqual(@as(?i32, 896), m.get(&a, "word", .{ .letter = 64 }, way(false, 0)));
+    try testing.expectEqual(@as(?i32, 512), m.get(&b, "word", .{}, way(false, 0)));
+    try testing.expectEqual(@as(?i32, 650), m.get(&a, "word", .{}, way(true, 0)));
+    try testing.expectEqual(@as(?i32, 700), m.get(&a, "word", .{}, way(false, 1)));
+    try testing.expectEqual(@as(?i32, null), m.get(&a, "word", .{}, way(true, 1)));
+    try testing.expectEqual(@as(?i32, null), m.get(&a, "words", .{}, way(false, 0)));
     // Many, through the table's growing, each found.
     var name: [8]u8 = undefined;
     var i: u32 = 0;
     while (i < 5000) : (i += 1) {
         const text = std.fmt.bufPrint(&name, "w{d}", .{i}) catch unreachable;
-        m.put(memory, &a, text, .{}, false, @intCast(i));
+        m.put(memory, &a, text, .{}, way(false, 0), @intCast(i));
     }
     i = 0;
     while (i < 5000) : (i += 1) {
         const text = std.fmt.bufPrint(&name, "w{d}", .{i}) catch unreachable;
-        try testing.expectEqual(@as(?i32, @intCast(i)), m.get(&a, text, .{}, false));
+        try testing.expectEqual(@as(?i32, @intCast(i)), m.get(&a, text, .{}, way(false, 0)));
     }
     // A text too long is not kept.
     const long = "x" ** (most_bytes + 1);
-    m.put(memory, &a, long, .{}, false, 1);
-    try testing.expectEqual(@as(?i32, null), m.get(&a, long, .{}, false));
+    m.put(memory, &a, long, .{}, way(false, 0), 1);
+    try testing.expectEqual(@as(?i32, null), m.get(&a, long, .{}, way(false, 0)));
 }

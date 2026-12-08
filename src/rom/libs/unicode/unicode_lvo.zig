@@ -47,6 +47,7 @@ const CharJoining = @import("chars/charjoining.zig").CharJoining;
 const CharBidi = @import("chars/charbidi.zig").CharBidi;
 const BracketPair = @import("chars/bracketpair.zig").BracketPair;
 const DecomposeChar = @import("normal/decomposechar.zig").DecomposeChar;
+const CharOrientation = @import("chars/charorientation.zig").CharOrientation;
 
 /// unicode.library's interface, as the SDK generates it from
 /// sdk/fd/unicode_lib.fd.
@@ -107,6 +108,7 @@ const contract_files = [_][]const u8{
     @embedFile("chars/charbidi.zig"),
     @embedFile("chars/bracketpair.zig"),
     @embedFile("normal/decomposechar.zig"),
+    @embedFile("chars/charorientation.zig"),
 };
 
 fn lvoFoldChar(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
@@ -217,6 +219,9 @@ fn lvoBracketPair(ub: *UnicodeBase, char: u32, other: *u32) callconv(.c) u32 {
 fn lvoDecomposeChar(ub: *UnicodeBase, char: u32, into: *[2]u32) callconv(.c) u32 {
     return DecomposeChar(ub, char, into);
 }
+fn lvoCharOrientation(ub: *UnicodeBase, char: u32) callconv(.c) unicode.VerticalOrientation {
+    return CharOrientation(ub, char);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -261,6 +266,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCharBidi),
     vec(lvoBracketPair),
     vec(lvoDecomposeChar),
+    vec(lvoCharOrientation),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

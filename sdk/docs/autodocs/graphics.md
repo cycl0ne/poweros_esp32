@@ -2288,7 +2288,8 @@ fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 **SINCE**
 
 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
-and `RPTAG_WordSpacing` since 0.58. LVO -20.
+and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+0.65. LVO -20.
 
 **INPUTS**
 
@@ -2309,6 +2310,8 @@ and `RPTAG_WordSpacing` since 0.58. LVO -20.
   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
     pixel) - what its text calls put after each cluster and after
     each word separator; default 0.
+  - `RPTAG_TextOrientation` - along a line or down a column, default
+    `TEXTORIENT_HORIZONTAL`; a value it does not know is that.
 
   The first of Surface, BitMap and Board that is present wins; with
   none of them the View is used.
@@ -3664,7 +3667,8 @@ fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 **SINCE**
 
 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
-and `RPTAG_WordSpacing` since 0.58. LVO -36.
+and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+0.65. LVO -36.
 
 **INPUTS**
 
@@ -3672,7 +3676,7 @@ and `RPTAG_WordSpacing` since 0.58. LVO -36.
 - `tag_list` - what to read. **Each `ti_Data` is a pointer to where that
   value goes**, not the value:
   - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
-    `RPTAG_TextDirection` - `*u32`
+    `RPTAG_TextDirection`, `RPTAG_TextOrientation` - `*u32`
   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
     pixel
   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
@@ -4966,7 +4970,8 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
 0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
-`RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58). LVO -32.
+`RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
+`RPTAG_TextOrientation` since 0.65. LVO -32.
 
 **INPUTS**
 
@@ -4983,6 +4988,9 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
     pixel) - what the text calls put after each cluster, and after
     each word separator as well.
+  - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
+    passed over) - whether the text drawn through the RastPort runs
+    along a line or down a column, and how its glyphs stand there.
   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
     buffer it draws into from then on: a board's, or plain memory.
     Null is passed over.
@@ -5188,14 +5196,17 @@ fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) void
 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 fallback fonts since 0.40, glyphs made when wanted since 0.41, text
 a font shapes since 0.42, letter and word spacing since 0.58, text
-read from right to left since 0.61. LVO -132.
+read from right to left since 0.61, text in a column since 0.65.
+LVO -132.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, pens, draw mode, style, clip and
-  text direction decide the result, and its current point is where
-  the text starts: its left end, or its right end for a text read
-  from right to left.
+- `rp` - the RastPort. Its font, pens, draw mode, style, clip, text
+  direction and text orientation decide the result, and its current
+  point is where the text starts: its left end, or its right end for
+  a text read from right to left - in a column, its top on the
+  column's middle line or its turned baseline, or its lower end for a
+  text read up the column.
 - `string` - the text, UTF-8; a byte that is no UTF-8 is drawn as the
   character it reads as (`utility.utf8.read`). A character the font
   has no glyph for - in its image or made by its hook - is drawn
@@ -5211,7 +5222,8 @@ read from right to left since 0.61. LVO -132.
 Nothing. With no font set nothing is drawn and the error is
 `GERR_NO_FONT`: being asked to draw and drawing nothing is a failure,
 not an answer, and `OpenFont` does not put a font on a RastPort -
-`RPTAG_Font` does.
+`RPTAG_Font` does. A text in a column that could not be laid out is
+not drawn either, and the error is `GERR_NO_MEMORY`.
 
 **BEHAVIOR**
 
@@ -5235,6 +5247,38 @@ put in order by their own directions: that is the caller's, which
 hands each run of one direction over by itself (truetypeshaping's
 `BidiLevels`). The underline runs under the whole text, and the
 measuring calls count the same glyphs, from the right end.
+
+**A text in a column** (`RPTAG_TextOrientation`, since 0.65) is the
+line it would be turned a quarter - clockwise, read down, or for
+`TEXTORIENT_SIDEWAYS_LEFT` counter-clockwise, read up -, and the
+point moves along the column by what the line's would move across.
+It is cut first into the stretches that stand upright and those
+turned with the line, by the orientation: `TEXTORIENT_MIXED` by each
+cluster's first character's vertical orientation (UAX #50:
+ideographs, kana, Hangul and the like upright, Latin and the like
+turned, and a character marked Tr - a bracket, the long vowel mark -
+upright where the font that draws it has a form of it for a column,
+else turned), `TEXTORIENT_UPRIGHT` all upright, the sideways ones all
+turned. A turned stretch is shaped and drawn as across, each glyph
+turned with the line; in a `TEXTORIENT_MIXED` or `TEXTORIENT_UPRIGHT`
+column it stands with the middle of the line's ascent and descent on
+the column's middle line - half a pixel right of it where the
+difference is odd -, in a sideways one with its baseline on the
+point, its ascent to the right (to the left read up). An upright
+stretch is shaped by its font's hook down the column
+(`TEXTDIR_TOP_TO_BOTTOM`), each glyph where the font sets it from the
+middle line; in a font without a hook, or one whose hook does not
+shape columns, each cluster stands in a cell as tall as its font,
+the middle of its advance on the middle line. A fallback is chosen
+for each cluster as across. Read from right to left
+(`RPTAG_TextDirection`), a column is read up from the point, its
+first cluster at the bottom. The styles are drawn in each glyph's own
+frame - bold to its right, italic leaning its rows - so an upright
+glyph is widened across the column, not along it; underlined is not
+drawn in a column. What falls outside the line's rows turned - a
+fallback's glyph taller than the line, or an upright one wider than
+it - is cut, as across. Every kind of font is drawn so, one bit a
+pixel included, a pixel at a time.
 
 The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -5350,7 +5394,8 @@ text (since 0.55).
 - Without the memory to lay it out, and for a text of more than a
   megabyte, a text read from right to left is drawn as its
   characters come, from its left end.
-- A text of more than a megabyte is not shaped.
+- A text of more than a megabyte is not shaped - nor drawn at all in
+  a column (`GERR_NO_MEMORY`).
 
 **BUGS**
 
@@ -5384,16 +5429,17 @@ fn TextExtent(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32, 
 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 when wanted since 0.41, text a font shapes since 0.42, letter and
 word spacing since 0.58 (counted as `Text` puts it), text read from
-right to left since 0.61. LVO -168.
+right to left since 0.61, text in a column since 0.65. LVO -168.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, text style and text direction
-  decide the answer.
+- `rp` - the RastPort. Its font, text style, text direction and text
+  orientation decide the answer.
 - `string` - the text, UTF-8, as `Text` takes it.
 - `count` - its length in bytes.
 - `out` - where the answer goes. All zeroes with no font set, and the
-  error is then `GERR_NO_FONT`.
+  error is then `GERR_NO_FONT`; all zeroes too for a text in a column
+  that could not be laid out, and `GERR_NO_MEMORY`.
 
 **RESULT**
 
@@ -5424,6 +5470,19 @@ A text read from right to left (`RPTAG_TextDirection`) is laid out
 as `Text` draws it, and its point is its right end: the extent lies
 left of the point, from `-width` on, and `width` is how far the
 point moves to the left.
+
+A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+as `Text` sets it there. `width` is how far the point moves along
+the column - what `TextLength` answers -, `height` the font's height,
+which is how broad the column is, and `extent` the box `Text` draws
+in, from the point in the RastPort's own directions: across, the
+line's rows turned - from half the line left of the middle line to
+half right for `TEXTORIENT_MIXED` and `TEXTORIENT_UPRIGHT`, the
+ascent right of the point for `TEXTORIENT_SIDEWAYS` and left of it
+for `TEXTORIENT_SIDEWAYS_LEFT` -; along, the advances and the ink,
+below the point or, for a text read up the column, above it. A glyph
+of a fallback taller than the line, or upright and wider than it, is
+cut to that box as `Text` cuts it.
 
 Half-open like every rectangle here, so the height is `max_y - min_y`
 and there is no `+ 1` anywhere.
@@ -5483,12 +5542,13 @@ fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32, ou
 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 when wanted since 0.41, text a font shapes since 0.42, letter and
 word spacing since 0.58 (a piece's own, from its start, as `Text`
-would put it), text read from right to left since 0.61. LVO -172.
+would put it), text read from right to left since 0.61, text in a
+column since 0.65. LVO -172.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, text style and text direction
-  decide the answer.
+- `rp` - the RastPort. Its font, text style, text direction and text
+  orientation decide the answer.
 - `string` - the text, UTF-8, as `Text` takes it; with
   `TEXT_BACKWARD`, its **last** byte.
 - `count` - its length in bytes.
@@ -5497,8 +5557,10 @@ would put it), text read from right to left since 0.61. LVO -172.
 - `constraining` - a box to fit inside, or null.
 - `direction` - `TEXT_FORWARD`, or `TEXT_BACKWARD`, which is how a line
   is trimmed from its end.
-- `width` - above 0, overrides the box's width.
-- `height` - above 0, overrides the box's height.
+- `width` - above 0, overrides the box's width: in a column, the
+  room along it.
+- `height` - above 0, overrides the box's height: in a column, the
+  room across it.
 
 **RESULT**
 
@@ -5506,7 +5568,8 @@ How many bytes fit - whole characters, never part of one - and `out`
 filled for those. 0 when the font is
 taller than the room - a character cut off across the middle is not a
 character that fits - and 0 with no font set, where the error is
-`GERR_NO_FONT`.
+`GERR_NO_FONT`; 0 too for a text in a column that could not be laid
+out, and `GERR_NO_MEMORY`.
 
 **BEHAVIOR**
 
@@ -5533,6 +5596,13 @@ A text read from right to left (`RPTAG_TextDirection`) is fitted as
 `Text` lays it out, in any font, from its start the way it reads -
 its first character the rightmost -, and `out` is that piece's extent
 as `TextExtent` gives it, from the piece's right end.
+
+A text in a column (`RPTAG_TextOrientation`, since 0.65) is fitted
+as `Text` sets it there, in any font: the room's width is along the
+column and its height across, which the font's height - the
+column's breadth - must fit in; what fits is whole clusters the way
+the text reads, and `out` is the piece's extent as `TextExtent`
+gives it for a column.
 
 This is what a label does when its box is too small for it: ask how
 much fits, draw that, and put an ellipsis after it.
@@ -5664,17 +5734,18 @@ fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 **SINCE**
 
-0.64. LVO -376.
+0.64, a text in a column since 0.65. LVO -376.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, text style, letter and word spacing
-  and text direction decide the answer, as they decide what `Text`
-  draws.
+- `rp` - the RastPort. Its font, text style, letter and word spacing,
+  text direction and text orientation decide the answer, as they
+  decide what `Text` draws.
 - `string` - the text as `Text` is given it, UTF-8.
 - `count` - its length in bytes.
 - `glyphs` - where they go, in the order `Text` draws them, from
-  left to right. Null with `room` 0 to ask how many there are.
+  left to right - in a column, the way the line it is turned from
+  runs. Null with `room` 0 to ask how many there are.
 - `room` - how many `glyphs` holds.
 
 **RESULT**
@@ -5682,7 +5753,8 @@ fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 How many glyphs the text is drawn with; of them, the first `room` are
 in `glyphs`. More than `room` says how much to ask with again. 0 for
 a text of no bytes, and with no font set, when the error is
-`GERR_NO_FONT`.
+`GERR_NO_FONT`; 0 for a text in a column that could not be laid out,
+and `GERR_NO_MEMORY`.
 
 **BEHAVIOR**
 
@@ -5701,6 +5773,16 @@ What a shaped text moves the point by without a glyph
 A text read from right to left (`RPTAG_TextDirection`) is drawn
 leftwards from the point: its glyphs are told from its left end, at
 the point less its width, so the first one's `x` is less than 0.
+
+A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+as `Text` sets it there, and each glyph's origin is told in the
+RastPort's own directions: `x` the rows below the point - less than
+0 above it, as the whole text is for a column read up -, `y` the
+pixels right of the point - less than 0 left of it. A glyph that
+stands upright is drawn upright with its origin there; one the
+column turns has `GLYPHREQ_TURNED_RIGHT` - its baseline down the
+column, its top to the right - or, for `TEXTORIENT_SIDEWAYS_LEFT`,
+`GLYPHREQ_TURNED_LEFT`, and is drawn turned so about its origin.
 
 **CONTEXT**
 
@@ -5729,7 +5811,8 @@ the list keeps a copy of them for the next call with the same text.
 - What a style draws - bold drawn again a pixel to the right, italic
   leaned - is not in a glyph's place: only the advance bold adds.
 - Without the memory to lay a text out, its glyphs are told as `Text`
-  then draws them: a glyph for each character, without the spacing.
+  then draws them: a glyph for each character, without the spacing -
+  none for a text in a column, which `Text` then does not draw.
 
 **SEE ALSO**
 
@@ -5759,12 +5842,12 @@ fn TextLength(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) 
 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 when wanted since 0.41, text a font shapes since 0.42, letter and
 word spacing since 0.58 (counted as `Text` puts it), text read from
-right to left since 0.61. LVO -136.
+right to left since 0.61, text in a column since 0.65. LVO -136.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, text style and text direction
-  decide the answer.
+- `rp` - the RastPort. Its font, text style, text direction and text
+  orientation decide the answer.
 - `string` - the text, UTF-8, as `Text` takes it.
 - `count` - its length in bytes.
 
@@ -5772,7 +5855,8 @@ right to left since 0.61. LVO -136.
 
 The pixels `Text` would move the point along. The style counts: bold
 and extended each widen a character. With no font set the answer is 0
-and the error is `GERR_NO_FONT`.
+and the error is `GERR_NO_FONT`; for a text in a column that could
+not be laid out, 0 and `GERR_NO_MEMORY`.
 
 **BEHAVIOR**
 
@@ -5799,6 +5883,13 @@ as `Text` draws it - shaped so, its mirrored characters as their
 mirror images - and the answer is how far the point moves to the
 left.
 
+A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+as `Text` sets it there, and the answer is how far the point moves
+along the column: down it, or up it for a text read from right to
+left or `TEXTORIENT_SIDEWAYS_LEFT`. An upright glyph counts its
+advance down the column, and bold and extended widen it across, not
+along.
+
 **CONTEXT**
 
 - Waits: only for a font that makes glyphs or shapes its text: while
@@ -5819,7 +5910,8 @@ copy of them for the next call with the same text (since 0.55).
 
 **BUGS**
 
-None known.
+A text in a column of more than a megabyte, which is not laid out,
+is measured as 0 (`GERR_NO_MEMORY`).
 
 **SEE ALSO**
 
@@ -5846,12 +5938,12 @@ fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 0.42, letter and word spacing since 0.58: a place lies past
 the spacing of the clusters before it; a text read from right to left
-since 0.61. LVO -352.
+since 0.61, a text in a column since 0.65. LVO -352.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, text style and text direction decide
-  the answer.
+- `rp` - the RastPort. Its font, text style, text direction and text
+  orientation decide the answer.
 - `string` - the whole text as `Text` is given it, UTF-8.
 - `count` - its length in bytes.
 - `offset` - the byte the place is before: where a character starts.
@@ -5861,9 +5953,11 @@ since 0.61. LVO -352.
 
 How many pixels the place is from the text's starting point, the way
 the text reads: right of its left end, or left of its right end for a
-text read from right to left. 0 before the first character, what
-`TextLength` answers after the last.
-With no font set the answer is 0 and the error is `GERR_NO_FONT`.
+text read from right to left; in a column, along it from the point.
+0 before the first character, what `TextLength` answers after the
+last. With no font set the answer is 0 and the error is
+`GERR_NO_FONT`; for a text in a column that could not be laid out, 0
+and `GERR_NO_MEMORY`.
 
 **BEHAVIOR**
 
@@ -5911,6 +6005,10 @@ the list keeps a copy of them for the next call with the same text
   is laid out as `Text` draws it, from its right end, and the place
   counted leftwards from there: a cursor in it stands at the point
   less the answer.
+- A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid
+  out as `Text` sets it there and the place counted along the column
+  the way the text reads: a cursor in a column read down stands the
+  answer below the point, in one read up the answer above it.
 - Without memory for the glyphs the answer is the one of a font that
   does not shape.
 
@@ -5946,24 +6044,26 @@ fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 0.42, letter and word spacing since 0.58: a cluster's room
 takes in the spacing after it; a text read from right to left since
-0.61. LVO -356.
+0.61, a text in a column since 0.65. LVO -356.
 
 **INPUTS**
 
-- `rp` - the RastPort. Its font, text style and text direction decide
-  the answer.
+- `rp` - the RastPort. Its font, text style, text direction and text
+  orientation decide the answer.
 - `string` - the whole text as `Text` is given it, UTF-8.
 - `count` - its length in bytes.
 - `x` - the column, in pixels from the text's starting point the way
   it reads: right of its left end, or left of its right end for a
-  text read from right to left (since 0.61).
+  text read from right to left (since 0.61); in a column, along it
+  from the point the way the text reads (since 0.65).
 
 **RESULT**
 
 The byte a character starts at, or `count` for the place after the
 text: the one whose place, as `TextOffsetToX` gives it, is nearest
 `x`. Left of the text the answer is 0, right of it `count`. With no
-font set the answer is 0 and the error is `GERR_NO_FONT`.
+font set the answer is 0 and the error is `GERR_NO_FONT`; for a text
+in a column that could not be laid out, 0 and `GERR_NO_MEMORY`.
 
 **BEHAVIOR**
 
@@ -6002,6 +6102,9 @@ the list keeps a copy of them for the next call with the same text
 - A click in a line of text is turned into a cursor's place with
   this: the column is the click's, less where the text starts - or,
   for a text read from right to left, its right end less the click's.
+  In a column (`RPTAG_TextOrientation`) it is the click's row less
+  the point's for a column read down, the point's less the click's
+  for one read up.
 - Without memory for the glyphs the answer is the one of a font that
   does not shape.
 

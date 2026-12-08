@@ -27,6 +27,11 @@
 //! the slant, the nearest weight - and opened at its em in 64ths of a
 //! pixel, its ascender and its descender each rounded to whole pixels,
 //! the half up, as truetype.library opens one at an em (`TTSIZE_EM`).
+//! A cluster the face's font has no glyphs for is drawn in the fallback
+//! font (`--fallback`: the build hands it Noto Sans CJK's Japanese, as
+//! font.prefs' FALLBACK names `cjk-jp.font` on the machine) where that
+//! has them, at the same em on the same baseline, the line keeping the
+//! face's measures - as graphics.library draws a fallback's glyph.
 //!
 //! **A page's own fonts** (`@font-face`) are made as html.library 1.7
 //! makes them (`page/_webfont.zig`): a source read from the checkout -
@@ -47,6 +52,14 @@
 //! What each character is and where a text breaks the layout asks
 //! unicode.library, made on the ROM's exec brought up on the host
 //! (`host_rom`).
+//!
+//! **A column of vertical text** is measured (the seam's `column`) and
+//! drawn (`Fonts.drawColumn`) as graphics.library 0.65 sets one in
+//! diskfont 1.20's sizes (`column.zig`): each part cut by graphics' own
+//! code into the stretches that stand upright and those turned with the
+//! line, an upright stretch shaped down the column by truetypeshaping's
+//! code - or in cells, in a font a size of which shapes nothing -, a
+//! turned one drawn as across with the line turned a quarter.
 //!
 //! **What a page names** - a `<link>`'s sheet, a picture - is read from
 //! the checkout (`--wpt`): an address from `/` from its top, one with a
@@ -83,13 +96,15 @@
 //! run.
 //!
 //! Usage:
-//! - `htmlcompare --wpt DIR [--fonts DIR] [--out DIR] [--boxes] TEST ...`
+//! - `htmlcompare --wpt DIR [--fonts DIR] [--fallback FILE] [--out DIR]
+//!   [--boxes] TEST ...`
 //!   - tests by their path in the checkout, a verdict each; with `--out`,
 //!   a PNG of each reftest: the test, its first reference that failed
 //!   (or its first), and where they differ, side by side. With `--boxes`,
 //!   each runs in this process, its boxes printed, and a check-layout
 //!   test's every value that is not as the page has it.
-//! - `htmlcompare --wpt DIR [--fonts DIR] --report FILE FOLDER` - every
+//! - `htmlcompare --wpt DIR [--fonts DIR] [--fallback FILE] --report
+//!   FILE FOLDER` - every
 //!   reftest and check-layout test under the folder, a line each into
 //!   the report: the verdict
 //!   (`pass`, `fail`, `skip`, `crash`, `timeout`, `error`), the pixels
@@ -100,7 +115,8 @@
 //!   on it that no longer passes fails the run; one that passes and is
 //!   not on it is named. With `--write`, LIST is written again as what
 //!   passes now.
-//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes]
+//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--fallback FILE] [--size
+//!   WxH] [--boxes]
 //!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
 //!   its boxes printed, where each is on the page and how large. With
 //!   `--act`, what a user does done to it first, as html.library's
@@ -109,7 +125,8 @@
 //!   (its characters as keys), `key=NAME` (`tab`, `enter`, `left`,
 //!   `right`, `up`, `down`, `home`, `end`, `backspace`, `delete`,
 //!   `escape`, `space`, each with `shift-` before it for Shift).
-//! - `htmlcompare --fonts DIR --corpus DIR [--detail [--sizes]]` - each
+//! - `htmlcompare --fonts DIR [--fallback FILE] --corpus DIR [--detail
+//!   [--sizes]]` - each
 //!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
 //!   size Chrome laid it out at, its text measured as Chrome measured it
 //!   there - its advances as the outline has them, added up and rounded
@@ -144,6 +161,7 @@ const shaping = @import("shaping");
 const look_mod = @import("look");
 const colourglyph = @import("colourglyph");
 const fontfiles = @import("fontfiles");
+const column = @import("column.zig");
 const brotli = @import("brotli");
 const host_rom = @import("host_rom");
 const UnicodeBase = sdk.interface.unicode.UnicodeBase;
@@ -454,6 +472,9 @@ const Face = struct {
     /// Its glyphs have layers in colour (`COLR`), painted.
     colour: bool = false,
     split: ?Split = null,
+    /// The face a cluster its font has no glyphs for is drawn in: the
+    /// fallback font (`--fallback`) at the same em; null without one.
+    fallback: ?*const Face = null,
 
     /// The font's units to pixels.
     fn scale(face: *const Face) f32 {
@@ -519,10 +540,10 @@ const Composite = struct {
 
     /// Which part draws `char`: the first that holds it, can be had and
     /// has its glyph, or `count` for the rest. Where the rest has none
-    /// either, the first part that holds it draws its mark of none - as
-    /// the system draws one in the face asked for once its fallback
-    /// families have none, the host having no fallbacks -; a control
-    /// character, which no font draws, stays with the rest.
+    /// either, nor its fallback, the first part that holds it draws its
+    /// mark of none - as the system draws one in the face asked for once
+    /// its fallback families have none -; a control character, which no
+    /// font draws, stays with the rest.
     fn ownerOf(c: *Composite, char: u32) usize {
         var first: ?usize = null;
         for (c.parts[0..c.count], 0..) |*part, i| {
@@ -552,7 +573,22 @@ fn hasChar(face: *const Face, char: u32) bool {
         },
         .caps => {},
     };
-    return tt.outline.glyphIndex(&face.font, char) != 0;
+    if (tt.outline.glyphIndex(&face.font, char) != 0) return true;
+    const other = face.fallback orelse return false;
+    return tt.outline.glyphIndex(&other.font, char) != 0;
+}
+
+/// Whether the face of one font `face` has a glyph for every character
+/// of `cluster` - a character that is not shown, or a control, which no
+/// font draws, counting as had.
+fn hasCluster(face: *const Face, cluster: []const u8) bool {
+    var at: usize = 0;
+    while (at < cluster.len) {
+        const char = decodeAt(cluster, &at);
+        if (char < 0x20 or (char >= 0x7F and char <= 0x9F) or unseen(char)) continue;
+        if (tt.outline.glyphIndex(&face.font, char) == 0) return false;
+    }
+    return true;
 }
 
 /// A face of a page's own font: its rule, and its face once opened.
@@ -711,6 +747,10 @@ const GlyphAdder = struct {
 const Fonts = struct {
     files: std.ArrayList(*FontFile) = .empty,
     faces: std.ArrayList(*Face) = .empty,
+    /// The font a cluster the face asked for has no glyphs for is drawn
+    /// in, as font.prefs' FALLBACK names one on the machine: the first
+    /// font of `--fallback`'s file, by no family's name; null without.
+    fallback: ?*FontFile = null,
     /// Text measured as Chrome measures it, its advances not rounded.
     fractional: bool = false,
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
@@ -754,6 +794,36 @@ const Fonts = struct {
     fn addFile(f: *Fonts, io: Io, path: []const u8) void {
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch return;
         f.add(bytes);
+    }
+
+    /// The fallback font: the first font of the file at `path` - of a
+    /// collection, its first (Noto Sans CJK's Japanese).
+    fn addFallback(f: *Fonts, io: Io, path: []const u8) void {
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch fatal("{s}: not read", .{path});
+        const file = gpa.create(FontFile) catch return;
+        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) fatal("{s}: no font", .{path});
+        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse "";
+        file.weight = file.font.weight;
+        file.stretch = file.font.stretch;
+        file.italic = file.font.style & graphics.FSF_ITALIC != 0;
+        f.fallback = file;
+        f.roomFor(&file.font);
+    }
+
+    /// The fallback font at `face`'s em, opened as `face` is - its look,
+    /// its advances -; null without a fallback font or for text of no
+    /// size.
+    fn fallbackOf(f: *Fonts, face: *const Face) ?*const Face {
+        const file = f.fallback orelse return null;
+        if (face.em <= 0 or face.file == file) return null;
+        for (f.faces.items) |made| {
+            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional) return made;
+        }
+        const made = gpa.create(Face) catch return null;
+        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .key = face.key, .shaping = face.shaping };
+        f.measureFace(made);
+        f.faces.append(gpa, made) catch return null;
+        return made;
     }
 
     fn add(f: *Fonts, bytes: []const u8) void {
@@ -865,7 +935,7 @@ const Fonts = struct {
     }
 
     fn fonts(f: *Fonts) seam.Fonts {
-        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width, .levels = levels } };
+        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width, .column = columnLength, .levels = levels } };
     }
 
     /// The page whose fonts are opened from now on.
@@ -887,6 +957,15 @@ const Fonts = struct {
         _ = context;
         const face: *const Face = @ptrCast(@alignCast(handle));
         return measureRead(face, text, spacing, rtl);
+    }
+
+    /// How far `text` moves the point along a column set as
+    /// `orientation` says, as graphics.library 0.65 sets one: the
+    /// seam's `column` (`measureColumn`).
+    fn columnLength(context: *anyopaque, handle: *anyopaque, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) i32 {
+        _ = context;
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        return measureColumn(face, text, spacing, orientationOf(orientation), rtl);
     }
 
     /// The levels of a text as truetypeshaping.library's `BidiLevels`
@@ -966,6 +1045,7 @@ const Fonts = struct {
         const face = gpa.create(Face) catch return null;
         face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = key };
         if (shaped) face.shaping = shapingOf(&look, .system);
+        face.fallback = f.fallbackOf(face);
         f.measureFace(face);
         f.faces.append(gpa, face) catch return null;
         return face;
@@ -998,8 +1078,10 @@ const Fonts = struct {
             .strikeout_thickness = scaled(font.strikeout_thickness, em, upem),
         };
         face.metrics.space = measure(face, " ", .{});
-        face.metrics.zero = if (tt.outline.glyphIndex(font, '0') != 0) measure(face, "0", .{}) else 0;
-        face.metrics.ideograph = if (tt.outline.glyphIndex(font, 0x6C34) != 0) measure(face, "\u{6C34}", .{}) else 0;
+        // Measured as the machine measures them, through its fallback
+        // where the font has none.
+        face.metrics.zero = if (hasChar(face, '0')) measure(face, "0", .{}) else 0;
+        face.metrics.ideograph = if (hasChar(face, 0x6C34)) measure(face, "\u{6C34}", .{}) else 0;
     }
 
     /// The font `font` asks at `size` pixels where the first family of
@@ -1225,6 +1307,7 @@ const Fonts = struct {
             .cap_height = px(face.metrics.cap_height),
             .zero_advance = px(face.metrics.zero),
             .ideograph_advance = px(face.metrics.ideograph),
+            .zero_upright = px(measureColumn(face, "0", .{}, orientationOf(.upright), false)),
         };
         return true;
     }
@@ -1238,6 +1321,29 @@ const Fonts = struct {
         eachRun(face, text, &drawing);
     }
 
+    /// `text` in `face` drawn in a column of vertical text set as
+    /// `orientation` says, as graphics.library 0.65 draws one
+    /// (`RPTAG_TextOrientation`): from the point `x`, `y` - on the
+    /// column's middle line, or for a sideways column on the turned
+    /// baseline - down the column, or up it for `.sideways_left`; read
+    /// from right to left (`rtl`), the text lies behind the point and
+    /// is read toward it. Each part in its face, as `draw` draws a
+    /// line's; glyphs filled, or with `stroke` stroked, colour glyphs
+    /// painted - turned with the line or standing upright, as
+    /// `measureColumn` sets them.
+    fn drawColumn(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, y: i32, colour: u32, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool, stroke: ?i32) void {
+        if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
+        var setting = Setting{ .orientation = orientationOf(orientation), .spacing = spacing, .rtl = rtl, .canvas = .{
+            .fonts = f,
+            .r = r,
+            .x = @floatFromInt(x),
+            .y = @floatFromInt(y),
+            .colour = colour,
+            .stroke = stroke,
+        } };
+        eachRun(face, text, &setting);
+    }
+
     /// `text` in the face of one font `face`, from `x` - in 64ths - on
     /// `baseline`: its glyphs filled - or with `stroke`, their outlines
     /// stroked that many 64ths wide, mitred, as Blink strokes
@@ -1246,18 +1352,15 @@ const Fonts = struct {
     /// order, the glyphs of each in theirs, a character Unicode mirrors
     /// as its mirror image where the font has it, as graphics.library
     /// 0.61 draws it.
-    fn drawOne(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32) void {
+    ///
+    /// With a `turn`, the line is turned onto a column: `x` is along
+    /// it from the column's point, and `baseline` 0 is the turned
+    /// baseline.
+    fn drawOne(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32, turn: ?*const column.Turn) void {
         if (face.em <= 0 or text.len == 0) return;
-        const paint_ = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = .{
-            .r = @as(f32, @floatFromInt((colour >> 16) & 0xFF)) / 255,
-            .g = @as(f32, @floatFromInt((colour >> 8) & 0xFF)) / 255,
-            .b = @as(f32, @floatFromInt(colour & 0xFF)) / 255,
-            .a = @as(f32, @floatFromInt(colour >> 24)) / 255,
-        } };
+        const paint_ = solidOf(colour);
         const s = face.scale();
-        // The width in the glyphs' own units, which the stroke is in.
-        const how: ?vector.Stroke = if (stroke) |w| .{ .width = @as(f32, @floatFromInt(w)) / unit / s, .join = vector.JOIN_MITER, .miter_limit = 4 } else null;
-        const glyph_paint = GlyphPaint{ .face = face, .paint = &paint_, .stroke = how, .s = s, .baseline = @floatFromInt(baseline) };
+        const glyph_paint = GlyphPaint{ .face = face, .paint = &paint_, .stroke = strokeIn(face, stroke), .s = s, .baseline = @floatFromInt(baseline), .turn = turn };
         var pen = x;
         if (face.shaping) |how_shaped| {
             const glyphs = shape(face, how_shaped, text, spacing, rtl) orelse return;
@@ -1304,23 +1407,50 @@ const Fonts = struct {
         }
     }
 
+    /// The paint text of `colour`, 0xAARRGGBB, is filled with.
+    fn solidOf(colour: u32) vector.Paint {
+        return .{ .kind = vector.PAINT_SOLID, .colour = .{
+            .r = @as(f32, @floatFromInt((colour >> 16) & 0xFF)) / 255,
+            .g = @as(f32, @floatFromInt((colour >> 8) & 0xFF)) / 255,
+            .b = @as(f32, @floatFromInt(colour & 0xFF)) / 255,
+            .a = @as(f32, @floatFromInt(colour >> 24)) / 255,
+        } };
+    }
+
+    /// A stroke `stroke` 64ths wide, mitred, in `face`'s glyphs' own
+    /// units, which it is drawn in; null for none.
+    fn strokeIn(face: *const Face, stroke: ?i32) ?vector.Stroke {
+        const w = stroke orelse return null;
+        return .{ .width = @as(f32, @floatFromInt(w)) / unit / face.scale(), .join = vector.JOIN_MITER, .miter_limit = 4 };
+    }
+
     /// How a face's glyphs are put down: its outline, the text's paint or
-    /// the stroke, the scale, the baseline.
+    /// the stroke, the scale, the baseline - and, for a line turned onto
+    /// a column, how it is turned.
     const GlyphPaint = struct {
         face: *const Face,
         paint: *const vector.Paint,
         stroke: ?vector.Stroke,
         s: f32,
         baseline: f32,
+        turn: ?*const column.Turn = null,
     };
 
     /// The glyph `index` at `x`, `up` pixels above the baseline: painted
     /// in its layers where the face has colour and it has them, else its
-    /// outline filled or stroked.
+    /// outline filled or stroked. On a line turned onto a column, turned
+    /// with it.
     fn paintGlyph(f: *Fonts, r: *Raster, how: *const GlyphPaint, index: u32, x: f32, up: f32) void {
         const y = how.baseline - up;
-        if (x > @as(f32, @floatFromInt(r.width)) + 64 or y < -64 or y > @as(f32, @floatFromInt(r.height)) + 4096) return;
         const m = vector.Matrix{ .a = how.s, .d = -how.s, .e = x, .f = y };
+        if (how.turn) |turn| return f.paintIn(r, how, index, turn.turned(m));
+        if (x > @as(f32, @floatFromInt(r.width)) + 64 or y < -64 or y > @as(f32, @floatFromInt(r.height)) + 4096) return;
+        f.paintIn(r, how, index, m);
+    }
+
+    /// The glyph `index` drawn through `m`, which takes the font's units
+    /// to the raster's pixels.
+    fn paintIn(f: *Fonts, r: *Raster, how: *const GlyphPaint, index: u32, m: vector.Matrix) void {
         const font = &how.face.font;
         if (how.face.colour and how.stroke == null) {
             var direct: Direct = .{};
@@ -1376,10 +1506,273 @@ const Drawing = struct {
 
     fn run(d: *Drawing, face: *const Face, text: []const u8) void {
         const w = measureOne(face, text, d.spacing, d.rtl);
-        d.fonts.drawOne(d.r, face, text, d.pen, d.baseline, d.colour, d.spacing, d.rtl, d.stroke);
+        d.fonts.drawOne(d.r, face, text, d.pen, d.baseline, d.colour, d.spacing, d.rtl, d.stroke, null);
         d.pen += if (d.rtl) -w else w;
     }
 };
+
+/// A text set in a column of vertical text (`measureColumn`,
+/// `Fonts.drawColumn`), a part at a time: each part - the text of a
+/// face of one font, as html.library hands graphics.library a run -
+/// cut into its stretches as graphics cuts it (`column.cut`), each
+/// stretch in the part's face and its fallback's, cluster by cluster,
+/// as across. Laid along the line the column is turned from, from its
+/// point: forwards, or read from right to left backwards from it.
+const Setting = struct {
+    orientation: column.Orientation,
+    spacing: seam.Spacing,
+    rtl: bool,
+    /// Where it is drawn; null where it is measured.
+    canvas: ?Canvas = null,
+    /// How far along the column the parts so far reach, in 64ths.
+    total: i32 = 0,
+
+    const Canvas = struct {
+        fonts: *Fonts,
+        r: *Raster,
+        /// The column's point, in pixels.
+        x: f32,
+        y: f32,
+        colour: u32,
+        stroke: ?i32,
+    };
+
+    fn part(s: *Setting, face: *const Face, text: []const u8) void {
+        var forms = Forms{ .face = face, .spacing = s.spacing };
+        var stretches = column.cut(host_unicode, text, s.orientation, &forms);
+        // The part's turned glyphs on its own line: its baseline off the
+        // middle line by its face's measures, as graphics sets a run's.
+        const turn: ?column.Turn = if (s.canvas) |c| .{
+            .x = c.x,
+            .y = c.y,
+            .up = s.orientation.upward(),
+            .shift = @as(f32, @floatFromInt(column.shiftOf(s.orientation, face.metrics.ascent, face.metrics.descent))) / unit,
+        } else null;
+        while (stretches.next()) |stretch| {
+            var piece = Piece{ .setting = s, .upright = stretch.upright, .turn = if (turn) |*t| t else null };
+            const bytes = text[stretch.start..stretch.end];
+            if (face.fallback) |other| eachFallbackRun(face, other, bytes, &piece) else piece.run(face, bytes);
+        }
+    }
+};
+
+/// A stretch of a column in the face of one font: turned with the line
+/// - measured and drawn as across, the line turned -, or upright.
+const Piece = struct {
+    setting: *Setting,
+    upright: bool,
+    turn: ?*const column.Turn,
+
+    fn run(p: *Piece, face: *const Face, text: []const u8) void {
+        const s = p.setting;
+        // Where it starts along the column - or, read from right to
+        // left, ends -, from the point.
+        const at = if (s.rtl) -s.total else s.total;
+        if (!p.upright) {
+            if (s.canvas) |c| c.fonts.drawOne(c.r, face, text, at, 0, c.colour, s.spacing, s.rtl, c.stroke, p.turn);
+            s.total += measureOne(face, text, s.spacing, s.rtl);
+            return;
+        }
+        var glyphs: std.ArrayList(Standing) = .empty;
+        defer glyphs.deinit(gpa);
+        if (!standUp(face, text, s.spacing, &glyphs)) return;
+        var length: i32 = 0;
+        for (glyphs.items) |g| length += g.advance;
+        if (s.canvas) |c| {
+            const paint_ = Fonts.solidOf(c.colour);
+            const how = Fonts.GlyphPaint{ .face = face, .paint = &paint_, .stroke = Fonts.strokeIn(face, c.stroke), .s = face.scale(), .baseline = 0 };
+            // From the top of the stretch down: all its glyphs in their
+            // order, or read from right to left a cluster at a time from
+            // its last, the glyphs of each in their order.
+            var pen = if (s.rtl) at - length else at;
+            var end = glyphs.items.len;
+            while (end > 0) {
+                var from: usize = 0;
+                if (s.rtl) {
+                    from = end - 1;
+                    while (from > 0 and glyphs.items[from - 1].cluster == glyphs.items[end - 1].cluster) from -= 1;
+                }
+                for (glyphs.items[from..end]) |g| {
+                    if (g.glyph) |index| {
+                        const o = p.turn.?.upright(@as(f32, @floatFromInt(pen)) / unit + g.down, g.right);
+                        c.fonts.paintIn(c.r, &how, index, .{ .a = how.s, .d = -how.s, .e = o.x, .f = o.y });
+                    }
+                    pen += g.advance;
+                }
+                end = from;
+            }
+        }
+        s.total += length;
+    }
+};
+
+/// What graphics asks of a cluster of vertical orientation Tr, answered
+/// as it answers it: whether the font that draws the cluster - the
+/// part's, or its fallback's where it has the cluster and the part's
+/// has not - has a form of it for a column.
+const Forms = struct {
+    face: *const Face,
+    spacing: seam.Spacing,
+
+    pub fn columnForm(forms: *Forms, cluster: []const u8) bool {
+        var face = forms.face;
+        if (face.fallback) |other| {
+            if (!hasCluster(face, cluster) and hasCluster(other, cluster)) face = other;
+        }
+        var room: [look_mod.most_features + 6]tts.Feature = undefined;
+        return column.hasForm(&face.font, downOf(face, forms.spacing, &room), cluster, gpa);
+    }
+};
+
+/// A glyph standing upright in a column: the glyph - null for a cluster
+/// with none -, the place of its cluster in the stretch, how far it
+/// moves the point down the column in 64ths - with what the spacing
+/// adds after its cluster -, and its origin from the point at the top
+/// of its place, in pixels: down, and right of the middle line.
+const Standing = struct { glyph: ?u32, cluster: u32, advance: i32, down: f32, right: f32 };
+
+/// The glyphs of `text`, a stretch standing upright in a column, in the
+/// face of one font `face`, into `out` - as graphics.library 0.65 sets
+/// one in diskfont 1.20's size of the font: shaped down the column by
+/// truetypeshaping's code where a size of the font shapes its text
+/// (`column.shapes`), else each cluster in a cell as tall as the face's
+/// line with the middle of its advance across on the middle line
+/// (`column.cell`); each advance in whole pixels as across, and the
+/// spacing added up as `Walk` adds it. False without the memory.
+fn standUp(face: *const Face, text: []const u8, spacing: seam.Spacing, out: *std.ArrayList(Standing)) bool {
+    if (column.shapes(&face.font)) {
+        var room: [look_mod.most_features + 6]tts.Feature = undefined;
+        const glyphs = column.shapeDown(&face.font, downOf(face, spacing, &room), text, gpa) orelse return false;
+        defer gpa.free(glyphs);
+        const s = face.scale();
+        var total: i64 = 0;
+        for (glyphs, 0..) |g, i| {
+            out.append(gpa, .{
+                .glyph = g.glyph,
+                .cluster = g.cluster,
+                .advance = face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total),
+                .down = -@as(f32, @floatFromInt(g.y_offset)) * s,
+                .right = @as(f32, @floatFromInt(g.x_offset)) * s,
+            }) catch return false;
+        }
+        return true;
+    }
+    const height = @divFloor(face.metrics.ascent + face.metrics.descent, unit);
+    const baseline = @divFloor(face.metrics.ascent, unit);
+    var total: i64 = 0;
+    var at: usize = 0;
+    while (at < text.len) {
+        const end = @max(unicode.clusterEnd(text, at), at + 1);
+        var one = Walk{ .text = text[at..end], .spacing = spacing, .total = total };
+        const first = out.items.len;
+        // Across, as the line has them; and with the spacing.
+        var wide: i32 = 0;
+        var moved: i32 = 0;
+        while (one.next(face)) |step| {
+            moved += step.advance;
+            const index = step.glyph orelse continue;
+            out.append(gpa, .{ .glyph = index, .cluster = @intCast(at), .advance = 0, .down = 0, .right = @as(f32, @floatFromInt(wide)) / unit }) catch return false;
+            wide += face.advance(index);
+        }
+        total = one.total;
+        if (out.items.len > first) {
+            const cell = column.cell(@divFloor(wide, unit), height, baseline);
+            for (out.items[first..]) |*g| {
+                g.down = @floatFromInt(-cell.y);
+                g.right += @floatFromInt(cell.x);
+            }
+            out.items[out.items.len - 1].advance = cell.advance * unit + moved - wide;
+        }
+        at = end;
+    }
+    return true;
+}
+
+/// How `face`'s text is shaped down a column: as across, with its
+/// features and language - and, letters spaced, without the ligatures
+/// that are not needed (`featuresOf`) -, with the tool's memory.
+fn downOf(face: *const Face, spacing: seam.Spacing, room: *[look_mod.most_features + 6]tts.Feature) column.Down {
+    return .{
+        .unicode_base = host_unicode,
+        .memory = .{ .context = @ptrCast(&down_context), .allocFn = Fonts.lend, .freeFn = Fonts.giveBack },
+        .features = featuresOf(face.shaping, spacing, room),
+        .language = if (face.shaping) |how| how.language else tts.TTS_LANGUAGE_DEFAULT,
+    };
+}
+var down_context: u8 = 0;
+
+/// The column's orientation as the cut has it.
+fn orientationOf(orientation: seam.Orientation) column.Orientation {
+    return @enumFromInt(@intFromEnum(orientation));
+}
+
+/// How far `text` in `face` moves the point along a column set as
+/// `orientation` says - down it, or up one read up -, in 64ths, read
+/// from right to left where `rtl`: as graphics.library 0.65 sets it
+/// (`RPTAG_TextOrientation`). Each part of it in its face (`eachRun`),
+/// cut into its stretches by graphics' own code; a stretch turned with
+/// the line as long as across, an upright one as `standUp` sets it.
+fn measureColumn(face: *const Face, text: []const u8, spacing: seam.Spacing, orientation: column.Orientation, rtl: bool) i32 {
+    if (face.em <= 0 or text.len == 0) return 0;
+    var setting = Setting{ .orientation = orientation, .spacing = spacing, .rtl = rtl };
+    eachRun(face, text, &setting);
+    return setting.total;
+}
+
+/// A text item set down a column (`paint.Item.column`), as DrawPage
+/// draws one: from its point (`paint.columnPoint`) down the column -
+/// or up it -, its glyphs filled or with `stroke` stroked; the runs of
+/// it marked in their marks' ink alone over their ground, the rest in
+/// its own colour between them, as far across as its glyphs reach.
+fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, stroke: ?i32) void {
+    const handle = item.font orelse return;
+    const face: *const Face = @ptrCast(@alignCast(handle));
+    const o: seam.Orientation = @enumFromInt(item.column);
+    const point = paint.columnPoint(item);
+    const px = pixels(point[0]);
+    const py = pixels(point[1]);
+    var spans: [16]page_mod.Mark = undefined;
+    var count: usize = 0;
+    for (marks, mark_at) |list, *at| {
+        while (at.* < list.len and list[at.*].index < index) at.* += 1;
+        while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
+            if (count == spans.len) continue;
+            spans[count] = list[at.*];
+            count += 1;
+        }
+    }
+    if (count == 0) {
+        fonts.drawColumn(r, face, item.text, px, py, item.colour, item.spacing, o, item.rtl, stroke);
+        return;
+    }
+    const far = 1 << 28;
+    var order: [16]u8 = undefined;
+    for (0..count) |i| order[i] = @intCast(i);
+    std.mem.sort(u8, order[0..count], spans[0..count], struct {
+        fn less(all: []const page_mod.Mark, a: u8, b: u8) bool {
+            return all[a].x0 < all[b].x0;
+        }
+    }.less);
+    var from: i32 = -far;
+    for (0..count + 1) |k| {
+        const y0: i32 = if (k == count) far else pixels(item.y + spans[order[k]].x0);
+        if (y0 > from) {
+            r.pushClip(-far, from, far, y0);
+            fonts.drawColumn(r, face, item.text, px, py, item.colour, item.spacing, o, item.rtl, stroke);
+            r.popClip();
+        }
+        if (k < count) from = @max(from, pixels(item.y + spans[order[k]].x1));
+    }
+    for (spans[0..count]) |m| {
+        const y0 = pixels(item.y + m.x0);
+        const y1 = pixels(item.y + m.x1);
+        if (y1 <= y0) continue;
+        r.fillRect(pixels(item.x), y0, pixels(item.x +| item.width), y1, m.ground);
+        r.pushClip(-far, y0, far, y1);
+        fonts.drawColumn(r, face, item.text, px, py, m.ink, item.spacing, o, item.rtl, stroke);
+        r.popClip();
+    }
+}
 
 /// How wide a text is, run by run.
 const Measuring = struct {
@@ -1395,9 +1788,17 @@ const Measuring = struct {
 /// The runs of `text` in `face`, each in the face of one font, handed to
 /// `visitor.run` in the order they are read: a page's own font's pieces
 /// each in the face that draws it, small capitals made as capitals in
-/// their smaller face.
+/// their smaller face, and clusters the font has no glyphs for in its
+/// fallback.
 fn eachRun(face: *const Face, text: []const u8, visitor: anytype) void {
-    const split = face.split orelse return visitor.run(face, text);
+    const split = face.split orelse {
+        // A visitor that takes the text of a face of one font whole -
+        // with its fallback, as graphics.library is handed a run - is
+        // handed it so (`Setting`).
+        if (@hasDecl(@typeInfo(@TypeOf(visitor)).pointer.child, "part")) return visitor.part(face, text);
+        const other = face.fallback orelse return visitor.run(face, text);
+        return eachFallbackRun(face, other, text, visitor);
+    };
     switch (split) {
         .web => |c| {
             var at: usize = 0;
@@ -1454,6 +1855,30 @@ fn eachRun(face: *const Face, text: []const u8, visitor: anytype) void {
             }
         },
     }
+}
+
+/// The runs of `text` in the face of one font `face` and its fallback
+/// `other`, as graphics.library draws a text whose font names fallbacks:
+/// each cluster whole in `face` where it has every character of it, else
+/// in `other` where that has, else in `face` - its mark of none -;
+/// neighbouring clusters of one face one run.
+fn eachFallbackRun(face: *const Face, other: *const Face, text: []const u8, visitor: anytype) void {
+    if (hasCluster(face, text)) return visitor.run(face, text);
+    var start: usize = 0;
+    var owner = face;
+    var at: usize = 0;
+    while (at < text.len) {
+        const end = @max(unicode.clusterEnd(text, at), at + 1);
+        const cluster = text[at..end];
+        const drawn_in = if (hasCluster(face, cluster) or !hasCluster(other, cluster)) face else other;
+        if (drawn_in != owner and at > start) {
+            visitor.run(owner, text[start..at]);
+            start = at;
+        }
+        owner = drawn_in;
+        at = end;
+    }
+    if (text.len > start) visitor.run(owner, text[start..]);
 }
 
 /// Whether `char` is drawn as a small capital.
@@ -1635,18 +2060,8 @@ fn variantIn(context: *anyopaque, char: u32, selector: u32) u32 {
 /// are not needed, as CSS Text asks; in the order drawn. Null without
 /// the memory.
 fn shape(face: *const Face, how: *const Shaping, text: []const u8, spacing: seam.Spacing, rtl: bool) ?[]tts.ShapedGlyph {
-    var features: [look_mod.most_features + 6]tts.Feature = undefined;
-    var n: usize = 0;
-    for (how.features) |feature| {
-        features[n] = feature;
-        n += 1;
-    }
-    if (spacing.letter != 0) {
-        for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |letters| {
-            features[n] = .{ .tag = truetype.tableTag(letters), .value = 0 };
-            n += 1;
-        }
-    }
+    var feature_room: [look_mod.most_features + 6]tts.Feature = undefined;
+    const features = featuresOf(how, spacing, &feature_room);
     const context: *anyopaque = @ptrCast(@constCast(&face.font));
     var lender_context: u8 = 0;
     const request: shaping.text.Text = .{
@@ -1665,7 +2080,7 @@ fn shape(face: *const Face, how: *const Shaping, text: []const u8, spacing: seam
         .bytes = text,
         .backward = rtl,
         .language = how.language,
-        .features = features[0..n],
+        .features = features,
     };
     var room: usize = text.len + 8;
     while (true) {
@@ -1677,6 +2092,26 @@ fn shape(face: *const Face, how: *const Shaping, text: []const u8, spacing: seam
         if (answer != tts.TTSERR_ROOM or run.count <= room) return null;
         room = run.count;
     }
+}
+
+/// The features a face's text is shaped with, in `room`: its own - none
+/// for a face not shaped across -, and, letters spaced, the ligatures
+/// that are not needed switched off, as CSS Text asks.
+fn featuresOf(how: ?*const Shaping, spacing: seam.Spacing, room: *[look_mod.most_features + 6]tts.Feature) []const tts.Feature {
+    var n: usize = 0;
+    if (how) |shaped| {
+        for (shaped.features) |feature| {
+            room[n] = feature;
+            n += 1;
+        }
+    }
+    if (spacing.letter != 0) {
+        for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |letters| {
+            room[n] = .{ .tag = truetype.tableTag(letters), .value = 0 };
+            n += 1;
+        }
+    }
+    return room[0..n];
 }
 
 /// What the spacing adds after the shaped glyph `i`, in 64ths: on the
@@ -1765,7 +2200,7 @@ fn measure(face: *const Face, text: []const u8, spacing: seam.Spacing) i32 {
 /// to left where `rtl`: its runs each in its face.
 fn measureRead(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.em <= 0) return 0;
-    if (face.split == null) return measureOne(face, text, spacing, rtl);
+    if (face.split == null and face.fallback == null) return measureOne(face, text, spacing, rtl);
     var measuring = Measuring{ .spacing = spacing, .rtl = rtl };
     eachRun(face, text, &measuring);
     return measuring.total;
@@ -2070,7 +2505,8 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         const dy = shifts.y +| oy * unit -| view[1];
         item.x +|= dx;
         item.y +|= dy;
-        item.baseline +|= dy;
+        // A column's baseline is a line across it.
+        item.baseline +|= if (item.column != 0) dx else dy;
         item.tile.x +|= dx;
         item.tile.y +|= dy;
         if (item.kind == .thumb) {
@@ -2086,6 +2522,10 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .rect => r.fillRect(left, top, right, bottom, item.colour),
             .text => {
                 const handle = item.font orelse continue;
+                if (item.column != 0) {
+                    drawColumnItem(fonts, r, &item, index, marks, &mark_at, null);
+                    continue;
+                }
                 // A run read from right to left from its right end.
                 const at_x = if (item.rtl) right else left;
                 // The runs of it marked, as DrawPage draws them: in their
@@ -2136,6 +2576,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
 
             .stroke => {
                 const handle = item.font orelse continue;
+                if (item.column != 0) {
+                    var none = [2]usize{ 0, 0 };
+                    drawColumnItem(fonts, r, &item, index, .{ &.{}, &.{} }, &none, item.stroke);
+                    continue;
+                }
                 fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {
@@ -3933,6 +4378,30 @@ fn reach(b: *const Box, x: i32, y: i32, far: *[2]i32) void {
     }
 }
 
+/// How far what `b` holds reaches on the page leftwards: a `vertical-rl`
+/// box's scrollable overflow, whose blocks follow one another that way.
+fn reachLeft(b: *const Box, x: i32, near: *i32) void {
+    near.* = @min(near.*, x);
+    if (b.scroll != null or b.flags.clips) return;
+    if (b.lines) |ls| {
+        const cx = x + b.border[side_left] + b.padding[side_left];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |frag| {
+                const k = ls.items[frag.item].box;
+                switch (frag.kind) {
+                    .atomic, .out => reachLeft(k, x + k.x, near),
+                    .box, .text => near.* = @min(near.*, cx + frag.x),
+                }
+            }
+        }
+        return;
+    }
+    var child = b.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .block) reachLeft(c, x + c.x, near);
+    }
+}
+
 /// `display` as `getComputedStyle` writes it.
 fn displayText(d: css.Display) []const u8 {
     if (d.box == .none) return "none";
@@ -4278,6 +4747,13 @@ const Check = struct {
             reach(b, bx, by, &far);
             w = @max(w, far[0] - (bx + b.border[side_left]));
             h = @max(h, far[1] - (by + b.border[side_top]));
+            // A `vertical-rl` box's overflow is scrolled to leftwards,
+            // from its padding box's right.
+            if (b.frame == .rl) {
+                var near = bx;
+                reachLeft(b, bx, &near);
+                w = @max(size[0], bx + b.width - b.border[side_right] - near);
+            }
         }
         return .{ snapSize(w, size[2]), snapSize(h, size[3]) };
     }
@@ -4997,6 +5473,7 @@ pub fn main(init: std.process.Init) !void {
     var detail = false;
     var write = false;
     var fonts: ?[]const u8 = null;
+    var fallback: ?[]const u8 = null;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -5008,6 +5485,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--fonts") and has_value) {
             i += 1;
             fonts = args[i];
+        } else if (mem.eql(u8, arg, "--fallback") and has_value) {
+            i += 1;
+            fallback = args[i];
         } else if (mem.eql(u8, arg, "--out") and has_value) {
             i += 1;
             ctx.out = args[i];
@@ -5058,6 +5538,7 @@ pub fn main(init: std.process.Init) !void {
     if (fonts) |dir| ctx.fonts.addDirectory(io, dir);
     const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });
     ctx.fonts.addFile(io, ahem);
+    if (fallback) |file| ctx.fonts.addFallback(io, file);
 
     if (corpus) |dir| return runCorpus(&ctx, arena, dir, detail);
     if (draw) |file| {

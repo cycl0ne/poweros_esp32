@@ -18,23 +18,25 @@ const RastPort = rastport.RastPort;
 ///     count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) u32
 /// ```
 ///
-/// SINCE: 0.64. LVO -376.
+/// SINCE: 0.64, a text in a column since 0.65. LVO -376.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font, text style, letter and word spacing
-///   and text direction decide the answer, as they decide what `Text`
-///   draws.
+/// - `rp` - the RastPort. Its font, text style, letter and word spacing,
+///   text direction and text orientation decide the answer, as they
+///   decide what `Text` draws.
 /// - `string` - the text as `Text` is given it, UTF-8.
 /// - `count` - its length in bytes.
 /// - `glyphs` - where they go, in the order `Text` draws them, from
-///   left to right. Null with `room` 0 to ask how many there are.
+///   left to right - in a column, the way the line it is turned from
+///   runs. Null with `room` 0 to ask how many there are.
 /// - `room` - how many `glyphs` holds.
 ///
 /// RESULT:
 /// How many glyphs the text is drawn with; of them, the first `room` are
 /// in `glyphs`. More than `room` says how much to ask with again. 0 for
 /// a text of no bytes, and with no font set, when the error is
-/// `GERR_NO_FONT`.
+/// `GERR_NO_FONT`; 0 for a text in a column that could not be laid out,
+/// and `GERR_NO_MEMORY`.
 ///
 /// BEHAVIOR:
 /// The text is laid out as `Text` lays it out - shaped by its font's
@@ -52,6 +54,16 @@ const RastPort = rastport.RastPort;
 /// A text read from right to left (`RPTAG_TextDirection`) is drawn
 /// leftwards from the point: its glyphs are told from its left end, at
 /// the point less its width, so the first one's `x` is less than 0.
+///
+/// A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+/// as `Text` sets it there, and each glyph's origin is told in the
+/// RastPort's own directions: `x` the rows below the point - less than
+/// 0 above it, as the whole text is for a column read up -, `y` the
+/// pixels right of the point - less than 0 left of it. A glyph that
+/// stands upright is drawn upright with its origin there; one the
+/// column turns has `GLYPHREQ_TURNED_RIGHT` - its baseline down the
+/// column, its top to the right - or, for `TEXTORIENT_SIDEWAYS_LEFT`,
+/// `GLYPHREQ_TURNED_LEFT`, and is drawn turned so about its origin.
 ///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while
@@ -77,7 +89,8 @@ const RastPort = rastport.RastPort;
 /// - What a style draws - bold drawn again a pixel to the right, italic
 ///   leaned - is not in a glyph's place: only the advance bold adds.
 /// - Without the memory to lay a text out, its glyphs are told as `Text`
-///   then draws them: a glyph for each character, without the spacing.
+///   then draws them: a glyph for each character, without the spacing -
+///   none for a text in a column, which `Text` then does not draw.
 ///
 /// SEE ALSO:
 /// `Text`, `TextOffsetToX`, `TextLength`, `RPTAG_LetterSpacing`,
@@ -100,32 +113,49 @@ pub fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
     const bytes = string[0..count];
     const style = rp.text_style;
     const spacing = _text.spacingOf(rp);
-    const rtl = _text.rightToLeft(rp);
+    const way = _text.wayOf(rp);
+    const rtl = way.rtl;
     // As `Text` takes it: laid out for a font that shapes, a text with
-    // spacing or one read from right to left.
-    if (shaped.wanted(font) or spacing.any() or rtl) {
-        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
+    // spacing, one read from right to left or one in a column.
+    if (shaped.wanted(font) or spacing.any() or rtl or way.column()) {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
             shaped.spaceOut(line.placed, bytes, spacing);
             var pen: i32 = if (rtl) -widthOf(font, style, line.placed) else 0;
             var made: u32 = 0;
             var look = _text.lookOf(font, font, style);
+            // In a column a turned glyph's baseline lies off the point.
+            const shift = way.baselineOf(font);
+            const up = way.orientation.upward();
             for (line.placed) |*entry| {
                 if (entry.font != look.font) look = _text.lookOf(font, entry.font, style);
                 if (entry.flags & graphics.GLYPHREQ_SPACE == 0) {
-                    out.put(made, .{
+                    var glyph = graphics.TextGlyph{
                         .font = entry.font,
                         .which = entry.which,
                         .flags = entry.flags & graphics.GLYPHREQ_NUMBER,
                         .cluster = entry.cluster,
                         .x = pen + entry.x,
                         .y = entry.y,
-                    });
+                    };
+                    if (way.column() and !entry.upright) {
+                        glyph.flags |= if (up) graphics.GLYPHREQ_TURNED_LEFT else graphics.GLYPHREQ_TURNED_RIGHT;
+                        glyph.y = shift + entry.y;
+                        if (up) {
+                            glyph.x = -glyph.x;
+                            glyph.y = -glyph.y;
+                        }
+                    }
+                    out.put(made, glyph);
                     made += 1;
                 }
                 pen += shaped.stepOf(entry, look);
             }
             return made;
+        }
+        if (way.column()) {
+            rp.last_error = graphics.GERR_NO_MEMORY;
+            return 0;
         }
     }
     // A glyph for each character, the advances added up - from the left

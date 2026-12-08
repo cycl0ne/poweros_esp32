@@ -127,6 +127,20 @@ pub const UNICODE_BRACKET_NONE: u32 = 0;
 pub const UNICODE_BRACKET_OPEN: u32 = 1;
 pub const UNICODE_BRACKET_CLOSE: u32 = 2;
 
+/// How a character stands in a column of vertical text
+/// (`CharOrientation`): its Vertical_Orientation (UAX #50).
+pub const VerticalOrientation = enum(u8) {
+    /// R: turned a quarter with the line, as Latin letters.
+    rotated,
+    /// U: upright, as ideographs, kana, Hangul.
+    upright,
+    /// Tr: the font's form for columns (`vert`) where it has one, else
+    /// turned.
+    transformed_rotated,
+    /// Tu: the font's form for columns where it has one, else upright.
+    transformed_upright,
+};
+
 /// The variation selectors behind an emoji: its text form, its picture.
 pub const TEXT_SELECTOR: u32 = 0xFE0E;
 pub const PICTURE_SELECTOR: u32 = 0xFE0F;

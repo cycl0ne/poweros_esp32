@@ -36,13 +36,16 @@ const Piece = drawing.Piece;
 /// SINCE: 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 /// fallback fonts since 0.40, glyphs made when wanted since 0.41, text
 /// a font shapes since 0.42, letter and word spacing since 0.58, text
-/// read from right to left since 0.61. LVO -132.
+/// read from right to left since 0.61, text in a column since 0.65.
+/// LVO -132.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font, pens, draw mode, style, clip and
-///   text direction decide the result, and its current point is where
-///   the text starts: its left end, or its right end for a text read
-///   from right to left.
+/// - `rp` - the RastPort. Its font, pens, draw mode, style, clip, text
+///   direction and text orientation decide the result, and its current
+///   point is where the text starts: its left end, or its right end for
+///   a text read from right to left - in a column, its top on the
+///   column's middle line or its turned baseline, or its lower end for a
+///   text read up the column.
 /// - `string` - the text, UTF-8; a byte that is no UTF-8 is drawn as the
 ///   character it reads as (`utility.utf8.read`). A character the font
 ///   has no glyph for - in its image or made by its hook - is drawn
@@ -57,7 +60,8 @@ const Piece = drawing.Piece;
 /// Nothing. With no font set nothing is drawn and the error is
 /// `GERR_NO_FONT`: being asked to draw and drawing nothing is a failure,
 /// not an answer, and `OpenFont` does not put a font on a RastPort -
-/// `RPTAG_Font` does.
+/// `RPTAG_Font` does. A text in a column that could not be laid out is
+/// not drawn either, and the error is `GERR_NO_MEMORY`.
 ///
 /// BEHAVIOR:
 /// **The point is the left of the baseline**, so
@@ -80,6 +84,38 @@ const Piece = drawing.Piece;
 /// hands each run of one direction over by itself (truetypeshaping's
 /// `BidiLevels`). The underline runs under the whole text, and the
 /// measuring calls count the same glyphs, from the right end.
+///
+/// **A text in a column** (`RPTAG_TextOrientation`, since 0.65) is the
+/// line it would be turned a quarter - clockwise, read down, or for
+/// `TEXTORIENT_SIDEWAYS_LEFT` counter-clockwise, read up -, and the
+/// point moves along the column by what the line's would move across.
+/// It is cut first into the stretches that stand upright and those
+/// turned with the line, by the orientation: `TEXTORIENT_MIXED` by each
+/// cluster's first character's vertical orientation (UAX #50:
+/// ideographs, kana, Hangul and the like upright, Latin and the like
+/// turned, and a character marked Tr - a bracket, the long vowel mark -
+/// upright where the font that draws it has a form of it for a column,
+/// else turned), `TEXTORIENT_UPRIGHT` all upright, the sideways ones all
+/// turned. A turned stretch is shaped and drawn as across, each glyph
+/// turned with the line; in a `TEXTORIENT_MIXED` or `TEXTORIENT_UPRIGHT`
+/// column it stands with the middle of the line's ascent and descent on
+/// the column's middle line - half a pixel right of it where the
+/// difference is odd -, in a sideways one with its baseline on the
+/// point, its ascent to the right (to the left read up). An upright
+/// stretch is shaped by its font's hook down the column
+/// (`TEXTDIR_TOP_TO_BOTTOM`), each glyph where the font sets it from the
+/// middle line; in a font without a hook, or one whose hook does not
+/// shape columns, each cluster stands in a cell as tall as its font,
+/// the middle of its advance on the middle line. A fallback is chosen
+/// for each cluster as across. Read from right to left
+/// (`RPTAG_TextDirection`), a column is read up from the point, its
+/// first cluster at the bottom. The styles are drawn in each glyph's own
+/// frame - bold to its right, italic leaning its rows - so an upright
+/// glyph is widened across the column, not along it; underlined is not
+/// drawn in a column. What falls outside the line's rows turned - a
+/// fallback's glyph taller than the line, or an upright one wider than
+/// it - is cut, as across. Every kind of font is drawn so, one bit a
+/// pixel included, a pixel at a time.
 ///
 /// The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 /// the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -192,7 +228,8 @@ const Piece = drawing.Piece;
 /// - Without the memory to lay it out, and for a text of more than a
 ///   megabyte, a text read from right to left is drawn as its
 ///   characters come, from its left end.
-/// - A text of more than a megabyte is not shaped.
+/// - A text of more than a megabyte is not shaped - nor drawn at all in
+///   a column (`GERR_NO_MEMORY`).
 ///
 /// BUGS:
 /// A mark its font puts above or below the line's rows is cut there, as
@@ -225,6 +262,21 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     BeginDraw(gb, rp);
     defer EndDraw(gb, rp);
 
+    // In a column: laid out as the line it is turned from, and nothing
+    // drawn when it cannot be.
+    const way = _text.wayOf(rp);
+    if (way.column()) {
+        const laid = shaped.layOut(gb, font, string, count, way) orelse {
+            rp.last_error = graphics.GERR_NO_MEMORY;
+            return;
+        };
+        defer shaped.free(gb, laid);
+        shaped.spaceOut(laid.placed, string[0..count], _text.spacingOf(rp));
+        const moved = drawColumn(gb, rp, font, laid.placed, way, rp.cp_x, rp.cp_y);
+        rp.cp_y += if (way.orientation.upward()) -moved else moved;
+        return;
+    }
+
     const style = rp.text_style & softStyles(font);
     const image = font.image;
     const top = rp.cp_y - @as(i32, image.baseline);
@@ -240,7 +292,7 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     // the characters below.
     const spacing = _text.spacingOf(rp);
     if (shaped.wanted(font) or spacing.any() or rtl) {
-        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
             shaped.spaceOut(line.placed, string[0..count], spacing);
             if (rtl) {
@@ -317,6 +369,156 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     // The point ends after the last letter, so one Text follows another:
     // read from right to left, at the text's left end.
     rp.cp_x = if (rtl) start_x else pen_x;
+}
+
+/// A laid-out text drawn in a column (`RPTAG_TextOrientation`), from
+/// the point at `x`, `y`: each glyph a pixel at a time onto each piece of
+/// the surface the clip leaves - turned a quarter with the line, or
+/// standing upright -, the paper under the line's rows first under
+/// `DRMD_JAM2`. What falls outside the line's rows turned - a fallback's
+/// glyph taller than the line, or wider for one upright - is left out,
+/// as across. Answers how far along the column the point moves: down
+/// it, or up for a column read up; less than 0 the other way.
+fn drawColumn(gb: *GraphicsBase, rp: *RastPort, font: *const TextFont, placed: []const Placed, way: shaped.Way, x: i32, y: i32) i32 {
+    const style = rp.text_style;
+    const m = shaped.measure(font, style, placed);
+    // Read from right to left, the text lies behind the point.
+    const from: i32 = if (way.rtl) -m.width else 0;
+    const turn = Turn{ .x = x, .y = y, .up = way.orientation.upward(), .shift = way.baselineOf(font) };
+    // The line's rows turned, along the whole text and its ink: what
+    // `TextExtent` answers, and nothing is drawn outside it.
+    const area = turn.box(way.across(font), from + m.min_x, from + m.max_x);
+    const jam2 = rp.draw_mode & graphics.DRMD_JAM2 != 0;
+    var it = drawing.visible(rp, area);
+    var bound = graphics.Rect{};
+    var any = false;
+    while (it.next()) |piece| {
+        const r = piece.rect;
+        if (jam2) {
+            const ground = blits.Stencil.of(rp, piece.surface).clear.?;
+            var row: i32 = r.min_y;
+            while (row < r.max_y) : (row += 1) ground.run(drawing.address(piece, r.min_x, row), ground.bytes, @intCast(r.width()));
+        }
+        var look = _text.lookOf(font, font, style);
+        var pen = from;
+        for (placed) |*entry| {
+            if (entry.font != look.font) look = _text.lookOf(font, entry.font, style);
+            if (entry.glyph) |glyph| turn.drawGlyph(rp, piece, look, entry, glyph, pen);
+            pen += shaped.stepOf(entry, look);
+        }
+        drawing.grow(&bound, r.min_y, &any);
+        drawing.grow(&bound, r.max_y - 1, &any);
+    }
+    if (any) drawing.handOn(gb, rp, drawing.written(area, bound));
+    return if (way.rtl) -m.width else m.width;
+}
+
+/// How the line a column is turned from lies on the RastPort: a pixel
+/// `a` columns along the line from the point and `b` rows below its
+/// baseline is drawn `b` columns left of the turned baseline and `a`
+/// rows down - or, turned the other way for a column read up, `b`
+/// columns right of it and `a` rows up.
+const Turn = struct {
+    /// The point.
+    x: i32,
+    y: i32,
+    /// The line turned counter-clockwise.
+    up: bool,
+    /// How far right of the point the turned baseline lies, left of it
+    /// for a column read up.
+    shift: i32,
+
+    /// The pixel of the RastPort the line's pixel `a`, `b` is.
+    fn at(turn: Turn, a: i32, b: i32) graphics.Point {
+        if (turn.up) return .{ .x = turn.x - turn.shift + b, .y = turn.y - a - 1 };
+        return .{ .x = turn.x + turn.shift - b - 1, .y = turn.y + a };
+    }
+
+    /// The RastPort's box the line's columns `a0` to `a1` take, between
+    /// the columns `across` of the column.
+    fn box(turn: Turn, across: shaped.Span, a0: i32, a1: i32) graphics.Rect {
+        if (turn.up) return .{ .min_x = turn.x + across.min, .min_y = turn.y - a1, .max_x = turn.x + across.max, .max_y = turn.y - a0 };
+        return .{ .min_x = turn.x + across.min, .min_y = turn.y + a0, .max_x = turn.x + across.max, .max_y = turn.y + a1 };
+    }
+
+    /// Where an upright glyph's origin is, on the RastPort.
+    fn origin(turn: Turn, entry: *const Placed, pen: i32) graphics.Point {
+        return .{ .x = turn.x + entry.y, .y = turn.y + pen + entry.x };
+    }
+
+    /// One glyph onto one piece, its pen at `pen` along the line: turned
+    /// with the line, the rows of it outside the line's left out as
+    /// across; or upright. Bold and italic in the glyph's own frame.
+    fn drawGlyph(turn: Turn, rp: *RastPort, piece: Piece, look: Look, entry: *const Placed, glyph: *const Glyph, pen: i32) void {
+        if (glyph.width == 0) return;
+        const pixels = _text.pixelsOf(look.font, glyph);
+        const r = piece.rect;
+        const wide: i32 = @as(i32, glyph.width) + look.smear;
+        const height: i32 = look.line.image.height;
+        const base: i32 = look.line.image.baseline;
+        const o = turn.origin(entry, pen);
+        var row: u32 = 0;
+        while (row < glyph.rows) : (row += 1) {
+            const source = pixels + row * glyph.pitch;
+            var col: i32 = 0;
+            if (entry.upright) {
+                // Rows from the glyph's own line's top: its font's.
+                const line = @as(i32, glyph.top) + @as(i32, @intCast(row));
+                const py = o.y - @as(i32, look.font.image.baseline) + line;
+                if (py < r.min_y or py >= r.max_y) continue;
+                const left = o.x + glyph.left + _text.slantOf(look.font, look.style, line);
+                col = @max(0, r.min_x - left);
+                const end = @min(wide, r.max_x - left);
+                while (col < end) : (col += 1) ink(rp, piece, look, source, glyph.width, col, left + col, py);
+                continue;
+            }
+            // Rows from the line's top, raised as the hook said.
+            const line = look.drop - entry.y + @as(i32, glyph.top) + @as(i32, @intCast(row));
+            if (line < 0 or line >= height) continue;
+            const left = pen + entry.x + glyph.left + _text.slantOf(look.line, look.style, line);
+            while (col < wide) : (col += 1) {
+                const p = turn.at(left + col, line - base);
+                if (p.x < r.min_x or p.x >= r.max_x or p.y < r.min_y or p.y >= r.max_y) continue;
+                ink(rp, piece, look, source, glyph.width, col, p.x, p.y);
+            }
+        }
+    }
+};
+
+/// The pixel `col` of a glyph's row `source`, bold drawn over it, laid
+/// at `x`, `y` as its font's pixels are laid.
+fn ink(rp: *RastPort, piece: Piece, look: Look, source: [*]const u8, width: u16, col: i32, x: i32, y: i32) void {
+    const image = look.font.image;
+    switch (image.kind) {
+        .mono1 => {
+            if (!bitAt(source, width, col) and (look.smear == 0 or !bitAt(source, width, col - look.smear))) return;
+            if (rp.draw_mode & graphics.DRMD_INVERSVID != 0 and rp.draw_mode & graphics.DRMD_COMPLEMENT == 0) drawing.plotBack(rp, piece, x, y) else drawing.plot(rp, piece, x, y);
+        },
+        .rgba32 => {
+            var colour = colourAt(source, width, col);
+            if (look.smear != 0) {
+                const behind = colourAt(source, width, col - look.smear);
+                if (behind >> 24 > colour >> 24) colour = behind;
+            }
+            layPixel(rp, piece, x, y, colour);
+        },
+        else => {
+            var value = sample(image.kind, source, width, col);
+            if (look.smear != 0) {
+                const behind = sample(image.kind, source, width, col - look.smear);
+                value = if (image.kind == .alpha4) @max(value, behind) else if (value == 0) behind else value;
+            }
+            if (value != 0) inkPixel(rp, piece, image, x, y, value);
+        },
+    }
+}
+
+/// Whether the bit at `col` of a row of one-bit pixels is set; not
+/// outside the row.
+fn bitAt(source: [*]const u8, width: u16, col: i32) bool {
+    if (col < 0 or col >= width) return false;
+    const at: u32 = @intCast(col);
+    return source[at / 8] >> @intCast(7 - at % 8) & 1 != 0;
 }
 
 /// As many characters as are drawn in one go, and the room they take.

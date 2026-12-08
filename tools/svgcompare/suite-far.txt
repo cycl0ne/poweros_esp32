@@ -8,6 +8,14 @@ filters/feImage/svg.svg
 filters/feTile/complex-transform.svg
 filters/feTurbulence/stitchTiles=stitch.svg
 filters/filter/with-region-and-skew-on-intermediate-result.svg
+# clip-path's basic shapes, which resvg does not read: its pictures show
+# the rectangle not clipped. svg.datatype clips it to the circle since 1.11
+# - `circle()` closest-side in the middle of the box, stroke-box for no box
+# (CSS Masking 1) -, as Chrome draws it (checked 2026-12-08: the corners
+# left out, the circle's edge at 80, 100 and 70 from the middle).
+masking/clipPath/circle-shorthand-with-stroke-box.svg
+masking/clipPath/circle-shorthand-with-view-box.svg
+masking/clipPath/circle-shorthand.svg
 masking/clipPath/mixed-clip-rule.svg
 paint-servers/pattern/transform-and-patternTransform.svg
 painting/context/with-pattern-in-use.svg

@@ -505,6 +505,7 @@ const Sources = struct {
     shaping_library: *exec.Library = undefined,
     sb: *TrueTypeShapingBase = undefined,
     utility_library: *exec.Library = undefined,
+    unicode_base: *sdk.interface.unicode.UnicodeBase = undefined,
     font: truetype_tests.Out = .{},
     face: diskfont.OutlineFont = undefined,
     opened: u32 = 0,
@@ -535,7 +536,7 @@ const Sources = struct {
 
     fn open(s: *Sources) !void {
         const sys = kexec.SysBase.iface();
-        _ = try host.unicode.makeForTests();
+        s.unicode_base = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
         s.utility_library = @ptrCast(@alignCast(utility_made));
         const made = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoLibrary;
@@ -629,6 +630,9 @@ const Sources = struct {
     }
     pub fn GlyphVerticalMetrics(s: *Sources, outline: *truetype.Outline, glyph: u32, metrics: *truetype.VerticalMetrics) bool {
         return s.tb.GlyphVerticalMetrics(outline, glyph, metrics);
+    }
+    pub fn CharOrientation(s: *Sources, code: u32) sdk.unicode.VerticalOrientation {
+        return s.unicode_base.CharOrientation(code);
     }
     pub fn GlyphSegments(s: *Sources, outline: *truetype.Outline, glyph: u32, segments: *truetype.Segments) i32 {
         if (s.tight and segments.verb_room == drawing.glyph_verbs and segments.point_room == drawing.glyph_points) {

@@ -20,11 +20,11 @@ const utf8 = sdk.utility.utf8;
 ///
 /// SINCE: 0.42, letter and word spacing since 0.58: a place lies past
 /// the spacing of the clusters before it; a text read from right to left
-/// since 0.61. LVO -352.
+/// since 0.61, a text in a column since 0.65. LVO -352.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font, text style and text direction decide
-///   the answer.
+/// - `rp` - the RastPort. Its font, text style, text direction and text
+///   orientation decide the answer.
 /// - `string` - the whole text as `Text` is given it, UTF-8.
 /// - `count` - its length in bytes.
 /// - `offset` - the byte the place is before: where a character starts.
@@ -33,9 +33,11 @@ const utf8 = sdk.utility.utf8;
 /// RESULT:
 /// How many pixels the place is from the text's starting point, the way
 /// the text reads: right of its left end, or left of its right end for a
-/// text read from right to left. 0 before the first character, what
-/// `TextLength` answers after the last.
-/// With no font set the answer is 0 and the error is `GERR_NO_FONT`.
+/// text read from right to left; in a column, along it from the point.
+/// 0 before the first character, what `TextLength` answers after the
+/// last. With no font set the answer is 0 and the error is
+/// `GERR_NO_FONT`; for a text in a column that could not be laid out, 0
+/// and `GERR_NO_MEMORY`.
 ///
 /// BEHAVIOR:
 /// The text is laid out as `Text` draws it, the whole of it, and the
@@ -79,6 +81,10 @@ const utf8 = sdk.utility.utf8;
 ///   is laid out as `Text` draws it, from its right end, and the place
 ///   counted leftwards from there: a cursor in it stands at the point
 ///   less the answer.
+/// - A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid
+///   out as `Text` sets it there and the place counted along the column
+///   the way the text reads: a cursor in a column read down stands the
+///   answer below the point, in one read up the answer above it.
 /// - Without memory for the glyphs the answer is the one of a font that
 ///   does not shape.
 ///
@@ -103,14 +109,18 @@ pub fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     };
     const bytes = string[0..count];
     const spacing = _text.spacingOf(rp);
-    const rtl = _text.rightToLeft(rp);
-    if (shaped.wanted(font) or spacing.any() or rtl) {
-        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
+    const way = _text.wayOf(rp);
+    if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
             shaped.spaceOut(line.placed, bytes, spacing);
             // Counted in the order the text is read.
-            if (rtl) shaped.reverseClusters(line.placed);
+            if (way.rtl) shaped.reverseClusters(line.placed);
             return shaped.xOf(gb, font, rp.text_style, line.placed, bytes, offset);
+        }
+        if (way.column() and count != 0) {
+            rp.last_error = graphics.GERR_NO_MEMORY;
+            return 0;
         }
     }
     // Each character by itself: the advances of the ones that start

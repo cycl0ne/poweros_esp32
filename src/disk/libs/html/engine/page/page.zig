@@ -202,6 +202,9 @@ pub const Page = struct {
     /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
     /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
     view: [2]i32 = .{ 0, 0 },
+    /// How far its last layout moved it right (`flow.Layout.lead`): the
+    /// view moves with it.
+    lead: i32 = 0,
     /// How long the last layout took to style the page and make its
     /// boxes, to lay them out, and to paint them, in `Options.clock`'s
     /// nanoseconds: what htmlcompare's `--memory` prints.
@@ -489,6 +492,9 @@ pub const Page = struct {
         b.first = !page.styled_once;
         page.motions.begin();
         page.root = try b.build(page.document.node);
+        // New boxes: whether one's writing mode is vertical is met again
+        // as they are laid out (`layOutRoot`).
+        page.layout.vertical = false;
         page.styled_once = true;
         if (b.motion_started) page.motion_started = true;
         try page.motions.sweep(page.memory, s, page.cascade);
@@ -564,7 +570,7 @@ pub const Page = struct {
             page.laid = true;
             return;
         };
-        try flow.layoutRoot(&page.layout, root, w, h);
+        try page.layOutRoot(root, w, h);
         root = (try page.settle(root, width, height)) orelse {
             page.laid = true;
             return;
@@ -607,6 +613,24 @@ pub const Page = struct {
         // A transition started by the layout - from an element's starting
         // style - shown from where it starts.
         if (page.motion_started) _ = try page.frame();
+    }
+
+    /// Its root laid out for a viewport `width` by `height`, in 64ths: the
+    /// view moved with the page where the layout moved it right, a page
+    /// whose start is at its right (`frame.lead`) - first laid out, the
+    /// view at the page's start.
+    fn layOutRoot(page: *Page, root: *Box, width: i32, height: i32) Error!void {
+        try flow.layoutRoot(&page.layout, root, width, height);
+        // A box whose writing mode is vertical met as a page laid out as
+        // one that holds none: laid out again, its boxes in their frames
+        // (`frame.zig`) - from now on, till its boxes are made again.
+        if (page.layout.met_vertical and !page.layout.vertical) {
+            page.layout.vertical = true;
+            page.forget();
+            try flow.layoutRoot(&page.layout, root, width, height);
+        }
+        page.view[0] += page.layout.lead - page.lead;
+        page.lead = page.layout.lead;
     }
 
     /// The page's time now: what `Options.seconds` says, else 0.
@@ -689,7 +713,7 @@ pub const Page = struct {
             above.clear();
             if (!try page.revealNear(root, &above)) return root;
             page.forget();
-            try flow.layoutRoot(&page.layout, root, page.width, page.height);
+            try page.layOutRoot(root, page.width, page.height);
             // What the view shows where it was: as far down as the parts
             // shown above it grew (CSS Scroll Anchoring 1, roughly).
             var grew: i32 = 0;
@@ -767,7 +791,7 @@ pub const Page = struct {
             if (rounds == max_container_rounds) return root;
             try page.style(width, height);
             root = page.root orelse return null;
-            try flow.layoutRoot(&page.layout, root, page.width, page.height);
+            try page.layOutRoot(root, page.width, page.height);
         }
     }
 
@@ -1039,17 +1063,39 @@ pub const Page = struct {
         const ground = if (page.cascade) |c| s.vtable.systemColour(s.context, c, root.style, .canvas) else 0xFFFFFFFF;
         if (page.cascade) |c| p.accent = s.vtable.systemColour(s.context, c, root.style, .accent_color);
         defer p.deinit();
+        const canvas_size = [2]i32{ page.width, page.height };
         try p.page(root, page.width, page.height, ground);
         page.painted_caret = p.caret;
         page.canvas_from = p.canvas_from;
         page.drawing +%= 1;
         page.moved_apart = false;
         page.reachOfDisplay();
+        page.growCanvas(p.canvas_items, canvas_size);
         page.inkOfGroups();
         if (page.fx.backdrops) page.markIsolating();
         page.markMoving();
         const v = page.viewportRect();
         page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] });
+        page.options.fonts.painted();
+    }
+
+    /// The canvas as large as the page is, once what it draws has been
+    /// reached (`reachOfDisplay`): its colours - the ground and the
+    /// background the root gave it - painted `was` large, as large as the
+    /// root and the viewport, made as large as all the page reaches. A
+    /// root as high as the viewport (`html, body { height: 100% }`, as
+    /// Wikipedia has it) under a page that goes on past it had the
+    /// canvas end there, and nothing under the page's margins below it
+    /// (since 1.26; CSS Backgrounds 3's 2.11.1 has the canvas reach as
+    /// far as the page does). A picture or gradient on the canvas keeps
+    /// the size it was painted at.
+    fn growCanvas(page: *Page, span: [2]usize, was: [2]i32) void {
+        if (page.width == was[0] and page.height == was[1]) return;
+        for (page.display.items()[span[0]..span[1]]) |*item| {
+            if (item.kind != .rect or item.x != 0 or item.y != 0 or item.width != was[0] or item.height != was[1]) continue;
+            item.width = page.width;
+            item.height = page.height;
+        }
     }
 
     /// The viewport held to the page as large as it is now.
@@ -1566,7 +1612,10 @@ pub const Page = struct {
         const items = page.display.items();
         for (marks) |m| {
             const item = items[m.index];
-            const r = Rect{ .x = item.x + m.x0, .y = item.y, .width = m.x1 - m.x0, .height = item.height };
+            const r = if (item.column != 0)
+                Rect{ .x = item.x, .y = item.y + m.x0, .width = item.width, .height = m.x1 - m.x0 }
+            else
+                Rect{ .x = item.x + m.x0, .y = item.y, .width = m.x1 - m.x0, .height = item.height };
             area = if (area) |a| join(a, r) else r;
         }
         return area;
@@ -1612,11 +1661,15 @@ pub const Page = struct {
             if (b <= begin) continue;
             const font = item.font orelse continue;
             // How far the run reaches from its start to each end of the
-            // mark, read in its direction.
-            const to_begin = if (begin > f.start) fonts.widthRead(font, ls.text[f.start..begin], item.spacing, item.rtl) else 0;
-            const to_end = if (b < f.end) fonts.widthRead(font, ls.text[f.start..b], item.spacing, item.rtl) else item.width;
-            const x0 = if (item.rtl) item.width - to_end else to_begin;
-            const x1 = if (item.rtl) item.width - to_begin else to_end;
+            // mark, read in its direction - down its column, or up it
+            // from its bottom, for one set in a column.
+            const column: ?seam.Orientation = if (item.column != 0) @enumFromInt(item.column) else null;
+            const length = if (column != null) item.height else item.width;
+            const back = if (column) |o| (o == .sideways_left) != item.rtl else item.rtl;
+            const to_begin = if (begin > f.start) fonts.lengthIn(font, ls.text[f.start..begin], item.spacing, column, item.rtl) else 0;
+            const to_end = if (b < f.end) fonts.lengthIn(font, ls.text[f.start..b], item.spacing, column, item.rtl) else length;
+            const x0 = if (back) length - to_end else to_begin;
+            const x1 = if (back) length - to_begin else to_end;
             const box = it.box;
             var ink: u32 = 0;
             var ground: u32 = 0;
@@ -1978,7 +2031,9 @@ pub fn scrollerOf(box: *Box, node: *const Node) ?*Box {
 }
 
 /// A run of the display list's text, or a part of it, marked: from `x0`
-/// to `x1` after its start, in 64ths, drawn in `ink` on `ground`.
+/// to `x1` after its start, in 64ths, drawn in `ink` on `ground` - for a
+/// run set down a column (`paint.Item.column`, since 1.29), below its
+/// top.
 pub const Mark = struct {
     index: u32,
     x0: i32,
@@ -2201,6 +2256,7 @@ const Hitter = struct {
     }
 
     fn lines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) void {
+        if (ls.frame.vertical()) return h.columnLines(box, ls, x, y);
         // Those a `line-clamp` shows.
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
         if (shown.len == 0) return;
@@ -2213,6 +2269,12 @@ const Hitter = struct {
             if (h.y >= cy + l.top) ln = l;
         }
         const frags = ls.fragments[ln.first..][0..ln.count];
+        // Ruby: an annotation over or under its base's text, found before
+        // it (`ruby.zig`).
+        for (frags) |f| {
+            const b = ls.items[f.item].box;
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+        }
         // The text the point is in; else the nearest left of it, at its
         // right end, or with none the nearest right of it, at its left -
         // in the order they are drawn in, which in a line of
@@ -2276,14 +2338,107 @@ const Hitter = struct {
         h.offset = line.sourceOf(ls.anchors, &item, at);
     }
 
+    /// A block's lines set down columns (since 1.29), as `lines` finds a
+    /// place on lines across: the line the point is across, or the
+    /// nearest; on it, along it from its line-left end - its top, or its
+    /// bottom in `sideways-lr` -, the text the point is beside, else the
+    /// nearest before it at its end, or with none the nearest after it
+    /// at its start.
+    fn columnLines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) void {
+        const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
+        if (shown.len == 0) return;
+        const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
+        const cy = y + box.border[box_mod.top] + box.padding[box_mod.top];
+        const high = box.contentHeight();
+        const up = ls.frame == .lr_up;
+        var ln = shown[0];
+        var nearest: i32 = std.math.maxInt(i32);
+        for (shown) |l| {
+            if (l.width == 0) continue;
+            const lx = cx + l.x;
+            const d: i32 = if (h.x < lx) lx - h.x else if (h.x >= lx + l.width) h.x - (lx + l.width) + 1 else 0;
+            if (d < nearest) {
+                nearest = d;
+                ln = l;
+            }
+        }
+        const point = if (up) cy + high - h.y else h.y - cy;
+        const frags = ls.fragments[ln.first..][0..ln.count];
+        var in: ?box_mod.Fragment = null;
+        var before: ?box_mod.Fragment = null;
+        var after: ?box_mod.Fragment = null;
+        var before_reach: i32 = std.math.minInt(i32);
+        var after_at: i32 = std.math.maxInt(i32);
+        for (frags) |f| {
+            const item = ls.items[f.item];
+            const at = if (up) high - f.y - f.height else f.y;
+            switch (f.kind) {
+                .box => if (point >= at and point < at + f.height and item.box.style.layout.pointer_events != .none) {
+                    if (elementOf(item.box)) |n| {
+                        h.node = n;
+                        h.style = item.box.style;
+                        h.on_text = false;
+                    }
+                },
+                .atomic => {
+                    const b = item.box;
+                    if (paint.isLayer(b)) continue;
+                    if (h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+                },
+                .out => {},
+                .text => {
+                    if (item.box.pseudo != .none or f.hyphen) continue;
+                    if (item.box.style.layout.pointer_events == .none) continue;
+                    if (point >= at and point < at + f.height) {
+                        in = f;
+                        if (h.x >= cx + ln.x and h.x < cx + ln.x + ln.width and !item.box.flags.hidden) {
+                            h.style = item.box.style;
+                            h.on_text = true;
+                        }
+                        break;
+                    }
+                    if (point >= at + f.height) {
+                        if (at + f.height >= before_reach) {
+                            before = f;
+                            before_reach = at + f.height;
+                        }
+                    } else if (at < after_at) {
+                        after = f;
+                        after_at = at;
+                    }
+                },
+            }
+        }
+        var f: box_mod.Fragment = undefined;
+        var at: u32 = undefined;
+        if (in) |one| {
+            f = one;
+            at = h.offsetIn(ls, ls.items[f.item], f, h.y - (cy + f.y));
+        } else if (before) |one| {
+            f = one;
+            at = if (f.rtl()) f.start else f.end;
+        } else if (after) |one| {
+            f = one;
+            at = if (f.rtl()) f.end else f.start;
+        } else return;
+        const item = ls.items[f.item];
+        h.text = item.box.node;
+        h.offset = line.sourceOf(ls.anchors, &item, at);
+    }
+
     /// The character boundary of a text fragment nearest `dx` from its
-    /// left: from its right end where it reads from right to left.
+    /// left: from its right end where it reads from right to left. For
+    /// one set down a column (since 1.29), `dx` from its top: from its
+    /// bottom where it is read up from there.
     fn offsetIn(h: *Hitter, ls: *const box_mod.Lines, item: box_mod.Item, f: box_mod.Fragment, dx: i32) u32 {
         const rtl = f.rtl();
-        const along = if (rtl) f.width - dx else dx;
+        const column = f.orientation();
+        const length = if (column != null) f.height else f.width;
+        const back = if (column) |o| (o == .sideways_left) != rtl else rtl;
+        const along = if (back) length - dx else dx;
         if (along <= 0) return f.start;
         // A tab: before it in its first half, after it in its second.
-        if (f.tab) return if (along * 2 < f.width) f.start else f.end;
+        if (f.tab) return if (along * 2 < length) f.start else f.end;
         const fonts = h.page.layout.fonts;
         const face = item.face orelse return f.start;
         var spacing = paint.spacingOf(&h.page.layout, item.style);
@@ -2293,7 +2448,7 @@ const Hitter = struct {
         while (at < f.end) {
             var next = at + 1;
             while (next < f.end and ls.text[next] & 0xC0 == 0x80) next += 1;
-            const w = fonts.widthRead(face.font, ls.text[f.start..next], spacing, rtl);
+            const w = fonts.lengthIn(face.font, ls.text[f.start..next], spacing, column, rtl);
             if (along < w) return if (along - before < w - along) at else next;
             before = w;
             at = next;

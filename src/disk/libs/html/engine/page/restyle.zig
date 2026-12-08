@@ -637,7 +637,9 @@ pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
     if (old.text != new.text) {
         // `collapse` takes a table's row or column out.
         if (old.text.visibility != new.text.visibility and (old.text.visibility == .collapse or new.text.visibility == .collapse)) return false;
-        if (!sameBut(css.Text, old.text, new.text, &.{ "color", "visibility", "text_underline_position", "text_underline_offset", "text_decoration_skip_ink" })) return false;
+        // css.library 1.21's emphasis marks' colour is `currentcolor` at
+        // first: it changes with `color`, and is drawn alone.
+        if (!sameBut(css.Text, old.text, new.text, &.{ "color", "visibility", "text_underline_position", "text_underline_offset", "text_decoration_skip_ink", "text_emphasis_colour" })) return false;
     }
     if (old.box != new.box) {
         const a = old.box;

@@ -288,7 +288,9 @@ fn composite(h: *Held, font: *const css.Font, size: f32, rest: []const css.Famil
 /// closes a face.
 pub fn close(h: *Held, c: *Composite) void {
     for (c.parts[0..c.count]) |*part| {
-        if (part.font) |tf| h.gb.CloseFont(tf);
+        const tf = part.font orelse continue;
+        h.outlines.forget(h, tf);
+        h.gb.CloseFont(tf);
     }
     _page.closeFace(h, c.rest);
     _base.memoryOf(h.hb).destroy(Composite, c);
@@ -530,6 +532,9 @@ pub const Pieces = struct {
     c: *Composite,
     text: []const u8,
     at: usize = 0,
+    /// As the page is drawn: a part not yet opened is passed over, as
+    /// one that cannot be, and not opened.
+    drawing: bool = false,
 
     pub fn next(p: *Pieces) ?Piece {
         if (p.at >= p.text.len) return null;
@@ -569,6 +574,10 @@ pub const Pieces = struct {
     fn ownerOf(p: *Pieces, cp: u21) usize {
         for (p.c.parts[0..p.c.count], 0..) |*part, i| {
             if (!holds(part.face, cp)) continue;
+            if (p.drawing) {
+                if (part.state == .open) return i;
+                continue;
+            }
             if (openPart(p.h, p.c, part)) return i;
         }
         return p.c.count;
@@ -582,6 +591,6 @@ pub fn joins(cp: u21) bool {
         (cp >= 0xE0100 and cp <= 0xE01EF);
 }
 
-pub fn pieces(h: *Held, c: *Composite, text: []const u8) Pieces {
-    return .{ .h = h, .c = c, .text = text };
+pub fn pieces(h: *Held, c: *Composite, text: []const u8, drawing: bool) Pieces {
+    return .{ .h = h, .c = c, .text = text, .drawing = drawing };
 }

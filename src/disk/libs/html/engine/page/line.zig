@@ -117,6 +117,7 @@ const counters = @import("counters.zig");
 const transform = @import("transform.zig");
 const wrap = @import("wrap.zig");
 const position = @import("position.zig");
+const ruby = @import("ruby.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -148,7 +149,7 @@ const Later = struct {
 
 /// How an item sits on the line: its ascent and descent with their
 /// leading, and its baseline's distance below the block's.
-const Vertical = struct {
+pub const Vertical = struct {
     /// The inline box it is in (an `open` item's index), or `none` for
     /// the block's own.
     parent: u32 = none,
@@ -263,6 +264,16 @@ const Content = struct {
     /// The paragraphs - the content to a forced break, and after the
     /// last -, each by its first item, with its level.
     paragraphs: List(Paragraph) = .{},
+    /// Ruby: a ruby's annotation is in the content (`addAnnotation`).
+    ruby: bool = false,
+    /// The block lays its lines out in a vertical frame: its text is set
+    /// down columns (row 17's part C2, since 1.29), measured along them
+    /// (`columnOf`) and its lines' measures split about the line it
+    /// stands on as its orientation splits them (`verticalIn`). In a
+    /// `vertical-lr` block the lines are turned over once laid out, their
+    /// over side at the block's end (`flipped`, `flipLine`).
+    column: bool = false,
+    flipped: bool = false,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -291,9 +302,11 @@ const Content = struct {
     /// The block's font and its root inline box's measures, in its first
     /// line's style while that is being put in, and its content put in.
     fn begin(c: *Content) Error!void {
+        c.column = c.block.frame.vertical();
+        c.flipped = c.block.frame == .lr;
         const st = c.styleOf(c.block);
         c.block_face = try c.l.face(st.font);
-        c.root = verticalOf(c.l, st, c.block_face);
+        c.root = c.verticalIn(st, c.block_face);
         c.root_first = c.root;
         if (c.block.marker) |marker| {
             if (!c.block.flags.marker_outside) try c.collectOne(marker);
@@ -321,6 +334,9 @@ const Content = struct {
         const items = c.items.items();
         const text = c.text.items();
         const block_style = c.block.style;
+        // Upright in a column, every character is a strong one read from
+        // left to right (CSS Writing Modes 3's 5.1, since 1.29).
+        if (c.columnOf(block_style) == .upright) return;
         const block_rtl = block_style.text.direction == .rtl;
         var rtl_box = false;
         for (items) |item| {
@@ -422,6 +438,27 @@ const Content = struct {
         return c.levels.items()[at];
     }
 
+    /// Whether a line may break between the characters of items `a` and
+    /// `b`: as the nearest box both are in wraps (CSS Text 3's 5.1).
+    fn wrapsBetween(c: *const Content, a: u32, b: u32) bool {
+        const vs = c.vertical.items();
+        var x = vs[a].parent;
+        var y = vs[b].parent;
+        var dx: u32 = 0;
+        var dy: u32 = 0;
+        var at = x;
+        while (at != none) : (at = vs[at].parent) dx += 1;
+        at = y;
+        while (at != none) : (at = vs[at].parent) dy += 1;
+        while (dx > dy) : (dx -= 1) x = vs[x].parent;
+        while (dy > dx) : (dy -= 1) y = vs[y].parent;
+        while (x != y) {
+            x = vs[x].parent;
+            y = vs[y].parent;
+        }
+        return wraps(if (x == none) c.block.style else c.items.items()[x].style);
+    }
+
     /// Where the level that the byte at `at` has ends, before `end`.
     fn levelEnd(c: *const Content, at: u32, end: u32) u32 {
         if (!c.bidi) return end;
@@ -448,10 +485,37 @@ const Content = struct {
         return ps[k - 1].level;
     }
 
-    /// How far the text from `start` to `end`, one level's, moves the
-    /// point, read in that level's direction.
-    fn widthOf(c: *const Content, face: *const Face, start: u32, end: u32, spacing: seam.Spacing) i32 {
-        return c.l.fonts.widthRead(face.font, c.text.items()[start..end], spacing, c.levelAt(start) & 1 != 0);
+    /// How far the text from `start` to `end` of text item `item`, one
+    /// level's, moves the point, read in that level's direction: down
+    /// its column in a block of columns.
+    fn widthOf(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing) i32 {
+        const rtl = c.levelAt(start) & 1 != 0;
+        if (c.column) return c.l.fonts.lengthIn(item.face.?.font, c.text.items()[start..end], spacing, c.columnOf(item.style), rtl);
+        return c.l.fonts.widthRead(item.face.?.font, c.text.items()[start..end], spacing, rtl);
+    }
+
+    /// How far `text` in text item `item`'s font moves the point, read
+    /// as `rtl` says: down its column in a block of columns.
+    fn lengthOf(c: *const Content, item: Item, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+        if (c.column) return c.l.fonts.lengthIn(item.face.?.font, text, spacing, c.columnOf(item.style), rtl);
+        return c.l.fonts.widthRead(item.face.?.font, text, spacing, rtl);
+    }
+
+    /// How a text in `style` stands in the block's columns; null where
+    /// its lines run across.
+    fn columnOf(c: *const Content, style: *const css.Style) ?seam.Orientation {
+        if (!c.column) return null;
+        return orientationIn(c.block.style.text.writing_mode, style);
+    }
+
+    /// A box's ascent and descent with its leading (`verticalOf`): in a
+    /// block of columns, its font's line split about the line its text
+    /// stands on as its orientation splits it - the central baseline for
+    /// mixed and upright text (`seam.Orientation.sides`).
+    fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face) Vertical {
+        const o = c.columnOf(style) orelse return verticalOf(c.l, style, face);
+        const sides = o.sides(&face.metrics);
+        return verticalAbout(style, face, sides[0], sides[1]);
     }
 
     /// The first line's content in: from here on the boxes' own styles,
@@ -462,13 +526,13 @@ const Content = struct {
         c.switched_item = @intCast(c.items.len);
         c.root_first = c.root;
         c.block_face = try c.l.face(c.block.style.font);
-        c.root = verticalOf(c.l, c.block.style, c.block_face);
+        c.root = c.verticalIn(c.block.style, c.block_face);
         for (c.stack.items(), 0..) |k, depth| {
             const b = c.items.items()[k].box;
             const face = try c.l.face(b.style.font);
             const parent: Vertical = if (depth == 0) c.root else c.later.items()[depth - 1].v;
             const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
-            var v = verticalOf(c.l, b.style, face);
+            var v = c.verticalIn(b.style, face);
             v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
             placeVertically(c.l, &v, b.style, &parent, parent_face);
             try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
@@ -564,7 +628,8 @@ const Content = struct {
                 const end = b.margin[end_side] + b.border[end_side] + b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
             },
-            .inline_block => {
+            // Ruby: an annotation (`ruby.zig`).
+            .inline_block => if (b.flags.ruby_annotation) try c.addAnnotation(b) else {
                 try c.reachSwitch();
                 const at: u32 = @intCast(c.text.len);
                 try c.text.appendSlice(c.l.memory, "\u{FFFC}");
@@ -592,8 +657,18 @@ const Content = struct {
                     else if (field_baseline != null)
                         b.margin[top] + field_baseline.?
                     else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
-                    v.ascent = baseline;
-                    v.descent = outer - baseline;
+                    // One with none of its own, down a column whose
+                    // baseline is the central one: that line through its
+                    // middle, the larger half toward the over side, as
+                    // Blink makes one up (`BaselineMetrics`). A line of a
+                    // `vertical-lr` block is turned over once laid out
+                    // (`flipLine`): a baseline of its content is then as
+                    // far from its over side as it was from its
+                    // block-start side.
+                    v.ascent = if (baseline == outer and c.column and (c.columnOf(c.block.style) orelse seam.Orientation.sideways).central())
+                        outer - @divTrunc(outer, 2)
+                    else if (c.flipped and baseline != outer) outer - baseline else baseline;
+                    v.descent = outer - v.ascent;
                     v.font_ascent = v.ascent;
                     v.font_descent = v.descent;
                     const parent = c.parentVertical().*;
@@ -605,6 +680,30 @@ const Content = struct {
             },
             .block => {},
         }
+    }
+
+    /// Ruby: an annotation of the column it ends (`ruby.zig`), an atomic
+    /// item laid out apart, over or under the column's base, that takes
+    /// no room along the line and no place in its text; its width kept
+    /// as its least, for `ruby.fit`.
+    fn addAnnotation(c: *Content, b: *Box) Error!void {
+        try c.reachSwitch();
+        c.ruby = true;
+        const at: u32 = @intCast(c.text.len);
+        var width: i32 = 0;
+        var v = Vertical{ .parent = c.parentIndex() };
+        // One of `visibility: collapse` takes no room at all.
+        const collapsed = b.style.text.visibility == .collapse;
+        if (c.sizing) {
+            if (!collapsed) width = (try flow.contributionOf(c.l, b)).max;
+        } else {
+            try flow.layoutAtomic(c.l, b, c.inner);
+            if (!collapsed) width = b.margin[left] + b.width + b.margin[right];
+            const outer = if (collapsed) 0 else b.margin[top] + b.height + b.margin[bottom];
+            if (v.parent != none) v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, outer, c.styleOf(b).text.ruby_position == .under);
+        }
+        const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = at }, v);
+        c.least.items()[index] = width;
     }
 
     /// A box out of the flow where it stands: an item that takes no
@@ -635,7 +734,7 @@ const Content = struct {
     /// An inline box's measures in `st`, placed against the box it is in.
     fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face) Error!Vertical {
         const parent = c.parentVertical().*;
-        var v = verticalOf(c.l, st, face);
+        var v = c.verticalIn(st, face);
         v.parent = c.parentIndex();
         placeVertically(c.l, &v, st, &parent, c.parentFace());
         return v;
@@ -772,7 +871,6 @@ const Content = struct {
         const l = c.l;
         const text = c.text.items();
         const item = c.items.items()[u.item];
-        const face = item.face.?;
         const spacing = spacingOf(l, item.style);
         var word_end = u.end;
         while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
@@ -780,7 +878,7 @@ const Content = struct {
         var at: usize = u.start;
         while (at < word_end) {
             const next = c.l.unicode_base.ClusterEnd(text.ptr, word_end, at);
-            least.* = @max(least.*, before + c.widthOf(face, @intCast(at), @intCast(next), spacing));
+            least.* = @max(least.*, before + c.widthOf(item, @intCast(at), @intCast(next), spacing));
             before = 0;
             at = next;
         }
@@ -998,8 +1096,30 @@ pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
 /// (`CalculateLeadingSpace`).
 fn verticalOf(l: *Layout, style: *const css.Style, face: *const Face) Vertical {
     _ = l;
-    const a = face.metrics.ascent;
-    const d = face.metrics.descent;
+    return verticalAbout(style, face, face.metrics.ascent, face.metrics.descent);
+}
+
+/// How a text in `style` stands in a column of a block whose writing
+/// mode is `mode`, a vertical one (CSS Writing Modes 3's 5.1): as its
+/// `text-orientation` says, all of it turned in `sideways-rl` and
+/// `sideways-lr`. Since 1.29.
+pub fn orientationIn(mode: css.WritingMode, style: *const css.Style) seam.Orientation {
+    // `text-combine-upright` (row 17's part F) sets its text across
+    // here, as one upright unit.
+    return switch (mode) {
+        .sideways_rl => .sideways,
+        .sideways_lr => .sideways_left,
+        .horizontal_tb, .vertical_rl, .vertical_lr => switch (style.text.text_orientation) {
+            .mixed => .mixed,
+            .upright => .upright,
+            .sideways => .sideways,
+        },
+    };
+}
+
+/// `verticalOf` with the font's line split into `a` above the line its
+/// text stands on and `d` below it.
+fn verticalAbout(style: *const css.Style, face: *const Face, a: i32, d: i32) Vertical {
     const lead = lineHeight(style, face) - (a + d);
     const above = @divFloor(@divTrunc(lead, 2), seam.unit) * seam.unit;
     return .{ .ascent = a + above, .descent = d + (lead - above), .font_ascent = a, .font_descent = d };
@@ -1030,7 +1150,7 @@ fn placeVertically(l: *Layout, v: *Vertical, style: *const css.Style, parent: *c
 /// A piece the content is cut into for breaking: an edge, an inline
 /// block, a forced break, or text from one soft wrap opportunity to
 /// the next within one item.
-const Unit = struct {
+pub const Unit = struct {
     item: u32,
     start: u32 = 0,
     end: u32 = 0,
@@ -1120,7 +1240,7 @@ fn hangAfter(u: Unit, width: i32, before: i32) i32 {
     return u.hang;
 }
 
-fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
+pub fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
     const t = style.text;
     const size = seam.fromPx(style.font.size);
     return .{
@@ -1291,11 +1411,23 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     }
     // A wrap opportunity after a space is the space's box's to give
     // (CSS Text 3's 5.1): before a box that does not wrap too. One between
-    // two letters is theirs both.
+    // two letters is the nearest box's they are both in: a line breaks
+    // between two boxes that do not wrap in one that does.
+    const owner = m.alloc(u32, text.len) orelse return error.OutOfMemory;
+    defer m.free(u32, owner);
+    @memset(owner, none);
+    for (items, 0..) |item, index| switch (item.kind) {
+        .text, .atomic => @memset(owner[item.start..item.end], @intCast(index)),
+        else => {},
+    };
     var kept: usize = 0;
     for (breaks.items()) |at| {
-        if (at == 0 or !may_wrap[at - 1]) continue;
-        if (!may_wrap[at] and !vanishes(text[at - 1])) continue;
+        if (at == 0) continue;
+        if (vanishes(text[at - 1])) {
+            if (!may_wrap[at - 1]) continue;
+        } else if (owner[at - 1] == owner[at] or owner[at - 1] == none or owner[at] == none) {
+            if (!may_wrap[at - 1] or !may_wrap[at]) continue;
+        } else if (!c.wrapsBetween(owner[at - 1], owner[at])) continue;
         breaks.items()[kept] = at;
         kept += 1;
     }
@@ -1307,6 +1439,15 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     var force_next = false;
     for (items, 0..) |item, index| {
         const i: u32 = @intCast(index);
+        switch (item.kind) {
+            // Ruby: an annotation is no place a line breaks, and takes no
+            // room (`ruby.fit`).
+            .atomic => if (item.box.flags.ruby_annotation) {
+                try units.append(m, .{ .item = i, .start = item.start, .end = item.end, .least = c.least.items()[index], .edge = true });
+                continue;
+            },
+            else => {},
+        }
         switch (item.kind) {
             .open, .atomic => {
                 var u = Unit{ .item = i, .start = item.start, .end = item.end, .width = item.width, .least = c.least.items()[index], .edge = item.kind == .open };
@@ -1379,13 +1520,14 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
                     }
                     const spaces: i32 = @intCast(end - word_end);
-                    const word = c.widthOf(face, at, word_end, spacing);
-                    u.hang = spaces * (face.metrics.space + spacing.letter + spacing.word);
+                    const word = c.widthOf(item, at, word_end, spacing);
+                    // Down a column the spaces as they stand there.
+                    u.hang = if (c.column and spaces > 0) c.widthOf(item, word_end, end, spacing) else spaces * (face.metrics.space + spacing.letter + spacing.word);
                     u.kept = item.style.text.white_space_collapse == .preserve;
                     u.width = word + u.hang;
                     u.least = u.width;
                     if (item.style.text.hyphens != .none and mem.endsWith(u8, text[at..end], soft_hyphen)) {
-                        u.hyphen = l.fonts.width(face.font, hyphenOf(item.style), spacing);
+                        u.hyphen = c.lengthOf(item, hyphenOf(item.style), spacing, false);
                     }
                     try units.append(m, u);
                     at = end;
@@ -1393,6 +1535,8 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
             },
         }
     }
+    // Ruby: each column one piece, as wide as it is laid out.
+    if (c.ruby) ruby.fit(text, c.items.items(), units.items(), c.least.items());
 }
 
 /// The lines: each a range of units, and how far in it begins.
@@ -1549,14 +1693,13 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         var word_end = u.end;
         while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
         if (word_end == u.start) continue;
-        const face = item.face.?;
         const spacing = spacingOf(l, item.style);
         if (first == null) {
             const at: u32 = @intCast(c.l.unicode_base.ClusterEnd(text.ptr, word_end, u.start));
             first = if (at == word_end)
                 .{ .unit = j, .at = u.end, .width = w }
             else
-                .{ .unit = j, .at = at, .width = c.widthOf(face, u.start, at, spacing) };
+                .{ .unit = j, .at = at, .width = c.widthOf(item, u.start, at, spacing) };
         }
         if (start_x + w - u.hang <= available) {
             last = .{ .unit = j, .at = u.end, .width = w };
@@ -1576,7 +1719,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         var fitted: i32 = 0;
         while (low < high) {
             const middle = low + (high - low) / 2;
-            const width = c.widthOf(face, u.start, ends.items()[middle], spacing);
+            const width = c.widthOf(item, u.start, ends.items()[middle], spacing);
             if (start_x + width <= available) {
                 low = middle + 1;
                 fitted = width;
@@ -1603,7 +1746,7 @@ fn splitUnit(c: *Content, units: *List(Unit), b: WordBreak) Error!void {
     var rest = u;
     rest.start = b.at;
     rest.break_before = true;
-    rest.width = c.widthOf(item.face.?, b.at, word_end, spacingOf(l, item.style)) + u.hang;
+    rest.width = c.widthOf(item, b.at, word_end, spacingOf(l, item.style)) + u.hang;
     rest.least = rest.width;
     var before = u;
     before.end = b.at;
@@ -1889,6 +2032,8 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     }
     block.lines = out;
     result.height = y;
+    // Ruby: the annotations as wide as their columns.
+    if (c.ruby) try ruby.place(l, out);
 
     // The boxes positioned relatively moved, what is in them with them.
     shiftRelative(&c, out);
@@ -2285,7 +2430,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 while (piece < end) {
                     const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
                     if (tab_at > piece) {
-                        const w = c.widthOf(face, piece, tab_at, spacing);
+                        const w = c.widthOf(item, piece, tab_at, spacing);
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level });
                         x += w;
                     }
@@ -2316,9 +2461,11 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
         f.right_edge = false;
         try ranges.append(m, .{ .box = s.fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
     }
-    if (!c.bidi) return x;
     const at = if (units.len > 0) units[0].item else 0;
-    return reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, c.paragraphLevel(at));
+    const used = if (c.bidi) try reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, c.paragraphLevel(at)) else x;
+    // Ruby: each column's base and annotations spread across it.
+    if (c.ruby) try ruby.spread(l, text, items, c.least.items(), fragments, line_first);
+    return used;
 }
 
 /// An inline box's part on a line being built: its fragment, and the
@@ -2397,7 +2544,8 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
         for (frags, levels[0..n]) |f, *level| {
             level.* = switch (f.kind) {
                 .text => f.level,
-                .atomic => c.levelAt(items[f.item].start),
+                // Ruby: an annotation, of no text, at its base's end's.
+                .atomic => c.levelAt(if (items[f.item].start == items[f.item].end) items[f.item].start -| 1 else items[f.item].start),
                 .out => c.itemLevel(f.item),
                 .box => opaque_level,
             };
@@ -2508,7 +2656,8 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
             .atomic => {
                 const b = items[f.item].box;
                 f.x = x + b.margin[left];
-                x += b.margin[left] + f.width + b.margin[right];
+                // Its margin box, or no room for a ruby's annotation.
+                x += items[f.item].width;
             },
             .out => f.x = x,
             .box => {},
@@ -2646,7 +2795,7 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
         var spacing = spacingOf(l, item.style);
         spacing.word += each;
         f.word_spacing = each;
-        const w = l.fonts.width(item.face.?.font, text[f.start..f.end], spacing);
+        const w = c.lengthOf(item, text[f.start..f.end], spacing, false);
         moved += w - f.width;
         f.width = w;
     }
@@ -2678,7 +2827,7 @@ fn justifyDrawn(l: *Layout, c: *Content, frags: []box_mod.Fragment, each: i32) v
         var spacing = spacingOf(l, item.style);
         spacing.word += each;
         f.word_spacing = each;
-        const w = l.fonts.widthRead(item.face.?.font, text[f.start..f.end], spacing, f.rtl());
+        const w = c.lengthOf(item, text[f.start..f.end], spacing, f.rtl());
         g.* = w - f.width;
     }
     for (frags, before, within) |f, *b, *w| {
@@ -2805,7 +2954,29 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             .out => f.y = 0,
         }
     }
+    if (c.flipped) flipLine(items, frags, ln);
     return true;
+}
+
+/// A line of a `vertical-lr` block, laid out with its over side at the
+/// top of the turned frame - its block-start side, the left -, turned
+/// over within its height: the over side of a column is its right
+/// (CSS Writing Modes 3's 4.1), the block's end here. Its baseline is
+/// then as far from its block-start side as its under side reaches.
+/// What is out of the flow stays at the line's start. Since 1.29.
+fn flipLine(items: []const Item, frags: []box_mod.Fragment, ln: *box_mod.Line) void {
+    const h = ln.height;
+    ln.baseline = h - ln.baseline;
+    for (frags) |*f| switch (f.kind) {
+        .text => f.y = h - f.y,
+        .box => f.y = h - f.y - f.height,
+        .atomic => {
+            const b = items[f.item].box;
+            const outer = b.margin[top] + b.height + b.margin[bottom];
+            f.y = h - f.y - outer + 2 * b.margin[top];
+        },
+        .out => {},
+    };
 }
 
 /// A block's least and greatest widths: its widest unit that cannot be
@@ -2922,14 +3093,21 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     }
     const face = try l.face(marker.style.font);
     const spacing = spacingOf(l, marker.style);
-    const w = l.fonts.width(face.font, run.text, spacing);
+    // In a block of columns, set down its column (since 1.29): its line
+    // split as the item's lines are, its baseline from its block-start
+    // side - the under side's reach in a `vertical-lr` one, whose lines
+    // are turned over (`flipLine`).
+    const column: ?seam.Orientation = if (item.frame.vertical()) orientationIn(item.style.text.writing_mode, marker.style) else null;
+    const w = if (column) |o| l.fonts.columnLength(face.font, run.text, spacing, o, false) else l.fonts.width(face.font, run.text, spacing);
+    const sides: [2]i32 = if (column) |o| o.sides(&face.metrics) else .{ face.metrics.ascent, face.metrics.descent };
     const a = face.metrics.ascent;
     const symbol = marker.style.generated.content == .normal and marker.style.list.list_style_type.kind == .counter_style and counters.isSymbolic(mem.span(marker.style.list.list_style_type.name));
     const offset: i32 = if (symbol) (@divTrunc(@divTrunc(a, seam.unit) * 2, 3) + 8) * seam.unit else w;
     marker.width = w;
-    marker.height = a + face.metrics.descent;
+    marker.height = sides[0] + sides[1];
     marker.x = if (item.style.text.direction == .rtl) item.width - item.border[right] - item.padding[right] + offset - w else content_start - offset;
-    const baseline = item.first_baseline orelse (item.border[top] + item.padding[top] + a);
-    marker.y = baseline - a;
-    marker.first_baseline = a;
+    const before = if (item.frame == .lr) sides[1] else sides[0];
+    const baseline = item.first_baseline orelse (item.border[top] + item.padding[top] + before);
+    marker.y = baseline - before;
+    marker.first_baseline = before;
 }

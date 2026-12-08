@@ -23,12 +23,19 @@
 //! Each glyph of a run goes in as its own cluster, numbered from 0.
 //!
 //! A case is a script, a language and a list of features, each of them
-//! applied to the whole run, and a direction. Every run is shaped for
-//! it, and the case is written as the SHA-256 of what came out: for each
-//! run the number of its glyphs, then for each glyph its number, its
-//! cluster, its advance and its two offsets, each as four bytes, the
-//! lowest first. Beside it stands how many of the runs came out other
-//! than they went in, so that a case that does nothing is seen as one.
+//! applied to the whole run, and a direction: from left to right, from
+//! right to left, or upright in a column from the top down. Every run is
+//! shaped for it, and the case is written as the SHA-256 of what came
+//! out: for each run the number of its glyphs, then for each glyph its
+//! number, its cluster, its advance and its two offsets, each as four
+//! bytes, the lowest first. Beside it stands how many of the runs came
+//! out other than they went in - each glyph with its advance, and in a
+//! column with the way from the column's point to its origin
+//! (`GlyphVerticalMetrics`) - so that a case that does nothing is seen as
+//! one.
+//!
+//! A font of a collection is its first: the one `OpenOutline` opens
+//! without being told another.
 
 const std = @import("std");
 const fonts = @import("../../truetype/tests/reference.zig");
@@ -47,6 +54,8 @@ pub const Case = struct {
     features: []const u8,
     /// Whether the run is laid out from right to left.
     backward: bool,
+    /// Whether it is set upright in a column, from the top down.
+    down: bool = false,
     /// How many runs come out other than they went in.
     changed: u32,
     /// All the runs shaped, hashed as the file's head says.
@@ -70,6 +79,7 @@ pub const go_regular = &@import("reference/go_regular.zig").font;
 pub const liberation_sans_regular = &@import("reference/liberation_sans_regular.zig").font;
 pub const noto_sans_devanagari_regular = &@import("reference/noto_sans_devanagari_regular.zig").font;
 pub const noto_color_emoji = &@import("reference/noto_color_emoji.zig").font;
+pub const noto_sans_cjk_jp_regular = &@import("reference/noto_sans_cjk_jp_regular.zig").font;
 
 /// Every font there are values for.
 pub const all = [_]*const Font{
@@ -77,6 +87,7 @@ pub const all = [_]*const Font{
     liberation_sans_regular,
     noto_sans_devanagari_regular,
     noto_color_emoji,
+    noto_sans_cjk_jp_regular,
 };
 
 /// Numbers being hashed as the script hashes them.

@@ -19,14 +19,15 @@ const Source = @import("_source.zig").Source;
 /// ```
 ///
 /// SINCE: 1.1, a variable font at its instance since 1.3, Devanagari
-/// by its syllables since 1.5. LVO -24.
+/// by its syllables since 1.5, a column (`TTS_TOP_TO_BOTTOM`) since
+/// 1.12. LVO -24.
 ///
 /// INPUTS:
 /// - `outline` - what truetype.library's `OpenOutline` answered.
 /// - `text` - the text, in UTF-8.
 /// - `length` - how many bytes it has.
-/// - `direction` - `TTS_LEFT_TO_RIGHT` or `TTS_RIGHT_TO_LEFT`: the way
-///   the whole text is read.
+/// - `direction` - `TTS_LEFT_TO_RIGHT`, `TTS_RIGHT_TO_LEFT` or
+///   `TTS_TOP_TO_BOTTOM`: the way the whole text is read.
 /// - `language` - the language's four letters (`languageTag("TRK ")`), or
 ///   `TTS_LANGUAGE_DEFAULT`.
 /// - `features` - features to switch on or off besides the ones a text
@@ -37,11 +38,14 @@ const Source = @import("_source.zig").Source;
 ///
 /// RESULT:
 /// `TTS_OK`, and `run` holds the shaped glyphs in the order they are
-/// drawn, from left to right, `count` of them. Otherwise:
+/// drawn, from left to right or in a column from the top down, `count`
+/// of them. Otherwise:
 /// - `TTSERR_ROOM` - the text has more glyphs than `room`: `count` says
 ///   how many, and `glyphs` holds nothing of use.
 /// - `TTSERR_NOMEM` - there was not the memory.
-/// - `TTSERR_DIRECTION` - no direction of that number.
+/// - `TTSERR_DIRECTION` - no direction of that number, or a column with a
+///   truetype.library older than 1.17, which has no
+///   `GlyphVerticalMetrics`.
 /// - `TTSERR_FEATURES` - more than 31 features that hold for a part of
 ///   the text or whose tag is there twice.
 /// But for `TTSERR_ROOM`, `count` is as it was.
@@ -87,12 +91,14 @@ const Source = @import("_source.zig").Source;
 /// (since 1.11).
 ///
 /// The features applied, where the font lists them for the script and
-/// the language: `rvrn`, `ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt`,
-/// `rclt`, `curs`, `dist`, `kern`, `mark`, `mkmk`, `abvm`, `blwm`, and
-/// by the direction `ltra` and `ltrm`, or `rtla` and `rtlm`. One of
-/// them is left out by an entry in `features` of its tag and the value
-/// 0 that holds for the whole text; an entry that holds for a part
-/// switches it off there. Every other entry adds its feature. What the
+/// the language: `rvrn`, `ccmp`, `locl`, `rlig`, `mark`, `mkmk`, `abvm`,
+/// `blwm`; in a line also `liga`, `clig`, `calt`, `rclt`, `curs`,
+/// `dist`, `kern`, and by the direction `ltra` and `ltrm`, or `rtla`
+/// and `rtlm`; in a column `vert` instead. One of them is left out by
+/// an entry in `features` of its tag and the value 0 that holds for the
+/// whole text; an entry that holds for a part switches it off there.
+/// Every other entry adds its feature - the column's own `vrt2`,
+/// `vkrn`, `vpal`, `vhal` and `valt` are applied only so. What the
 /// language requires is applied always.
 ///
 /// A fraction written with the fraction slash (U+2044) is shaped as
@@ -195,6 +201,25 @@ const Source = @import("_source.zig").Source;
 /// mark or a letter of no outline leaves the mark moved back by what
 /// its advance was.
 ///
+/// A text in a column (`TTS_TOP_TO_BOTTOM`, since 1.12) is set
+/// upright, read and answered from the top down, as `ShapeGlyphs` sets
+/// a run: each glyph's advance is the one truetype.library's
+/// `GlyphVerticalMetrics` gives it down the column, its offsets start at
+/// `-origin_x` and `-origin_y` of the same call - from the column's
+/// point, on its middle line at the top of the glyph's place, to the
+/// glyph's own origin - and `GPOS` adds to them, a value record's
+/// advance down the page (`YAdvance`) to the advance. Where neither
+/// `GSUB` nor `GPOS` lists `vert` for the script and the language, each
+/// table's first `vert` is applied, under whatever script it stands. In
+/// a font with no `vert` at all, or with `vert` switched off for the
+/// whole text, the characters Unicode has forms for a column of - the
+/// ideographic comma and full stop, the corner brackets and the others
+/// from U+FE10 to U+FE48 - are drawn with those forms where the font has
+/// their glyphs. A column is not kerned by the `kern` table, and a
+/// stretched character's pieces are not repeated. A mark's advance
+/// becomes 0; in a font without `GPOS` the mark is moved up by what its
+/// advance was, onto the glyph above it.
+///
 /// A variable font opened away from its default is shaped at that
 /// instance, as `ShapeGlyphs` says: its advances, the numbers of
 /// `GPOS` and the features replaced under conditions are the
@@ -237,7 +262,9 @@ const Source = @import("_source.zig").Source;
 ///
 /// NOTES:
 /// The whole text is read in the one direction: a text of both
-/// directions is the caller's to cut, by `BidiLevels`, and to order.
+/// directions is the caller's to cut, by `BidiLevels`, and to order. So
+/// is a column's: what is set sideways in it - a word of Latin, a run of
+/// digits - is the caller's to cut out and to shape across.
 /// Stretches are shaped apart, so no pair is kerned and no sequence
 /// found across the border of two scripts.
 ///
@@ -286,7 +313,8 @@ const Source = @import("_source.zig").Source;
 /// }
 /// ```
 pub fn ShapeText(sb: *TrueTypeShapingBase, outline: *truetype.Outline, text: [*]const u8, length: u32, direction: u32, language: u32, features: ?[*]const truetypeshaping.Feature, run: *truetypeshaping.ShapedRun) i32 {
-    if (direction != truetypeshaping.TTS_LEFT_TO_RIGHT and direction != truetypeshaping.TTS_RIGHT_TO_LEFT) {
+    const down = direction == truetypeshaping.TTS_TOP_TO_BOTTOM;
+    if (direction != truetypeshaping.TTS_LEFT_TO_RIGHT and direction != truetypeshaping.TTS_RIGHT_TO_LEFT and !down) {
         return truetypeshaping.TTSERR_DIRECTION;
     }
     var source: Source = .{ .sb = sb, .outline = outline };
@@ -300,6 +328,7 @@ pub fn ShapeText(sb: *TrueTypeShapingBase, outline: *truetype.Outline, text: [*]
         .font = source.font(),
         .bytes = text[0..length],
         .backward = direction == truetypeshaping.TTS_RIGHT_TO_LEFT,
+        .down = down,
         .language = language,
         .features = if (features) |list| list[0..feature_count] else &.{},
     };

@@ -90,6 +90,11 @@ comptime {
 /// Since 1.3 a run of text that reads from right to left is drawn so,
 /// through graphics' `RPTAG_TextDirection`: from its right end, its
 /// mirrored characters as their mirror images.
+/// Since 1.29 a text set down a column of vertical text (`writing-mode`'s
+/// vertical and sideways modes) is drawn so through graphics.library
+/// 0.65's `RPTAG_TextOrientation` - each character upright or turned as
+/// `text-orientation` has it -, its marks, shadows, lines and stroke
+/// down the column with it; graphics before 0.65 draws it across.
 /// Since 1.4 a box's corners are rounded (`border-radius`), its
 /// background and borders with them and what it cuts off cut off
 /// round; a background's gradients are drawn - linear, radial and
@@ -122,9 +127,10 @@ comptime {
 /// over its fill or under it as `paint-order` says, its shadow too) is
 /// its glyphs' outlines on the places `Text` puts the glyphs
 /// (graphics.library 0.64's `TextGlyphs`), each font's outline opened
-/// by diskfont.library for the call and its glyphs' segments read by
-/// truetype.library, stroked by vector.library; a font of bitmaps, or
-/// graphics before 0.64, draws the text without its stroke.
+/// by diskfont.library - as the page is painted since 1.23, for the
+/// call before - and its glyphs' segments read by truetype.library,
+/// stroked by vector.library; a font of bitmaps, or graphics before
+/// 0.64, draws the text without its stroke.
 /// Since 1.2 the page's boxes are floated, positioned and stacked as
 /// CSS has them; a box that cuts off what it holds (`overflow`) draws
 /// it within itself, one that scrolls where it is scrolled to
@@ -159,17 +165,22 @@ comptime {
 ///
 /// CONTEXT:
 /// - Waits: no, but drawing text loads the glyphs it has not drawn
-///   before, and the first page drawn with an effect opens
-///   vector.library. The pictures were fetched and made as the page was
-///   laid out.
+///   before - for a moment, where another task loads the same. The
+///   pictures were fetched and made as the page was laid out; since 1.23
+///   vector.library and the outlines a stroked text or a text in colour
+///   is drawn from are opened as the page is painted, before by the first
+///   drawing that needed them. A picture turned back is made the first
+///   time it is drawn so.
 /// - Interrupts: no.
-/// - Locks: none taken; the caller keeps other tasks off the page.
+/// - Locks: none taken but for a moment, while a picture is turned back
+///   (since 1.23); the caller keeps other tasks from changing the page.
+///   Several may draw it at once (`DrawPageTagList`).
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// None; the RastPort is the caller's. An effect's layers, and the
-/// outlines a stroked text is drawn from, are taken for the call and
-/// given back before it returns.
+/// None; the RastPort is the caller's. An effect's layers are taken for
+/// the call and given back before it returns; the outlines a stroked
+/// text is drawn from are the page's (since 1.23).
 ///
 /// NOTES:
 /// The canvas covers the page and the whole viewport: a program that
@@ -226,6 +237,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     var smooth: u32 = 0;
     var direction: u32 = graphics.TEXTDIR_LEFT_TO_RIGHT;
     var style: u32 = 0;
+    var orientation: u32 = graphics.TEXTORIENT_HORIZONTAL;
     const get = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_APen, .data = @intFromPtr(&pen) },
         .{ .tag = graphics.RPTAG_DrMd, .data = @intFromPtr(&mode) },
@@ -236,6 +248,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         .{ .tag = graphics.RPTAG_Smooth, .data = @intFromPtr(&smooth) },
         .{ .tag = graphics.RPTAG_TextDirection, .data = @intFromPtr(&direction) },
         .{ .tag = graphics.RPTAG_TextStyle, .data = @intFromPtr(&style) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromPtr(&orientation) },
         .{},
     };
     gb.GetRPAttrs(rp, &get);
@@ -250,6 +263,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
             .{ .tag = graphics.RPTAG_Smooth, .data = smooth },
             .{ .tag = graphics.RPTAG_TextDirection, .data = direction },
             .{ .tag = graphics.RPTAG_TextStyle, .data = style },
+            .{ .tag = graphics.RPTAG_TextOrientation, .data = orientation },
             .{},
         };
         gb.SetRPAttrs(rp, &back);
@@ -262,9 +276,11 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         .max_y = @min(clip.max_y, y + area.max_y),
     };
     if (within.max_x <= within.min_x or within.max_y <= within.min_y) return true;
+    // Its text along lines, but where a column's is drawn (1.29).
     const set = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&within) },
         .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL },
         .{},
     };
     gb.SetRPAttrs(rp, &set);
@@ -465,7 +481,8 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         var item = listed.*;
         item.x +|= shifts.x;
         item.y +|= shifts.y;
-        item.baseline +|= shifts.y;
+        // A column's baseline is a line across it (1.29).
+        item.baseline +|= if (item.column != 0) shifts.x else shifts.y;
         item.tile.x +|= shifts.x;
         item.tile.y +|= shifts.y;
         const left = pixels(item.x);
@@ -496,6 +513,10 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 const f = item.font orelse continue;
                 const face: *const _page.Face = @ptrCast(@alignCast(f));
                 if (face.none or item.text.len == 0) continue;
+                if (item.column != 0) {
+                    @call(.never_inline, columnText, .{ h, gb, to, &item, index, ox, oy, &current, &mark_lists, &mark_at, &strokes, &effects });
+                    continue;
+                }
                 const text_tags = [_]utility.TagItem{
                     .{ .tag = graphics.RPTAG_APen, .data = item.colour },
                     .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
@@ -592,6 +613,10 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                     if (_page.vectorOf(h)) |vb| effects = .{ .gb = gb, .vb = vb };
                 }
                 const e = if (effects) |*it| it else continue;
+                if (item.column != 0) {
+                    @call(.never_inline, columnStroke, .{ h, gb, to, e, &strokes, &item, ox, oy, &current });
+                    continue;
+                }
                 const dest = graphics.Rect{
                     .min_x = @max(current.min_x, ox + left - reach),
                     .min_y = @max(current.min_y, oy + top - reach),
@@ -616,9 +641,9 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 const base_y: f32 = @floatFromInt(oy + pixels(item.baseline) - dest.min_y);
                 var any = false;
                 var shift: i32 = 0;
-                var runs = _runs.runs(h, face, item.text);
+                var runs = _runs.drawn(h, face, item.text);
                 while (runs.next()) |run| {
-                    defer shift += @divTrunc(_page.measureIn(h, run.font, run.soft, run.text, item.spacing, item.rtl), unit);
+                    defer shift += gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
                     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
                     const glyphs = strokes.glyphsOf(gb, to, run.text) orelse continue;
                     const run_x = point_x + @as(f32, @floatFromInt(if (item.rtl) -shift else shift));
@@ -920,6 +945,74 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     return true;
 }
 
+/// What drawing the page takes made ready as it is painted (since 1.23),
+/// on the task that paints it: vector.library opened where the page
+/// draws effects, stroked text or text in colour, and the outlines of
+/// the fonts the glyphs of those texts are of (`_page.Outlines`), each
+/// as `Text` would draw them - in the font a glyph falls back to where
+/// it does. A drawing then opens nothing - no library, no outline, no
+/// part of a page's own font -, reads no file, and waits for nothing but
+/// a glyph another task renders: several tasks may draw the page at
+/// once, and a task that is no Process may draw it.
+pub fn ready(h: *_page.Held) void {
+    const gb = h.gb;
+    var needs = h.page.fx.effects.len > 0;
+    const gfx = gb.lib();
+    const told = !(gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < _page.GRAPHICS_GLYPHS_REVISION);
+    var room = Strokes{ .h = h, .memory = _base.memoryOf(h.hb) };
+    defer room.deinit();
+    // Whether the face of the item before paints in colour.
+    var last: ?*const _page.Face = null;
+    var colours = false;
+    for (h.page.display.items()) |*item| {
+        const stroked = item.kind == .stroke;
+        if (!stroked and item.kind != .text) continue;
+        const f = item.font orelse continue;
+        const face: *const _page.Face = @ptrCast(@alignCast(f));
+        if (face.none or item.text.len == 0) continue;
+        if (stroked) {
+            if (item.colour >> 24 == 0 or !told) continue;
+        } else {
+            if (face != last) {
+                last = face;
+                colours = paintsColour(face);
+            }
+            if (!colours) continue;
+        }
+        needs = true;
+        if (h.tb == null or !told) continue;
+        // On the page's own RastPort, as the drawing sets its own.
+        gb.SetRPAttrs(h.rp, &[_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
+            .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
+            .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+            .{},
+        });
+        var runs = _runs.runs(h, face, item.text);
+        while (runs.next()) |run| {
+            if (!stroked and !run.colour) continue;
+            gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
+            const glyphs = room.glyphsOf(gb, h.rp, run.text) orelse continue;
+            for (glyphs) |g| h.outlines.open(h, g.font, run.font);
+        }
+    }
+    if (needs) _ = _page.vectorOf(h);
+}
+
+/// Whether a face draws a run in a font of glyphs in colour: its own, a
+/// part's of a page's own font, or its small capitals'.
+fn paintsColour(face: *const _page.Face) bool {
+    if (face.colour) return true;
+    if (face.caps) |c| return paintsColour(c.base) or paintsColour(c.small);
+    if (face.web) |c| {
+        for (c.parts[0..c.count]) |part| {
+            if (part.colour) return true;
+        }
+        return paintsColour(c.rest);
+    }
+    return false;
+}
+
 /// The 3D rendering contexts a drawing has open, their planes on
 /// layers of DrawPage's (`fx.Depth`).
 const Depth = fx.Depth(Layer);
@@ -1014,6 +1107,176 @@ fn clippedText(gb: anytype, to: anytype, clip: graphics.Rect, current: *const gr
     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(current) }, .{} });
 }
 
+/// A text item set down a column (`paint.Item.column`, since 1.29), as
+/// graphics.library 0.65 draws one (`RPTAG_TextOrientation`): from its
+/// point (`paint.columnPoint`) down the column, or up it; split run by
+/// run as a line's text is, each drawn on from where the one before it
+/// ended. The runs of it marked are drawn in their marks' ink alone over
+/// their ground, the rest in its own colour between them, as far across
+/// as its glyphs reach. A font's glyphs in colour are drawn as
+/// graphics.library draws them down a column, not painted (not yet).
+/// The RastPort's text is set along lines again after.
+fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *const paint.Item, index: usize, ox: i32, oy: i32, current: *const graphics.Rect, mark_lists: *const [2][]const engine.page.Mark, mark_at: *[2]usize, strokes: *Strokes, effects: *?Effects) void {
+    const face: *const _page.Face = @ptrCast(@alignCast(item.font.?));
+    gb.SetRPAttrs(to, &[_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_APen, .data = item.colour },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = face.soft },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = item.column },
+        .{},
+    });
+    defer gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    const point = paint.columnPoint(item);
+    const px = ox + pixels(point[0]);
+    const py = oy + pixels(point[1]);
+    var spans: [most_spans]engine.page.Mark = undefined;
+    var count: usize = 0;
+    for (mark_lists, mark_at) |marks, *at| {
+        while (at.* < marks.len and marks[at.*].index < index) at.* += 1;
+        while (at.* < marks.len and marks[at.*].index == index) : (at.* += 1) {
+            if (count == spans.len) continue;
+            spans[count] = marks[at.*];
+            count += 1;
+        }
+    }
+    const in_face = InFace{
+        .h = h,
+        .face = face,
+        .rtl = item.rtl,
+        .spacing = item.spacing,
+        .colour = item.colour,
+        .strokes = strokes,
+        .effects = effects,
+        .bounds = current.*,
+    };
+    const up = (item.column == graphics.TEXTORIENT_SIDEWAYS_LEFT) != item.rtl;
+    if (count == 0) return in_face.columnText(gb, to, px, py, up, item.text);
+    var order: [most_spans]u8 = undefined;
+    for (0..count) |i| order[i] = @intCast(i);
+    std.mem.sort(u8, order[0..count], spans[0..count], struct {
+        fn less(all: []const engine.page.Mark, a: u8, b: u8) bool {
+            return all[a].x0 < all[b].x0;
+        }
+    }.less);
+    var from = current.min_y;
+    for (order[0..count]) |i| {
+        const y0 = oy + pixels(item.y + spans[i].x0);
+        clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = from, .max_x = current.max_x, .max_y = @min(current.max_y, y0) }, current, px, py, up, item.text, in_face);
+        from = @max(from, oy + pixels(item.y + spans[i].x1));
+    }
+    clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = from, .max_x = current.max_x, .max_y = current.max_y }, current, px, py, up, item.text, in_face);
+    for (spans[0..count]) |m| {
+        const y0 = @max(current.min_y, oy + pixels(item.y + m.x0));
+        const y1 = @min(current.max_y, oy + pixels(item.y + m.x1));
+        if (y1 <= y0) continue;
+        const ground = graphics.Rect{ .min_x = @max(current.min_x, ox + pixels(item.x)), .min_y = y0, .max_x = @min(current.max_x, ox + pixels(item.x + item.width)), .max_y = y1 };
+        if (m.ground >> 24 != 0 and ground.max_x > ground.min_x) {
+            const see_through = !graphics.penIsOpaque(m.ground);
+            gb.SetRPAttrs(to, &[_]utility.TagItem{
+                .{ .tag = graphics.RPTAG_APen, .data = m.ground },
+                .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
+                .{},
+            });
+            gb.RectFill(to, &ground);
+            if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+        }
+        gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = m.ink }, .{} });
+        var inked = in_face;
+        inked.colour = m.ink;
+        clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = y0, .max_x = current.max_x, .max_y = y1 }, current, px, py, up, item.text, inked);
+    }
+}
+
+/// A run of text set down a column drawn from (`x`, `y`) within `clip`
+/// only (`clippedText`).
+fn clippedColumn(gb: *GraphicsBase, to: *graphics.RastPort, clip: graphics.Rect, current: *const graphics.Rect, x: i32, y: i32, up: bool, text: []const u8, in_face: InFace) void {
+    if (clip.max_x <= clip.min_x or clip.max_y <= clip.min_y) return;
+    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&clip) }, .{} });
+    var within = in_face;
+    within.bounds = clip;
+    within.columnText(gb, to, x, y, up, text);
+    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(current) }, .{} });
+}
+
+/// A text item set down a column stroked (`.stroke`, since 1.29), as
+/// across: its glyphs' places as `Text` lays them down the column, each
+/// outline standing upright or turned a quarter as `TextGlyphs` says
+/// (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`), stroked on a layer
+/// laid over what is there.
+fn columnStroke(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, e: *Effects, strokes: *Strokes, item: *const paint.Item, ox: i32, oy: i32, current: *const graphics.Rect) void {
+    const face: *const _page.Face = @ptrCast(@alignCast(item.font.?));
+    const left = pixels(item.x);
+    const top = pixels(item.y);
+    const right = pixels(item.x + item.width);
+    const bottom = pixels(item.y + item.height);
+    const reach = @divTrunc(right - left, 2) + 1 + pixels(item.stroke);
+    const dest = graphics.Rect{
+        .min_x = @max(current.min_x, ox + left - reach),
+        .min_y = @max(current.min_y, oy + top - reach),
+        .max_x = @min(current.max_x, ox + right + reach),
+        .max_y = @min(current.max_y, oy + bottom + reach),
+    };
+    if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) return;
+    gb.SetRPAttrs(to, &[_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = face.soft },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = item.column },
+        .{},
+    });
+    defer gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    const path = e.pathOf() orelse return;
+    e.vb.ClearPath(path);
+    const point = paint.columnPoint(item);
+    const point_x: f32 = @floatFromInt(ox + pixels(point[0]) - dest.min_x);
+    const point_y: f32 = @floatFromInt(oy + pixels(point[1]) - dest.min_y);
+    const up = (item.column == graphics.TEXTORIENT_SIDEWAYS_LEFT) != item.rtl;
+    var any = false;
+    var shift: i32 = 0;
+    var runs = _runs.drawn(h, face, item.text);
+    while (runs.next()) |run| {
+        defer shift += gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
+        gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
+        const glyphs = strokes.glyphsOf(gb, to, run.text) orelse continue;
+        const run_y = point_y + @as(f32, @floatFromInt(if (up) -shift else shift));
+        for (glyphs) |g| {
+            const o = strokes.outlineOf(g.font) orelse continue;
+            const outline = o.held.?.outline;
+            const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else h.tb.?.GlyphIndex(outline, g.which);
+            const segments = strokes.segmentsOf(h.tb.?, outline, number) orelse continue;
+            // Its origin: across from the point, and down from it.
+            const gx = point_x + @as(f32, @floatFromInt(g.y));
+            const gy = run_y + @as(f32, @floatFromInt(g.x));
+            for (segments.points[0..segments.point_count]) |*q| {
+                const ax = q.x * o.scale;
+                const ay = q.y * o.scale;
+                q.* = if (g.flags & graphics.GLYPHREQ_TURNED_RIGHT != 0)
+                    .{ .x = gx + ay, .y = gy + ax }
+                else if (g.flags & graphics.GLYPHREQ_TURNED_LEFT != 0)
+                    .{ .x = gx - ay, .y = gy - ax }
+                else
+                    .{ .x = gx + ax, .y = gy - ay };
+            }
+            _ = e.vb.AddSegments(path, segments.verbs, segments.verb_count, segments.points, segments.point_count);
+            any = true;
+        }
+    }
+    if (!any) return;
+    const width: u32 = @intCast(dest.max_x - dest.min_x);
+    const height: u32 = @intCast(dest.max_y - dest.min_y);
+    const layer = Layer.make(e, width, height) orelse return;
+    defer layer.free(e);
+    const ink = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = fx.colourOf(item.colour) };
+    const how = vector.Stroke{ .width = @as(f32, @floatFromInt(item.stroke)) / unit, .join = vector.JOIN_MITER, .miter_limit = 4 };
+    _ = e.vb.StrokePath(layer.canvas, path, null, &ink, &how);
+    layer.lay(e, to, &dest);
+}
+
 /// A text item's face and how it is read, to draw its text in: its
 /// colour, and what a font's glyphs in colour are painted with, within
 /// `bounds`.
@@ -1038,15 +1301,39 @@ const InFace = struct {
             return;
         }
         var at = x;
-        var it = _runs.runs(f.h, f.face, bytes);
+        var it = _runs.drawn(f.h, f.face, bytes);
         while (it.next()) |run| {
             gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
-            const width = @divTrunc(_page.measureIn(f.h, run.font, run.soft, run.text, f.spacing, f.rtl), unit);
+            // Measured on the RastPort drawn on, which has the run's
+            // font, style, spacing and direction - not on the page's
+            // (1.23): several tasks may draw at once.
+            const width = gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
             if (!run.colour or !f.painted(gb, to, run, at, baseline, width)) {
                 gb.Move(to, at, baseline);
                 gb.Text(to, run.text.ptr, @intCast(run.text.len));
             }
             at = if (f.rtl) at - width else at + width;
+        }
+    }
+
+    /// `text` set down a column from (`x`, `y`) - its point, the
+    /// RastPort's text set in the column (`columnText`) -, split run by
+    /// run as `text` splits it, each drawn on from where the one before
+    /// it ended: further down, or up for one drawn `up` from its point.
+    fn columnText(f: InFace, gb: anytype, to: anytype, x: i32, y: i32, up: bool, bytes: []const u8) void {
+        if (!_runs.split(f.face) and !f.face.colour) {
+            gb.Move(to, x, y);
+            gb.Text(to, bytes.ptr, @intCast(bytes.len));
+            return;
+        }
+        var at = y;
+        var it = _runs.drawn(f.h, f.face, bytes);
+        while (it.next()) |run| {
+            gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
+            const length = gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
+            gb.Move(to, x, at);
+            gb.Text(to, run.text.ptr, @intCast(run.text.len));
+            at = if (up) at - length else at + length;
         }
     }
 
@@ -1141,75 +1428,28 @@ const Images = struct {
     }
 };
 
-/// What a page's stroked text is drawn from while it is drawn: the
-/// outlines of the fonts its glyphs are of, opened as it asks for them,
-/// and room for its glyphs and their segments - given back when the
-/// drawing is done, so no font closed meanwhile is taken for another.
+/// What a page's stroked text and its text in colour are drawn from
+/// while it is drawn: the outlines of the fonts its glyphs are of, as the
+/// page opened them when it was painted (`ready`, 1.23 - before, opened
+/// by each drawing as it asked for them), and room of the drawing's own
+/// for its glyphs and their segments.
 const Strokes = struct {
     h: *_page.Held,
     memory: engine.memory.Memory,
-    outlines: [most_outlines]Outline = undefined,
-    outline_count: usize = 0,
-    /// The next kept to be given back when all are taken.
-    evict: usize = 0,
     glyphs: []graphics.TextGlyph = &.{},
     verbs: []u8 = &.{},
     points: []vector.Point = &.{},
 
-    const most_outlines = 16;
-
-    /// A font's outline, and how many pixels a unit of it is; none for
-    /// a font made of no outline at an em - a font of bitmaps.
-    const Outline = struct {
-        font: *const graphics.TextFont,
-        held: ?*diskfont.OutlineFont,
-        scale: f32 = 0,
-        /// It has glyphs in colour (`COLR`, 1.7).
-        colour: bool = false,
-    };
-
     fn deinit(s: *Strokes) void {
-        for (s.outlines[0..s.outline_count]) |o| {
-            if (o.held) |held| s.h.db.CloseOutlineFont(held);
-        }
         if (s.glyphs.len > 0) s.memory.free(graphics.TextGlyph, s.glyphs);
         if (s.verbs.len > 0) s.memory.free(u8, s.verbs);
         if (s.points.len > 0) s.memory.free(vector.Point, s.points);
     }
 
-    /// `font`'s outline: the face it was made of, opened by its name and
-    /// its tags, at the em they tell.
-    fn outlineOf(s: *Strokes, font: *const graphics.TextFont) ?Outline {
-        for (s.outlines[0..s.outline_count]) |o| {
-            if (o.font == font) return if (o.held != null) o else null;
-        }
-        const tb = s.h.tb orelse return null;
-        var made = Outline{ .font = font, .held = null };
-        const em = s.h.ub.GetTagData(diskfont.DFA_Em, 0, font.tags);
-        const name = font.node.name;
-        if (font.tags != null and em != 0 and name != null) {
-            if (s.h.db.OpenOutlineFontTagList(name.?, font.tags)) |held| {
-                var metrics = truetype.FontMetrics{};
-                tb.FontMetrics(held.outline, &metrics);
-                if (metrics.units_per_em != 0) {
-                    made.held = held;
-                    made.scale = @as(f32, @floatFromInt(em)) / unit / @as(f32, @floatFromInt(metrics.units_per_em));
-                    made.colour = _page.hasColour(tb, held.outline);
-                } else s.h.db.CloseOutlineFont(held);
-            }
-        }
-        if (s.outline_count == most_outlines) {
-            // The one kept longest given back for it: a page of more
-            // fonts drawn in outline or in colour than are kept.
-            const old = &s.outlines[s.evict];
-            if (old.held) |held| s.h.db.CloseOutlineFont(held);
-            old.* = made;
-            s.evict = (s.evict + 1) % most_outlines;
-            return if (made.held != null) made else null;
-        }
-        s.outlines[s.outline_count] = made;
-        s.outline_count += 1;
-        return if (made.held != null) made else null;
+    /// `font`'s outline, as the page opened it; none for a font of
+    /// bitmaps, or one the page did not open.
+    fn outlineOf(s: *Strokes, font: *const graphics.TextFont) ?_page.Outlines.Outline {
+        return s.h.outlines.of(font);
     }
 
     /// The glyphs `text` is drawn with on `rp`, as many as it has.

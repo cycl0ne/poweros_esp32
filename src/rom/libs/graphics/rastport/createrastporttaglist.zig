@@ -24,7 +24,8 @@ const surfaceFor = _rastport.surfaceFor;
 /// ```
 ///
 /// SINCE: 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
-/// and `RPTAG_WordSpacing` since 0.58. LVO -20.
+/// and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+/// 0.65. LVO -20.
 ///
 /// INPUTS:
 /// - `tag_list` - what to make it on and what state to give it, or null
@@ -44,6 +45,8 @@ const surfaceFor = _rastport.surfaceFor;
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 ///     pixel) - what its text calls put after each cluster and after
 ///     each word separator; default 0.
+///   - `RPTAG_TextOrientation` - along a line or down a column, default
+///     `TEXTORIENT_HORIZONTAL`; a value it does not know is that.
 ///
 ///   The first of Surface, BitMap and Board that is present wins; with
 ///   none of them the View is used.
@@ -186,6 +189,7 @@ pub fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastP
         .font = @ptrFromInt(ub.GetTagData(graphics.RPTAG_Font, 0, tags)),
         .text_style = @truncate(ub.GetTagData(graphics.RPTAG_TextStyle, graphics.FS_NORMAL, tags)),
         .text_direction = if (ub.GetTagData(graphics.RPTAG_TextDirection, graphics.TEXTDIR_LEFT_TO_RIGHT, tags) == graphics.TEXTDIR_RIGHT_TO_LEFT) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT,
+        .text_orientation = orientationOf(ub.GetTagData(graphics.RPTAG_TextOrientation, graphics.TEXTORIENT_HORIZONTAL, tags)),
         .letter_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_LetterSpacing, 0, tags)))),
         .word_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_WordSpacing, 0, tags)))),
         .area_points = null,
@@ -213,3 +217,9 @@ pub fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastP
 const default_fg: usize = 0xFFFF_FFFF;
 
 const default_bg: usize = 0xFF00_0000;
+
+/// The `TEXTORIENT_` value a tag gives, or `TEXTORIENT_HORIZONTAL` for
+/// one there is none of.
+fn orientationOf(value: usize) u32 {
+    return if (value <= graphics.TEXTORIENT_SIDEWAYS_LEFT) @intCast(value) else graphics.TEXTORIENT_HORIZONTAL;
+}

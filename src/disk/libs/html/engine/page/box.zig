@@ -171,7 +171,23 @@ pub const Flags = packed struct(u32) {
     /// container, its child: across all its columns, between the
     /// column sets before and after it; a flow root.
     spanner: bool = false,
-    _: u9 = 0,
+    /// A ruby pair (CSS Ruby 1, `ruby.zig`): an anonymous inline box in
+    /// its ruby's style around a base and the annotations paired with
+    /// it, laid out on its line as one piece.
+    ruby_column: bool = false,
+    /// A ruby annotation in a pair: an atomic box laid out apart, over or
+    /// under its base, that takes no room along the line.
+    ruby_annotation: bool = false,
+    /// It holds a ruby's base or annotation out of a ruby, which gets one
+    /// as the builder leaves it (`ruby.adopt`).
+    ruby_orphans: bool = false,
+    /// Positioned absolutely, its containing block's content in another
+    /// frame than one of the boxes between them lays its own out in
+    /// (`frame.zig`): laid out in its containing block's frame, its
+    /// place kept from that block's border box till the page is put
+    /// onto the physical frame.
+    placed_across: bool = false,
+    _: u5 = 0,
 };
 
 /// Whether a box and what it holds lay out the same whatever height
@@ -378,6 +394,38 @@ pub const right = 1;
 pub const bottom = 2;
 pub const left = 3;
 
+/// How a writing mode's directions lie on the physical ones, as far as
+/// laying out blocks goes (CSS Writing Modes 3's 2, row 17): the frame a
+/// box lays its content out in. In a vertical one, the layout counts as
+/// it does across, in the frame turned - x along the lines from their
+/// line-left end, y along the blocks from the block-start side - and
+/// what it leaves is put onto the physical frame once the page is laid
+/// out (`frame.zig`).
+pub const Frame = enum(u8) {
+    horizontal,
+    /// `vertical-rl` and `sideways-rl`: lines down, line-left at the
+    /// top; blocks from the right to the left.
+    rl,
+    /// `vertical-lr`: lines down; blocks from the left to the right.
+    lr,
+    /// `sideways-lr`: lines up, line-left at the bottom; blocks from the
+    /// left to the right.
+    lr_up,
+
+    pub fn of(mode: css.WritingMode) Frame {
+        return switch (mode) {
+            .horizontal_tb => .horizontal,
+            .vertical_rl, .sideways_rl => .rl,
+            .vertical_lr => .lr,
+            .sideways_lr => .lr_up,
+        };
+    }
+
+    pub fn vertical(f: Frame) bool {
+        return f != .horizontal;
+    }
+};
+
 pub const Box = struct {
     kind: Kind,
     flags: Flags = .{},
@@ -385,6 +433,10 @@ pub const Box = struct {
     part: Part = .none,
     /// The form control it is, since row 10.
     field: Field = .none,
+    /// The frame it lays its content out in: set as a page whose
+    /// writing mode is vertical is laid out (`frame.zig`), horizontal
+    /// in any other.
+    frame: Frame = .horizontal,
     /// The element it is the box of; for text its text node; for a
     /// pseudo-element its element; null for an anonymous block.
     node: ?*const Node = null,
@@ -615,6 +667,10 @@ pub const Lines = struct {
     /// The characters `text-transform` made other than one character of
     /// their own length, in the order of the text.
     anchors: []const Anchor = &.{},
+    /// The frame its lines were laid out in, once they are put back
+    /// (`frame.zig`): a vertical one for lines set down columns (row
+    /// 17's part C2, since 1.29).
+    frame: Frame = .horizontal,
 };
 
 /// A character of a text's source that `text-transform` put in the
@@ -667,9 +723,19 @@ pub const Item = struct {
 pub const Line = struct {
     /// The line box's top, from the top of the block's content box, its
     /// height, and its baseline from its top.
+    ///
+    /// In a block whose frame is vertical, once put back (`frame.zig`):
+    /// the line box runs down the whole content box - `top` 0, `height`
+    /// the content box's -, `x` and `width` are where it is across it,
+    /// and `baseline` is where across it its baseline is - the column's
+    /// middle line, or the turned alphabetic baseline of a sideways one
+    /// -, from the content box's left (since 1.29). Its fragments'
+    /// places are from the content box's top left.
     top: i32 = 0,
     height: i32 = 0,
     baseline: i32 = 0,
+    x: i32 = 0,
+    width: i32 = 0,
     /// Its fragments: `count` from `first`.
     first: u32 = 0,
     count: u32 = 0,
@@ -731,10 +797,23 @@ pub const Fragment = struct {
     /// On the block's first formatted line, its boxes in their `line`
     /// styles.
     first_line: bool = false,
+    /// A text set down a column (row 17's part C2, since 1.29): the
+    /// `seam.Orientation` it is set in, once its block's lines are put
+    /// back (`frame.zig`); 0 for a text across. Its `x` and `width` are
+    /// then the strip it takes across the column - its font's line,
+    /// split about the line it stands on as the orientation splits it
+    /// (`seam.Orientation.sides`) -, and `y` and `height` where it runs
+    /// down the column.
+    column: u8 = 0,
 
     /// A piece of text read from right to left.
     pub fn rtl(f: Fragment) bool {
         return f.level & 1 != 0;
+    }
+
+    /// How a text set down a column stands in it; null for one across.
+    pub fn orientation(f: Fragment) ?seam.Orientation {
+        return if (f.column == 0) null else @enumFromInt(f.column);
     }
 };
 

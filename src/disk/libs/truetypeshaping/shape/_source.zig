@@ -11,7 +11,10 @@
 //! room for here - which truetype.library reads at its default - are
 //! shaped with no place. The advances are the ones of the outline's
 //! place whatever it is, and what an item of a store of deltas adds
-//! there is truetype.library's to say (`VariationDelta`).
+//! there is truetype.library's to say (`VariationDelta`). So are a
+//! glyph's measures in a column (`GlyphVerticalMetrics`), which a
+//! truetype.library older than 1.17 does not have: with it no column is
+//! set.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -51,9 +54,27 @@ pub const Source = struct {
             .variantFn = variantOf,
             .emFn = emOf,
             .deltaFn = deltaOf,
+            .columnFn = if (columnsRead(source)) columnOf else null,
         };
     }
 };
+
+/// The revision of truetype.library 1 that has `GlyphVerticalMetrics`.
+const column_revision = 17;
+
+/// Whether truetype.library reads a glyph's measures in a column: a
+/// column is not set without them.
+fn columnsRead(source: *Source) bool {
+    const library = source.sb.truetype_base.lib();
+    return library.version > truetype.TRUETYPE_VERSION or library.revision >= column_revision;
+}
+
+fn columnOf(context: *anyopaque, glyph: u32) truetype.VerticalMetrics {
+    const source: *Source = @ptrCast(@alignCast(context));
+    var metrics: truetype.VerticalMetrics = .{};
+    _ = source.sb.truetype_base.GlyphVerticalMetrics(source.outline, glyph, &metrics);
+    return metrics;
+}
 
 fn allocate(context: *anyopaque, bytes: usize) ?[*]u8 {
     const source: *Source = @ptrCast(@alignCast(context));

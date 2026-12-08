@@ -18,7 +18,7 @@ for name in UnicodeData.txt CaseFolding.txt EastAsianWidth.txt Scripts.txt Prope
     BidiBrackets.txt BidiMirroring.txt BidiCharacterTest.txt LineBreak.txt auxiliary/LineBreakTest.txt \
     SpecialCasing.txt auxiliary/WordBreakProperty.txt auxiliary/WordBreakTest.txt \
     PropList.txt PropertyAliases.txt ScriptExtensions.txt DerivedNormalizationProps.txt \
-    extracted/DerivedBinaryProperties.txt; do
+    extracted/DerivedBinaryProperties.txt VerticalOrientation.txt; do
     curl -sSfL -o "${name##*/}" "https://www.unicode.org/Public/$version/ucd/$name"
 done
 # The emoji sequences are beside the database too.
@@ -58,5 +58,6 @@ f438f532e8737bb8a2702126cdf9c4af5e357c58c7acf9d9eb2fc7c1a1d955d6  PropList.txt
 f4336d325727d94c31f06b660488f5213a5b6f6cf8bb55b090f87bac704805a5  DerivedBinaryProperties.txt
 1823dce71f3dd9cb0ad1976797baee4ffbdc1909756f43af8ce4c57f732843a4  emoji-sequences.txt
 f61b5213bdf85a57741a9f903cb38d0f39a3d13be6ff4aca3b39857e859a9191  emoji-zwj-sequences.txt
+0803e09669d7aa7137de678e55b848bd418c6632694fa1b05f0b40941103c748  VerticalOrientation.txt
 EOF
 echo "Unicode $version in $out"

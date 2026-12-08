@@ -204,6 +204,16 @@
 //! truetypeshaping.library's shaping and by graphics.library for a font
 //! that shapes nothing.
 //!
+//! `vertical` writes how each character is set in a column of vertical
+//! text (src/rom/libs/unicode/chars/_orientation_table.zig), which
+//! unicode.library's `CharOrientation` answers (UAX #50):
+//! VerticalOrientation.txt's Vertical_Orientation - turned with the line
+//! (R), upright (U), or the font's form for columns where it has one,
+//! else turned or upright (Tr, Tu) - its @missing lines first, in their
+//! order, for the code points no line names, then its lines. The table
+//! is where the value changes, as `class`'s is. The version is
+//! VerticalOrientation.txt's.
+//!
 //! `linebreak` writes what each character is to the breaking of lines
 //! (src/rom/libs/unicode/tables/linebreak_table.zig, the classes in
 //! sdk/libs/unicode/line_class.zig), which unicode.library's
@@ -248,7 +258,7 @@ pub fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <line_class.zig> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <word_property.zig> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <class.zig> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <emoji.zig> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen vertical <VerticalOrientation.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <line_class.zig> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <word_property.zig> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <class.zig> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <emoji.zig> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -1071,6 +1081,36 @@ pub fn main(init: std.process.Init) !void {
             \\
         , .{ version, mirrors.len, version });
         try writePairs(arena, &out, "The mirrored characters: `char << 21 | mirror`, sorted.", "mirrors", mirrors);
+        try cwd.writeFile(io, .{ .sub_path = args[3], .data = out.items });
+        return;
+    }
+    if (mem.eql(u8, args[1], "vertical")) {
+        if (args.len != 4) fatal(usage, .{});
+        const listing = try cwd.readFileAlloc(io, args[2], arena, limit);
+        const version = try versionNamed(listing, "# VerticalOrientation-", args[2]);
+        const orientations = try orientationsOf(arena, listing);
+        const starts = try kindStarts(arena, orientations);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! How each character is set in a column of vertical text, from
+            \\//! Unicode {s}'s VerticalOrientation.txt (UAX #50): turned a quarter
+            \\//! with the line, upright, or in the font's form for columns where it
+            \\//! has one, else turned or upright. Written by tools/foldgen
+            \\//! (`foldgen vertical`) from the files scripts/fetch-unicode.sh
+            \\//! fetches; never edited by hand.
+            \\//!
+            \\//! `starts` is where the orientation changes, sorted: each entry the
+            \\//! code point it starts at shifted up by 8, in the low byte the
+            \\//! orientation - `rotated` 0, `upright` 1, `transformed_rotated` 2,
+            \\//! `transformed_upright` 3, as `sdk.unicode.VerticalOrientation` numbers
+            \\//! them -, good up to the next entry's code point. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
+            \\
+        , .{ version, starts.len, version });
+        try writeStarts(arena, &out, "Where the orientation changes: `code << 8 | orientation`, sorted.", starts);
         try cwd.writeFile(io, .{ .sub_path = args[3], .data = out.items });
         return;
     }
@@ -2154,6 +2194,46 @@ fn bidiClassesOf(arena: mem.Allocator, derived: []const u8) ![]u8 {
         @memset(classes[span.first .. @as(usize, span.last) + 1], number);
     }
     return classes;
+}
+
+/// The number `sdk.unicode.VerticalOrientation` gives a value of
+/// VerticalOrientation.txt.
+fn orientationNumber(name: []const u8) u8 {
+    const names = [_][]const u8{ "R", "U", "Tr", "Tu" };
+    for (names, 0..) |known, number| {
+        if (mem.eql(u8, name, known)) return @intCast(number);
+    }
+    fatal("VerticalOrientation.txt: no orientation {s}", .{name});
+}
+
+/// Every code point's Vertical_Orientation: the @missing lines, in their
+/// order, then the lines.
+fn orientationsOf(arena: mem.Allocator, listing: []const u8) ![]u8 {
+    const orientations = try arena.alloc(u8, 0x110000);
+    @memset(orientations, 0xFF);
+    const missing = "# @missing:";
+    var lines = mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw, " \t\r");
+        if (!mem.startsWith(u8, line, missing)) continue;
+        var fields = mem.splitScalar(u8, line[missing.len..], ';');
+        const span = try spanOf(fields.next() orelse continue);
+        const number = orientationNumber(mem.trim(u8, fields.next() orelse continue, " "));
+        @memset(orientations[span.first .. @as(usize, span.last) + 1], number);
+    }
+    lines = mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw[0 .. mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var fields = mem.splitScalar(u8, line, ';');
+        const span = try spanOf(fields.next() orelse continue);
+        const number = orientationNumber(mem.trim(u8, fields.next() orelse continue, " "));
+        @memset(orientations[span.first .. @as(usize, span.last) + 1], number);
+    }
+    for (orientations, 0..) |number, code| {
+        if (number == 0xFF) fatal("VerticalOrientation.txt: no value for {X}", .{code});
+    }
+    return orientations;
 }
 
 /// The pairs of a file of `XXXX; YYYY` lines - with `opening`, only

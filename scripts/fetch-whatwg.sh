@@ -3,10 +3,13 @@
 # Fetch what tools/htmlgen makes the `html` module's tables from: the
 # HTML standard's named character references (entities.json, a list the
 # standard says will not change), and the Encoding Standard's labels and
-# the indexes of its single-byte encodings at a pinned commit - the
-# WHATWG's, under CC BY 4.0. Run by hand, before htmlgen; the tables it
-# writes are committed (src/disk/libs/html/engine/entities_table.zig,
-# encodings_table.zig) and the build never needs these.
+# the indexes of its single-byte encodings and of its Chinese, Japanese
+# and Korean ones at a pinned commit - the WHATWG's, under CC BY 4.0. Run
+# by hand, before htmlgen; the tables it writes are committed
+# (src/disk/libs/html/engine/entities_table.zig, encodings_table.zig,
+# encodings_cjk_table.zig) and the build never needs these. The `html`
+# module's host tests read the indexes of the Chinese, Japanese and
+# Korean encodings when they are there.
 #
 # Each checked against its sha256. Nothing of it is committed: it lands
 # in toolchain/whatwg - entities.json, encodings.json, the index-*.txt

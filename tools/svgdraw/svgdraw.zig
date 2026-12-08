@@ -514,6 +514,9 @@ pub const Sources = struct {
         metrics.* = tt.vertical.measure(font, glyph, &box, &measures);
         return true;
     }
+    pub fn CharOrientation(s: *Sources, code: u32) sdk.unicode.VerticalOrientation {
+        return s.unicode_base.CharOrientation(code);
+    }
     pub fn GlyphSegments(_: *Sources, outline: *truetype.Outline, glyph: u32, out: *truetype.Segments) i32 {
         const font = fontOf(outline);
         out.verb_count = 0;

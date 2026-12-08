@@ -202,6 +202,33 @@ gb.Text(rp, "Hello", 5);
 - `GetRPAttrs` with `RPTAG_FontHeight`, `RPTAG_FontBaseline`,
   `RPTAG_FontWidth` (the nominal width) and `RPTAG_FontProportional`
   answers what a layout needs without touching the font.
+- **Text in a column** (since 0.65): `RPTAG_TextOrientation` sets a
+  RastPort's text down a column of vertical text - Japanese or Chinese
+  read from the top down, a Latin word in it turned a quarter. The
+  point is on the column's middle line (`TEXTORIENT_MIXED`,
+  `TEXTORIENT_UPRIGHT`) or on the turned baseline (`TEXTORIENT_SIDEWAYS`,
+  and `TEXTORIENT_SIDEWAYS_LEFT`, which reads up), and `Text` moves it
+  down the column. In a mixed column each cluster stands as Unicode's
+  vertical orientation has it (UAX #50, unicode.library's
+  `CharOrientation`):
+  ideographs, kana and Hangul upright, shaped by the font's hook down
+  the column (`TEXTDIR_TOP_TO_BOTTOM`; diskfont 1.20's sizes give the
+  font's forms for a column and its advances down it), a bracket or the
+  long vowel mark upright where the font has a form of it for a column,
+  Latin and the like turned with the line, the middle of the line on the
+  column's middle line. A font without a hook stands each cluster in a
+  cell as tall as the font. `TextLength`, `TextExtent`, `TextFit`,
+  `TextOffsetToX`, `TextXToOffset` and `TextGlyphs` count along the
+  column; `TextExtent`'s box and `TextGlyphs`' places are in the
+  RastPort's own directions, and a glyph the column turns says so
+  (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`).
+
+```zig
+// A column of Japanese with its middle line at x, from y down.
+gb.SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_MIXED }, .{} });
+gb.Move(rp, x, y);
+gb.Text(rp, line.ptr, @intCast(line.len));
+```
 
 ## Text from a description
 
@@ -1636,7 +1663,11 @@ mine.font.shape = &mine.shaper; // before AddFont, and never again
   takes the places from graphics when it answers yes.
 - **A direction** is passed on from the RastPort (`RPTAG_TextDirection`,
   `TEXTDIR_LEFT_TO_RIGHT` or `TEXTDIR_RIGHT_TO_LEFT`). The glyphs are
-  drawn from the starting point to the right either way.
+  drawn from the starting point to the right either way. A stretch that
+  stands upright in a column is asked for with `TEXTDIR_TOP_TO_BOTTOM`
+  (graphics 0.65): the glyphs from the top down, each advance down the
+  column, each place from the point on the column's middle line at the
+  top of the glyph's place - for diskfont's sizes since 1.20.
 
 A program that places things in a text asks for the places and draws
 the text in one:

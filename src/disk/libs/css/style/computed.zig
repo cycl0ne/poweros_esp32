@@ -54,13 +54,21 @@ pub const Metrics = struct {
     cap: f64,
     ch: f64,
     ic: f64,
+    /// `ch` where the element is set upright down a column (since 1.22).
+    ch_upright: f64,
 
     /// CSS's fallbacks when the font cannot say: half an em, seven
-    /// tenths of one, half an em, a whole one.
+    /// tenths of one, half an em, a whole one; `0` upright an em.
     pub fn fallback(size: f64) Metrics {
-        return .{ .ex = size / 2, .cap = size * 0.7, .ch = size / 2, .ic = size };
+        return .{ .ex = size / 2, .cap = size * 0.7, .ch = size / 2, .ic = size, .ch_upright = size };
     }
 };
+
+/// Whether text of `text` is set upright down a column: `ch` is then the
+/// advance of `0` along it (CSS Values 4's 6.1.1).
+fn setUpright(text: *const css.Text) bool {
+    return (text.writing_mode == .vertical_rl or text.writing_mode == .vertical_lr) and text.text_orientation == .upright;
+}
 
 /// What an element's values are worked out against.
 pub const Context = struct {
@@ -390,6 +398,7 @@ pub const Builder = struct {
         resolveCurrent(&b.columns.rule_color, current);
         resolveCurrent(&b.effects.text_stroke_color, current);
         resolveCurrent(&b.effects.text_fill_color, current);
+        resolveCurrent(&b.text.text_emphasis_colour, current);
         resolveCurrent(&b.ui.accent_color, current);
         resolveCurrent(&b.ui.caret_color, current);
         resolveCurrent(&b.ui.caret_text, current);
@@ -471,17 +480,22 @@ pub const Builder = struct {
 
     /// `ex`, `cap`, `ch` and `ic` of the element's font or its parent's
     /// (`font`), or of the root's - the font's own where it is the root.
+    /// `ch` is the advance of `0` across, or down the column where the
+    /// element whose font it is sets its text upright in one.
     fn measure(context: *anyopaque, font: u8, root: bool) [4]f64 {
         const b: *Builder = @ptrCast(@alignCast(context));
-        const m = if (root and b.context.root != null)
-            b.rootMetrics(b.context.root.?.font)
-        else if (font == own_font)
-            b.ownMetrics()
-        else if (b.context.parent) |p|
-            b.metricsOf(p.font)
-        else
-            Metrics.fallback(b.context.medium);
-        return .{ m.ex, m.cap, m.ch, m.ic };
+        var upright = false;
+        const m = if (root and b.context.root != null) m: {
+            upright = setUpright(b.context.root.?.text);
+            break :m b.rootMetrics(b.context.root.?.font);
+        } else if (font == own_font) m: {
+            upright = setUpright(&b.text);
+            break :m b.ownMetrics();
+        } else if (b.context.parent) |p| m: {
+            upright = setUpright(p.text);
+            break :m b.metricsOf(p.font);
+        } else Metrics.fallback(b.context.medium);
+        return .{ m.ex, m.cap, if (upright) m.ch_upright else m.ch, m.ic };
     }
 
     fn ownMetrics(b: *Builder) Metrics {
@@ -513,6 +527,7 @@ pub const Builder = struct {
         if (got.cap_height > 0) m.cap = got.cap_height;
         if (got.zero_advance > 0) m.ch = got.zero_advance;
         if (got.ideograph_advance > 0) m.ic = got.ideograph_advance;
+        if (got.zero_upright > 0) m.ch_upright = got.zero_upright;
         return m;
     }
 
@@ -715,7 +730,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "color", field(.text, "color", colourProperty) },
     .{ "direction", keywordInto(.text, "direction") },
     .{ "writing-mode", field(.text, "writing_mode", writingMode) },
-    .{ "text-orientation", keywordInto(.text, "text_orientation") },
+    .{ "text-orientation", field(.text, "text_orientation", textOrientation) },
     .{ "text-align", alignInto("text_align") },
     .{ "text-align-last", keywordInto(.text, "text_align_last") },
     .{ "text-transform", field(.text, "text_transform", textTransform) },
@@ -738,6 +753,13 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "visibility", keywordInto(.text, "visibility") },
     .{ "color-scheme", field(.text, "color_scheme", colorScheme) },
     .{ "quotes", field(.text, "quotes", quotes) },
+    // East Asian text (1.21).
+    .{ "text-combine-upright", keywordInto(.text, "text_combine_upright") },
+    .{ "ruby-position", keywordInto(.text, "ruby_position") },
+    .{ "ruby-align", keywordInto(.text, "ruby_align") },
+    .{ "text-emphasis-style", field(.text, "text_emphasis_style", emphasisStyle) },
+    .{ "text-emphasis-color", field(.text, "text_emphasis_colour", colourInto(.text, "text_emphasis_colour")) },
+    .{ "text-emphasis-position", field(.text, "text_emphasis_position", flagsInto(.text, "text_emphasis_position", css.EmphasisPosition)) },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -1853,6 +1875,44 @@ fn writingMode(b: *Builder, s: Source) Error!void {
         return;
     };
     if (enumOf(css.WritingMode, word)) |v| b.text.writing_mode = v;
+}
+
+/// `text-orientation`: its old `sideways-right` is `sideways` (1.21).
+fn textOrientation(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    if (std.ascii.eqlIgnoreCase(word, "sideways-right")) {
+        b.text.text_orientation = .sideways;
+    } else if (enumOf(css.TextOrientation, word)) |v| b.text.text_orientation = v;
+}
+
+/// `text-emphasis-style` (CSS Text Decoration 3 §3.1; 1.21): a string
+/// as written; a shape alone filled; `filled` or `open` alone the shape
+/// of the element's typographic mode - `sesame` where it is vertical
+/// (`vertical-rl`, `vertical-lr`), `circle` across and in the sideways
+/// modes.
+fn emphasisStyle(b: *Builder, s: Source) Error!void {
+    var style = css.EmphasisStyle{};
+    var fill = false;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .basic and m.node.basic == .string) {
+            style = .{ .shape = .string, .string = try keep(b, s.values.string(token(s, m).value)) };
+            break;
+        }
+        if (m.node.kind != .keyword) continue;
+        const word = m.node.text;
+        if (std.ascii.eqlIgnoreCase(word, "open")) {
+            style.open = true;
+            fill = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "filled")) {
+            fill = true;
+        } else if (enumOf(css.EmphasisShape, word)) |shape| style.shape = shape;
+    }
+    if (fill and style.shape == .none) {
+        const vertical = b.text.writing_mode == .vertical_rl or b.text.writing_mode == .vertical_lr;
+        style.shape = if (vertical) .sesame else .circle;
+    }
+    b.text.text_emphasis_style = style;
 }
 
 /// `transform`: its functions in their order, each `X` and `Y` form as

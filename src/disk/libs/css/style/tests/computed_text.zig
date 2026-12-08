@@ -526,6 +526,32 @@ fn underlinePosition(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `none`, the string, or the shape - `open` before it where it is
+/// open; filled is not written (1.21).
+fn emphasisStyle(out: *Writer, style: *const css.Style) Error!Written {
+    const e = style.text.text_emphasis_style;
+    if (e.shape == .string) {
+        try string(out, e.string orelse "");
+        return .written;
+    }
+    if (e.open and e.shape != .none) try out.writeAll("open ");
+    try keyword(out, e.shape);
+    return .written;
+}
+
+/// `auto`, or over or under with `left` after it - `right` is not
+/// written (1.21).
+fn emphasisPosition(out: *Writer, style: *const css.Style) Error!Written {
+    const p = style.text.text_emphasis_position;
+    if (p.auto) {
+        try out.writeAll("auto");
+        return .written;
+    }
+    try out.writeAll(if (p.under) "under" else "over");
+    if (p.left) try out.writeAll(" left");
+    return .written;
+}
+
 fn underlineOffset(out: *Writer, style: *const css.Style) Error!Written {
     const o = style.text.text_underline_offset;
     if (o.auto) try out.writeAll("auto") else try lengthPercentage(out, o.value);
@@ -2348,6 +2374,13 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "visibility", keywordOf("text", "visibility") },
     .{ "color-scheme", &colorScheme },
     .{ "quotes", &quotes },
+    // East Asian text (1.21).
+    .{ "text-combine-upright", keywordOf("text", "text_combine_upright") },
+    .{ "ruby-position", keywordOf("text", "ruby_position") },
+    .{ "ruby-align", keywordOf("text", "ruby_align") },
+    .{ "text-emphasis-style", &emphasisStyle },
+    .{ "text-emphasis-color", colourOf("text", "text_emphasis_colour") },
+    .{ "text-emphasis-position", &emphasisPosition },
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },

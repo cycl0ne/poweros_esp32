@@ -18,14 +18,15 @@ const Source = @import("_source.zig").Source;
 /// fn ShapeGlyphs(sb: *TrueTypeShapingBase, outline: *truetype.Outline, script: u32, direction: u32, language: u32, features: ?[*]const truetypeshaping.Feature, run: *truetypeshaping.ShapedRun) i32
 /// ```
 ///
-/// SINCE: 1.0, a variable font at its instance since 1.3. LVO -20.
+/// SINCE: 1.0, a variable font at its instance since 1.3, a column
+/// (`TTS_TOP_TO_BOTTOM`) since 1.12. LVO -20.
 ///
 /// INPUTS:
 /// - `outline` - what truetype.library's `OpenOutline` answered.
 /// - `script` - the script's four letters, as `scriptTag` makes them
 ///   (`scriptTag("latn")`), or `TTS_SCRIPT_DEFAULT`.
-/// - `direction` - `TTS_LEFT_TO_RIGHT` or `TTS_RIGHT_TO_LEFT`: the way
-///   the run is read.
+/// - `direction` - `TTS_LEFT_TO_RIGHT`, `TTS_RIGHT_TO_LEFT` or
+///   `TTS_TOP_TO_BOTTOM`: the way the run is read.
 /// - `language` - the language's four letters (`languageTag("TRK ")`), or
 ///   `TTS_LANGUAGE_DEFAULT`.
 /// - `features` - the features to apply, a list ended by a tag of 0;
@@ -36,11 +37,14 @@ const Source = @import("_source.zig").Source;
 ///
 /// RESULT:
 /// `TTS_OK`, and `run` holds the shaped glyphs in the order they are
-/// drawn, from left to right, `count` of them. Otherwise:
+/// drawn, from left to right or in a column from the top down, `count`
+/// of them. Otherwise:
 /// - `TTSERR_ROOM` - the shaped run has more glyphs than `room`: `count`
 ///   says how many, and `glyphs` is as it was.
 /// - `TTSERR_NOMEM` - there was not the memory.
-/// - `TTSERR_DIRECTION` - no direction of that number.
+/// - `TTSERR_DIRECTION` - no direction of that number, or a column with a
+///   truetype.library older than 1.17, which has no
+///   `GlyphVerticalMetrics`.
 /// - `TTSERR_FEATURES` - more than 31 features that hold for a part of
 ///   the run or whose tag the list has twice.
 /// But for `TTSERR_ROOM`, `run` is as it was.
@@ -86,6 +90,21 @@ const Source = @import("_source.zig").Source;
 /// glyph became all have its own. A run read from right to left is
 /// answered turned around.
 ///
+/// A run in a column (`TTS_TOP_TO_BOTTOM`) is set upright, read and
+/// answered from the top down. A glyph's advance is the one
+/// truetype.library's `GlyphVerticalMetrics` gives it, down the column;
+/// its offsets start at `-origin_x` and `-origin_y` of the same call -
+/// from the column's point, on its middle line at the top of the glyph's
+/// place, to the glyph's own origin - and `GPOS` adds to them. A value
+/// record's advance down the page (`YAdvance`) is the one added to, its
+/// advance across is not read; a mark is moved up by the advances
+/// between it and its glyph, back onto the glyph; joined glyphs meet
+/// down the column, their anchors' heights on each other. Where neither `GSUB` nor `GPOS` lists
+/// `vert` for the script and the language and `vert` is asked for, each
+/// table's first `vert` is applied, under whatever script it stands. The
+/// features of a column - `vert`, `vrt2`, `vkrn`, `vpal`, `vhal`,
+/// `valt` - are the caller's to name like any other.
+///
 /// What a font asks for is bounded: a sequence a lookup matches is 64
 /// glyphs at most, lookups call each other 8 deep, and a run grows to
 /// 64 times its length, or to 16384 glyphs where that is more. Past a
@@ -119,9 +138,10 @@ const Source = @import("_source.zig").Source;
 /// say. A mark keeps the advance the font gives it.
 ///
 /// Without a `GDEF` that sorts the glyphs, none is a mark or a ligature
-/// to a lookup's flags. Vertical advances, with what they are varied
-/// by, and the adjustments a font makes for single sizes in pixels are
-/// not read.
+/// to a lookup's flags. The adjustments a font makes for single sizes in
+/// pixels are not read. What a column's measures are where a font has
+/// no `vhea`, `vmtx` or `VORG` - and at a variable font's instance - is
+/// truetype.library's to say (`GlyphVerticalMetrics`).
 ///
 /// An item of the store adds nothing where the store is not for the
 /// font's number of axes, where it has no such item, and where its row
@@ -157,7 +177,8 @@ const Source = @import("_source.zig").Source;
 /// }
 /// ```
 pub fn ShapeGlyphs(sb: *TrueTypeShapingBase, outline: *truetype.Outline, script: u32, direction: u32, language: u32, features: ?[*]const truetypeshaping.Feature, run: *truetypeshaping.ShapedRun) i32 {
-    if (direction != truetypeshaping.TTS_LEFT_TO_RIGHT and direction != truetypeshaping.TTS_RIGHT_TO_LEFT) {
+    const down = direction == truetypeshaping.TTS_TOP_TO_BOTTOM;
+    if (direction != truetypeshaping.TTS_LEFT_TO_RIGHT and direction != truetypeshaping.TTS_RIGHT_TO_LEFT and !down) {
         return truetypeshaping.TTSERR_DIRECTION;
     }
     var source: Source = .{ .sb = sb, .outline = outline };
@@ -178,6 +199,7 @@ pub fn ShapeGlyphs(sb: *TrueTypeShapingBase, outline: *truetype.Outline, script:
         .script = script,
         .language = language,
         .backward = direction == truetypeshaping.TTS_RIGHT_TO_LEFT,
+        .down = down,
         .features = wanted,
     };
     const result = _shape.shape(&order, &buffer);

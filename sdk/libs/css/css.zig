@@ -140,10 +140,21 @@ pub const FontMetrics = extern struct {
     zero_advance: f32 = 0,
     /// The advance of `水` (`ic`).
     ideograph_advance: f32 = 0,
+    /// The advance of `0` set upright down a column of vertical text
+    /// (since 1.22): `ch` of an element set upright - `vertical-rl` or
+    /// `vertical-lr` with `text-orientation: upright` -, as CSS Values 4
+    /// has it. Zero where the font cannot say: `ch` is an em there.
+    zero_upright: f32 = 0,
 };
 
 /// What the cascade calls for a font's measures: the element's computed
 /// font, and its size in pixels. True when `metrics` was filled.
+///
+/// `metrics` is css.library's, as large as its own `FontMetrics`: a hook
+/// fills the fields of the revision it was written for, and the ones
+/// added since stay zero. Before 1.22 it ends after `ideograph_advance`,
+/// so a hook that fills `zero_upright` asks for css.library 1.22 or
+/// later.
 pub const FontHook = extern struct {
     function: *const fn (hook: *const FontHook, font: *const Font, size: f32, metrics: *FontMetrics) callconv(.c) bool,
     data: ?*anyopaque = null,
@@ -698,6 +709,9 @@ pub const FontPalette = extern struct {
 
 pub const Direction = enum(u8) { ltr, rtl };
 pub const WritingMode = enum(u8) { horizontal_tb, vertical_rl, vertical_lr, sideways_rl, sideways_lr };
+/// `text-orientation`. Since 1.21 its old `sideways-right` is
+/// `sideways`, and `-webkit-text-orientation`'s `vertical-right` is
+/// `mixed`.
 pub const TextOrientation = enum(u8) { mixed, upright, sideways };
 pub const TextAlign = enum(u8) { start, end, left, right, center, justify, match_parent };
 pub const TextAlignLast = enum(u8) { auto, start, end, left, right, center, justify, match_parent };
@@ -770,6 +784,49 @@ pub const Quotes = extern struct {
     strings: ?[*]const [*:0]const u8 = null,
 };
 
+/// `text-combine-upright` (CSS Writing Modes 3 §9.1): `all` sets the
+/// text of an inline box across, as one upright unit in a column.
+/// `-webkit-text-combine: horizontal` is `all`. Since 1.21.
+pub const TextCombineUpright = enum(u8) { none, all };
+
+/// `ruby-position` (CSS Ruby 1 §4.1): where a ruby's annotations go -
+/// over or under the base (right or left of it in a column), or beside
+/// each character (`inter-character`). `-webkit-ruby-position`'s
+/// `before` and `after` are `over` and `under`. Since 1.21.
+pub const RubyPosition = enum(u8) { over, under, inter_character };
+
+/// `ruby-align` (CSS Ruby 1 §4.3): how a ruby's base and annotation
+/// share the room the longer one leaves the other; the initial value
+/// first. Since 1.21.
+pub const RubyAlign = enum(u8) { space_around, start, center, space_between };
+
+/// `text-emphasis-style`'s shape (CSS Text Decoration 3 §3.1); `string`
+/// for marks of a string's. Since 1.21.
+pub const EmphasisShape = enum(u8) { none, dot, circle, double_circle, triangle, sesame, string };
+
+/// `text-emphasis-style` as it computes: `filled` or `open` alone the
+/// shape the element's writing mode gives it - `circle` across,
+/// `sesame` in `vertical-rl` and `vertical-lr` -, a shape alone filled.
+/// Since 1.21.
+pub const EmphasisStyle = extern struct {
+    shape: EmphasisShape = .none,
+    /// `open`; filled where false.
+    open: bool = false,
+    /// `string`: the string as written.
+    string: ?[*:0]const u8 = null,
+};
+
+/// `text-emphasis-position`: `auto`, or over or under with right or
+/// left - in a column, the marks to the right or left of the line;
+/// across, over or under it. The initial `over right` is every flag
+/// false. Since 1.21.
+pub const EmphasisPosition = packed struct(u8) {
+    auto: bool = false,
+    under: bool = false,
+    left: bool = false,
+    _: u5 = 0,
+};
+
 /// The text group: inherited.
 pub const Text = extern struct {
     color: Colour = .{},
@@ -799,6 +856,18 @@ pub const Text = extern struct {
     visibility: Visibility = .visible,
     color_scheme: ColorScheme = .{},
     quotes: Quotes = .{},
+    /// `text-combine-upright`. Since 1.21.
+    text_combine_upright: TextCombineUpright = .none,
+    /// `ruby-position`. Since 1.21.
+    ruby_position: RubyPosition = .over,
+    /// `ruby-align`. Since 1.21.
+    ruby_align: RubyAlign = .space_around,
+    /// `text-emphasis-style`. Since 1.21.
+    text_emphasis_style: EmphasisStyle = .{},
+    /// `text-emphasis-color`, `currentcolor` at first. Since 1.21.
+    text_emphasis_colour: Colour = .{ .current = true },
+    /// `text-emphasis-position`. Since 1.21.
+    text_emphasis_position: EmphasisPosition = .{},
 };
 
 pub const BoxSizing = enum(u8) { content_box, border_box };

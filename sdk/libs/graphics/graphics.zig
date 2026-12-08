@@ -331,21 +331,29 @@ pub const GlyphRequest = extern struct {
 /// (since graphics.library 0.64): for a program that draws the glyphs
 /// itself as well - their outlines stroked from the font's outline,
 /// on the places of the glyphs `Text` lays down.
+///
+/// In a column (`RPTAG_TextOrientation`, since 0.65) `x` is the distance
+/// down the column and `y` the distance across it, and a glyph the
+/// column turns says so in `flags`: it is drawn turned a quarter about
+/// its origin.
 pub const TextGlyph = extern struct {
     /// The font it is of: the RastPort's, or a fallback of it.
     font: *const TextFont,
     /// The glyph: the character it is `font`'s glyph of, a code point -
     /// or, with `GLYPHREQ_NUMBER` among `flags`, its number in the font.
     which: u32,
-    /// `GLYPHREQ_NUMBER` or nothing.
+    /// `GLYPHREQ_NUMBER`, and in a column `GLYPHREQ_TURNED_RIGHT` or
+    /// `GLYPHREQ_TURNED_LEFT`, or nothing.
     flags: u32 = 0,
     /// The byte of the text at which its cluster starts.
     cluster: u32 = 0,
     /// Where its origin is - where its baseline starts -: this many
     /// pixels right of the point, less than 0 in a text read from right
-    /// to left, which is drawn leftwards from the point,
+    /// to left, which is drawn leftwards from the point - in a column,
+    /// this many rows below the point, less than 0 above it -,
     x: i32 = 0,
-    /// and this many rows above the line's baseline.
+    /// and this many rows above the line's baseline - in a column, this
+    /// many pixels right of the point, less than 0 left of it.
     y: i32 = 0,
 };
 
@@ -359,6 +367,16 @@ pub const GLYPHREQ_NUMBER: u32 = 1 << 0;
 /// its first character's share and each of these the next one's, so a
 /// place inside the glyph is where the font says it is.
 pub const GLYPHREQ_SPACE: u32 = 1 << 1;
+/// `TextGlyph.flags`, as `TextGlyphs` answers them for a text in a
+/// column (since graphics.library 0.65): the glyph is drawn turned a
+/// quarter clockwise about its origin - its baseline running down the
+/// column, its top to the right -, as a Latin letter stands in a column
+/// of Japanese.
+pub const GLYPHREQ_TURNED_RIGHT: u32 = 1 << 2;
+/// The same, turned a quarter counter-clockwise: its baseline running up
+/// the column, its top to the left (`TEXTORIENT_SIDEWAYS_LEFT`). Since
+/// graphics.library 0.65.
+pub const GLYPHREQ_TURNED_LEFT: u32 = 1 << 3;
 
 /// A `render` hook's answer: the glyph is in the request.
 pub const GLYPH_OK: usize = 0;
@@ -375,14 +393,21 @@ pub const GLYPH_LATER: usize = 3;
 
 /// What a font's `shape` hook is asked for and answers: the glyphs one
 /// text is drawn with, in the order they are drawn from left to right,
-/// each with where it goes, in pixels at the image's height.
+/// each with where it goes, in pixels at the image's height. A text set
+/// upright in a column (`TEXTDIR_TOP_TO_BOTTOM`, since 0.65) is answered
+/// in the order it is drawn from the top down.
 pub const ShapeRequest = extern struct {
     /// The text, UTF-8.
     text: [*]const u8,
     /// How many bytes.
     length: u32,
     /// How the text reads: `TEXTDIR_LEFT_TO_RIGHT` or
-    /// `TEXTDIR_RIGHT_TO_LEFT`.
+    /// `TEXTDIR_RIGHT_TO_LEFT` - or, since 0.65, `TEXTDIR_TOP_TO_BOTTOM`
+    /// for a stretch standing upright in a column. A hook that does not
+    /// know the last - diskfont.library's before 1.20 - shapes the
+    /// stretch as a line, and its glyphs stand in the wrong places: a
+    /// program sets text upright in a column with a font whose builder
+    /// shapes columns.
     direction: u32 = TEXTDIR_LEFT_TO_RIGHT,
     /// Where the glyphs go.
     glyphs: [*]PlacedGlyph,
@@ -412,13 +437,17 @@ pub const PlacedGlyph = extern struct {
     /// names. In a text read from left to right it never goes back
     /// from one glyph to the next.
     cluster: u32,
-    /// How far the point moves past the glyph, in pixels. None for a
-    /// mark set on its letter.
+    /// How far the point moves past the glyph, in pixels - in a column
+    /// (`TEXTDIR_TOP_TO_BOTTOM`), down it. None for a mark set on its
+    /// letter.
     advance: i32,
-    /// Where the glyph is drawn from the point: this many columns to
-    /// the right,
+    /// Where the glyph's origin is drawn from the point: this many
+    /// columns to the right,
     x: i32 = 0,
-    /// and this many rows up.
+    /// and this many rows up. In a column the point is on the column's
+    /// middle line, at the top of the glyph's place, so a glyph a font
+    /// sets in the middle of its place has an `x` of half its own width
+    /// left and a `y` of its ascent down.
     y: i32 = 0,
 };
 
@@ -480,7 +509,11 @@ pub const FontExtent = extern struct {
 /// `extent` is where the ink lands relative to the current point, so it is
 /// above the line by the baseline and below it by the rest. Half-open like
 /// every rectangle here, so `max_y - min_y` is the height and no `+ 1`
-/// appears anywhere.
+/// appears anywhere. For a text in a column (`RPTAG_TextOrientation`,
+/// since 0.65) `width` is how far the point moves along the column and
+/// `height` how broad the column is, and `extent` is still in the
+/// RastPort's own directions: across from its left to its right, along
+/// from its top to its bottom.
 pub const TextExtent = extern struct {
     width: i32 = 0,
     height: i32 = 0,
@@ -811,6 +844,13 @@ pub const RPTAG_TextDirection = RPTAG_Dummy + 27;
 pub const TEXTDIR_LEFT_TO_RIGHT: u32 = 0;
 /// A text that reads from right to left.
 pub const TEXTDIR_RIGHT_TO_LEFT: u32 = 1;
+/// For `ShapeRequest.direction` only (since 0.65): graphics asks a font's
+/// `shape` hook to shape a stretch standing upright in a column, read
+/// from the top down. `PlacedGlyph.advance` is then down the column, and
+/// `x` and `y` are from the point on the column's middle line at the top
+/// of the glyph's place. `RPTAG_TextDirection` does not take it: a
+/// RastPort's text is set in a column by `RPTAG_TextOrientation`.
+pub const TEXTDIR_TOP_TO_BOTTOM: u32 = 2;
 
 /// `i32` to set, `*i32` to get: what is put after each cluster of the
 /// text drawn through the RastPort - what a reader takes for one
@@ -827,6 +867,36 @@ pub const RPTAG_LetterSpacing = RPTAG_Dummy + 28;
 /// Phoenician: CSS's `word-spacing`, and the room a justified line
 /// shares out between its words. A RastPort is made with 0.
 pub const RPTAG_WordSpacing = RPTAG_Dummy + 29;
+
+/// `TEXTORIENT_` to set, `*u32` to get (since 0.65): whether the text
+/// drawn through the RastPort runs along a line or down a column, and
+/// how its glyphs stand in a column. A RastPort is made with
+/// `TEXTORIENT_HORIZONTAL`; another value is not taken.
+///
+/// In a column the point is on the column's middle line for
+/// `TEXTORIENT_MIXED` and `TEXTORIENT_UPRIGHT`, and on the turned
+/// baseline for `TEXTORIENT_SIDEWAYS` and `TEXTORIENT_SIDEWAYS_LEFT`;
+/// `Text` draws down from it - up for `TEXTORIENT_SIDEWAYS_LEFT` - and
+/// moves it along the column. `RPTAG_TextDirection` keeps its meaning
+/// along the column: a text read from right to left is drawn up the
+/// column from the point, the point its lower end. The calls that
+/// measure, fit and find places count along the column, as `Text`
+/// draws it.
+pub const RPTAG_TextOrientation = RPTAG_Dummy + 30;
+/// Along a line: what a RastPort is made with.
+pub const TEXTORIENT_HORIZONTAL: u32 = 0;
+/// Down a column, each character as Unicode's vertical orientation has
+/// it: ideographs and kana upright, Latin and the like turned a quarter
+/// clockwise (CSS's `text-orientation: mixed`).
+pub const TEXTORIENT_MIXED: u32 = 1;
+/// Down a column, every character upright (`text-orientation: upright`).
+pub const TEXTORIENT_UPRIGHT: u32 = 2;
+/// Down a column, the whole text turned a quarter clockwise
+/// (`text-orientation: sideways`, `writing-mode: sideways-rl`).
+pub const TEXTORIENT_SIDEWAYS: u32 = 3;
+/// Up a column, the whole text turned a quarter counter-clockwise
+/// (`writing-mode: sideways-lr`).
+pub const TEXTORIENT_SIDEWAYS_LEFT: u32 = 4;
 
 /// What a hook that paints an empty area is told.
 ///

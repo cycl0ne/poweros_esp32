@@ -629,11 +629,18 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     const bp = fixedEdges(st, left, right, false);
     const bp_h = fixedEdges(st, top, bottom, false);
     var least = fixedSize(st, st.box.min_width, bp);
+    var most = fixedSize(st, st.box.max_width, bp);
+    // An orthogonal flow's, of the room it has along its lines (as Blink
+    // has them).
+    if (l.crossing.box == box) {
+        least = least orelse ofRoom(l, box, st.box.min_width, bp);
+        most = most orelse ofRoom(l, box, st.box.max_width, bp);
+    }
     // A least height carried over by its ratio.
     if (flow.ratioOf(box)) |ra| {
         if (fixedSize(st, st.box.min_height, bp_h)) |h| least = @max(least orelse 0, ra.widthOf(h, bp, bp_h));
     }
-    try explicitGrid(&g, column, roomOfSizes(null, fixedSize(st, st.box.max_width, bp), least), least, null);
+    try explicitGrid(&g, column, roomOfSizes(null, most, least), least, null);
     const least_h = fixedSize(st, st.box.min_height, bp_h);
     try explicitGrid(&g, row, roomOfSizes(fixedSize(st, st.box.height, bp_h), fixedSize(st, st.box.max_height, bp_h), least_h), least_h, null);
     try place(&g);
@@ -661,6 +668,16 @@ fn containedSizes(g: *Grid, a: usize) void {
         it.contained_min[a] = it.contribution[a].min;
         it.contribution[a] = .{};
     }
+}
+
+/// A least or greatest width of an orthogonal flow's as a content-box
+/// size, a percentage or `stretch` of the room it has along its lines
+/// (`Layout.crossing`); null where it is neither.
+fn ofRoom(l: *Layout, box: *Box, size: css.Size, bp: i32) ?i32 {
+    const room = l.crossing.room;
+    if (size.kind == .stretch) return @max(0, room - box.margin[left] - box.margin[right] - bp);
+    if (size.kind != .length_percentage) return null;
+    return flow.specifiedSize(l, box, size, room, bp);
 }
 
 /// The room `auto-fill` fills: a size given, else the greatest, held in
@@ -928,7 +945,7 @@ fn place(g: *Grid) Error!void {
             resolveSpan(&g.axes[column], gs.column_start, gs.column_end),
             resolveSpan(&g.axes[row], gs.row_start, gs.row_end),
         };
-        it.sub = subgridAxes(it.box);
+        it.sub = subgridAxes(g.box, it.box);
         for (spans, 0..) |s, a| {
             var start = std.math.clamp(s.start, -most_lines, most_lines);
             var span = std.math.clamp(s.span, 1, 2 * most_lines);
@@ -995,10 +1012,13 @@ fn place(g: *Grid) Error!void {
     }
 }
 
-/// The axes a grid item is a subgrid along: a grid whose columns or
-/// rows are `subgrid`.
-fn subgridAxes(c: *const Box) [2]bool {
+/// The axes a grid item of `grid` is a subgrid along: a grid whose
+/// columns or rows are `subgrid` - but one whose writing mode crosses
+/// the grid's, which is laid out as a grid of its own (its tracks are
+/// not taken across yet).
+fn subgridAxes(grid: *const Box, c: *const Box) [2]bool {
     if (c.flags.anonymous or !box_mod.isGridContainer(c)) return .{ false, false };
+    if (c.frame.vertical() != grid.frame.vertical()) return .{ false, false };
     const gs = c.style.grid;
     return .{ gs.template_columns.kind == .subgrid, gs.template_rows.kind == .subgrid };
 }

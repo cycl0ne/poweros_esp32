@@ -15,7 +15,9 @@ pub const LIBRARY_VERSION = 1;
 /// clusters, folded compares, line and word breaks.
 /// 5: made before utility.library, which opens it.
 /// 7: its tables and the code that reads them its own (`tables/`).
-pub const LIBRARY_REVISION = 7;
+/// 8: how a character stands in a column of vertical text
+/// (`CharOrientation`).
+pub const LIBRARY_REVISION = 8;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

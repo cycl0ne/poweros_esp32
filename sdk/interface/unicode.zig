@@ -51,6 +51,7 @@ pub const LVO = struct {
     pub const CharBidi = libraries.lvo(37);
     pub const BracketPair = libraries.lvo(38);
     pub const DecomposeChar = libraries.lvo(39);
+    pub const CharOrientation = libraries.lvo(40);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -92,6 +93,7 @@ pub const Fn = struct {
     pub const CharBidi = *const fn (*UnicodeBase, u32) callconv(.c) u32;
     pub const BracketPair = *const fn (*UnicodeBase, u32, *u32) callconv(.c) u32;
     pub const DecomposeChar = *const fn (*UnicodeBase, u32, *[2]u32) callconv(.c) u32;
+    pub const CharOrientation = *const fn (*UnicodeBase, u32) callconv(.c) unicode.VerticalOrientation;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -280,5 +282,10 @@ pub const UnicodeBase = opaque {
     /// The one or two characters a character is canonically, a step of its decomposition, into `into`: how many, 0 for none.
     pub fn DecomposeChar(self: *UnicodeBase, char: u32, into: *[2]u32) u32 {
         return libraries.call(self, LVO.DecomposeChar, Fn.DecomposeChar, .{ char, into });
+    }
+
+    /// How a character stands in a column of vertical text: turned with the line, upright, or in the font's form for a column where it has one.
+    pub fn CharOrientation(self: *UnicodeBase, char: u32) unicode.VerticalOrientation {
+        return libraries.call(self, LVO.CharOrientation, Fn.CharOrientation, .{char});
     }
 };

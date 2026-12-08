@@ -772,6 +772,11 @@ is laid over what is drawn beneath it. Text marked with `MarkPage`
 Since 1.3 a run of text that reads from right to left is drawn so,
 through graphics' `RPTAG_TextDirection`: from its right end, its
 mirrored characters as their mirror images.
+Since 1.29 a text set down a column of vertical text (`writing-mode`'s
+vertical and sideways modes) is drawn so through graphics.library
+0.65's `RPTAG_TextOrientation` - each character upright or turned as
+`text-orientation` has it -, its marks, shadows, lines and stroke
+down the column with it; graphics before 0.65 draws it across.
 Since 1.4 a box's corners are rounded (`border-radius`), its
 background and borders with them and what it cuts off cut off
 round; a background's gradients are drawn - linear, radial and
@@ -804,9 +809,10 @@ group as if it were none. A text stroked (`-webkit-text-stroke`,
 over its fill or under it as `paint-order` says, its shadow too) is
 its glyphs' outlines on the places `Text` puts the glyphs
 (graphics.library 0.64's `TextGlyphs`), each font's outline opened
-by diskfont.library for the call and its glyphs' segments read by
-truetype.library, stroked by vector.library; a font of bitmaps, or
-graphics before 0.64, draws the text without its stroke.
+by diskfont.library - as the page is painted since 1.23, for the
+call before - and its glyphs' segments read by truetype.library,
+stroked by vector.library; a font of bitmaps, or graphics before
+0.64, draws the text without its stroke.
 Since 1.2 the page's boxes are floated, positioned and stacked as
 CSS has them; a box that cuts off what it holds (`overflow`) draws
 it within itself, one that scrolls where it is scrolled to
@@ -842,18 +848,23 @@ text is drawn by graphics in the fonts it was measured in.
 **CONTEXT**
 
 - Waits: no, but drawing text loads the glyphs it has not drawn
-  before, and the first page drawn with an effect opens
-  vector.library. The pictures were fetched and made as the page was
-  laid out.
+  before - for a moment, where another task loads the same. The
+  pictures were fetched and made as the page was laid out; since 1.23
+  vector.library and the outlines a stroked text or a text in colour
+  is drawn from are opened as the page is painted, before by the first
+  drawing that needed them. A picture turned back is made the first
+  time it is drawn so.
 - Interrupts: no.
-- Locks: none taken; the caller keeps other tasks off the page.
+- Locks: none taken but for a moment, while a picture is turned back
+  (since 1.23); the caller keeps other tasks from changing the page.
+  Several may draw it at once (`DrawPageTagList`).
 - Process: a Task will do.
 
 **OWNERSHIP**
 
-None; the RastPort is the caller's. An effect's layers, and the
-outlines a stroked text is drawn from, are taken for the call and
-given back before it returns.
+None; the RastPort is the caller's. An effect's layers are taken for
+the call and given back before it returns; the outlines a stroked
+text is drawn from are the page's (since 1.23).
 
 **NOTES**
 
@@ -967,12 +978,27 @@ drawn whole. A page with nothing bound to the viewport, drawn over
 what is, or moving, has a viewport part of nothing. More than 64 stretches drawn over what is bound, or groups
 more than 64 deep, and the page is drawn whole.
 
+Since 1.23 several tasks may draw one page at once, `HDPL_PAGE` and
+`HDPL_VIEWPORT` - a program draws the pieces it keeps on the other
+cores (exec's `PostWork`), each into a RastPort of its own -, while
+the page is held from changes: no task lays it out, works it, marks
+it, scrolls it or shows a frame of it meanwhile. A drawing only reads
+the page: what it would make the first time - vector.library opened,
+the outlines a stroked text or a text in colour is drawn from - is
+made as the page is painted, and a picture turned back is made once,
+under a lock of the page's. Each task's pieces have the pixels one
+task drawing them all would draw. `HDPL_MOVING` keeps the layers it
+draws, and stays one task's at a time.
+
 **CONTEXT**
 
 - Waits: no, as `DrawPage`.
 - Interrupts: no.
-- Locks: none taken; the caller keeps other tasks off the page.
-- Process: a Task will do.
+- Locks: none taken but for a moment, as `DrawPage`; the caller keeps
+  other tasks from changing the page - drawing it, since 1.23, from
+  several tasks at once for `HDPL_PAGE` and `HDPL_VIEWPORT`.
+- Process: a Task will do; since 1.23 a worker of exec's (`PostWork`)
+  will, as it opens nothing and reads no file.
 
 **OWNERSHIP**
 
@@ -2075,6 +2101,14 @@ scrollable overflow, no less than the scrollport; `view_x` and
 moved as the boxes it is in are scrolled. For the viewport, the size
 it was laid out for, the page's size, and where it is scrolled to.
 
+A box, or a page, that starts at its right - in `vertical-rl`, or
+read right to left - has its scroll origin at its right end (since
+1.25): what it holds reaches left from there, and `x` 0 is its left
+end. It is laid out scrolled to its origin, at `most_x`; so is the
+viewport after the page's first layout, which a program that keeps
+its own scroll position takes from here. A later layout keeps the
+viewport on what it showed, as the page grows or shrinks leftwards.
+
 **CONTEXT**
 
 - Waits: no.
@@ -2230,6 +2264,12 @@ laid out, or whose last layout ran out of memory.
 The viewport it was laid out for at least, and as far right and
 down as anything it draws reaches, a part of a pixel counted as a
 pixel: what a program scrolls through.
+
+A page that starts at its right - its writing mode `vertical-rl`,
+or read right to left - counts too what reaches left of the
+viewport (since 1.25): its coordinates begin at the leftmost thing
+it draws, and `NodeScroll` of no node tells where the viewport is,
+at its right end after its first layout.
 
 **CONTEXT**
 
@@ -2455,9 +2495,11 @@ names, else the one a `<meta>` names that the standard's prescan
 finds in the first kilobytes - or, for XML, the XML declaration's -,
 else UTF-8 where the bytes are that, else windows-1252: `charset` and
 `charset_source` say which. A `<meta>` found later than the prescan
-reads the bytes again in its encoding, as the standard does. One of
-the Chinese, Japanese or Korean multi-byte encodings is read as
-windows-1252, with `HTMLDF_UNREAD_CHARSET`.
+reads the bytes again in its encoding, as the standard does. Since
+1.24 the Chinese, Japanese and Korean multi-byte encodings are read
+too - Shift_JIS, EUC-JP, ISO-2022-JP, gb18030, GBK, Big5 and EUC-KR,
+as the Encoding Standard decodes them; before, their bytes were read
+as windows-1252, with `HTMLDF_UNREAD_CHARSET`.
 
 The tree is built as the standard builds it with scripting off -
 misnested formatting closed, tables' strays fostered out, `<svg>` and

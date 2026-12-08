@@ -1295,3 +1295,59 @@ test "a character's script, joining, class, brackets and parts: every code point
     }
     try tearDown(ub);
 }
+
+test "how a character stands in a column: letters turned, ideographs upright, brackets and small kana in the font's form, through the jump table" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const Orientation = unicode.VerticalOrientation;
+    try testing.expectEqual(Orientation.rotated, ub.CharOrientation('A'));
+    try testing.expectEqual(Orientation.rotated, ub.CharOrientation(0x0628)); // Arabic beh
+    try testing.expectEqual(Orientation.upright, ub.CharOrientation(0x00A9)); // ©
+    try testing.expectEqual(Orientation.upright, ub.CharOrientation(0x65E5)); // 日
+    try testing.expectEqual(Orientation.upright, ub.CharOrientation(0xAC00)); // 가
+    try testing.expectEqual(Orientation.upright, ub.CharOrientation(0x1F600)); // an emoji
+    try testing.expectEqual(Orientation.upright, ub.CharOrientation(0x20000)); // plane 2
+    try testing.expectEqual(Orientation.upright, ub.CharOrientation(0xE000)); // private use
+    try testing.expectEqual(Orientation.transformed_rotated, ub.CharOrientation(0x3008)); // 〈
+    try testing.expectEqual(Orientation.transformed_rotated, ub.CharOrientation(0x30FC)); // ー
+    try testing.expectEqual(Orientation.transformed_upright, ub.CharOrientation(0x3001)); // 、
+    try testing.expectEqual(Orientation.transformed_upright, ub.CharOrientation(0x3041)); // ぁ
+    try testing.expectEqual(Orientation.rotated, ub.CharOrientation(0x10FFFF));
+    try testing.expectEqual(Orientation.rotated, ub.CharOrientation(0x110000));
+    try tearDown(ub);
+}
+
+test "how a character stands in a column: every code point as Unicode's VerticalOrientation.txt has it" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const listing = try ucdFile("VerticalOrientation.txt") orelse return error.SkipZigTest;
+    defer allocator.free(listing);
+    // R where no line names a value (its @missing line), then the lines.
+    const expected = try allocator.alloc(unicode.VerticalOrientation, 0x110000);
+    defer allocator.free(expected);
+    @memset(expected, .rotated);
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    var ranges: usize = 0;
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        const name = line.fields[0];
+        const value: unicode.VerticalOrientation = if (std.mem.eql(u8, name, "R"))
+            .rotated
+        else if (std.mem.eql(u8, name, "U"))
+            .upright
+        else if (std.mem.eql(u8, name, "Tr"))
+            .transformed_rotated
+        else if (std.mem.eql(u8, name, "Tu"))
+            .transformed_upright
+        else
+            return error.UnknownValue;
+        @memset(expected[line.first .. @as(usize, line.last) + 1], value);
+        ranges += 1;
+    }
+    try testing.expectEqual(@as(usize, 2499), ranges);
+    for (expected, 0..) |value, code| {
+        try testing.expectEqual(value, ub.CharOrientation(@intCast(code)));
+    }
+    try tearDown(ub);
+}

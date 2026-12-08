@@ -24,9 +24,16 @@
 //! byte it came from.
 //!
 //! The features are the ones a text is shaped with unless told otherwise
-//! (`defaults`, and two more by the direction), and behind them the
-//! caller's. One of the defaults is left out where the caller's list
-//! says something of its tag for the whole text.
+//! (`defaults`; in a line those of a line, `across`, and two more by the
+//! direction; in a column `vert`), and behind them the caller's. One of
+//! the defaults is left out where the caller's list says something of
+//! its tag for the whole text.
+//!
+//! A text set upright in a column (`Text.down`) is drawn, in a font
+//! without `vert` or with `vert` switched off, with the forms Unicode
+//! has for a column (U+FE10 to U+FE48) where the font has them, as
+//! HarfBuzz draws it: an ideographic comma as U+FE11, a corner bracket
+//! as U+FE41.
 //!
 //! A stretch of a script with a model (`_indic.zig`) is shaped by its
 //! syllables, unless the font's `GSUB` is read for it under a tag made
@@ -73,17 +80,27 @@ const featureTag = truetypeshaping.featureTag;
 /// The features a text is shaped with, besides those of its fractions
 /// (`fractions`): the glyphs a variable font draws
 /// instead; marks above and below; characters composed and taken apart;
-/// the forms of a language; ligatures a script requires, those of its
-/// context and the usual ones; forms by context; marks set on glyphs and
-/// on marks; joined writing; distances; kerning.
+/// the forms of a language; ligatures a script requires; marks set on
+/// glyphs and on marks.
 const defaults = [_]u32{
     featureTag("rvrn"), featureTag("abvm"), featureTag("blwm"), featureTag("ccmp"),
     featureTag("locl"), featureTag("mark"), featureTag("mkmk"), featureTag("rlig"),
+};
+
+/// And those of a line, which a column leaves out as HarfBuzz does: the
+/// ligatures of context and the usual ones; forms by context; joined
+/// writing; distances; kerning.
+const across = [_]u32{
     featureTag("calt"), featureTag("clig"), featureTag("curs"), featureTag("dist"),
     featureTag("kern"), featureTag("liga"), featureTag("rclt"),
 };
 
-/// And by the way the text is read: its alternates and mirrored forms.
+/// A column's instead: the forms for a column.
+const column_tag = featureTag("vert");
+const column = [_]u32{column_tag};
+
+/// And by the way a line is read: its alternates and mirrored forms. A
+/// column has none.
 const forward = [_]u32{ featureTag("ltra"), featureTag("ltrm") };
 const backward = [_]u32{ featureTag("rtla"), featureTag("rtlm") };
 
@@ -96,6 +113,9 @@ pub const Text = struct {
     bytes: []const u8,
     /// The text is read from right to left.
     backward: bool = false,
+    /// The text is set upright in a column, read from the top down
+    /// (`TTS_TOP_TO_BOTTOM`). The font needs `Font.columnFn`.
+    down: bool = false,
     language: u32 = 0,
     /// The caller's features.
     features: []const Feature = &.{},
@@ -228,13 +248,14 @@ const Kind = enum { plain, model, joining };
 fn merge(text: *const Text, merged: []Feature, kind: Kind) Merged {
     const by_model = kind == .model;
     var count: u32 = 0;
-    const by_direction = if (text.backward) &backward else &forward;
+    const by_axis: []const u32 = if (text.down) &column else &across;
+    const by_direction: []const u32 = if (text.down) &.{} else if (text.backward) &backward else &forward;
     const of_model: []const u32 = switch (kind) {
         .plain => &.{},
         .model => &_indic.own_tags,
         .joining => &_joining.own_tags,
     };
-    for ([_][]const u32{ &defaults, by_direction, of_model }) |tags| {
+    for ([_][]const u32{ &defaults, by_axis, by_direction, of_model }) |tags| {
         for (tags) |tag| {
             if (by_model and tag == _indic.left_out) continue;
             if (named(text.features, tag)) continue;
@@ -261,21 +282,64 @@ fn inWord(unicode_base: *UnicodeBase, char: u32) bool {
     };
 }
 
+/// The forms Unicode has for a column, each after the character it is
+/// for: what a text in a column is drawn with in a font that has no
+/// `vert` (HarfBuzz's list).
+const column_forms = [_][2]u16{
+    .{ 0x2013, 0xFE32 }, .{ 0x2014, 0xFE31 }, .{ 0x2025, 0xFE30 }, .{ 0x2026, 0xFE19 },
+    .{ 0x3001, 0xFE11 }, .{ 0x3002, 0xFE12 }, .{ 0x3008, 0xFE3F }, .{ 0x3009, 0xFE40 },
+    .{ 0x300A, 0xFE3D }, .{ 0x300B, 0xFE3E }, .{ 0x300C, 0xFE41 }, .{ 0x300D, 0xFE42 },
+    .{ 0x300E, 0xFE43 }, .{ 0x300F, 0xFE44 }, .{ 0x3010, 0xFE3B }, .{ 0x3011, 0xFE3C },
+    .{ 0x3014, 0xFE39 }, .{ 0x3015, 0xFE3A }, .{ 0x3016, 0xFE17 }, .{ 0x3017, 0xFE18 },
+    .{ 0xFE4F, 0xFE34 }, .{ 0xFF01, 0xFE15 }, .{ 0xFF08, 0xFE35 }, .{ 0xFF09, 0xFE36 },
+    .{ 0xFF0C, 0xFE10 }, .{ 0xFF1A, 0xFE13 }, .{ 0xFF1B, 0xFE14 }, .{ 0xFF1F, 0xFE16 },
+    .{ 0xFF3B, 0xFE47 }, .{ 0xFF3D, 0xFE48 }, .{ 0xFF3F, 0xFE33 }, .{ 0xFF5B, 0xFE37 },
+    .{ 0xFF5D, 0xFE38 },
+};
+
+/// The form Unicode has of `char` for a column, or null.
+fn columnFormOf(char: u32) ?u32 {
+    for (column_forms) |pair| {
+        if (pair[0] == char) return pair[1];
+    }
+    return null;
+}
+
+/// Whether a text set in a column is drawn with Unicode's forms for a
+/// column (`column_forms`): the font has no `vert`, in `GSUB` or
+/// `GPOS`, or the caller's list switches it off for the whole text - a
+/// later entry for the whole text standing for the earlier ones, and one
+/// for a part that switches it on keeping it. So HarfBuzz decides it.
+fn byColumnForms(text: *const Text) bool {
+    if (!text.down) return false;
+    var most: u32 = 1;
+    for (text.features) |feature| {
+        if (feature.tag != column_tag) continue;
+        if (feature.first == 0 and feature.last == 0xFFFF_FFFF) most = feature.value else most = @max(most, feature.value);
+    }
+    if (most == 0) return true;
+    return !_plan.lists(text.font.gsub, column_tag) and !_plan.lists(text.font.gpos, column_tag);
+}
+
 /// Fills `buffer` with the glyphs of the stretch's characters in
-/// `list`, mirrored ones as their mirror images with `mirrored`. The
-/// buffer was made with the room.
-fn fill(list: *const _normal.List, buffer: *_buffer.Buffer, font: *const _shape.Font, mirrored: bool) void {
+/// `list`, mirrored ones as their mirror images with `mirrored`, and
+/// with `upright` those Unicode has a form for a column of as that form
+/// - each where the font has a glyph for it. The buffer was made with
+/// the room.
+fn fill(list: *const _normal.List, buffer: *_buffer.Buffer, font: *const _shape.Font, mirrored: bool, upright: bool) void {
     const unicode_base = list.unicode_base;
     for (list.slice()) |entry| {
         const hidden: u8 = if (entry.hidden) _buffer.ITEM_HIDDEN else 0;
         var glyph = entry.glyph;
+        var other: ?u32 = null;
         if (mirrored) {
             const mirror = unicode_base.MirrorChar(entry.char);
-            if (mirror != 0) {
-                if (font.glyphFn) |glyphFn| {
-                    const its = glyphFn(font.context, mirror);
-                    if (its != 0) glyph = its;
-                }
+            if (mirror != 0) other = mirror;
+        } else if (upright) other = columnFormOf(entry.char);
+        if (other) |form| {
+            if (font.glyphFn) |glyphFn| {
+                const its = glyphFn(font.context, form);
+                if (its != 0) glyph = its;
             }
         }
         var item: _buffer.Item = .{
@@ -320,7 +384,7 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
     // Three lists: the one of any stretch, the one of a stretch a
     // script's model shapes, and the one of a stretch whose letters
     // join.
-    const room = defaults.len + forward.len + @max(_indic.own_tags.len, _joining.own_tags.len) + 3 * slashes(text.bytes) + text.features.len;
+    const room = defaults.len + @max(across.len + forward.len, column.len) + @max(_indic.own_tags.len, _joining.own_tags.len) + 3 * slashes(text.bytes) + text.features.len;
     const block = memory.alloc(3 * room * @sizeOf(Feature)) orelse return truetypeshaping.TTSERR_NOMEM;
     defer memory.free(block);
     const merged_block: [*]Feature = @ptrCast(@alignCast(block));
@@ -333,10 +397,12 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
         .font = text.font,
         .language = text.language,
         .backward = text.backward,
+        .down = text.down,
         .features = merged.features,
         .text = true,
         .unturned = true,
     };
+    const upright = byColumnForms(text);
     const shaped = run.glyphs[0..run.room];
     var count: u32 = 0;
     var start: usize = 0;
@@ -368,7 +434,7 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
         if (list.failed) return truetypeshaping.TTSERR_NOMEM;
         var buffer = _buffer.Buffer.init(memory, list.len) orelse return truetypeshaping.TTSERR_NOMEM;
         defer buffer.deinit();
-        fill(&list, &buffer, &text.font, text.backward);
+        fill(&list, &buffer, &text.font, text.backward, upright);
         if (joining) markForms(&list, &buffer);
         const result = _shape.shape(&order, &buffer);
         if (result != truetypeshaping.TTS_OK) return result;

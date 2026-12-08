@@ -19,6 +19,7 @@ const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
 const cssTestsDir = build_fetched.cssTestsDir;
 const html5libTestsDir = build_fetched.html5libTestsDir;
+const whatwgDir = build_fetched.whatwgDir;
 const commonmarkDir = build_fetched.commonmarkDir;
 const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
@@ -119,6 +120,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // run.
     test_options.addOption([]const u8, "html5lib_dir", html5libTestsDir(b) orelse "");
     test_options.addOption([]const u8, "xmlts_dir", xmltsDir(b) orelse "");
+    // And the WHATWG's tables, the Encoding Standard's indexes among
+    // them; empty when scripts/fetch-whatwg.sh has not run.
+    test_options.addOption([]const u8, "whatwg_dir", whatwgDir(b) orelse "");
     // And CommonMark's and GitHub's examples of Markdown; empty when
     // scripts/fetch-commonmark.sh has not run.
     test_options.addOption([]const u8, "commonmark_dir", commonmarkDir(b) orelse "");
@@ -301,6 +305,21 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     fontconv_tests_truetype.addImport("sdk", sdk);
     fontconv_tests.addImport("truetype", fontconv_tests_truetype);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fontconv_tests })).step);
+    // htmlcompare's columns: set in the fetched fonts as graphics.library
+    // 0.65 sets them, cut by graphics' own code.
+    const column_tests = b.createModule(.{
+        .root_source_file = b.path("tools/htmlcompare/column.zig"),
+        .target = b.graph.host,
+    });
+    column_tests.addImport("sdk", sdk);
+    column_tests.addImport("truetype", fontconv_tests_truetype);
+    const column_tests_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host });
+    column_tests_shaping.addImport("sdk", sdk);
+    column_tests.addImport("shaping", column_tests_shaping);
+    // graphics' cut, and unicode.library it asks: both `host_rom`'s.
+    column_tests.addImport("host_rom", host_rom);
+    column_tests.addOptions("test_options", test_options);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = column_tests })).step);
     // emojigen's own tests: the list and the names it makes, read back
     // with the SDK's reader.
     const emojigen_tests = b.createModule(.{

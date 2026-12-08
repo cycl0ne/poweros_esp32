@@ -59,6 +59,7 @@ const fields = @import("fields.zig");
 const transform = @import("transform.zig");
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const columns = @import("columns.zig");
+const frame_mod = @import("frame.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -111,6 +112,32 @@ pub const Layout = struct {
     /// How many blocks were laid out afresh, not given again from their
     /// `Laid`: what a page's layout costs, for the tests.
     fresh: u32 = 0,
+    /// The styles seen in vertical frames (`frame.zig`), kept as the
+    /// faces are.
+    frames: frame_mod.Styles = .{},
+    /// How far the last layout moved the page to the right, in 64ths: as
+    /// far as what a page whose start is at its right draws reaches left
+    /// of it (`frame.lead`).
+    lead: i32 = 0,
+    /// The frame of the page's principal writing mode, which its initial
+    /// containing block is laid out in (`frame.principalOf`).
+    principal: box_mod.Frame = .horizontal,
+    /// The page holds a box whose writing mode is vertical: its boxes are
+    /// given their frames as it is laid out. Met as a page not known to
+    /// hold one is laid out (`met_vertical`, `frame.note`), which is then
+    /// laid out again so (`Page.layOutRoot`), and known till its boxes
+    /// are made again - a page that holds none pays nothing more.
+    vertical: bool = false,
+    met_vertical: bool = false,
+    /// An orthogonal flow laid out, and the room it has along its lines,
+    /// where it is known: what its least and greatest widths' percentages
+    /// and `stretch` are of as it is measured (`frame.zig`).
+    crossing: Crossing = .{},
+
+    pub const Crossing = struct {
+        box: ?*const Box = null,
+        room: i32 = 0,
+    };
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
@@ -120,6 +147,7 @@ pub const Layout = struct {
         l.face_list.deinit(l.memory);
         l.faces.deinit(l.memory);
         l.waiting.deinit(l.memory);
+        l.frames.deinit(l.memory);
     }
 
     /// Stopped where the program asked (`AbortLayout`): before each
@@ -200,6 +228,10 @@ pub const Containing = struct {
     /// The box's border box is `width` wide, whatever its style says: a
     /// table's cell, as wide as its columns.
     exact: bool = false,
+    /// `width` is the room the box has, not a width percentages of its
+    /// width are of, which are none: an orthogonal flow's in a block
+    /// whose height is not known (`frame.zig`).
+    unknown_width: bool = false,
     /// What a percentage of its paddings and margins is of, where not
     /// `width`: a cell's, of its table's content box.
     percent_basis: ?i32 = null,
@@ -384,7 +416,9 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     const margins = st.edges.margin;
     const start_auto = margins[left].kind == .auto;
     const end_auto = margins[right].kind == .auto;
-    var width = specified(l, box, st.box.width, cb.width, bp, sizes, cb.width);
+    // Percentages of a width not known are none (`Containing.unknown_width`).
+    const basis: ?i32 = if (cb.unknown_width) null else cb.width;
+    var width = specified(l, box, st.box.width, basis, bp, sizes, cb.width);
     // `stretch`: its margin box as wide as its containing block, where
     // it would shrink to fit too (CSS Sizing 4's 6.1).
     if (st.box.width.kind == .stretch and cb.shrink) width = @max(0, cb.width - (if (start_auto) 0 else box.margin[left]) - (if (end_auto) 0 else box.margin[right]) - bp);
@@ -412,8 +446,8 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
         width = @min(@max(s.min, room), s.max);
     }
     var used = solve(box, cb, width, start_auto, end_auto, bp);
-    var most: ?i32 = if (st.box.max_width.kind != .none) specified(l, box, st.box.max_width, cb.width, bp, sizes, cb.width) else null;
-    var least = specified(l, box, st.box.min_width, cb.width, bp, sizes, cb.width);
+    var most: ?i32 = if (st.box.max_width.kind != .none) specified(l, box, st.box.max_width, basis, bp, sizes, cb.width) else null;
+    var least = specified(l, box, st.box.min_width, basis, bp, sizes, cb.width);
     if (transferredWidths(l, box, cb.height)) |t| withTransferred(&least, &most, t);
     if (most) |m| {
         if (used > m) used = solve(box, cb, m, start_auto, end_auto, bp);
@@ -537,6 +571,12 @@ const default_width: i32 = 300 * seam.unit;
 const default_height: i32 = 150 * seam.unit;
 const no_limit: i32 = std.math.maxInt(i32) / 2;
 
+/// That size across and down in the frame a box is laid out in: its
+/// width along the blocks of a vertical one (`frame.zig`).
+fn defaultSize(box: *const Box) [2]i32 {
+    return if (box.frame.vertical()) .{ default_height, default_width } else .{ default_width, default_height };
+}
+
 /// A replaced box's natural size and ratio, in 64ths.
 const Natural = struct {
     width: ?i32 = null,
@@ -592,6 +632,11 @@ fn naturalOf(box: *const Box) Natural {
             else => {},
         }
     }
+    // In a vertical frame its width is along the blocks (`frame.zig`).
+    if (box.frame.vertical()) {
+        std.mem.swap(?i32, &n.width, &n.height);
+        if (n.ratio) |r| n.ratio = .{ r[1], r[0] };
+    }
     // Size containment: the size `contain-intrinsic-size` gives along
     // what is contained, and no ratio of its own (CSS Contain 2's 3.3).
     const width_contained = box_mod.widthContained(box);
@@ -642,8 +687,8 @@ fn clampSize(v: i32, least: i32, most: i32) i32 {
 pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w: i32, bp_h: i32) [2]i32 {
     const st = box.style.box;
     const n = naturalOf(box);
-    const default_w: i32 = if (n.defaults) default_width else 0;
-    const default_h: i32 = if (n.defaults) default_height else 0;
+    const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
+    const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
     const least_w = specified(l, box, st.min_width, cb_width, bp_w, null, 0) orelse 0;
     const most_w = @max(least_w, specified(l, box, st.max_width, cb_width, bp_w, null, 0) orelse no_limit);
     const least_h = specified(l, box, st.min_height, cb_height, bp_h, null, 0) orelse 0;
@@ -677,8 +722,8 @@ pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w
 /// takes them.
 pub fn naturalSize(box: *Box, cb_width: ?i32, bp_w: i32) [2]i32 {
     const n = naturalOf(box);
-    const default_w: i32 = if (n.defaults) default_width else 0;
-    const default_h: i32 = if (n.defaults) default_height else 0;
+    const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
+    const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
     const r = n.ratio orelse return .{ n.width orelse default_w, n.height orelse default_h };
     const w = n.width orelse if (n.height) |nh| through(nh, r[0], r[1]) else if (cb_width) |cw| @max(0, cw - box.margin[left] - box.margin[right] - bp_w) else default_w;
     const h = if (n.width == null and n.height != null) n.height.? else through(w, r[1], r[0]);
@@ -793,7 +838,7 @@ fn heldIn(w: i32, h: i32, r: [2]i64, least_w: i32, most_w: i32, least_h: i32, mo
 
 /// The borders and fixed paddings of two sides, from the style alone,
 /// before the box's edges are resolved.
-fn fixedBorderPadding(st: *const css.Style, a: usize, b: usize) i32 {
+pub fn fixedBorderPadding(st: *const css.Style, a: usize, b: usize) i32 {
     var v: i32 = 0;
     const e = st.edges;
     for ([_]usize{ a, b }) |side| {
@@ -830,9 +875,48 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     defer outside.deinit(l.memory);
     l.bfc = &outside;
     l.waiting.clear();
-    l.viewport_width = width;
-    l.viewport_height = height;
     l.root = root;
+    l.lead = 0;
+    l.met_vertical = false;
+    // A page whose writing mode is vertical: laid out in its frame
+    // turned, the initial containing block with it, and put back once
+    // all is placed (`frame.zig`).
+    const principal = frame_mod.principalOf(root);
+    l.principal = principal;
+    if (principal.vertical()) {
+        errdefer frame_mod.restore(l, root);
+        try frame_mod.enter(l, root, principal);
+        l.viewport_width = height;
+        l.viewport_height = width;
+        try placeRoot(l, root, height, width);
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try frame_mod.settleRoot(l, root, principal, width, height);
+    } else if (l.vertical) {
+        // A horizontal page that holds a vertical box: each box given its
+        // frame, what a vertical one's content leaves put back.
+        errdefer frame_mod.restore(l, root);
+        try frame_mod.enter(l, root, principal);
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try placeRoot(l, root, width, height);
+        try frame_mod.settleRoot(l, root, principal, width, height);
+    } else {
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try placeRoot(l, root, width, height);
+    }
+    // A page whose start is at its right begins where what it draws
+    // reaches leftwards.
+    frame_mod.lead(l, root, principal);
+    // Those `sticky`, told how they are held.
+    try position.settleSticky(l, root);
+}
+
+/// The root laid out in the initial containing block, `width` by
+/// `height`, and placed; the boxes positioned in that block or in the
+/// viewport laid out after it.
+fn placeRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     const rtl = root.style.text.direction == .rtl;
     const cb = Containing{ .width = width, .height = height, .rtl = rtl };
     // A root floated: as wide as its content, at its side of the
@@ -859,9 +943,8 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
         root.y += d[1];
     }
     // The boxes positioned in the initial containing block, or in the
-    // viewport; those `sticky`, told how they are held.
+    // viewport.
     try position.layOutAtRoot(l, root);
-    try position.settleSticky(l, root);
 }
 
 /// A block laid out in `cb`: its edges, width, children and height. Its
@@ -889,9 +972,9 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     while (up) |b| : (up = b.parent) {
         if (b.laid) |was| was.valid = false;
     }
-    if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutFresh(l, box, cb);
+    if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutOwn(l, box, cb);
     const waiting_mark = l.waiting.len;
-    const out = try layoutFresh(l, box, cb);
+    const out = try layoutOwn(l, box, cb);
     // The boxes in it positioned for a containing block outside it, which
     // it left put aside: kept with it, and put aside again where it is
     // given again - else they would not be laid out. GitHub's headings
@@ -1096,9 +1179,19 @@ fn isSubgrid(box: *const Box) bool {
     return gs.template_columns.kind == .subgrid or gs.template_rows.kind == .subgrid;
 }
 
-fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+/// A block laid out afresh: in its own frame where that is not the one
+/// its parent lays it out in (`frame.layoutFramed`) - unless it is in
+/// its own already, measured as it is laid out there.
+fn layoutOwn(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    const outer = frame_mod.outerOf(l, box);
+    if (box.frame != outer and !frame_mod.inOwn(l, box)) return frame_mod.layoutFramed(l, box, cb, outer);
+    return layoutFresh(l, box, cb);
+}
+
+pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     try l.stopped();
     l.fresh +%= 1;
+    frame_mod.note(l, box);
     if (box.part == .wrapper) {
         // The boxes positioned in the table laid out once it is.
         const waiting_mark = l.waiting.len;
@@ -1199,8 +1292,11 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     const box_bfc_y: i32 = if (flow_root) 0 else cb.bfc_y;
 
     // A scroll container's bars: where it always has them, and where its
-    // gutter is kept.
+    // gutter is kept. In a vertical frame the bar along its lines is at
+    // the physical bottom whichever way they run, its line-left side but
+    // in `sideways-lr` (`frame.scrollBack`).
     const rtl = st.text.direction == .rtl;
+    const bars_left = if (box.frame == .horizontal) rtl else box.frame == .lr_up;
     var bars = Bars{};
     const scrolls = box.flags.scrolls and !replaced;
     const overflow = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
@@ -1219,7 +1315,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         // The bars are laid out as more of its border: its border box is
         // as its style makes it, its content the less for them - but for
         // an `auto` height, which they add to.
-        bars.put(box, rtl);
+        bars.put(box, bars_left);
         const content_width = box.contentWidth();
         const top_collapses = !flow_root and box.border[top] == 0 and box.padding[top] == 0;
         const bottom_collapses = !flow_root and box.border[bottom] == 0 and box.padding[bottom] == 0 and height == null and least == 0;
@@ -1350,7 +1446,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         // The boxes positioned in it, now that it is laid out.
         try position.layOutWaiting(l, box, waiting_mark, box.flags.lines);
         if (!scrolls) {
-            bars.take(box, rtl);
+            bars.take(box, bars_left);
             break;
         }
         // What it holds reaches past its scrollport: bars where it may
@@ -1364,7 +1460,7 @@ fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         const port = box.width - box.border[left] - box.border[right];
         const port_h = box.height - box.border[top] - box.border[bottom];
         // Taken out as they were put in, before more are added.
-        bars.take(box, rtl);
+        bars.take(box, bars_left);
         var again = false;
         if (overflow[1] == .auto and bars.v == 0 and reach[1] > port_h and thickness > 0) {
             bars.v = thickness;
@@ -1678,6 +1774,43 @@ fn reachChild(c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     }
     if (c.out == .fixed) return;
     reachOf(c, x + c.x, y + c.y, reach, false);
+}
+
+/// How far left what `box` draws reaches, its border box at `x`, of
+/// `least`: its border box, and what it holds as `reachOf` counts it -
+/// not past a box that scrolls it or cuts it off across, nor what is
+/// fixed to the viewport. A multi-column container's content as its
+/// flow has it.
+pub fn leftmostOf(box: *const Box, x: i32, least: i32) i32 {
+    if (box.flags.clamped) return least;
+    const most_left = @min(least, x);
+    if (box.flags.skipped or box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return most_left;
+    if (box.flags.scrolls) return most_left;
+    if (box.flags.clips and (box_mod.containOf(box) & css.CSSCN_PAINT != 0 or box.style.box.overflow_x == .clip)) return most_left;
+    return leftmostInside(box, x, most_left);
+}
+
+fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
+    var most_left = least;
+    if (box.lines) |ls| {
+        const cx = x + box.border[left] + box.padding[left];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind != .out) most_left = @min(most_left, cx + f.x);
+            }
+        }
+    }
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        switch (c.kind) {
+            .text, .line_break => {},
+            .@"inline" => most_left = leftmostInside(c, x, most_left),
+            .block, .inline_block => if (c.out != .fixed) {
+                most_left = leftmostOf(c, x + c.x, most_left);
+            },
+        }
+    }
+    return most_left;
 }
 
 const Children = struct {
@@ -2021,8 +2154,12 @@ pub fn layoutAtomic(l: *Layout, box: *Box, cb: Containing) Error!void {
 }
 
 /// A box's least and greatest content widths (CSS Sizing 3's min- and
-/// max-content), its own paddings and borders not counted.
+/// max-content), its own paddings and borders not counted - an
+/// orthogonal flow's its height laid out in its own frame
+/// (`frame.crossingSizes`).
 pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
+    frame_mod.note(l, box);
+    if (frame_mod.crossing(l, box)) return frame_mod.crossingSizes(l, box);
     var s = try contentSizes(l, box);
     // A scroll container's bar beside them: where it always has one, and
     // where it has one as it is laid out at its widest - what it holds
@@ -2390,7 +2527,7 @@ pub fn contributionOf(l: *Layout, box: *Box) Error!Sizes {
 
 fn contributionWithin(l: *Layout, box: *Box) Error!Sizes {
     if (box.part == .wrapper) {
-        const s = try table.intrinsic(l, box);
+        const s = if (frame_mod.crossing(l, box)) try frame_mod.crossingSizes(l, box) else try table.intrinsic(l, box);
         const m = if (box.flags.anonymous) 0 else marginsOf(box.style);
         return .{ .min = s.min + m, .max = s.max + m };
     }

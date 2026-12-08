@@ -4205,3 +4205,469 @@ test "3D transforms (html.library 1.21): a 3D rendering context - transform-styl
     try testing.expect(store.spaceOf(groupOf(&laid, "f2").?) == null);
     try testing.expect(store.spaceOf(groupOf(&laid, "cut").?) == null);
 }
+
+test "vertical-rl (row 17): blocks laid out from the right, each as high as the viewport where its height is auto, margins collapsing between them; vertical-lr from the left" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } div { width: 50px }
+        \\#a { height: 100px; margin-left: 20px } #b { margin-right: 30px }</style>
+        \\<body id=body><div id=a></div><div id=b></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The first block at the right, 100 pixels down; the second as high
+    // as the body, 30 pixels left of the first - the margins between
+    // them collapsed.
+    try expectRect(&laid, "a", .{ 350, 0, 50, 100 });
+    try expectRect(&laid, "b", .{ 270, 0, 50, 300 });
+    try expectRect(&laid, "body", .{ 270, 0, 130, 300 });
+    try testing.expectEqual(@as(i32, 400 * 64), laid.page.width);
+
+    var lr: Laid = undefined;
+    try lr.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-lr } body { margin: 0 } div { width: 50px }
+        \\#a { height: 100px; margin-left: 20px } #b { margin-right: 30px }</style>
+        \\<body id=body><div id=a></div><div id=b></div></body>
+    , 400, 300);
+    defer lr.deinit();
+    // The left margins are the block-start ones now: the first block's
+    // collapsed with the body's, the second's right one at its end.
+    try expectRect(&lr, "a", .{ 20, 0, 50, 100 });
+    try expectRect(&lr, "b", .{ 70, 0, 50, 300 });
+    try expectRect(&lr, "body", .{ 20, 0, 100, 300 });
+}
+
+test "vertical-rl (row 17): a float at the line-left end is at the top, the block beside it below it; one cleared after it to its left; a table's columns down and its rows from the right" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } #f { float: left; width: 40px; height: 60px }
+        \\#beside { width: 20px; overflow: hidden } #below { clear: both; width: 30px; height: 10px }
+        \\table { border-spacing: 0 } td { padding: 0; width: 10px; height: 20px }</style>
+        \\<body><div id=f></div><div id=beside></div><div id=below></div>
+        \\<table id=t><tr><td id=a><td id=b></tr><tr><td id=c><td id=d></tr></table></body>
+    , 400, 300);
+    defer laid.deinit();
+    // `float: left` is line-left: the top. The flow root beside it begins
+    // below it; the cleared block left of the float.
+    try expectRect(&laid, "f", .{ 360, 0, 40, 60 });
+    try expectRect(&laid, "beside", .{ 380, 60, 20, 240 });
+    try expectRect(&laid, "below", .{ 330, 0, 30, 10 });
+    // A row is a column of the page, the first at the right; a row's
+    // cells go down it. A cell's width is still across.
+    try expectRect(&laid, "a", .{ 320, 0, 10, 20 });
+    try expectRect(&laid, "b", .{ 320, 20, 10, 20 });
+    try expectRect(&laid, "c", .{ 310, 0, 10, 20 });
+    try expectRect(&laid, "d", .{ 310, 20, 10, 20 });
+    try expectRect(&laid, "t", .{ 310, 0, 20, 40 });
+}
+
+test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained root's; a column set is one column; a box of the other vertical mode starts at its own side" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { writing-mode: vertical-rl; margin: 0 } div { width: 50px }
+        \\#cols { columns: 3; height: 90px } #cols div { width: 10px } #lr { writing-mode: vertical-lr; width: 100px } #lr div { width: 30px }</style>
+        \\<body><div id=a></div><div id=cols><div id=c1></div><div id=c2></div></div>
+        \\<div id=lr><div id=l1></div><div id=l2></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 350, 0, 50, 300 });
+    // One column as high as the set: its blocks one after the other.
+    try expectRect(&laid, "c1", .{ 340, 0, 10, 90 });
+    try expectRect(&laid, "c2", .{ 330, 0, 10, 90 });
+    // vertical-lr in vertical-rl: its blocks from its left.
+    try expectRect(&laid, "lr", .{ 200, 0, 100, 300 });
+    try expectRect(&laid, "l1", .{ 200, 0, 30, 300 });
+    try expectRect(&laid, "l2", .{ 230, 0, 30, 300 });
+
+    var contained: Laid = undefined;
+    try contained.init(
+        \\<!DOCTYPE html><style>html { contain: paint } body { writing-mode: vertical-rl; margin: 0; width: 50px }</style>
+        \\<body id=body></body>
+    , 400, 300);
+    defer contained.deinit();
+    // The root's writing mode stays the page's: the body at its left.
+    try expectRect(&contained, "body", .{ 0, 0, 50, 0 });
+}
+
+test "vertical-rl (row 17): a page wider than the viewport is shown from its right end, and scrolls back to its left (html.library 1.25's PageSize and NodeScroll); a scroller's origin is at its right" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } .b { width: 200px }
+        \\#s { width: 100px; height: 100px; overflow: hidden } #in { width: 300px; height: 50px }</style>
+        \\<body><div class=b id=first></div><div class=b></div><div class=b id=last></div>
+        \\<div id=s><div id=in></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // 700 pixels wide in a viewport of 400: moved right by 300, its
+    // coordinates from its left end, the view at the right end.
+    try testing.expectEqual(@as(i32, 700 * 64), laid.page.width);
+    try expectRect(&laid, "first", .{ 500, 0, 200, 300 });
+    try expectRect(&laid, "s", .{ 0, 0, 100, 100 });
+    const doc = laid.doc.public.node;
+    const view = laid.page.nodeScroll(null).?;
+    try testing.expectEqual(@as(i32, 300 * 64), view.x);
+    // The scroller's content reaches 200 pixels left of it: its origin
+    // there, scrolled to its right end.
+    const s = tree.findId(doc, "s").?;
+    const state = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(@as(i32, 300 * 64), state.width);
+    try testing.expectEqual(@as(i32, 200 * 64), state.x);
+    try testing.expectEqual(@as(i32, 200 * 64), state.most_x);
+    try expectRect(&laid, "in", .{ 0, 0, 300, 50 });
+}
+
+test "vertical-rl (row 17): a vertical-lr root in a page that <body> makes vertical-rl is laid out at the right, its content from its left padding" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-lr; padding-left: 10px } body { writing-mode: vertical-rl; margin: 0; width: 50px }</style>
+        \\<body id=body></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "body", .{ 350, 0, 50, 300 });
+}
+
+test "the canvas reaches as far as the page does, past a root as high as the viewport (1.26)" {
+    // Wikipedia's: the root and the body as high as the viewport, the
+    // page going on past them. The canvas - its ground and the body's
+    // colour it took - as large as the page, not as the root.
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html, body { height: 100%; margin: 0 } body { background-color: #f8f9fa } div { height: 500px; margin: 0 20px; background: white }</style><body><div></div>
+    , 100, 100);
+    defer laid.deinit();
+    const items = laid.page.display.items();
+    try testing.expect(laid.page.height >= 500 * seam.unit);
+    try testing.expectEqual(paint.Kind.rect, items[0].kind);
+    try testing.expectEqual(laid.page.width, items[0].width);
+    try testing.expectEqual(laid.page.height, items[0].height);
+    try testing.expectEqual(paint.Kind.rect, items[1].kind);
+    try testing.expectEqual(@as(u32, 0xFFF8F9FA), items[1].colour);
+    try testing.expectEqual(laid.page.width, items[1].width);
+    try testing.expectEqual(laid.page.height, items[1].height);
+}
+
+test "a line breaks between two boxes that do not wrap in one that does, as the box both are in says" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } span { white-space: nowrap }</style>
+        \\<div style="width: 28px"><span id=a>一二</span><span id=b>三四</span></div>
+        \\<div style="width: 28px; white-space: nowrap"><span>一二</span><span id=c>三四</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 0, 0, 16, 16 });
+    try expectRect(&laid, "b", .{ 0, 16, 16, 16 });
+    // In a block that does not wrap, the two on one line.
+    try expectRect(&laid, "c", .{ 16, 32, 16, 16 });
+}
+
+// Ruby (row 17's D, `page/ruby.zig`): the test font's characters are half
+// their size across - 8 pixels at 16, 4 at an annotation's 8 -, its
+// ascent 13 pixels at 16 and its descent 3.
+
+test "ruby (row 17): an annotation over its base, or under it, as wide as the base, the line grown by it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=d><ruby>abcd<rt id=t>xy</rt></ruby>e</div>
+        \\<div id=u style="ruby-position: under"><ruby>abcd<rt id=v>xy</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Over the base's content area, 13 pixels over its baseline: the line
+    // 8 pixels taller, 24 high, the annotation 8 high at its top, as wide
+    // as the base.
+    try expectRect(&laid, "t", .{ 0, 0, 32, 8 });
+    try expectRect(&laid, "d", .{ 0, 0, 400, 24 });
+    // Under it, 3 pixels under its baseline.
+    try expectRect(&laid, "u", .{ 0, 24, 400, 24 });
+    try expectRect(&laid, "v", .{ 0, 40, 32, 8 });
+}
+
+test "ruby (row 17): a wider annotation's room shared out by ruby-align, and hung over the text beside it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div><span id=p>p</span><ruby><rb id=b>a</rb><rt id=t>wxyz</rt></ruby><span id=n>n</span></div>
+        \\<div style="ruby-align: start"><ruby><rb id=b2>a</rb><rt id=t2>wxyz</rt></ruby><span id=n2>n</span></div>
+        \\<div style="ruby-align: space-between"><ruby><rb id=b3>一二</rb><rt id=t3>wxyzwxyz</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // 8 pixels left past the base: 4 at each end for space-around, a base
+    // with no place to widen centred; each end hangs over the text beside
+    // it by half the annotation's size.
+    try expectRect(&laid, "p", .{ 0, 8, 8, 16 });
+    try expectRect(&laid, "t", .{ 4, 0, 16, 8 });
+    try expectRect(&laid, "b", .{ 8, 8, 8, 16 });
+    try expectRect(&laid, "n", .{ 16, 8, 8, 16 });
+    // All 8 at the end for start, 4 of them over the text after it.
+    try expectRect(&laid, "t2", .{ 0, 24, 16, 8 });
+    try expectRect(&laid, "b2", .{ 0, 32, 8, 16 });
+    try expectRect(&laid, "n2", .{ 12, 32, 8, 16 });
+    // space-between: the 16 pixels between the two ideographs.
+    try expectRect(&laid, "t3", .{ 0, 48, 32, 8 });
+    try expectRect(&laid, "b3", .{ 0, 56, 32, 16 });
+}
+
+test "ruby (row 17): no line breaks inside a pair, one may between pairs" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div style="width: 28px"><ruby><rb id=b1>一二</rb><rt>x</rt><rb id=b2>三四</rb><rt id=t2>y</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Three ideographs would fit the first line: the second pair goes
+    // whole to the next.
+    try expectRect(&laid, "b1", .{ 0, 8, 16, 16 });
+    try expectRect(&laid, "b2", .{ 0, 32, 16, 16 });
+    try expectRect(&laid, "t2", .{ 0, 24, 16, 8 });
+}
+
+test "ruby (row 17): bases and annotations paired in order, a spanning rtc over them all, an rt out of a ruby given one" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div><ruby>a<rb>b</rb><rt id=t1>x</rt><rt id=t2>y</rt></ruby></div>
+        \\<div><ruby><rb>a</rb><rb>b</rb><rtc id=s>xyz</rtc></ruby></div>
+        \\<div><rt id=o>x</rt>b</div>
+        \\<div><ruby><div id=blk>a</div><rt>x</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The anonymous base "a" with the first, the rb with the second.
+    try expectRect(&laid, "t1", .{ 0, 0, 8, 8 });
+    try expectRect(&laid, "t2", .{ 8, 0, 8, 8 });
+    // An rtc of no rt spans both bases.
+    try expectRect(&laid, "s", .{ 0, 24, 16, 8 });
+    // An rt alone: over an empty base, hanging over nothing.
+    try expectRect(&laid, "o", .{ 0, 48, 4, 8 });
+    // A block in a ruby an inline block, as wide as what it holds.
+    try expectRect(&laid, "blk", .{ 0, 80, 8, 16 });
+}
+
+test "ruby (row 17): an rp hidden, the page's text the base's then the annotation's, an annotation hit" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=d><ruby>漢<rp id=rp>(</rp><rt id=t>kan</rt><rp>)</rp></ruby>字</div>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expect(laid.page.nodeBox(byId(&laid, "rp")) == null);
+    try expectRect(&laid, "t", .{ 0, 0, 12, 8 });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("漢kan字", out.items());
+    const hit = laid.page.hit(6 * 64, 4 * 64).?;
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t")), hit.node);
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t").first.?), hit.place.node);
+}
+
+test "ruby (row 17): a ruby as wide as its widest annotation for min-content and max-content" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } div { width: min-content }</style>
+        \\<div id=m><ruby>a<rt>wxyzwxyz</rt></ruby></div>
+        \\<div id=x style="width: max-content"><ruby>a<rt>wxyzwxyz</rt></ruby>b</div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "m", .{ 0, 0, 32, 24 });
+    // Its end hangs 4 pixels over the "b" after it.
+    try expectRect(&laid, "x", .{ 0, 24, 36, 24 });
+}
+
+test "orthogonal flows (row 17): a vertical box in a horizontal page laid out in its own frame - as high as its content within the viewport's height, as wide as its blocks; percentages of its width of the block it is in, else of the viewport's" {
+    var plain: Laid = undefined;
+    try plain.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style><body><div id=a>x</div></body>
+    , 400, 300);
+    defer plain.deinit();
+    // No vertical box: no frames given.
+    try testing.expect(!plain.page.layout.vertical);
+
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .vr { writing-mode: vertical-rl } .h { writing-mode: horizontal-tb; width: 50% }
+        \\#v div { width: 30px; height: 50px } .in { height: 10px }
+        \\#m { writing-mode: vertical-lr; margin-left: 10%; margin-top: 10% } #m div { width: 30px; height: 20px }
+        \\.n { writing-mode: vertical-rl; font-size: 0 } .ib { display: inline-block; width: 10px; height: 80px }</style>
+        \\<body><div class=vr id=v><div id=v1></div><div id=v2></div></div>
+        \\<div class=vr id=w style="width: 200px"><div class=h id=h><div class=in></div></div></div>
+        \\<div class=vr id=w2><div class=h id=h2><div class=in></div></div></div>
+        \\<div id=m><div></div></div>
+        \\<div style="max-height: 100px"><div class=n id=held><span class=ib></span> <span class=ib></span></div></div>
+        \\<div class=n id=free><span class=ib></span> <span class=ib></span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expect(laid.page.layout.vertical);
+    // As high as its blocks ask, as wide as they are, from the right.
+    try expectRect(&laid, "v", .{ 0, 0, 60, 50 });
+    try expectRect(&laid, "v1", .{ 30, 0, 30, 50 });
+    try expectRect(&laid, "v2", .{ 0, 0, 30, 50 });
+    // A horizontal box in it: half the width of the block it is in,
+    // else half the viewport's.
+    try expectRect(&laid, "w", .{ 0, 50, 200, 10 });
+    try expectRect(&laid, "h", .{ 100, 50, 100, 10 });
+    try expectRect(&laid, "w2", .{ 0, 60, 200, 10 });
+    try expectRect(&laid, "h2", .{ 0, 60, 200, 10 });
+    // Its margins' percentages of the width of the block it is in.
+    try expectRect(&laid, "m", .{ 40, 110, 30, 20 });
+    // Its lines broken within its container's greatest height, else
+    // within the viewport's.
+    try expectRect(&laid, "held", .{ 0, 130, 20, 100 });
+    try expectRect(&laid, "free", .{ 0, 230, 10, 160 });
+}
+
+test "orthogonal flows (row 17): a vertical flex item, grid item and table cell sized by their blocks across and their content down, stretched where they stretch" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .k { width: 30px; height: 40px }</style>
+        \\<body><div style="display: flex"><div id=fi style="writing-mode: vertical-rl"><div class=k></div></div></div>
+        \\<div style="display: flex; flex-direction: column; width: 200px"><div id=fc style="writing-mode: vertical-lr"><div class=k id=fck></div></div></div>
+        \\<div style="display: grid; grid-template: 60px / 100px"><div id=gi style="writing-mode: vertical-rl"><div class=k id=gik></div></div></div>
+        \\<table style="border-spacing: 0"><tr><td id=td style="writing-mode: vertical-rl; padding: 0"><div class=k></div></td></tr></table></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "fi", .{ 0, 0, 30, 40 });
+    // Across a column: stretched.
+    try expectRect(&laid, "fc", .{ 0, 40, 200, 40 });
+    try expectRect(&laid, "fck", .{ 0, 40, 30, 40 });
+    // Stretched in its area both ways, its block at its right.
+    try expectRect(&laid, "gi", .{ 0, 80, 100, 60 });
+    try expectRect(&laid, "gik", .{ 70, 80, 30, 40 });
+    try expectRect(&laid, "td", .{ 0, 140, 30, 40 });
+}
+
+test "orthogonal flows (row 17): a vertical scroller's bar along its lines at the physical bottom, read right to left too" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .s { writing-mode: vertical-lr; width: 100px; height: 50px; overflow-x: scroll } .s div { width: 20px }</style>
+        \\<body><div class=s><div id=ltr></div></div><div class=s style="direction: rtl"><div id=rtl></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "ltr", .{ 0, 0, 20, 35 });
+    try expectRect(&laid, "rtl", .{ 0, 50, 20, 35 });
+}
+
+test "positioned across frames (row 17): insets in the containing block's frame, a static position put into it from the block it was met in, an orthogonal one sized down what its insets leave" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .cb { position: relative } #cb { width: 200px; height: 100px }
+        \\#v { writing-mode: vertical-rl; width: 50px; height: 80px } .a { position: absolute; width: 10px; height: 10px }
+        \\#b { right: 5px; bottom: 5px } #c { position: absolute; writing-mode: vertical-lr; left: 0; top: 0; bottom: 0 }
+        \\#c div { width: 20px; height: 30px } #cb2 { writing-mode: vertical-rl; width: 100px; height: 150px }
+        \\#h { writing-mode: horizontal-tb; width: 60px; height: 40px } #e { top: 5px; left: 5px }</style>
+        \\<body><div class=cb id=cb><div id=v><div class=a id=a></div><div class=a id=b></div></div><div id=c><div></div></div></div>
+        \\<div class=cb id=cb2><div id=h><div class=a id=d></div><div class=a id=e></div></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "v", .{ 0, 0, 50, 80 });
+    // Met in a vertical-rl block: at its top right.
+    try expectRect(&laid, "a", .{ 40, 0, 10, 10 });
+    try expectRect(&laid, "b", .{ 185, 85, 10, 10 });
+    // As wide as its column of content is high, as high as its insets
+    // let it be.
+    try expectRect(&laid, "c", .{ 0, 0, 20, 100 });
+    // A horizontal block in a vertical-rl containing block: at its left,
+    // its top left the static position of what is met in it.
+    try expectRect(&laid, "h", .{ 40, 100, 60, 40 });
+    try expectRect(&laid, "d", .{ 40, 100, 10, 10 });
+    try expectRect(&laid, "e", .{ 5, 105, 10, 10 });
+}
+
+/// The text items of the display list, in order.
+fn textItems(laid: *Laid, into: []paint.Item) []paint.Item {
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .text or n == into.len) continue;
+        into[n] = item;
+        n += 1;
+    }
+    return into[0..n];
+}
+
+test "columns (row 17's C2): a vertical-rl block's lines set down columns from the right, each text a strip about its line's middle; vertical-lr's from the left; sideways about the turned baseline" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { height: 80px; width: 200px }
+        \\#rl { writing-mode: vertical-rl } #lr { writing-mode: vertical-lr } #s { writing-mode: sideways-rl }</style>
+        \\<body><div id=rl>abc defghi</div><div id=lr>abc defghi</div><div id=s>abc</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    var room: [8]paint.Item = undefined;
+    const texts = textItems(&laid, &room);
+    try testing.expectEqual(@as(usize, 5), texts.len);
+    // The first line at the right: its middle 10 pixels of half the
+    // leading and half the font's 20 from its right edge; the text the
+    // strip the font's line takes about it, from the top down.
+    try testing.expectEqualStrings("abc", mem.trimEnd(u8, texts[0].text, " "));
+    try testing.expectEqual(@as(u8, @intFromEnum(seam.Orientation.mixed)), texts[0].column);
+    try testing.expectEqual(@as(i32, 180), px(texts[0].baseline));
+    try testing.expectEqual(@as(i32, 170), px(texts[0].x));
+    try testing.expectEqual(@as(i32, 20), px(texts[0].width));
+    try testing.expectEqual(@as(i32, 0), px(texts[0].y));
+    // The second to its left, ten characters' room down.
+    try testing.expectEqualStrings("defghi", texts[1].text);
+    try testing.expectEqual(@as(i32, 140), px(texts[1].baseline));
+    try testing.expectEqual(@as(i32, 60), px(texts[1].height));
+    // vertical-lr: the first line at the left.
+    try testing.expectEqual(@as(i32, 20), px(texts[2].baseline));
+    try testing.expectEqual(@as(i32, 60), px(texts[3].baseline));
+    try testing.expectEqual(@as(i32, 80), px(texts[3].y));
+    // sideways-rl: on the turned baseline, the ascent of 16 left of the
+    // line's over side at its right, 10 pixels in.
+    try testing.expectEqual(@as(u8, @intFromEnum(seam.Orientation.sideways)), texts[4].column);
+    try testing.expectEqual(@as(i32, 200 - 10 - 16), px(texts[4].baseline));
+    try testing.expectEqual(@as(i32, 200 - 10 - 20), px(texts[4].x));
+    // A place found down the column: the second line, two characters
+    // and a bit down - after the d and e.
+    const text = byId(&laid, "rl").first.?;
+    const hit = laid.page.hit(140 * 64, 22 * 64).?;
+    try testing.expectEqual(@as(?*const Node, text), hit.place.node);
+    try testing.expectEqual(@as(u32, 6), hit.place.offset);
+}
+
+test "columns (row 17's C2): an underline beside a column - at the right in Japanese, at the left otherwise -, an inline box's borders round its column, text-overflow's mark at the column's end" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 40px; float: left }
+        \\u { color: #00f } span { border: 5px solid #f00 } #o { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }</style>
+        \\<body><div lang=ja><u>ab</u></div><div><u>ab</u></div><div><span>ab</span></div><div id=o>abcdefghijklmn</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The underlines: a pixel wide, 20 long, at the right of the font's
+    // line in Japanese (its middle at 20, its over side at 30), at its
+    // left otherwise (its under side at 50 - 40 + 10 = 50).
+    var lines: [4][4]i32 = undefined;
+    var n: usize = 0;
+    var span_sides: [4][4]i32 = undefined;
+    var m: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .rect) continue;
+        const r = [4]i32{ px(item.x), px(item.y), px(item.width), px(item.height) };
+        if (item.colour == 0xFF0000FF and n < lines.len) {
+            lines[n] = r;
+            n += 1;
+        }
+        if (item.colour == 0xFFFF0000 and m < span_sides.len) {
+            span_sides[m] = r;
+            m += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqual([4]i32{ 29, 0, 1, 20 }, lines[0]);
+    try testing.expectEqual([4]i32{ 50, 0, 1, 20 }, lines[1]);
+    // The span's borders: its top and bottom ends across its column -
+    // 20 wide and 5 thick about the line's middle at 100 -, its sides
+    // the whole of its length down it.
+    try testing.expectEqual(@as(usize, 4), m);
+    try testing.expectEqual([4]i32{ 85, 0, 30, 5 }, span_sides[0]);
+    try testing.expectEqual([4]i32{ 85, 25, 30, 5 }, span_sides[1]);
+    try testing.expectEqual([4]i32{ 85, 5, 5, 20 }, span_sides[2]);
+    try testing.expectEqual([4]i32{ 110, 5, 5, 20 }, span_sides[3]);
+    // The line cut for its ellipsis: what fits before the mark, the mark
+    // set down the column on the same middle line, ending at its foot.
+    var room: [8]paint.Item = undefined;
+    const texts = textItems(&laid, &room);
+    const mark = texts[texts.len - 1];
+    try testing.expectEqualStrings("\u{2026}", mark.text);
+    try testing.expectEqual(@as(i32, 140), px(mark.baseline));
+    try testing.expectEqual(@as(i32, 100), px(mark.y + mark.height));
+    try testing.expectEqualStrings("abcdefghi", texts[texts.len - 2].text);
+}

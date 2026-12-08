@@ -1405,3 +1405,88 @@ test "three dimensions (1.20): transform written back as getComputedStyle answer
         page.cascade.restart();
     }
 }
+
+test "East Asian text (1.21): the six properties as getComputedStyle answers them - inherited, `filled` and `open` alone by the element's own writing mode, `over right` as `over` -, and the -webkit- names" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.a { color: blue; text-combine-upright: all; ruby-position: under; ruby-align: center; text-emphasis: open; text-emphasis-position: left under }
+        \\.r { color: red }
+        \\.v { writing-mode: vertical-lr; text-emphasis-style: filled }
+        \\.s { writing-mode: sideways-rl; text-emphasis-style: filled }
+        \\.x { text-combine-upright: digits 2; ruby-position: alternate; text-emphasis-style: filled open }
+        \\.w { -webkit-text-combine: horizontal; -webkit-ruby-position: after; -webkit-text-orientation: vertical-right; -webkit-writing-mode: vertical-rl; -webkit-text-emphasis: '*' green; -webkit-text-emphasis-position: over left }
+        \\.o { text-orientation: sideways-right; -webkit-ruby-position: before; text-emphasis: dot red; text-emphasis-position: auto }
+        \\.p { text-emphasis-position: right over; text-emphasis: open sesame black }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "a", .classes = &.{"a"}, .children = &.{
+            .{ .label = "r", .classes = &.{"r"} },
+            .{ .label = "v", .classes = &.{"v"} },
+            .{ .label = "s", .classes = &.{"s"} },
+            .{ .label = "x", .classes = &.{"x"} },
+        } },
+        .{ .label = "w", .classes = &.{"w"} },
+        .{ .label = "o", .classes = &.{"o"} },
+        .{ .label = "p", .classes = &.{"p"} },
+        .{ .label = "plain" },
+    };
+    try page.walk(&tree);
+    const Case = struct { label: []const u8, property: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "a", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "a", .property = "ruby-position", .text = "under" },
+        .{ .label = "a", .property = "ruby-align", .text = "center" },
+        .{ .label = "a", .property = "text-emphasis-style", .text = "open circle" },
+        .{ .label = "a", .property = "text-emphasis-color", .text = "rgb(0, 0, 255)" },
+        .{ .label = "a", .property = "text-emphasis-position", .text = "under left" },
+        // Inherited; `currentcolor` the element's own colour.
+        .{ .label = "r", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "r", .property = "ruby-position", .text = "under" },
+        .{ .label = "r", .property = "ruby-align", .text = "center" },
+        .{ .label = "r", .property = "text-emphasis-style", .text = "open circle" },
+        .{ .label = "r", .property = "text-emphasis-color", .text = "rgb(255, 0, 0)" },
+        .{ .label = "r", .property = "text-emphasis-position", .text = "under left" },
+        // `filled` alone: sesame in vertical-lr, a circle in sideways-rl,
+        // which is set across.
+        .{ .label = "v", .property = "text-emphasis-style", .text = "sesame" },
+        .{ .label = "s", .property = "text-emphasis-style", .text = "circle" },
+        // What is left out is not read.
+        .{ .label = "x", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "x", .property = "ruby-position", .text = "under" },
+        .{ .label = "x", .property = "text-emphasis-style", .text = "open circle" },
+        // The -webkit- names.
+        .{ .label = "w", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "w", .property = "ruby-position", .text = "under" },
+        .{ .label = "w", .property = "text-orientation", .text = "mixed" },
+        .{ .label = "w", .property = "writing-mode", .text = "vertical-rl" },
+        .{ .label = "w", .property = "text-emphasis-style", .text = "\"*\"" },
+        .{ .label = "w", .property = "text-emphasis-color", .text = "rgb(0, 128, 0)" },
+        .{ .label = "w", .property = "text-emphasis-position", .text = "over left" },
+        .{ .label = "o", .property = "text-orientation", .text = "sideways" },
+        .{ .label = "o", .property = "ruby-position", .text = "over" },
+        .{ .label = "o", .property = "text-emphasis-style", .text = "dot" },
+        .{ .label = "o", .property = "text-emphasis-color", .text = "rgb(255, 0, 0)" },
+        .{ .label = "o", .property = "text-emphasis-position", .text = "auto" },
+        .{ .label = "p", .property = "text-emphasis-style", .text = "open sesame" },
+        .{ .label = "p", .property = "text-emphasis-color", .text = "rgb(0, 0, 0)" },
+        .{ .label = "p", .property = "text-emphasis-position", .text = "over" },
+        // The initial values.
+        .{ .label = "plain", .property = "text-combine-upright", .text = "none" },
+        .{ .label = "plain", .property = "ruby-position", .text = "over" },
+        .{ .label = "plain", .property = "ruby-align", .text = "space-around" },
+        .{ .label = "plain", .property = "text-emphasis-style", .text = "none" },
+        .{ .label = "plain", .property = "text-emphasis-position", .text = "over" },
+    };
+    for (cases) |case| {
+        var buffer: [256]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup(case.property).?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s}'s {s}\n", .{ case.label, case.property });
+            return err;
+        };
+    }
+}

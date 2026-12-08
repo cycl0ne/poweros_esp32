@@ -89,4 +89,6 @@ u32 CharBidi(u32 char)
 u32 BracketPair(u32 char, *u32 other)
 /// The one or two characters a character is canonically, a step of its decomposition, into `into`: how many, 0 for none.
 u32 DecomposeChar(u32 char, *[2]u32 into)
+/// How a character stands in a column of vertical text: turned with the line, upright, or in the font's form for a column where it has one.
+unicode.VerticalOrientation CharOrientation(u32 char)
 ##end

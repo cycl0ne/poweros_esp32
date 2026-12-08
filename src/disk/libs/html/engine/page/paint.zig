@@ -61,6 +61,7 @@ const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const tree = @import("../tree.zig");
+const states = @import("../states.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
@@ -195,7 +196,28 @@ pub const Item = struct {
     ink: bool = false,
     /// A `stroke`'s width, in 64ths of a pixel.
     stroke: i32 = 0,
+    /// A `text` or `stroke` set down a column of vertical text (row 17's
+    /// part C2, since html.library 1.29): the `seam.Orientation` its
+    /// glyphs stand in, as graphics.library 0.65's `TEXTORIENT_` values;
+    /// 0 for one across. Its `x` and `width` are the strip it takes
+    /// across the column, `y` and `height` where it runs down it, and
+    /// `baseline` is the x of the line its glyphs stand on - the column's
+    /// middle line, or for a sideways one the turned baseline -, moved
+    /// as `x` is. It is set from its top down - from its bottom up where
+    /// it is read from right to left (`rtl`), or in `sideways-lr`
+    /// (`.sideways_left`) and not read from right to left
+    /// (`columnPoint`).
+    column: u8 = 0,
 };
+
+/// Where a text set down a column (`Item.column`) begins: the point
+/// graphics.library 0.65 draws it from with `RPTAG_TextOrientation` -
+/// on its middle line or turned baseline, at its top, or at its bottom
+/// where it is drawn up from there.
+pub fn columnPoint(item: *const Item) [2]i32 {
+    const up = (item.column == @intFromEnum(seam.Orientation.sideways_left)) != item.rtl;
+    return .{ item.baseline, if (up) item.y +| item.height else item.y };
+}
 
 /// The caret in a text field (`Painter.caret`): the field, where the
 /// caret and the other end of what is marked are in what it shows, in
@@ -1358,6 +1380,9 @@ pub const Painter = struct {
     paths: ?seam.Paths = null,
     /// The box whose background the canvas took: it draws none itself.
     canvas_from: ?*const Box = null,
+    /// The items of the display list the canvas was painted as (`page`),
+    /// from and up to: its ground and the background it took.
+    canvas_items: [2]usize = .{ 0, 0 },
     /// The root's opacity is the root element group's, laid over its
     /// background and its content together: its own group then fades
     /// nothing.
@@ -1377,6 +1402,9 @@ pub const Painter = struct {
     /// While a text's shadow is drawn: how far its lines are moved, and
     /// their colour.
     tint: ?Tint = null,
+    /// While a text set down a column is painted: where it is, for the
+    /// lines its decorations draw beside it (`columnLines`, since 1.29).
+    column_run: ?ColumnRun = null,
     /// The boxes with an outline painted so far in the stacking context
     /// - or box painted whole - being painted, drawn over its content
     /// (`drawOutlines`).
@@ -1614,7 +1642,8 @@ pub const Painter = struct {
                 var shadow = text;
                 shadow.x +|= dx;
                 shadow.y +|= dy;
-                shadow.baseline +|= dy;
+                // Down a column its baseline is a line across.
+                shadow.baseline +|= if (text.column != 0) dx else dy;
                 shadow.colour = colour;
                 shadow.lines = null;
                 shadow.ink = true;
@@ -1788,8 +1817,12 @@ pub const Painter = struct {
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
-        if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
-        if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
+        // Its left and right sides between those drawn: the whole of it
+        // where a fragment of a column has no top or bottom (since 1.29).
+        const over = if (sides[top]) b[top] else 0;
+        const under = if (sides[bottom]) b[bottom] else 0;
+        if (sides[left]) try p.rect(box, x, y + over, b[left], h - over - under, colourOf(st, e.border_color[left]));
+        if (sides[right]) try p.rect(box, x + w - b[right], y + over, b[right], h - over - under, colourOf(st, e.border_color[right]));
     }
 
     /// A box's border box with its corners rounded (CSS Backgrounds 3
@@ -2386,6 +2419,7 @@ pub const Painter = struct {
             }
         }
         p.canvas_from = from;
+        const canvas_start = p.list.len;
         try p.rect(root, 0, 0, width, height, ground);
         // The root element group (Compositing 1's §3.3) starts here: the
         // root's background in it, the canvas's own ground not.
@@ -2402,6 +2436,7 @@ pub const Painter = struct {
         }
         const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
         try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
+        p.canvas_items = .{ canvas_start, p.list.len };
         try p.unit(root, root.x, root.y, null, &.{});
         // Its transform and filter over what is on the canvas, not the
         // canvas's background.
@@ -3872,6 +3907,27 @@ pub const Painter = struct {
         // `list-style-image`'s picture.
         if (run.picture != null) return p.replacedContent(run, x + marker.x + run.x, y + marker.y + run.y);
         const f = try p.layout.face(marker.style.font);
+        if (item.frame.vertical()) {
+            // Beside a column's first line, set down it (since 1.29): its
+            // baseline as far from its block-start side - its right in
+            // `vertical-rl` - as `line.placeMarker` put it.
+            const o = line.orientationIn(item.style.text.writing_mode, marker.style);
+            const from = marker.first_baseline orelse 0;
+            const point = x + marker.x + (if (item.frame == .rl) marker.width - from else from);
+            return p.addText(marker.style, .{
+                .kind = .text,
+                .box = marker,
+                .x = x + marker.x,
+                .y = y + marker.y,
+                .width = marker.width,
+                .height = marker.height,
+                .colour = textColourOf(marker.style),
+                .font = f.font,
+                .text = run.text,
+                .baseline = point,
+                .column = @intFromEnum(o),
+            });
+        }
         try p.addText(marker.style, .{
             .kind = .text,
             .box = marker,
@@ -3886,12 +3942,214 @@ pub const Painter = struct {
         });
     }
 
+    /// A block's lines set down columns (row 17's part C2, since 1.29),
+    /// as `lines` paints lines across: each line's inline boxes - their
+    /// line-left side at the top of the column, at its bottom in
+    /// `sideways-lr` -, its text set down its column with the lines its
+    /// decorations draw beside it, its inline blocks; a `line-clamp`'s
+    /// last line, and a line `text-overflow` cuts, end with their mark at
+    /// the end of the column. A `::first-line`'s background, a summary's
+    /// triangle and a field's caret and selection are not drawn down a
+    /// column (not yet: vertical fields are row 17's part G).
+    fn columnLines(p: *Painter, block: *const Box, ls: *const box_mod.Lines, x: i32, y: i32, only: ?u32) Error!void {
+        const cx = x + block.border[left] + block.padding[left];
+        const cy = y + block.border[top] + block.padding[top];
+        const was_block = p.line_block;
+        p.line_block = .{ .box = block, .x = x, .y = y };
+        defer p.line_block = was_block;
+        const whole = only == null and p.coverage == null and !p.met_skipped and
+            (block.marker == null or block.flags.marker_outside) and p.layered.get(block) == null;
+        const owners = if (whole) null else try ownersOf(p.memory, ls);
+        defer if (owners) |o| p.memory.free(u32, o);
+        const want: u32 = only orelse no_owner;
+        const up = ls.frame == .lr_up;
+        const high = block.contentHeight();
+        const shown = @min(ls.lines.len, @as(usize, block.clamp_lines));
+        const overflow_mark = textOverflowOf(block);
+        for (ls.lines[0..shown], 0..) |ln, line_index| {
+            const frags = ls.fragments[ln.first..][0..ln.count];
+            const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
+            const mark_column = line.orientationIn(block.style.text.writing_mode, line_style);
+            var cut: ?Cut = null;
+            if (line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) {
+                if (block.clamp_ellipsis) |mark| cut = try p.cutColumn(block, line_style, ls, frags, mark, false, ln.rtl, mark_column, up);
+            } else if (overflow_mark) |mark| {
+                cut = try p.cutColumn(block, line_style, ls, frags, mark, true, ln.rtl, mark_column, up);
+            }
+            const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
+                try p.openFaded(block, block.line.?, cx, cy);
+            for (frags, ln.first..) |g, index| {
+                const own = if (owners) |o| o[g.item] else no_owner;
+                if (own != want and p.coverage == null) continue;
+                const item = ls.items[g.item];
+                const b = item.box;
+                // Along the line from its line-left end: what the mark
+                // takes the place of is not shown, as across.
+                const from = alongOf(g, high, up);
+                var at = from;
+                var length = g.height;
+                var start = g.start;
+                var end = g.end;
+                if (cut) |c| if (g.kind != .out) {
+                    if (if (c.rtl) at + length <= c.at else at >= c.at) continue;
+                    if (if (c.rtl) at < c.at else at + length > c.at) {
+                        const room = if (c.rtl) at + length - c.at else c.at - at;
+                        switch (g.kind) {
+                            .atomic => continue,
+                            .box => length = room,
+                            .text => {
+                                const kept = p.keptOf(ls, g, room, false, c.rtl) orelse continue;
+                                start = kept.start;
+                                end = kept.end;
+                                length = kept.width;
+                            },
+                            .out => {},
+                        }
+                        if (c.rtl) at = from + g.height - length;
+                    }
+                };
+                const gy = cy + (if (up) high - at - length else at);
+                switch (g.kind) {
+                    .box => {
+                        // Its line-left side at the column's top, at its
+                        // bottom read up; the sides along it whole.
+                        const first = g.left_edge and at == from;
+                        const last = g.right_edge and at + length == from + g.height;
+                        const sides = if (up) [4]bool{ last, true, first, true } else [4]bool{ first, true, last, true };
+                        try p.decorate(b, fragmentStyle(b, g), cx + g.x, gy, g.width, length, sides, null);
+                    },
+                    .atomic => if (!isLayer(b) or p.coverage != null) try p.atomically(b, x + b.x, y + b.y),
+                    .out => {},
+                    .text => try p.columnText(ls, g, @intCast(index), cx, gy, length, ls.text[start..end]),
+                }
+            }
+            if (faded) try p.add(.{ .kind = .ungroup, .box = block, .x = 0, .y = 0 });
+            if (want != no_owner) continue;
+            if (cut) |c| {
+                if (block.flags.hidden or textHidden(line_style)) continue;
+                try p.columnMark(c, block, line_style, mark_column, cx + ln.baseline, cy + (if (up) high - c.x - c.width else c.x), up);
+            }
+        }
+    }
+
+    /// A text fragment set down its column (`columnLines`): `text` of
+    /// it, `length` long from `y` down the column, with its shadows and
+    /// the lines its decorations draw beside it (`column_run`).
+    fn columnText(p: *Painter, ls: *const box_mod.Lines, g: box_mod.Fragment, index: u32, cx: i32, y: i32, length: i32, text: []const u8) Error!void {
+        const item = ls.items[g.item];
+        const b = item.box;
+        const st = item.style;
+        if (b.flags.hidden or textHidden(st)) return;
+        const face = item.face orelse return;
+        const o = g.orientation() orelse return;
+        var spacing = p.spacingIn(st);
+        spacing.word += g.word_spacing;
+        const sides = o.sides(&face.metrics);
+        const strip = cx + g.x;
+        const right_over = ls.frame != .lr_up;
+        const point = strip + (if (right_over) sides[1] else sides[0]);
+        const run = Item{
+            .kind = .text,
+            .box = b,
+            .x = strip,
+            .y = y,
+            .width = g.width,
+            .height = length,
+            .colour = textColourOf(st),
+            .font = face.font,
+            .text = text,
+            .baseline = point,
+            .spacing = spacing,
+            .lines = ls,
+            .fragment = index,
+            .rtl = g.rtl(),
+            .column = g.column,
+        };
+        const was = p.column_run;
+        p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o };
+        defer p.column_run = was;
+        if (p.coverage == null) try p.textShadows(b, st, run, !g.tab, face, strip, point, length, g.first_line);
+        if (!g.tab and text.len > 0) try p.addText(st, run);
+        p.coverage_lines = p.coverage != null;
+        defer p.coverage_lines = false;
+        try p.decorations(b, face, strip, point, length, g.first_line);
+    }
+
+    /// Where a line set down a column is cut for `mark` (`cutLine`):
+    /// its fragments seen along it from its line-left end, the mark set
+    /// as `column` says.
+    fn cutColumn(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, mark: []const u8, overflows: bool, rtl: bool, column: seam.Orientation, up: bool) Error!?Cut {
+        const high = block.contentHeight();
+        const seen = p.memory.alloc(box_mod.Fragment, frags.len) orelse return error.OutOfMemory;
+        defer p.memory.free(box_mod.Fragment, seen);
+        for (frags, seen) |g, *a| {
+            a.* = g;
+            a.x = alongOf(g, high, up);
+            a.width = g.height;
+        }
+        return p.cutLine(block, st, ls, seen, mark, overflows, rtl, column);
+    }
+
+    /// The mark a line set down a column is cut for (`cutColumn`), from
+    /// `y` down it - from its line-left end, up from its bottom in
+    /// `sideways-lr` -, on the line's baseline at `point`: in the block's
+    /// font and colour, one run.
+    fn columnMark(p: *Painter, c: Cut, block: *const Box, st: *const css.Style, o: seam.Orientation, point: i32, y: i32, up: bool) Error!void {
+        const sides = o.sides(&c.face.metrics);
+        try p.addText(st, .{
+            .kind = .text,
+            .box = block,
+            .x = point - (if (up) sides[0] else sides[1]),
+            .y = y,
+            .width = sides[0] + sides[1],
+            .height = c.width,
+            .colour = textColourOf(st),
+            .font = c.face.font,
+            .text = c.text,
+            .baseline = point,
+            .spacing = spacingOf(p.layout, st),
+            .rtl = c.rtl,
+            .column = @intFromEnum(o),
+        });
+    }
+
+    /// The lines `lines_` names beside a text set down a column, in
+    /// `colour` (CSS Text Decoration 3's 2.2 and 2.6): an underline as
+    /// `text-underline-position` puts it - beside a mixed or upright
+    /// text at the right of its font's line in Japanese, Korean and
+    /// Mongolian, at its left in the other languages, unless it says
+    /// `left` or `right`; a sideways one's as across, by the font -, an
+    /// overline at the over
+    /// side of the font's line, a line through its middle - a sideways
+    /// one's by the font -, as Blink draws them.
+    fn columnDecorationLines(p: *Painter, b: *const Box, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, run: ColumnRun) Error!void {
+        const m = face.metrics;
+        const t = @max(seam.unit, seam.roundPixels(m.underline_thickness));
+        if (lines_.underline) {
+            const pos = b.style.text.text_underline_position;
+            const from = if (!run.orientation.central())
+                (if (pos.under) -run.under else -(seam.roundPixels(m.underline_offset) + t))
+            else if (if (underlineRight(b)) !pos.left else pos.right)
+                run.over - t
+            else
+                -run.under;
+            const at = run.band(from, t);
+            try p.rect(b, at, run.y, t, run.length, colour);
+        }
+        if (lines_.overline) try p.rect(b, run.band(run.over - t, t), run.y, t, run.length, colour);
+        if (lines_.line_through) {
+            const from = if (run.orientation.central()) -@divTrunc(t, 2 * seam.unit) * seam.unit else seam.roundPixels(m.strikeout_offset);
+            try p.rect(b, run.band(from, t), run.y, t, run.length, colour);
+        }
+    }
+
     /// A block's lines: each line's inline boxes, text and inline
     /// blocks, in order - but what is inside an inline box painted as a
     /// layer of its own; with `only`, the `open` item of such a box,
     /// what is inside it alone (`ownersOf`).
     fn lines(p: *Painter, block: *const Box, x: i32, y: i32, only: ?u32) Error!void {
         const ls = block.lines orelse return;
+        if (ls.frame.vertical()) return p.columnLines(block, ls, x, y, only);
         const cx = x + block.border[left] + block.padding[left];
         const cy = y + block.border[top] + block.padding[top];
         const was_block = p.line_block;
@@ -3924,9 +4182,9 @@ pub const Painter = struct {
             // The mark in the line's style: `::first-line`'s on the first.
             const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
             if (line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) {
-                if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, mark, false, ln.rtl);
+                if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, mark, false, ln.rtl, null);
             } else if (overflow_mark) |mark| {
-                cut = try p.cutLine(block, line_style, ls, frags, mark, true, ln.rtl);
+                cut = try p.cutLine(block, line_style, ls, frags, mark, true, ln.rtl, null);
             }
             // `::first-line`'s opacity: the line laid down as one.
             const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
@@ -4046,11 +4304,16 @@ pub const Painter = struct {
     /// (CSS Overflow 3's 3.1). The end is the line's: its left where it
     /// reads from right to left (`rtl`), as Blink's `NGLineTruncator`
     /// takes it - each paragraph's own under `unicode-bidi: plaintext`.
-    fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, mark: []const u8, overflows: bool, rtl: bool) Error!?Cut {
+    ///
+    /// Down columns (`column`, since 1.29) `frags` are the line's along
+    /// it - `x` and `width` where each runs from the line-left end -, the
+    /// mark set as `column` says, and the edge the block's content box's
+    /// end down the column.
+    fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation) Error!?Cut {
         const face = try p.layout.face(st.font);
         const spacing = spacingOf(p.layout, st);
-        const mark_width = p.layout.fonts.width(face.font, mark, spacing);
-        const edge = block.contentWidth();
+        const mark_width = p.layout.fonts.lengthIn(face.font, mark, spacing, column, false);
+        const edge = if (column != null) block.contentHeight() else block.contentWidth();
         const far = std.math.maxInt(i32) / 4;
         const cut = Cut{ .at = 0, .x = 0, .text = mark, .face = face, .width = mark_width, .rtl = rtl };
         // Each fragment measured from the line's start side's edge - the
@@ -4201,11 +4464,11 @@ pub const Painter = struct {
         spacing.word += f.word_spacing;
         const text = ls.text[f.start..f.end];
         if (f.rtl() == rtl) {
-            const fit = fitText(p.layout.fonts, face.font, text, spacing, room, one, f.rtl());
+            const fit = fitText(p.layout.fonts, face.font, text, spacing, room, one, f.rtl(), f.orientation());
             if (fit.len == 0) return null;
             return .{ .start = f.start, .end = f.start + @as(u32, @intCast(fit.len)), .width = fit.width };
         }
-        const tail = fitTail(p.layout.fonts, face.font, text, spacing, room, one, f.rtl());
+        const tail = fitTail(p.layout.fonts, face.font, text, spacing, room, one, f.rtl(), f.orientation());
         if (tail.start == text.len) return null;
         return .{ .start = f.start + @as(u32, @intCast(tail.start)), .end = f.end, .width = tail.width };
     }
@@ -4285,6 +4548,10 @@ pub const Painter = struct {
     /// it names any.
     fn decorationLines(p: *Painter, b: *const Box, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!bool {
         if (!(lines_.underline or lines_.overline or lines_.line_through)) return false;
+        if (p.column_run) |run| {
+            try p.columnDecorationLines(b, lines_, colour, face, run);
+            return true;
+        }
         const m = face.metrics;
         const thickness = @max(seam.unit, seam.roundPixels(m.underline_thickness));
         if (lines_.underline) try p.rect(b, x, baseline + seam.roundPixels(m.underline_offset), w, thickness, colour);
@@ -4293,6 +4560,51 @@ pub const Painter = struct {
         return true;
     }
 };
+
+/// A text set down a column as the lines its decorations draw see it
+/// (`Painter.column_run`): the line its glyphs stand on, where it runs
+/// down the column, how far its font's line reaches toward the over and
+/// the under side, which side the over side is, and how it stands.
+const ColumnRun = struct {
+    point: i32,
+    y: i32,
+    length: i32,
+    over: i32,
+    under: i32,
+    /// The over side is the right: in all but `sideways-lr`.
+    right: bool,
+    orientation: seam.Orientation,
+
+    /// The left of a band `t` thick from `from` toward the over side of
+    /// the line the glyphs stand on.
+    fn band(r: ColumnRun, from: i32, t: i32) i32 {
+        return if (r.right) r.point + from else r.point - from - t;
+    }
+};
+
+/// Where a fragment of a line set down a column begins along it, from
+/// its line-left end: its top - its bottom, in `sideways-lr`.
+fn alongOf(g: box_mod.Fragment, high: i32, up: bool) i32 {
+    return if (up) high - g.y - g.height else g.y;
+}
+
+/// Whether a box's text is in Japanese, Korean or Mongolian (`lang`),
+/// whose underline in a column is at its right by default (CSS Text
+/// Decoration 3's 2.6, as its tests have it; Blink leaves Mongolian's
+/// at the left).
+fn underlineRight(b: *const Box) bool {
+    var at = b.node;
+    while (at) |n| : (at = n.parent) {
+        if (n.kind != tree.ELEMENT) continue;
+        const lang = std.mem.span(states.languageOf(n) orelse continue);
+        const primary = lang[0 .. std.mem.indexOfScalar(u8, lang, '-') orelse lang.len];
+        for ([_][]const u8{ "ja", "ko", "mn" }) |one| {
+            if (std.ascii.eqlIgnoreCase(primary, one)) return true;
+        }
+        return false;
+    }
+    return false;
+}
 
 /// A line cut for an ellipsis (`Painter.cutLine`): what starts at or
 /// past `at` across the block's content box is not shown, what crosses
@@ -4334,7 +4646,7 @@ fn joinsBefore(char: u21) bool {
 /// As much of `text` as fits in `room`, whole characters - a character
 /// and the marks that join it -: how many bytes, and how wide, read
 /// from right to left where `rtl`.
-fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool, rtl: bool) struct { len: usize, width: i32 } {
+fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool, rtl: bool, column: ?seam.Orientation) struct { len: usize, width: i32 } {
     var best: usize = 0;
     var best_width: i32 = 0;
     var at: usize = 0;
@@ -4349,7 +4661,7 @@ fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.
             next += n;
         }
         next = @min(next, text.len);
-        const w = fonts.widthRead(font, text[0..next], spacing, rtl);
+        const w = fonts.lengthIn(font, text[0..next], spacing, column, rtl);
         if (w > room) break;
         best = next;
         best_width = w;
@@ -4361,7 +4673,7 @@ fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.
 
 /// As much of the end of `text` as fits in `room`, whole characters -
 /// `fitText` from the other end: where it begins, and how wide it is.
-fn fitTail(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool, rtl: bool) struct { start: usize, width: i32 } {
+fn fitTail(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool, rtl: bool, column: ?seam.Orientation) struct { start: usize, width: i32 } {
     var best: usize = text.len;
     var best_width: i32 = 0;
     var at: usize = text.len;
@@ -4378,7 +4690,7 @@ fn fitTail(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.
             from = back;
             if (!joinsBefore(cp)) break;
         }
-        const w = fonts.widthRead(font, text[from..], spacing, rtl);
+        const w = fonts.lengthIn(font, text[from..], spacing, column, rtl);
         if (w > room) break;
         best = from;
         best_width = w;
@@ -4405,7 +4717,10 @@ fn textOverflowOf(block: *const Box) ?[]const u8 {
         if (owner.node) |n| if (tree.attribute(n, "autofocus") != null) return null;
     }
     const o = box_mod.usedOverflow(owner.style.box.overflow_x, owner.style.box.overflow_y);
-    if (o[0] == .visible) return null;
+    // Its overflow along its lines: down them where they are columns
+    // (since 1.29).
+    const axis: usize = if (block.lines) |ls| (if (ls.frame.vertical()) 1 else 0) else 0;
+    if (o[axis] == .visible) return null;
     const lay = owner.style.layout;
     // One value is the end edge's; two the left's and the right's.
     const end = if (lay.text_overflow_pair) lay.text_overflow[if (owner.style.text.direction == .rtl) 0 else 1] else lay.text_overflow[0];
