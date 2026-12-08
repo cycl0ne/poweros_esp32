@@ -4069,6 +4069,35 @@ test "a page drawn in parts (html.library 1.20): a page that filters what is und
     try testing.expect(!held.page.layers.apart);
 }
 
+test "a page drawn in parts: the page's part drawn round a piece only where what reads what is under it lands (Layers.readers) - anywhere where it is in a group that moves what it holds" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #head { position: fixed; top: 0; width: 100px; height: 10px; background: #FFFFFF }
+        \\#glass { width: 20px; height: 20px; margin-top: 20px; backdrop-filter: blur(4px) } #iso { isolation: isolate; margin-top: 300px }
+        \\#mix { width: 10px; height: 10px; background: #FF0000; mix-blend-mode: multiply }</style>
+        \\<div id=glass></div><div id=iso><div id=mix></div></div><div style="height: 500px"></div><div id=head></div>
+    , 100, 100);
+    defer laid.deinit();
+    const layers = &laid.page.layers;
+    try testing.expect(layers.apart);
+    try testing.expect(layers.reach >= 4);
+    // The glass at 20 to 40 down, the box that blends at 340 to 350.
+    try testing.expect(layers.readsIn(.{ 0, 0, 100, 30 }));
+    try testing.expect(layers.readsIn(.{ 0, 300, 100, 400 }));
+    try testing.expect(!layers.readsIn(.{ 0, 100, 100, 200 }));
+    try testing.expect(!layers.readsIn(.{ 0, 400, 100, 500 }));
+
+    var turned: Laid = undefined;
+    try turned.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #head { position: fixed; top: 0; width: 100px; height: 10px; background: #FFFFFF }
+        \\#turn { transform: translateY(300px) } #glass { width: 20px; height: 20px; backdrop-filter: blur(4px) }</style>
+        \\<div id=turn><div id=glass></div></div><div style="height: 500px"></div><div id=head></div>
+    , 100, 100);
+    defer turned.deinit();
+    try testing.expect(turned.page.layers.apart);
+    try testing.expect(turned.page.layers.readsIn(.{ 0, 400, 100, 500 }));
+}
+
 test "states styled again (E50): an element's boxes and items of lines found without walking every box - a link over lines, a list item's marker, an inline box a block splits; found again after each layout, a first line's style laid out" {
     const html =
         \\<!DOCTYPE html><style>body { margin: 0 } .n { width: 80px } a:hover { color: red; background: yellow } li:hover::marker { color: green }

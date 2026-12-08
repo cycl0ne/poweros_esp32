@@ -338,7 +338,10 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     if (effects) |*e| if (h.page.fx.backdrops) switch (part) {
         .all => whole = Whole.make(e, current, current),
         .page => {
-            const r = h.page.layers.reach;
+            // Only round a piece that something reading lands in: nothing
+            // in the others reads past them.
+            const piece = [4]i32{ current.min_x - x, current.min_y - y, current.max_x - x, current.max_y - y };
+            const r = if (h.page.layers.readsIn(piece)) h.page.layers.reach else 0;
             whole = Whole.make(e, .{ .min_x = current.min_x - r, .min_y = current.min_y - r, .max_x = current.max_x + r, .max_y = current.max_y + r }, current);
             if (whole != null) cull = .{ .min_x = cull.min_x - r, .min_y = cull.min_y - r, .max_x = cull.max_x + r, .max_y = cull.max_y + r };
         },
@@ -382,7 +385,8 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     // The viewport's part from its first bound shift, where nothing is
     // open before it (`paint.Layers.from`).
     const start: usize = if (part == .viewport) h.page.layers.from else 0;
-    for (h.page.display.items()[start..], start..) |*listed, index| {
+    const items = h.page.display.items();
+    for (items[start..], start..) |*listed, index| {
         if (index < past) continue;
         const over = part != .all and above.holds(index);
         const moves = part != .all and moving.holds(index);
@@ -420,7 +424,12 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
             .viewport => if (moves) {
                 continue;
             } else if (bound_depth == 0 and hidden == 0 and !over) {
-                if (paint.draws(listed.kind)) continue;
+                // With those after it up to the next that draws nothing,
+                // or is drawn over what is bound.
+                if (paint.draws(listed.kind)) {
+                    past = drawingRun(items, index, above.next());
+                    continue;
+                }
                 if (listed.kind == .group and !bareGroup(h, listed)) {
                     hidden += 1;
                     continue;
@@ -429,7 +438,12 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
             // The groups that move alone, the clips they are in kept and
             // the groups they are in, which are none.
             .moving => if (!moves and hidden == 0) {
-                if (paint.draws(listed.kind)) continue;
+                // With those after it up to the next that draws nothing,
+                // or moves.
+                if (paint.draws(listed.kind)) {
+                    past = drawingRun(items, index, moving.next());
+                    continue;
+                }
                 if (listed.kind == .group and !bareGroup(h, listed)) {
                     hidden += 1;
                     continue;
@@ -441,6 +455,8 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         if (hidden > 0) {
             if (listed.kind == .group) hidden += 1;
             if (listed.kind == .ungroup) hidden -= 1;
+            // With those after it up to the next that draws nothing.
+            if (paint.draws(listed.kind)) past = drawingRun(items, index, items.len);
             continue;
         }
         // Beyond what is drawn: passed by before it is copied - a long
@@ -959,6 +975,17 @@ fn beyondCull(item: *const paint.Item, sx: i32, sy: i32, cull: graphics.Rect) bo
         else => return false,
     };
     return right + reach <= cull.min_x or left - reach >= cull.max_x or bottom + reach <= cull.min_y or top - reach >= cull.max_y;
+}
+
+/// Where the run of drawing items from `from` ends: at the first after
+/// it that draws nothing - a clip, a shift, a group's start or end -, or
+/// at `stop`. They are passed by alike, none changing what the walk
+/// keeps.
+fn drawingRun(items: []const paint.Item, from: usize, stop: usize) usize {
+    const end = @min(stop, items.len);
+    var at = from + 1;
+    while (at < end and paint.draws(items[at].kind)) at += 1;
+    return at;
 }
 
 /// Whether a `group` item's group is drawn as if it were none

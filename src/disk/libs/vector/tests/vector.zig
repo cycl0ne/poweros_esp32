@@ -500,7 +500,7 @@ fn variedPaint() vector.Paint {
 test "revision 7: an image placed by a projective matrix with no depth paints as the matrix does" {
     const rig = try Rig.open();
     const vb = rig.vb;
-    try testing.expectEqual(@as(u16, 7), rig.library.revision);
+    try testing.expect(rig.library.revision >= 7);
     var flat_pens: [40 * 40]Pen = @splat(0);
     var deep_pens: [40 * 40]Pen = @splat(0);
     const flat_canvas = try canvasOver(vb, &flat_pens, 40, 40);
