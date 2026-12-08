@@ -181,7 +181,13 @@ pub const Flags = packed struct(u32) {
     /// It holds a ruby's base or annotation out of a ruby, which gets one
     /// as the builder leaves it (`ruby.adopt`).
     ruby_orphans: bool = false,
-    _: u6 = 0,
+    /// Positioned absolutely, its containing block's content in another
+    /// frame than one of the boxes between them lays its own out in
+    /// (`frame.zig`): laid out in its containing block's frame, its
+    /// place kept from that block's border box till the page is put
+    /// onto the physical frame.
+    placed_across: bool = false,
+    _: u5 = 0,
 };
 
 /// Whether a box and what it holds lay out the same whatever height

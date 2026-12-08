@@ -48,8 +48,19 @@
 //! baseline but what aligns it makes of its edges. What it adds to its
 //! parent's widths is its height so laid out (`crossingSizes`). A
 //! picture and a form control stay in their parent's frame. A page
-//! whose boxes are all `horizontal-tb` runs none of this: whether one
-//! is not is found as its boxes are made (`holdsVertical`).
+//! whose boxes are all `horizontal-tb` runs none of this: one that is
+//! not is met as the page is laid out, which is then laid out again
+//! with its boxes in their frames (`note`, `Page.layOutRoot`).
+//!
+//! **Positioned across frames.** A box positioned absolutely whose
+//! containing block lays its content out in another frame than a box
+//! between them does (`Flags.placed_across`) is laid out in its
+//! containing block's frame - its insets and its size seen there, its
+//! own content in its own frame -, its static position put into that
+//! frame from the block it was met in, the sides it is put at turned
+//! with it (`toAnchor`, `axisFrom`). Its place is kept from its
+//! containing block's border box till the page is put back
+//! (`placeBack`).
 //!
 //! **A page that starts at its right** - `vertical-rl`, or read right to
 //! left - is moved right by as far as what it draws reaches left of the
@@ -116,6 +127,39 @@ pub fn back(f: Frame, r: Rect, width: i32, height: i32) Rect {
         .lr => .{ .x = r.y, .y = r.x, .width = r.height, .height = r.width },
         .lr_up => .{ .x = r.y, .y = height - r.x - r.width, .width = r.height, .height = r.width },
     };
+}
+
+/// A physical rectangle in a box physically `width` by `height` put
+/// into frame `f` (`back` undone).
+pub fn into(f: Frame, r: Rect, width: i32, height: i32) Rect {
+    return switch (f) {
+        .horizontal => r,
+        .rl => .{ .x = r.y, .y = width - r.x - r.width, .width = r.height, .height = r.width },
+        .lr => .{ .x = r.y, .y = r.x, .width = r.height, .height = r.width },
+        .lr_up => .{ .x = height - r.y - r.height, .y = r.x, .width = r.height, .height = r.width },
+    };
+}
+
+/// How an axis of a frame lies on the physical ones: across (0) or down
+/// (1), and whether it runs the other way.
+const Lie = struct { physical: usize, back: bool };
+
+fn liesOf(f: Frame) [2]Lie {
+    return switch (f) {
+        .horizontal => .{ .{ .physical = 0, .back = false }, .{ .physical = 1, .back = false } },
+        .rl => .{ .{ .physical = 1, .back = false }, .{ .physical = 0, .back = true } },
+        .lr => .{ .{ .physical = 1, .back = false }, .{ .physical = 0, .back = false } },
+        .lr_up => .{ .{ .physical = 1, .back = true }, .{ .physical = 0, .back = false } },
+    };
+}
+
+/// Which axis of frame `from` - x (0) or y (1) - lies along axis `a` of
+/// frame `to`, and whether it runs the other way there.
+pub fn axisFrom(from: Frame, to: Frame, a: usize) struct { axis: usize, flipped: bool } {
+    const t = liesOf(to)[a];
+    const f = liesOf(from);
+    const i: usize = if (f[0].physical == t.physical) 0 else 1;
+    return .{ .axis = i, .flipped = f[i].back != t.back };
 }
 
 /// Whether two vertical frames run their blocks opposite ways.
@@ -249,32 +293,12 @@ fn contained(b: *const Box) bool {
     return box_mod.containOf(b) != 0;
 }
 
-/// Whether a page's boxes - `root` and those in it - hold one whose
-/// writing mode is vertical: found once its boxes are made, that a page
-/// whose boxes are all horizontal runs none of what is here.
-pub fn holdsVertical(root: *const Box) bool {
-    var at: ?*const Box = root;
-    while (at) |b| {
-        if (b.kind != .text and b.style.text.writing_mode != .horizontal_tb) return true;
-        if (b.marker) |m| {
-            if (m.style.text.writing_mode != .horizontal_tb) return true;
-        }
-        // Depth first, without a stack.
-        if (b.first) |c| {
-            at = c;
-            continue;
-        }
-        var up: ?*const Box = b;
-        at = null;
-        while (up) |u| : (up = u.parent) {
-            if (u == root) break;
-            if (u.next) |n| {
-                at = n;
-                break;
-            }
-        }
-    }
-    return false;
+/// A box met as a page not known to hold a vertical one is laid out:
+/// where it may have a frame of its own and its writing mode is
+/// vertical, the page is to be laid out again with its boxes in their
+/// frames (`Layout.vertical`). Its style is read as it is laid out.
+pub inline fn note(l: *Layout, b: *const Box) void {
+    if (b.style.text.writing_mode != .horizontal_tb and !l.vertical and mayTurn(b)) l.met_vertical = true;
 }
 
 /// The frame a box lays its content out in, laid out itself in `outer`:
@@ -285,21 +309,80 @@ pub fn holdsVertical(root: *const Box) bool {
 /// principal one, it lays its content out in that, as Blink has it
 /// (CSS Writing Modes 3's 8, csswg-drafts issue 3066).
 fn frameFor(b: *const Box, outer: Frame) Frame {
-    if (b.flags.anonymous or b.kind == .@"inline" or b.kind == .text or b.kind == .line_break) return outer;
-    if (b.flags.replaced or b.field != .none) return outer;
-    switch (b.part) {
-        .row_group, .row, .column_group, .column => return outer,
-        else => {},
-    }
+    if (!mayTurn(b)) return outer;
     const own = Frame.of(b.style.text.writing_mode);
     if (b.parent == null and own.vertical() != outer.vertical()) return outer;
     return own;
 }
 
+/// Whether a box may have a frame of its own (`frameFor`): from what
+/// the box itself says, its style not read.
+fn mayTurn(b: *const Box) bool {
+    if (b.flags.anonymous or b.kind == .@"inline" or b.kind == .text or b.kind == .line_break) return false;
+    if (b.flags.replaced or b.field != .none) return false;
+    return switch (b.part) {
+        .row_group, .row, .column_group, .column => false,
+        else => true,
+    };
+}
+
 /// The frame a box is laid out in: its parent's, the principal one for
-/// the root.
+/// the root - its containing block's for one placed across frames.
 pub fn outerOf(l: *const Layout, b: *const Box) Frame {
+    if (b.flags.placed_across) return placedFrame(l, position.containingBlockOf(b));
     return if (b.parent) |p| p.frame else l.principal;
+}
+
+/// The frame the boxes positioned in containing block `cb` are placed
+/// in: its content's - the principal one for the initial containing
+/// block.
+fn placedFrame(l: *const Layout, cb: ?*const Box) Frame {
+    return if (cb) |c| c.frame else l.principal;
+}
+
+/// The box whose border box the places in containing block `cb` are
+/// kept from: the block an inline one is in; none for the initial
+/// containing block.
+fn anchorOf(cb: ?*Box) ?*Box {
+    const c = cb orelse return null;
+    return if (c.kind == .@"inline") position.containerOf(c) else c;
+}
+
+/// Whether a box positioned absolutely is placed across frames: a box
+/// between it and its containing block lays its content out in another
+/// frame than that block does.
+fn placedAcross(l: *const Layout, b: *const Box) bool {
+    const cb = position.containingBlockOf(b);
+    const f = placedFrame(l, cb);
+    const anchor = anchorOf(cb);
+    var at = position.containerOf(b);
+    while (at) |x| : (at = position.containerOf(x)) {
+        if (x == anchor) return false;
+        if (x.frame != f) return true;
+    }
+    return false;
+}
+
+/// A rectangle in `from`'s content - of its frame, from the top left of
+/// its border box there - put into the content of `anchor`, a box above
+/// it, through the frames of the boxes between (the page's, in the
+/// principal frame, for none). Their places and sizes are as their
+/// containers laid them out, in the frames they are laid out in.
+pub fn toAnchor(l: *const Layout, from: *const Box, rect: Rect, anchor: ?*const Box) Rect {
+    var r = rect;
+    var at: ?*const Box = from;
+    while (at) |x| {
+        if (x == anchor) break;
+        const o = outerOf(l, x);
+        if (x.frame != o) {
+            const w, const h = if (o.vertical()) .{ x.height, x.width } else .{ x.width, x.height };
+            r = into(o, back(x.frame, r, w, h), w, h);
+        }
+        r.x += x.x;
+        r.y += x.y;
+        at = if (x.flags.placed_across) anchorOf(position.containingBlockOf(x)) else position.containerOf(x);
+    }
+    return r;
 }
 
 /// Whether a box has its style seen in its own frame now - it is being
@@ -335,11 +418,13 @@ fn icbAlong(l: *const Layout, f: Frame) i32 {
 /// item's block is its line or area, which its container's style does
 /// not give. Percentages of the flow's width are of that room - but a
 /// flex or grid item's where its line or area is not known yet, as it is
-/// measured, where they are none (`Room.known`).
+/// measured, where they are none (`Room.known`). A box positioned
+/// absolutely has what its containing block's height and its insets
+/// leave it.
 fn roomAlong(l: *Layout, b: *Box, known: ?i32) Room {
     const icb = icbAlong(l, b.frame);
     const p = position.containerOf(b) orelse return .{ .width = known orelse icb };
-    if (box_mod.isFlexContainer(p) or box_mod.isGridContainer(p)) return .{ .width = known orelse icb, .known = known != null };
+    if (b.out.absolutely() or box_mod.isFlexContainer(p) or box_mod.isGridContainer(p)) return .{ .width = known orelse icb, .known = known != null };
     // Seen in the frame `b` is laid out in, which `p` lays out in.
     const st = p.style.box;
     const bp = flow.fixedBorderPadding(p.style, top, bottom);
@@ -357,10 +442,14 @@ const Room = struct {
     known: bool = true,
 };
 
-/// `b` and the boxes in it given their frames - `b` laid out in `outer`
+/// `b` and the boxes in it given their frames - `b` laid out in `outer`,
+/// or in its containing block's frame where it is placed across frames
 /// - and the styles they are laid out with, seen in the frame they are
 /// laid out in; a frame root's in its own frame made ready.
-pub fn enter(l: *Layout, b: *Box, outer: Frame) Error!void {
+pub fn enter(l: *Layout, b: *Box, parent_frame: Frame) Error!void {
+    var outer = parent_frame;
+    b.flags.placed_across = b.out.absolutely() and placedAcross(l, b);
+    if (b.flags.placed_across) outer = placedFrame(l, position.containingBlockOf(b));
     b.frame = frameFor(b, outer);
     if (b.frame != outer) {
         // A writing mode of its own: a formatting context of its own
@@ -528,7 +617,10 @@ pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
     defer l.spans = spans;
     const waiting_mark = l.waiting.len;
     defer l.waiting.len = waiting_mark;
-    const known: ?i32 = if (measure.box == b) measure.own_basis else null;
+    // The room it has where that is known: one its containing block
+    // gives it (`position.layOut`), else the height of the block it is
+    // in as it is measured.
+    const known: ?i32 = if (l.crossing.box == b) l.crossing.room else if (measure.box == b) measure.own_basis else null;
     l.measure = .{};
     l.subgrid = null;
     l.spans = null;
@@ -600,11 +692,27 @@ fn settleIn(l: *Layout, container: *Box, parent: *Box, f: Frame) Error!void {
             },
             .text, .line_break => restore(l, c),
             .block, .inline_block => {
-                if (f.vertical()) ownBack(c, f, container.width, container.height);
+                if (c.flags.placed_across) {
+                    placeBack(l, c, container);
+                } else if (f.vertical()) ownBack(c, f, container.width, container.height);
                 try settle(l, c);
             },
         }
     }
+}
+
+/// A box placed across frames put onto the physical frame: its place,
+/// size and edges, of its containing block's frame from the border box
+/// of the box they are kept from (`anchorOf`), put back there and then
+/// kept from `container`'s, as every box's - both physical already.
+fn placeBack(l: *const Layout, b: *Box, container: *const Box) void {
+    const cb = position.containingBlockOf(b);
+    const anchor = anchorOf(cb);
+    const w, const h = if (anchor) |a| .{ a.width, a.height } else .{ l.viewport_width, l.viewport_height };
+    ownBack(b, placedFrame(l, cb), w, h);
+    const at = position.originIn(container, anchor);
+    b.x -= at[0];
+    b.y -= at[1];
 }
 
 /// A box's own place, size and edges, of frame `f` in a box `width` by

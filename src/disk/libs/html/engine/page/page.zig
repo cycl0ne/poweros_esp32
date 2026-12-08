@@ -38,7 +38,6 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const flow = @import("flow.zig");
-const frame_mod = @import("frame.zig");
 const paint = @import("paint.zig");
 const fx_mod = @import("fx.zig");
 const forms_mod = @import("forms.zig");
@@ -489,9 +488,9 @@ pub const Page = struct {
         b.first = !page.styled_once;
         page.motions.begin();
         page.root = try b.build(page.document.node);
-        // A box whose writing mode is vertical: the page's boxes given
-        // their frames as it is laid out (`frame.zig`).
-        page.layout.vertical = if (page.root) |r| frame_mod.holdsVertical(r) else false;
+        // New boxes: whether one's writing mode is vertical is met again
+        // as they are laid out (`layOutRoot`).
+        page.layout.vertical = false;
         page.styled_once = true;
         if (b.motion_started) page.motion_started = true;
         try page.motions.sweep(page.memory, s, page.cascade);
@@ -618,6 +617,14 @@ pub const Page = struct {
     /// view at the page's start.
     fn layOutRoot(page: *Page, root: *Box, width: i32, height: i32) Error!void {
         try flow.layoutRoot(&page.layout, root, width, height);
+        // A box whose writing mode is vertical met as a page laid out as
+        // one that holds none: laid out again, its boxes in their frames
+        // (`frame.zig`) - from now on, till its boxes are made again.
+        if (page.layout.met_vertical and !page.layout.vertical) {
+            page.layout.vertical = true;
+            page.forget();
+            try flow.layoutRoot(&page.layout, root, width, height);
+        }
         page.view[0] += page.layout.lead - page.lead;
         page.lead = page.layout.lead;
     }

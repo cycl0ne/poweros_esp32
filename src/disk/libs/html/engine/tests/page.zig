@@ -4539,3 +4539,29 @@ test "orthogonal flows (row 17): a vertical scroller's bar along its lines at th
     try expectRect(&laid, "ltr", .{ 0, 0, 20, 35 });
     try expectRect(&laid, "rtl", .{ 0, 50, 20, 35 });
 }
+
+test "positioned across frames (row 17): insets in the containing block's frame, a static position put into it from the block it was met in, an orthogonal one sized down what its insets leave" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .cb { position: relative } #cb { width: 200px; height: 100px }
+        \\#v { writing-mode: vertical-rl; width: 50px; height: 80px } .a { position: absolute; width: 10px; height: 10px }
+        \\#b { right: 5px; bottom: 5px } #c { position: absolute; writing-mode: vertical-lr; left: 0; top: 0; bottom: 0 }
+        \\#c div { width: 20px; height: 30px } #cb2 { writing-mode: vertical-rl; width: 100px; height: 150px }
+        \\#h { writing-mode: horizontal-tb; width: 60px; height: 40px } #e { top: 5px; left: 5px }</style>
+        \\<body><div class=cb id=cb><div id=v><div class=a id=a></div><div class=a id=b></div></div><div id=c><div></div></div></div>
+        \\<div class=cb id=cb2><div id=h><div class=a id=d></div><div class=a id=e></div></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "v", .{ 0, 0, 50, 80 });
+    // Met in a vertical-rl block: at its top right.
+    try expectRect(&laid, "a", .{ 40, 0, 10, 10 });
+    try expectRect(&laid, "b", .{ 185, 85, 10, 10 });
+    // As wide as its column of content is high, as high as its insets
+    // let it be.
+    try expectRect(&laid, "c", .{ 0, 0, 20, 100 });
+    // A horizontal block in a vertical-rl containing block: at its left,
+    // its top left the static position of what is met in it.
+    try expectRect(&laid, "h", .{ 40, 100, 60, 40 });
+    try expectRect(&laid, "d", .{ 40, 100, 10, 10 });
+    try expectRect(&laid, "e", .{ 5, 105, 10, 10 });
+}

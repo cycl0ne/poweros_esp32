@@ -119,10 +119,13 @@ pub const Layout = struct {
     /// The frame of the page's principal writing mode, which its initial
     /// containing block is laid out in (`frame.principalOf`).
     principal: box_mod.Frame = .horizontal,
-    /// The page holds a box whose writing mode is vertical: found as its
-    /// boxes are made (`frame.holdsVertical`); its boxes are given their
-    /// frames as it is laid out.
+    /// The page holds a box whose writing mode is vertical: its boxes are
+    /// given their frames as it is laid out. Met as a page not known to
+    /// hold one is laid out (`met_vertical`, `frame.note`), which is then
+    /// laid out again so (`Page.layOutRoot`), and known till its boxes
+    /// are made again - a page that holds none pays nothing more.
     vertical: bool = false,
+    met_vertical: bool = false,
     /// An orthogonal flow laid out, and the room it has along its lines,
     /// where it is known: what its least and greatest widths' percentages
     /// and `stretch` are of as it is measured (`frame.zig`).
@@ -565,6 +568,12 @@ const default_width: i32 = 300 * seam.unit;
 const default_height: i32 = 150 * seam.unit;
 const no_limit: i32 = std.math.maxInt(i32) / 2;
 
+/// That size across and down in the frame a box is laid out in: its
+/// width along the blocks of a vertical one (`frame.zig`).
+fn defaultSize(box: *const Box) [2]i32 {
+    return if (box.frame.vertical()) .{ default_height, default_width } else .{ default_width, default_height };
+}
+
 /// A replaced box's natural size and ratio, in 64ths.
 const Natural = struct {
     width: ?i32 = null,
@@ -675,8 +684,8 @@ fn clampSize(v: i32, least: i32, most: i32) i32 {
 pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w: i32, bp_h: i32) [2]i32 {
     const st = box.style.box;
     const n = naturalOf(box);
-    const default_w: i32 = if (n.defaults) default_width else 0;
-    const default_h: i32 = if (n.defaults) default_height else 0;
+    const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
+    const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
     const least_w = specified(l, box, st.min_width, cb_width, bp_w, null, 0) orelse 0;
     const most_w = @max(least_w, specified(l, box, st.max_width, cb_width, bp_w, null, 0) orelse no_limit);
     const least_h = specified(l, box, st.min_height, cb_height, bp_h, null, 0) orelse 0;
@@ -710,8 +719,8 @@ pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w
 /// takes them.
 pub fn naturalSize(box: *Box, cb_width: ?i32, bp_w: i32) [2]i32 {
     const n = naturalOf(box);
-    const default_w: i32 = if (n.defaults) default_width else 0;
-    const default_h: i32 = if (n.defaults) default_height else 0;
+    const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
+    const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
     const r = n.ratio orelse return .{ n.width orelse default_w, n.height orelse default_h };
     const w = n.width orelse if (n.height) |nh| through(nh, r[0], r[1]) else if (cb_width) |cw| @max(0, cw - box.margin[left] - box.margin[right] - bp_w) else default_w;
     const h = if (n.width == null and n.height != null) n.height.? else through(w, r[1], r[0]);
@@ -865,6 +874,7 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     l.waiting.clear();
     l.root = root;
     l.lead = 0;
+    l.met_vertical = false;
     // A page whose writing mode is vertical: laid out in its frame
     // turned, the initial containing block with it, and put back once
     // all is placed (`frame.zig`).
@@ -1178,6 +1188,7 @@ fn layoutOwn(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
 pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     try l.stopped();
     l.fresh +%= 1;
+    frame_mod.note(l, box);
     if (box.part == .wrapper) {
         // The boxes positioned in the table laid out once it is.
         const waiting_mark = l.waiting.len;
@@ -2144,6 +2155,7 @@ pub fn layoutAtomic(l: *Layout, box: *Box, cb: Containing) Error!void {
 /// orthogonal flow's its height laid out in its own frame
 /// (`frame.crossingSizes`).
 pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
+    frame_mod.note(l, box);
     if (frame_mod.crossing(l, box)) return frame_mod.crossingSizes(l, box);
     var s = try contentSizes(l, box);
     // A scroll container's bar beside them: where it always has one, and
