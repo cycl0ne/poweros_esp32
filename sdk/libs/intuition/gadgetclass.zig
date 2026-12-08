@@ -210,7 +210,10 @@ pub const GA_MenuButton = GA_Dummy + 0x34;
 /// (`GM_HOVER`), and show the pointer it answers while the pointer is
 /// over it: a page that lights what is under the pointer and shows the
 /// hand over a link. strgclass's gadgets are made with it. `OM_NEW`,
-/// `OM_SET`, `OM_GET`; since intuition 1.124.
+/// `OM_SET`, `OM_GET`; since intuition 1.124. A gadget that has the input
+/// with no button held - a line of text being typed into - holds
+/// nothing: the moves are told while it has it, to it and to the others,
+/// since intuition 1.129.
 pub const GA_HoverMoves = GA_Dummy + 0x35;
 
 // --- the gadget -------------------------------------------------------------
@@ -434,7 +437,9 @@ pub const GM_POPDOWN: MethodID = 10;
 /// window under the pointer, active or not. Answer the pointer intuition
 /// shows while the pointer is over you, a `windows.POINTERTYPE_*`: 0 for
 /// the window's own. The answer to a leave is not read. Since intuition
-/// 1.124.
+/// 1.124. A gadget that has the input with no button held holds nothing:
+/// since intuition 1.129 it and the others hear the moves while it has
+/// it - the gadget with the input between its `GM_HANDLEINPUT`s.
 pub const GM_HOVER: MethodID = 11;
 
 /// GM_HOVER.

@@ -13131,6 +13131,89 @@ test "the pointer: the system's by name, and the one the gadget under it answers
     try tearDown(ib);
 }
 
+test "the pointer (1.129): a line of text with the input and no button held holds nothing - the pointer is the one of what is under it, held it stays the text pointer" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const wn = intuition.windows;
+    const gc = intuition.gadgetclass;
+    const ie = sdk.devices.inputevent;
+    const it = ib.iface();
+    const display = try Display.up(ib);
+    const pointer = @import("input/pointer.zig");
+
+    const cl = it.MakeClass(null, classusr.GADGETCLASS, null, @sizeOf(HoverSeen)).?;
+    cl.dispatcher.entry = &hoverDispatch;
+    cl.user_data = @intFromPtr(ib);
+    const told = it.NewObjectTagList(cl, null, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 2 },
+        .{ .tag = gc.GA_Top, .data = 14 },
+        .{ .tag = gc.GA_Width, .data = 20 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.GA_HoverMoves, .data = 1 },
+        .{},
+    }).?;
+    const field = it.NewObjectTagList(null, classusr.STRGCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 2 },
+        .{ .tag = gc.GA_Top, .data = 26 },
+        .{ .tag = gc.GA_Width, .data = 50 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.STRINGA_MaxChars, .data = 16 },
+        .{ .tag = gc.GA_Previous, .data = @intFromPtr(told) },
+        .{},
+    }).?;
+    const w = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Left, .data = 0 },
+        .{ .tag = wn.WA_Top, .data = 0 },
+        .{ .tag = wn.WA_Width, .data = 60 },
+        .{ .tag = wn.WA_Height, .data = 40 },
+        .{ .tag = wn.WA_Gadgets, .data = @intFromPtr(told) },
+        .{ .tag = wn.WA_Activate, .data = 1 },
+        .{ .tag = wn.WA_PointerType, .data = wn.POINTERTYPE_CROSSHAIR },
+        .{},
+    }).?;
+    pointer.mouseSeen(ib);
+    const seen = intuition.instData(HoverSeen, cl, told);
+
+    // Pressed, the line of text has the input and the text pointer.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 30);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    click(ib, 10, 30);
+    try testing.expect(ib.input.active == field);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    // Off it, the window's own; over the gadget told of the moves, told
+    // and its hand; back over the line, the text pointer - the input
+    // the line's all the while.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 56, 37);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_CROSSHAIR), ib.pointer.named);
+    try testing.expect(ib.input.active == field);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 18);
+    try testing.expectEqual(@as(u32, 1), seen.moves);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_LINK), ib.pointer.named);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 30);
+    try testing.expectEqual(@as(u32, 1), seen.leaves);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    try testing.expect(ib.input.active == field);
+    // Pressed in it and dragged off, the button held: the text pointer
+    // still, nothing else told; let go, what is under it.
+    pointerEvent(ib, ie.IECODE_LBUTTON, 12, 30);
+    const dragged: ie.InputEvent = .{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .qualifier = ie.IEQUALIFIER_LEFTBUTTON, .x = 12, .y = 18 };
+    _input.handle(ib, &dragged);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_TEXT), ib.pointer.named);
+    try testing.expectEqual(@as(u32, 1), seen.moves);
+    pointerEvent(ib, ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX, 12, 18);
+    try testing.expectEqual(@as(u32, 2), seen.moves);
+    try testing.expectEqual(@as(u8, wn.POINTERTYPE_LINK), ib.pointer.named);
+
+    const screen: *intuition.Screen = @ptrFromInt(windowAttr(ib, w, wn.WA_Screen));
+    it.CloseWindow(w);
+    try testing.expect(it.CloseScreen(screen));
+    it.DisposeObject(told);
+    it.DisposeObject(field);
+    try testing.expect(it.FreeClass(cl));
+    display.down(ib);
+    try tearDown(ib);
+}
+
 test "a drag: the picture on the board following the pointer, the screen saying so, the window under the drop, flown back, ended by a close" {
     const ib = try setUp();
     defer kexec.deinit();
