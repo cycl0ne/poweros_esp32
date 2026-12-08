@@ -7,6 +7,7 @@ const build_fetched = @import("fetched.zig");
 
 const fontsDir = build_fetched.fontsDir;
 const hasFontSources = build_fetched.hasFontSources;
+const hasFontFile = build_fetched.hasFontFile;
 const liberation_dir = build_fetched.liberation_dir;
 
 /// What `addHostTools` takes from the build so far.
@@ -85,7 +86,7 @@ fn addSvgSuite(b: *std.Build, step: *std.Build.Step, svgcompare: *std.Build.Step
 /// Where scripts/fetch-wpt.sh puts web-platform-tests.
 const wpt_dir = "toolchain/wpt";
 
-/// The directories of reftests the plan's rows 4 to 13 check against
+/// The directories of reftests the plan's rows 4 to 17 check against
 /// (docs/html-css-plan.md §4), each run as a step of its own.
 const reftest_folders = [_][]const u8{
     "css/CSS2/normal-flow",       "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
@@ -104,14 +105,15 @@ const reftest_folders = [_][]const u8{
     "css/motion",                 "css/css-grid",                  "html/rendering",
     "html/semantics",             "css/css-scroll-snap",           "css/css-contain",
     "css/css-conditional",        "css/css-multicol",              "css/css-break",
-    "css/css-animations",         "css/css-transitions",
+    "css/css-animations",         "css/css-transitions",           "css/css-writing-modes",
+    "css/css-ruby",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
 /// `reftest_folders`, side by side, and a `--summary` of their reports
 /// against the tests that pass today. Without web-platform-tests the step
 /// says how to fetch them.
-fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8) void {
+fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallback: ?[]const u8) void {
     const io = b.graph.io;
     b.build_root.handle.access(io, wpt_dir ++ "/fonts/Ahem.ttf", .{}) catch {
         step.dependOn(&b.addFail("wpt-reftests: there is no " ++ wpt_dir ++ "/fonts - scripts/fetch-wpt.sh fetches web-platform-tests").step);
@@ -129,6 +131,7 @@ fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Ste
         run.setName(b.fmt("htmlcompare --report {s}", .{folder}));
         run.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
         if (fonts) |dir| run.addArgs(&.{ "--fonts", dir });
+        if (fallback) |file| run.addArgs(&.{ "--fallback", file });
         run.addArg("--report");
         const report = run.addOutputFileArg("report");
         run.addArg(folder);
@@ -417,20 +420,27 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare_brotli.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("brotli", htmlcompare_brotli);
     const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
+    // The font a character the asked-for face lacks is drawn in, as
+    // font.prefs' FALLBACK names `cjk-jp.font` on the machine: Noto Sans
+    // CJK, the first font of its collection (Japanese).
+    const cjk_path = build_fetched.devanagari_dir ++ "/" ++ build_fetched.cjk_file;
+    const cjk: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontFile(b, dir, cjk_path)) b.pathJoin(&.{ dir, cjk_path }) else null) else null;
     const run_htmlcompare = b.addRunArtifact(htmlcompare);
     run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
     if (liberation) |dir| run_htmlcompare.addArgs(&.{ "--fonts", dir });
+    if (cjk) |file| run_htmlcompare.addArgs(&.{ "--fallback", file });
     if (b.args) |args| run_htmlcompare.addArgs(args);
     b.step("htmlcompare", "Draw web-platform-tests' reftests as html.library does: htmlcompare --out DIR <test> ...").dependOn(&run_htmlcompare.step);
     // The corpus of real pages against Chrome's boxes of them.
     const run_corpus = b.addRunArtifact(htmlcompare);
     if (liberation) |dir| run_corpus.addArgs(&.{ "--fonts", dir });
+    if (cjk) |file| run_corpus.addArgs(&.{ "--fallback", file });
     run_corpus.addArgs(&.{ "--corpus", b.pathFromRoot("toolchain/html-corpus") });
     run_corpus.has_side_effects = true;
     run_corpus.stdio = .inherit;
     if (b.args) |args| run_corpus.addArgs(args);
     b.step("html-corpus", "Lay out the corpus of real pages (scripts/fetch-html-corpus.py) as html.library does and hold their elements' boxes against Chrome's: how many are within a pixel; -- --detail names the first that are not").dependOn(&run_corpus.step);
-    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, cjk);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{

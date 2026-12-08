@@ -27,6 +27,11 @@
 //! the slant, the nearest weight - and opened at its em in 64ths of a
 //! pixel, its ascender and its descender each rounded to whole pixels,
 //! the half up, as truetype.library opens one at an em (`TTSIZE_EM`).
+//! A cluster the face's font has no glyphs for is drawn in the fallback
+//! font (`--fallback`: the build hands it Noto Sans CJK's Japanese, as
+//! font.prefs' FALLBACK names `cjk-jp.font` on the machine) where that
+//! has them, at the same em on the same baseline, the line keeping the
+//! face's measures - as graphics.library draws a fallback's glyph.
 //!
 //! **A page's own fonts** (`@font-face`) are made as html.library 1.7
 //! makes them (`page/_webfont.zig`): a source read from the checkout -
@@ -80,13 +85,15 @@
 //! run.
 //!
 //! Usage:
-//! - `htmlcompare --wpt DIR [--fonts DIR] [--out DIR] [--boxes] TEST ...`
+//! - `htmlcompare --wpt DIR [--fonts DIR] [--fallback FILE] [--out DIR]
+//!   [--boxes] TEST ...`
 //!   - tests by their path in the checkout, a verdict each; with `--out`,
 //!   a PNG of each reftest: the test, its first reference that failed
 //!   (or its first), and where they differ, side by side. With `--boxes`,
 //!   each runs in this process, its boxes printed, and a check-layout
 //!   test's every value that is not as the page has it.
-//! - `htmlcompare --wpt DIR [--fonts DIR] --report FILE FOLDER` - every
+//! - `htmlcompare --wpt DIR [--fonts DIR] [--fallback FILE] --report
+//!   FILE FOLDER` - every
 //!   reftest and check-layout test under the folder, a line each into
 //!   the report: the verdict
 //!   (`pass`, `fail`, `skip`, `crash`, `timeout`, `error`), the pixels
@@ -97,7 +104,8 @@
 //!   on it that no longer passes fails the run; one that passes and is
 //!   not on it is named. With `--write`, LIST is written again as what
 //!   passes now.
-//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes]
+//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--fallback FILE] [--size
+//!   WxH] [--boxes]
 //!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
 //!   its boxes printed, where each is on the page and how large. With
 //!   `--act`, what a user does done to it first, as html.library's
@@ -106,7 +114,8 @@
 //!   (its characters as keys), `key=NAME` (`tab`, `enter`, `left`,
 //!   `right`, `up`, `down`, `home`, `end`, `backspace`, `delete`,
 //!   `escape`, `space`, each with `shift-` before it for Shift).
-//! - `htmlcompare --fonts DIR --corpus DIR [--detail [--sizes]]` - each
+//! - `htmlcompare --fonts DIR [--fallback FILE] --corpus DIR [--detail
+//!   [--sizes]]` - each
 //!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
 //!   size Chrome laid it out at, its text measured as Chrome measured it
 //!   there - its advances as the outline has them, added up and rounded
@@ -449,6 +458,9 @@ const Face = struct {
     /// Its glyphs have layers in colour (`COLR`), painted.
     colour: bool = false,
     split: ?Split = null,
+    /// The face a cluster its font has no glyphs for is drawn in: the
+    /// fallback font (`--fallback`) at the same em; null without one.
+    fallback: ?*const Face = null,
 
     /// The font's units to pixels.
     fn scale(face: *const Face) f32 {
@@ -514,10 +526,10 @@ const Composite = struct {
 
     /// Which part draws `char`: the first that holds it, can be had and
     /// has its glyph, or `count` for the rest. Where the rest has none
-    /// either, the first part that holds it draws its mark of none - as
-    /// the system draws one in the face asked for once its fallback
-    /// families have none, the host having no fallbacks -; a control
-    /// character, which no font draws, stays with the rest.
+    /// either, nor its fallback, the first part that holds it draws its
+    /// mark of none - as the system draws one in the face asked for once
+    /// its fallback families have none -; a control character, which no
+    /// font draws, stays with the rest.
     fn ownerOf(c: *Composite, char: u32) usize {
         var first: ?usize = null;
         for (c.parts[0..c.count], 0..) |*part, i| {
@@ -547,7 +559,22 @@ fn hasChar(face: *const Face, char: u32) bool {
         },
         .caps => {},
     };
-    return tt.outline.glyphIndex(&face.font, char) != 0;
+    if (tt.outline.glyphIndex(&face.font, char) != 0) return true;
+    const other = face.fallback orelse return false;
+    return tt.outline.glyphIndex(&other.font, char) != 0;
+}
+
+/// Whether the face of one font `face` has a glyph for every character
+/// of `cluster` - a character that is not shown, or a control, which no
+/// font draws, counting as had.
+fn hasCluster(face: *const Face, cluster: []const u8) bool {
+    var at: usize = 0;
+    while (at < cluster.len) {
+        const char = decodeAt(cluster, &at);
+        if (char < 0x20 or (char >= 0x7F and char <= 0x9F) or unseen(char)) continue;
+        if (tt.outline.glyphIndex(&face.font, char) == 0) return false;
+    }
+    return true;
 }
 
 /// A face of a page's own font: its rule, and its face once opened.
@@ -706,6 +733,10 @@ const GlyphAdder = struct {
 const Fonts = struct {
     files: std.ArrayList(*FontFile) = .empty,
     faces: std.ArrayList(*Face) = .empty,
+    /// The font a cluster the face asked for has no glyphs for is drawn
+    /// in, as font.prefs' FALLBACK names one on the machine: the first
+    /// font of `--fallback`'s file, by no family's name; null without.
+    fallback: ?*FontFile = null,
     /// Text measured as Chrome measures it, its advances not rounded.
     fractional: bool = false,
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
@@ -749,6 +780,36 @@ const Fonts = struct {
     fn addFile(f: *Fonts, io: Io, path: []const u8) void {
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch return;
         f.add(bytes);
+    }
+
+    /// The fallback font: the first font of the file at `path` - of a
+    /// collection, its first (Noto Sans CJK's Japanese).
+    fn addFallback(f: *Fonts, io: Io, path: []const u8) void {
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch fatal("{s}: not read", .{path});
+        const file = gpa.create(FontFile) catch return;
+        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) fatal("{s}: no font", .{path});
+        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse "";
+        file.weight = file.font.weight;
+        file.stretch = file.font.stretch;
+        file.italic = file.font.style & graphics.FSF_ITALIC != 0;
+        f.fallback = file;
+        f.roomFor(&file.font);
+    }
+
+    /// The fallback font at `face`'s em, opened as `face` is - its look,
+    /// its advances -; null without a fallback font or for text of no
+    /// size.
+    fn fallbackOf(f: *Fonts, face: *const Face) ?*const Face {
+        const file = f.fallback orelse return null;
+        if (face.em <= 0 or face.file == file) return null;
+        for (f.faces.items) |made| {
+            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional) return made;
+        }
+        const made = gpa.create(Face) catch return null;
+        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .key = face.key, .shaping = face.shaping };
+        f.measureFace(made);
+        f.faces.append(gpa, made) catch return null;
+        return made;
     }
 
     fn add(f: *Fonts, bytes: []const u8) void {
@@ -961,6 +1022,7 @@ const Fonts = struct {
         const face = gpa.create(Face) catch return null;
         face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = key };
         if (shaped) face.shaping = shapingOf(&look, .system);
+        face.fallback = f.fallbackOf(face);
         f.measureFace(face);
         f.faces.append(gpa, face) catch return null;
         return face;
@@ -993,8 +1055,10 @@ const Fonts = struct {
             .strikeout_thickness = scaled(font.strikeout_thickness, em, upem),
         };
         face.metrics.space = measure(face, " ", .{});
-        face.metrics.zero = if (tt.outline.glyphIndex(font, '0') != 0) measure(face, "0", .{}) else 0;
-        face.metrics.ideograph = if (tt.outline.glyphIndex(font, 0x6C34) != 0) measure(face, "\u{6C34}", .{}) else 0;
+        // Measured as the machine measures them, through its fallback
+        // where the font has none.
+        face.metrics.zero = if (hasChar(face, '0')) measure(face, "0", .{}) else 0;
+        face.metrics.ideograph = if (hasChar(face, 0x6C34)) measure(face, "\u{6C34}", .{}) else 0;
     }
 
     /// The font `font` asks at `size` pixels where the first family of
@@ -1390,9 +1454,13 @@ const Measuring = struct {
 /// The runs of `text` in `face`, each in the face of one font, handed to
 /// `visitor.run` in the order they are read: a page's own font's pieces
 /// each in the face that draws it, small capitals made as capitals in
-/// their smaller face.
+/// their smaller face, and clusters the font has no glyphs for in its
+/// fallback.
 fn eachRun(face: *const Face, text: []const u8, visitor: anytype) void {
-    const split = face.split orelse return visitor.run(face, text);
+    const split = face.split orelse {
+        const other = face.fallback orelse return visitor.run(face, text);
+        return eachFallbackRun(face, other, text, visitor);
+    };
     switch (split) {
         .web => |c| {
             var at: usize = 0;
@@ -1449,6 +1517,30 @@ fn eachRun(face: *const Face, text: []const u8, visitor: anytype) void {
             }
         },
     }
+}
+
+/// The runs of `text` in the face of one font `face` and its fallback
+/// `other`, as graphics.library draws a text whose font names fallbacks:
+/// each cluster whole in `face` where it has every character of it, else
+/// in `other` where that has, else in `face` - its mark of none -;
+/// neighbouring clusters of one face one run.
+fn eachFallbackRun(face: *const Face, other: *const Face, text: []const u8, visitor: anytype) void {
+    if (hasCluster(face, text)) return visitor.run(face, text);
+    var start: usize = 0;
+    var owner = face;
+    var at: usize = 0;
+    while (at < text.len) {
+        const end = @max(unicode.clusterEnd(text, at), at + 1);
+        const cluster = text[at..end];
+        const drawn_in = if (hasCluster(face, cluster) or !hasCluster(other, cluster)) face else other;
+        if (drawn_in != owner and at > start) {
+            visitor.run(owner, text[start..at]);
+            start = at;
+        }
+        owner = drawn_in;
+        at = end;
+    }
+    if (text.len > start) visitor.run(owner, text[start..]);
 }
 
 /// Whether `char` is drawn as a small capital.
@@ -1759,7 +1851,7 @@ fn measure(face: *const Face, text: []const u8, spacing: seam.Spacing) i32 {
 /// to left where `rtl`: its runs each in its face.
 fn measureRead(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.em <= 0) return 0;
-    if (face.split == null) return measureOne(face, text, spacing, rtl);
+    if (face.split == null and face.fallback == null) return measureOne(face, text, spacing, rtl);
     var measuring = Measuring{ .spacing = spacing, .rtl = rtl };
     eachRun(face, text, &measuring);
     return measuring.total;
@@ -4971,6 +5063,7 @@ pub fn main(init: std.process.Init) !void {
     var detail = false;
     var write = false;
     var fonts: ?[]const u8 = null;
+    var fallback: ?[]const u8 = null;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -4982,6 +5075,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--fonts") and has_value) {
             i += 1;
             fonts = args[i];
+        } else if (mem.eql(u8, arg, "--fallback") and has_value) {
+            i += 1;
+            fallback = args[i];
         } else if (mem.eql(u8, arg, "--out") and has_value) {
             i += 1;
             ctx.out = args[i];
@@ -5032,6 +5128,7 @@ pub fn main(init: std.process.Init) !void {
     if (fonts) |dir| ctx.fonts.addDirectory(io, dir);
     const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });
     ctx.fonts.addFile(io, ahem);
+    if (fallback) |file| ctx.fonts.addFallback(io, file);
 
     if (corpus) |dir| return runCorpus(&ctx, arena, dir, detail);
     if (draw) |file| {
