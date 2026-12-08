@@ -1260,6 +1260,37 @@ test "screens: a show the board refuses leaves the display in its bands, and the
     try tearDown(ib);
 }
 
+test "screens: a display whose board is in no mode shows nothing, and the mode shows it again" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const it = ib.iface();
+    const display = try Display.up(ib);
+    const screen = it.OpenScreenTagList(&[_]TagItem{.{}}).?;
+    const opened: *_kscreen.Screen = @ptrCast(@alignCast(screen));
+    const there = _kscreen.displayOf(ib, display.board).?;
+    try testing.expectEqual(opened.shown, display.board.showing.?);
+
+    // The board out of its mode, as a driver loaded while screens are up
+    // makes it: no lines, and a show it refuses. Nothing is asked of it.
+    const height = display.board.info.height;
+    display.board.info.height = 0;
+    display.state.show_answer = sdk.rtg.errors.RTGERR_IO;
+    const shows = display.state.log.shown;
+    _kscreen.showFront(ib, there);
+    try testing.expectEqual(shows, display.state.log.shown);
+
+    // In its mode again, it shows the front screen.
+    display.board.info.height = height;
+    display.state.show_answer = sdk.rtg.errors.RTGERR_OK;
+    there.banded = true;
+    _kscreen.showFront(ib, there);
+    try testing.expectEqual(opened.shown, display.board.showing.?);
+    try testing.expect(!bandedOn(ib, display.board));
+    try testing.expect(it.CloseScreen(screen));
+    display.down(ib);
+    try tearDown(ib);
+}
+
 test "DisplayBeep, CurrentTime, TimedDisplayAlert" {
     const ib = try setUp();
     defer kexec.deinit();

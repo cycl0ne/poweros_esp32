@@ -465,6 +465,9 @@ pub fn showFront(ib: *IntuitionBase, display: *Display) void {
     if (ib.alert.active and (ib.alert.board == null or ib.alert.board == board)) return;
     var bands: [rtg.RTG_MAX_BANDS]rtg.RtgBand = undefined;
     const count = bandsOf(ib, display, &bands);
+    // A board in no mode has no lines to lay a screen on, and shows
+    // nothing until it is put in one - which shows the display again.
+    if (count == 0) return;
     if (count == 1) {
         if (board.showing == bands[0].bitmap and !display.banded) return;
         if (rb.ShowBitMap(board, bands[0].bitmap) == rtg.errors.RTGERR_OK) display.banded = false;

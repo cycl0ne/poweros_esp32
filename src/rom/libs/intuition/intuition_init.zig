@@ -386,7 +386,10 @@ pub const LIBRARY_VERSION = 1;
 /// 126: a string gadget's clusters asked of unicode.library.
 /// 127: a key typed in a window folded by unicode.library before the
 /// gadgets are asked (GpKey's `folded`), a label's key with it.
-pub const LIBRARY_REVISION = 127;
+/// 128: a display whose board is in no mode shows nothing rather than
+/// failing: a driver loaded while screens are up (`Rtg RETRY`) can make
+/// a board the first, and the screens move to it, before its mode is set.
+pub const LIBRARY_REVISION = 128;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
