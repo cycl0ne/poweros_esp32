@@ -228,7 +228,8 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
         const stretch = spanner == null and known != null;
         shown += try set.lay(from, @max(from, to), shown, left_room, fill, stretch);
         const sp = spanner orelse break;
-        const sp_top = @max(from, sp_y - sp.margin[top]);
+        // Where the set's struts have pushed it.
+        const sp_top = @max(from, downIn(box, sp) - sp.margin[top]);
         const sp_bottom = @max(sp_top, downIn(box, sp) + sp.height + sp.margin[bottom]);
         try pieces.append(l.memory, .{ .top = sp_top, .bottom = sp_bottom, .dx = 0, .dy = shown - sp_top, .left = x0, .width = room });
         shown += sp_bottom - sp_top;

@@ -280,9 +280,14 @@ pub const Layers = struct {
     apart: bool = true,
     /// How far round itself what reads what is under it reads, in pixels,
     /// at most (`fx.backdropReach`): the page's part is drawn as far round
-    /// each piece, so that near the piece's edge it reads what the page
-    /// drawn whole has there.
+    /// each piece where that lands (`readers`), so that near the piece's
+    /// edge it reads what the page drawn whole has there.
     reach: i32 = 0,
+    /// Where what reads what is under it may land, at any scroll, in
+    /// 64ths: a piece of the page's part none of them lands in draws
+    /// nothing that reads past it, and is drawn as far as itself alone
+    /// (`readsIn`).
+    readers: Rects = .{},
     /// Where the viewport's part may start in the list: its first bound
     /// shift, where nothing is open before it - no shift, clip or group;
     /// 0 else.
@@ -328,6 +333,12 @@ pub const Layers = struct {
             std.mem.eql([2]u32, l.above[0..l.above_count], other.above[0..other.above_count]);
     }
 
+    /// Whether what reads what is under it may land in `piece` - left,
+    /// top, right and bottom, in the page's pixels.
+    pub fn readsIn(l: *const Layers, piece: [4]i32) bool {
+        return l.readers.meets(.{ piece[0] *| seam.unit, piece[1] *| seam.unit, piece[2] *| seam.unit, piece[3] *| seam.unit });
+    }
+
     /// Whether a group that moves starts at `index`.
     pub fn movesAt(l: *const Layers, index: usize) bool {
         for (l.moving[0..l.moving_count]) |s| {
@@ -363,6 +374,12 @@ pub const AboveWalk = struct {
         while (w.at < w.layers.above_count and w.layers.above[w.at][1] <= index) w.at += 1;
         return w.at < w.layers.above_count and w.layers.above[w.at][0] <= index;
     }
+
+    /// Where the stretch the last `holds` was in, or the next, starts;
+    /// past the list's end where none is left.
+    pub fn next(w: *const AboveWalk) usize {
+        return if (w.at < w.layers.above_count) w.layers.above[w.at][0] else std.math.maxInt(usize);
+    }
 };
 
 /// The groups that move, `Layers.moving`, taken in order of the list:
@@ -374,6 +391,12 @@ pub const MovingWalk = struct {
     pub fn holds(w: *MovingWalk, index: usize) bool {
         while (w.at < w.layers.moving_count and w.layers.moving[w.at][1] <= index) w.at += 1;
         return w.at < w.layers.moving_count and w.layers.moving[w.at][0] <= index;
+    }
+
+    /// Where the group the last `holds` was in, or the next, starts;
+    /// past the list's end where none is left.
+    pub fn next(w: *const MovingWalk) usize {
+        return if (w.at < w.layers.moving_count) w.layers.moving[w.at][0] else std.math.maxInt(usize);
     }
 };
 
@@ -664,9 +687,11 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
     // whether each does something to what it holds - a bare one
     // (`fx.isBare`) is drawn as if it were none on a page drawn in parts,
     // which blends nothing -, and whether it is drawn above what is
-    // bound, whole, and where it lands. Of those that do something, how many are open
-    // in the page's part; how deep in one above.
-    const Open = struct { doing: bool, above: bool, lands: Reach };
+    // bound, whole, and where it lands; whether it moves what it holds
+    // or draws it past itself (a transform, a filter). Of those that do
+    // something, how many are open in the page's part; how deep in one
+    // above.
+    const Open = struct { doing: bool, above: bool, lands: Reach, spreads: bool = false };
     var group_stack: [most_shifts]Open = undefined;
     var group_depth: usize = 0;
     var group_beyond: usize = 0;
@@ -750,11 +775,22 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                     .group => |it| it,
                     else => .{ .ink = null, .opacity = 0 },
                 };
-                const spreading = g.matrix != null or g.seen != null or g.filters[1] > 0;
+                const spreading = g.matrix != null or g.seen != null or g.space != 0 or g.filters[1] > 0;
                 // One that blends with what is under it, or filters that:
                 // in the page's part alone, as far round as it reads.
                 const reads = g.blend != vector.BLEND_NORMAL or g.backdrop[1] > 0;
-                if (reads) layers.reach = @max(layers.reach, fx_mod.backdropReach(fx, g));
+                if (reads) {
+                    layers.reach = @max(layers.reach, fx_mod.backdropReach(fx, g));
+                    // Where it lands: anywhere in a group that moves, or
+                    // moves or spreads what it holds.
+                    const spread = group_beyond > 0 or moving_depth > 0 or for (group_stack[0..group_depth]) |o| {
+                        if (o.spreads) break true;
+                    } else false;
+                    layers.readers.begin();
+                    // A plane of a 3D context lands where the context's
+                    // order puts it: anywhere.
+                    layers.readers.add(if (spread or g.space != 0) null else landingOf(g, item, level.range, clips[clip_depth]));
+                }
                 // In what is bound, a group that moves or filters what it
                 // holds - the bound box's own transform, a blurred
                 // shadow - draws past the items in it: what is bound may
@@ -774,7 +810,7 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                 // is a layer of its own: that blends with what it holds
                 // alone.
                 const doing = !fx_mod.drawnBare(g, fx.backdrops);
-                var open = Open{ .doing = doing, .above = false, .lands = null };
+                var open = Open{ .doing = doing, .above = false, .lands = null, .spreads = spreading };
                 // In one that moves: with it.
                 if (moving_depth > 0) {
                     group_stack[group_depth] = open;

@@ -146,6 +146,19 @@ pub const max_segments = 16;
 /// memory before it failed.
 const max_segment = 4 << 20;
 
+/// Where a segment's bytes go on a 64-bit CPU: on a page of their own,
+/// their end rounded to the next page, so that no other block of memory -
+/// a stack, a heap's - shares a page with loaded code. An emulator that
+/// translates code (QEMU's TCG) watches every page that holds some and
+/// takes a slow path for each store to it, even where no code is: a
+/// command's stack ending on a library's first page of code made every
+/// call on it a slow store, and q35's times differed by two from one boot
+/// to the next as the stack fell there or not. The chips themselves don't
+/// mind - their caches watch lines, or don't watch stores at all - and it
+/// costs some 4 KiB a segment. The ESP32s, short of memory, keep
+/// SEGMENT_ALIGN, which AArch64's ADRP has made a page already.
+const segment_page: u32 = if (@sizeOf(usize) == 8) @max(loadfile.SEGMENT_ALIGN, 4096) else loadfile.SEGMENT_ALIGN;
+
 /// Sets IoErr to `code` and answers null, the way LoadSeg fails.
 ///
 /// INPUTS:
@@ -226,14 +239,17 @@ pub fn readSegment(db: *DosBase, fh: *dos.FileHandle, note: *Loaded, name: ?[*:0
         while (text[name_size] != 0) name_size += 1;
         name_size += 1; // and the NUL
     }
-    // The bytes on a SEGMENT_ALIGN boundary past the SegList: a block is
+    // The bytes on a segment_page boundary past the SegList: a block is
     // only MEM_BLOCKSIZE-aligned, and a program's data keeps the alignment
     // it was linked with only if its segment starts on one at least as
-    // coarse.
-    const block_size: u32 = @sizeOf(SegList) + loadfile.SEGMENT_ALIGN - 1 + loadfile.alignUp(head.mem_size) + loadfile.alignUp(name_size);
+    // coarse (SEGMENT_ALIGN). The bytes and the name after them are
+    // rounded to segment_page too, so the block reaches to the end of
+    // their last page.
+    const block_size: u32 = @sizeOf(SegList) + segment_page - 1 +
+        std.mem.alignForward(u32, loadfile.alignUp(head.mem_size) + loadfile.alignUp(name_size), segment_page);
     const block = sys.AllocMem(block_size, exec.MEMF_EXTERNAL | exec.MEMF_CLEAR) orelse
         return fail(db, dos.ERROR_NO_FREE_STORE);
-    const bytes: [*]u8 = @ptrFromInt(std.mem.alignForward(usize, @intFromPtr(block) + @sizeOf(SegList), loadfile.SEGMENT_ALIGN));
+    const bytes: [*]u8 = @ptrFromInt(std.mem.alignForward(usize, @intFromPtr(block) + @sizeOf(SegList), segment_page));
     const seg: *SegList = @ptrCast(@alignCast(block));
     seg.* = .{
         .block_size = block_size,
