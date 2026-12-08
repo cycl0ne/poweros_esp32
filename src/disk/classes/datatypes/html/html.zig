@@ -750,13 +750,22 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
     var kept_view: ?[2]i32 = null;
     if (width != own.laid_width or height != own.laid_height or stale) {
         own.painted +%= 1;
+        // A page laid out the first time shows where html.library puts the
+        // view across it: the right end of one that starts at its right
+        // (`vertical-rl`, read right to left; html.library 1.24), its
+        // place down it as the superclass has it.
+        const first = own.laid_width == 0;
         var job = LayoutJob{ .hb = htmlOf(base), .page = page, .width = @intCast(width), .height = @intCast(height) };
         if (sys.NewStackRun(&layOutOn, &job, layout_stack) == html.HTML_OK) {
             own.laid_width = width;
             own.laid_height = height;
             own.view_x = unknown_view;
             var view: html.Scroll = .{};
-            if (stale and htmlOf(base).NodeScroll(page, null, &view)) kept_view = .{ view.x, view.y };
+            if (stale and htmlOf(base).NodeScroll(page, null, &view)) {
+                kept_view = .{ view.x, view.y };
+            } else if (first and htmlOf(base).NodeScroll(page, null, &view) and view.x > 0) {
+                kept_view = .{ view.x, -1 };
+            }
         } else {
             own.laid_width = 0;
             own.laid_height = 0;
@@ -833,9 +842,10 @@ fn measure(hb: *HTMLBase, own: *Data, page: *html.Page) void {
 }
 
 /// The superclass told how much there is and how much of it shows, the
-/// view kept on the page.
+/// view kept on the page - down it as the superclass has it where `view`
+/// says -1 there.
 fn tellSize(base: *Base, cl: *Class, o: *Object, box: gc.Box, total_w: i32, total_h: i32, view: ?[2]i32) void {
-    const top_vert = @max(0, @min(if (view) |v| v[1] else askSuper(base, cl, o, dtc.DTA_TopVert), total_h - box.height));
+    const top_vert = @max(0, @min(if (view != null and view.?[1] >= 0) view.?[1] else askSuper(base, cl, o, dtc.DTA_TopVert), total_h - box.height));
     const top_horiz = @max(0, @min(if (view) |v| v[0] else askSuper(base, cl, o, dtc.DTA_TopHoriz), total_w - box.width));
     const tags = [_]TagItem{
         .{ .tag = dtc.DTA_TotalHoriz, .data = @bitCast(@as(isize, total_w)) },
