@@ -4309,3 +4309,13 @@ test "vertical-rl (row 17): a page wider than the viewport is shown from its rig
     try testing.expectEqual(@as(i32, 200 * 64), state.most_x);
     try expectRect(&laid, "in", .{ 0, 0, 300, 50 });
 }
+
+test "vertical-rl (row 17): a vertical-lr root in a page that <body> makes vertical-rl is laid out at the right, its content from its left padding" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-lr; padding-left: 10px } body { writing-mode: vertical-rl; margin: 0; width: 50px }</style>
+        \\<body id=body></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "body", .{ 350, 0, 50, 300 });
+}

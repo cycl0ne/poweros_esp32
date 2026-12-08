@@ -116,6 +116,9 @@ pub const Layout = struct {
     /// far as what a page whose start is at its right draws reaches left
     /// of it (`frame.lead`).
     lead: i32 = 0,
+    /// The frame of the page's principal writing mode, which its initial
+    /// containing block is laid out in (`frame.principalOf`).
+    principal: box_mod.Frame = .horizontal,
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
@@ -847,6 +850,7 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     // turned, the initial containing block with it, and put back once
     // all is placed (`frame.zig`).
     const principal = frame_mod.principalOf(root);
+    l.principal = principal;
     if (principal.vertical()) {
         errdefer frame_mod.restore(l, root);
         try frame_mod.enter(l, root, principal);
@@ -1137,7 +1141,7 @@ fn isSubgrid(box: *const Box) bool {
 /// A block laid out afresh: in its own frame where that is not the one
 /// its parent lays it out in (`frame.layoutFramed`).
 fn layoutOwn(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
-    const outer = if (box.parent) |p| p.frame else box.frame;
+    const outer = if (box.parent) |p| p.frame else l.principal;
     if (box.frame != outer) return frame_mod.layoutFramed(l, box, cb, outer);
     return layoutFresh(l, box, cb);
 }
