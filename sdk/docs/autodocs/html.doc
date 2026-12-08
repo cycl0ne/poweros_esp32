@@ -2062,9 +2062,11 @@ html.library/TargetText
 	finds in the first kilobytes - or, for XML, the XML declaration's -,
 	else UTF-8 where the bytes are that, else windows-1252: `charset` and
 	`charset_source` say which. A `<meta>` found later than the prescan
-	reads the bytes again in its encoding, as the standard does. One of
-	the Chinese, Japanese or Korean multi-byte encodings is read as
-	windows-1252, with `HTMLDF_UNREAD_CHARSET`.
+	reads the bytes again in its encoding, as the standard does. Since
+	1.24 the Chinese, Japanese and Korean multi-byte encodings are read
+	too - Shift_JIS, EUC-JP, ISO-2022-JP, gb18030, GBK, Big5 and EUC-KR,
+	as the Encoding Standard decodes them; before, their bytes were read
+	as windows-1252, with `HTMLDF_UNREAD_CHARSET`.
 
 	The tree is built as the standard builds it with scripting off -
 	misnested formatting closed, tables' strays fostered out, `<svg>` and

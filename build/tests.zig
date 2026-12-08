@@ -19,6 +19,7 @@ const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
 const cssTestsDir = build_fetched.cssTestsDir;
 const html5libTestsDir = build_fetched.html5libTestsDir;
+const whatwgDir = build_fetched.whatwgDir;
 const commonmarkDir = build_fetched.commonmarkDir;
 const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
@@ -118,6 +119,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // run.
     test_options.addOption([]const u8, "html5lib_dir", html5libTestsDir(b) orelse "");
     test_options.addOption([]const u8, "xmlts_dir", xmltsDir(b) orelse "");
+    // And the WHATWG's tables, the Encoding Standard's indexes among
+    // them; empty when scripts/fetch-whatwg.sh has not run.
+    test_options.addOption([]const u8, "whatwg_dir", whatwgDir(b) orelse "");
     // And CommonMark's and GitHub's examples of Markdown; empty when
     // scripts/fetch-commonmark.sh has not run.
     test_options.addOption([]const u8, "commonmark_dir", commonmarkDir(b) orelse "");

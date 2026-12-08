@@ -204,7 +204,8 @@ pub const HTMLDF_XML: u32 = 1 << 0;
 pub const HTMLDF_FRAGMENT: u32 = 1 << 1;
 /// An encoding the library cannot read was named - one of the Chinese,
 /// Japanese or Korean multi-byte ones -, and the bytes were read as
-/// windows-1252.
+/// windows-1252. Since 1.24 the library reads every encoding, and this
+/// is never set.
 pub const HTMLDF_UNREAD_CHARSET: u32 = 1 << 2;
 
 /// `Document.xml_error`: XML read to its end.

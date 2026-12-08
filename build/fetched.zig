@@ -196,6 +196,16 @@ pub fn html5libTestsDir(b: *std.Build) ?[]const u8 {
     return path;
 }
 
+/// Where scripts/fetch-whatwg.sh put the WHATWG's tables, if it has: the
+/// `html` module's host tests read the Encoding Standard's indexes of
+/// the Chinese, Japanese and Korean encodings.
+pub fn whatwgDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/whatwg");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "commit" }), .{}) catch return null;
+    return path;
+}
+
 /// Where scripts/fetch-commonmark.sh put CommonMark's and GitHub's
 /// examples, if it has: markdown.datatype's host tests read them.
 pub fn commonmarkDir(b: *std.Build) ?[]const u8 {
