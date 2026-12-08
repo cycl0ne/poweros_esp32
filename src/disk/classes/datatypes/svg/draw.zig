@@ -4789,13 +4789,37 @@ fn transformFrom(list: []const css.Transform, viewport: [2]f32) Matrix {
             .scale => Matrix.scale(v[0], v[1]),
             .rotate => Matrix.rotate(v[0]),
             .skew => .{ .b = @tan(v[1] * std.math.pi / 180), .c = @tan(v[0] * std.math.pi / 180) },
-            // The three-dimensional functions (css.library 1.20) passed
-            // by for now.
+            // SVG has no depth (css.library 1.20's functions of three
+            // dimensions): what each does across and down, as a
+            // browser flattens it.
+            .matrix3d => .{ .a = v[0], .b = v[1], .c = v[4], .d = v[5], .e = v[12], .f = v[13] },
+            .translate3d => Matrix.translate(f.x.of(viewport[0]), f.y.of(viewport[1])),
+            .scale3d => Matrix.scale(v[0], v[1]),
+            .rotate3d => flatRotation(v[0], v[1], v[2], v[3]),
             else => .{},
         };
         m = m.then(one);
     }
     return m;
+}
+
+/// `rotate3d()`'s turn seen with no depth: its matrix's part across and
+/// down (CSS Transforms 2's formula); none about an axis of no length.
+fn flatRotation(x: f32, y: f32, z: f32, degrees: f32) Matrix {
+    const length = @sqrt(x * x + y * y + z * z);
+    if (!(length > 0)) return .{};
+    const ux = x / length;
+    const uy = y / length;
+    const uz = z / length;
+    const half = degrees * std.math.pi / 360;
+    const sc = @sin(half) * @cos(half);
+    const sq = @sin(half) * @sin(half);
+    return .{
+        .a = 1 - 2 * (uy * uy + uz * uz) * sq,
+        .b = 2 * (ux * uy * sq + uz * sc),
+        .c = 2 * (ux * uy * sq - uz * sc),
+        .d = 1 - 2 * (ux * ux + uz * uz) * sq,
+    };
 }
 
 /// What an element's filters come to.
