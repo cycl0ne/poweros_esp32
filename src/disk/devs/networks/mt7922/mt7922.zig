@@ -9,12 +9,13 @@
 //! 4 GiB) and starts the worker, a DOS process, which brings the card up
 //! (bringup.zig): the chip's power, its reset, the DMA engine, the
 //! firmware from `DEVS:networks/firmware/mt7922/` (firmware.zig), what
-//! the firmware says the card has - its address among it - and the radio
-//! made ready to scan (station.zig). The init waits for that; a card that
+//! the firmware says the card has - its address among it - the country
+//! tables (country.zig), and the radio made ready to scan (station.zig). The init waits for that; a card that
 //! does not come up is given back and the device refused.
 //!
 //! **The worker does everything** the chip is asked: the commands to its
-//! firmware (mcu.zig), the unit's requests and the scans (radio.zig), the
+//! firmware (mcu.zig), the unit's requests and the scans (radio.zig) -
+//! and the country the access points name (country.zig) - the
 //! frames out (tx.zig), joining and leaving a network (join.zig, with the
 //! 802.11 frames of frames.zig and the firmware's records of peer.zig). The
 //! interrupt turns the chip's interrupts off and signals it; it reads the
@@ -47,7 +48,7 @@ const say = _mt.say;
 
 pub const DEVICE_NAME = _mt.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 7;
+const DEVICE_REVISION = 8;
 const BUILD_DATE = "08.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
@@ -259,6 +260,7 @@ fn release(base: *Mt7922Base) void {
         base.pci_base = null;
     }
     if (base.work) |work| {
+        if (work.clc) |tables| sys.FreeVec(tables.ptr);
         sys.FreeVec(work);
         base.work = null;
     }

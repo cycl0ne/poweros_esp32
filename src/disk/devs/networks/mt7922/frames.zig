@@ -442,7 +442,7 @@ const test_bssid = [6]u8{ 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
 const test_own = [6]u8{ 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
 
 fn testNetwork(channel: u8) scan.Network {
-    var network = scan.Network{ .bssid = test_bssid, .channel = channel, .privacy = true };
+    var network = scan.Network{ .bssid = test_bssid, .band = if (channel > 14) scan.BAND_5G else scan.BAND_2G4, .channel = channel, .privacy = true };
     @memcpy(network.ssid[0..4], "home");
     network.ssid_len = 4;
     const rates: []const u8 = if (channel > 14)

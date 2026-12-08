@@ -672,7 +672,7 @@ test "the ciphers the card is given" {
 }
 
 test "the access point's facts: HT only with QoS, its MCS per stream" {
-    var target = scan.Network{ .channel = 36, .ht = true, .wmm = true };
+    var target = scan.Network{ .band = scan.BAND_5G, .channel = 36, .ht = true, .wmm = true };
     target.ht_cap[2] = 0x17;
     @memset(target.ht_cap[3..5], 0xff);
     const facts = factsOf(&target, 2);
@@ -704,6 +704,7 @@ test "the access point's HE: with HT and QoS, its operation's padding, RTS and c
     // Not without QoS, on either band.
     target.wmm = false;
     try testing.expect(!factsOf(&target, 2).he);
+    target.band = scan.BAND_5G;
     target.channel = 36;
     try testing.expect(!factsOf(&target, 2).he);
     target.wmm = true;

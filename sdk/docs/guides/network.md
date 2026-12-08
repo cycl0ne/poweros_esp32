@@ -901,8 +901,17 @@ PCs: it loads the card's firmware from `DEVS:networks/firmware/mt7922/`
 (`scripts/fetch-mt7922.sh` fetches it for a build), gives the unit the
 station address the firmware reads from the card, and scans: the 2.4 GHz
 channels 1 to 13 and the 5 GHz ones, sending probe requests only on 2.4
-GHz 1 to 11 and listening on the rest, since it does not know which
-country it is in. It joins a network by itself - the firmware keeps the
+GHz 1 to 11 and listening on the rest. It keeps the rules of a country:
+"00", the world's, from its start, then the one the strongest access
+point heard names in its Country element, taken after each scan while
+no network is joined and sent to the card from the country tables in
+its firmware file, with the power limits of every band. A country whose
+rules open 6 GHz opens its channels there to be listened on: after 2.4
+and 5 GHz a scan listens on the preferred scanning channels (5, 21, 37
+... 229) and on those the access points' neighbour reports name, in a
+pass of its own - a 6 GHz channel it probed would be left before an
+access point's beacon is sure to have come. A 6 GHz network is listed;
+a join takes an access point on 2.4 or 5 GHz. It joins a network by itself - the firmware keeps the
 channel, the device authenticates and associates with the access point
 (HT, and HE with MCS 0 to 11 on both streams, on 20 MHz, and QoS,
 when the network has them; awake, not saving power) and turns the chip's
@@ -923,7 +932,8 @@ the faster band, and the one a network on both steers its stations to -
 and one that refused it or did not answer is passed over at the next
 try while the network has another. A scan stays a beacon interval on
 each channel, so that a channel only listened on hears every access
-point there; it takes about four seconds. While joined, the signal
+point there; it takes about four seconds, and 0.15 s more for each
+6 GHz channel listened on. While joined, the signal
 (`S2_GETSIGNALQUALITY`) follows the access point's frames, and the
 unit's speed is the link's: HE's or HT's streams on 20 MHz the two
 share, or the network's fastest rate without. Leaving, it says how the

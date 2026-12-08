@@ -79,7 +79,9 @@ pub const Received = struct {
     translated: bool,
     /// Decrypted by the chip, its security header and check taken off.
     decrypted: bool,
+    /// The channel the radio was on, and whether it is a 6 GHz one.
     channel: u8,
+    six_ghz: bool = false,
     /// dBm; -128 when the descriptor has no signal.
     signal: i8,
     /// The entry of the chip's station table its sender matched.
@@ -128,11 +130,13 @@ pub fn read(bytes: []const u8, chains: u8) ?Received {
     const start = words * 4 + 2 * @as(usize, (rxd2 >> RXD2_HDR_OFFSET_SHIFT) & 0x3);
     if (start >= length) return null;
     const sec_mode = (rxd1 >> RXD1_SEC_MODE_SHIFT) & 0x1f;
+    const frequency: u8 = @truncate(rxd3 >> RXD3_CH_FREQ_SHIFT);
     return .{
         .frame = bytes[start..length],
         .translated = translated,
         .decrypted = sec_mode != 0 and rxd1 & (RXD1_CLM | RXD1_CM) == 0,
-        .channel = channelOf(@truncate(rxd3 >> RXD3_CH_FREQ_SHIFT)),
+        .channel = channelOf(frequency),
+        .six_ghz = frequency > 180,
         .signal = signal,
         .wcid = @intCast(rxd1 & RXD1_WLAN_IDX),
         .mode = if (rated) @enumFromInt(@as(u8, @truncate(rate >> PRXV_MODE_SHIFT)) & 0x0f) else .none,

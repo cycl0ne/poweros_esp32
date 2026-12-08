@@ -4,17 +4,28 @@
 //!
 //! **The channels** are the ones every country allows to be listened
 //! on: 2.4 GHz 1 to 13 and the 5 GHz ones from 36 to 165. The device
-//! does not know which country it is in, so it sends only where every
-//! country lets a station send unasked - 2.4 GHz 1 to 11 - and the
-//! firmware only listens on the rest (`NO_IR`) and keeps off those that
-//! radar has a claim on until a network is heard there (`RADAR`).
+//! sends only where every country lets a station send unasked - 2.4 GHz
+//! 1 to 11 - and the firmware only listens on the rest (`NO_IR`) and
+//! keeps off those that radar has a claim on until a network is heard
+//! there (`RADAR`). **6 GHz's** 59 channels of 20 MHz - 1 to 233, every
+//! fourth, a bit each in a `u64` by their place - are the radio's once
+//! the country's rules open them (country.zig), and are only listened
+//! on too. A scan listens on the preferred ones there (`six_psc`, every
+//! fourth: 5, 21, 37 ... 229) and on those that the 2.4 and 5 GHz
+//! access points' reduced neighbour reports name (`six_named`): every
+//! 6 GHz access point beacons on one of the first or is named in the
+//! second.
 //!
-//! **The request** (`request`) names those channels and asks for any
-//! network, or for the one named, which finds a network that keeps its
-//! name out of its beacons. The firmware goes from channel to channel by
-//! itself, sends its probe requests where it may - the station's rates
-//! in them - and says with its scan-done event when it has been
-//! everywhere.
+//! **The request** (`request`) names the channels - 2.4 and 5 GHz's
+//! (`firstChannels`) or 6 GHz's (`sixChannels`), never both - and asks
+//! for any network, or for the one named, which finds a network that
+//! keeps its name out of its beacons. The firmware goes from channel to
+//! channel by itself, sends its probe requests where it may - the
+//! station's rates in them - and says with its scan-done event when it
+//! has been everywhere. A request for 6 GHz channels only listens, for
+//! any network: a channel probed there is left after `min_dwell_ms`
+//! with nothing heard, before an access point's beacon is sure to have
+//! come, and one listened on is kept for `dwell_ms`.
 //!
 //! **How long on a channel**: up to `dwell_ms`, a beacon interval
 //! (102.4 ms) and the time the channel change takes, so that a channel
@@ -25,8 +36,10 @@
 //!
 //! **What it hears** comes in on the data ring like any frame: a beacon
 //! or a probe response is a network (`network`) - its name, its access
-//! point, its channel (the one the access point names, since a 2.4 GHz
-//! frame is heard on the channels beside its own too), how strong, and
+//! point, its band and channel (the one the access point names, since a
+//! 2.4 GHz frame is heard on the channels beside its own too; a 6 GHz
+//! one names it in its HE operation), how strong, the country it says
+//! it is in, the 6 GHz channels its neighbour report names, and
 //! the RSN element whole, which says how it is protected and which
 //! joining it needs - and what a join asks of it: its rates, its HT
 //! capabilities, its HE capabilities and operation, whether it does QoS,
@@ -35,6 +48,7 @@
 //! for a join among those on the bands asked for: the strongest, a 5 GHz
 //! one counted `five_bonus_db` stronger while it is heard well - it is the
 //! faster band, and the one a network with both steers its stations to.
+//! A 6 GHz access point is listed, not joined.
 
 const sdk = @import("sdk");
 const wireless = sdk.devices.wireless;
@@ -46,6 +60,7 @@ const rxd = @import("rxd.zig");
 /// The bands, as the firmware's channel lists number them.
 pub const BAND_2G4: u8 = 1;
 pub const BAND_5G: u8 = 2;
+pub const BAND_6G: u8 = 3;
 
 /// A channel's restrictions, as the firmware's channel domain takes them.
 pub const NO_IR: u32 = 1 << 1;
@@ -78,6 +93,49 @@ pub const channels = blk: {
 /// How many of `channels` are on 2.4 GHz.
 pub const channels_2g4 = 13;
 
+/// 6 GHz's channels of 20 MHz: 1 to 233, every fourth.
+pub const six_count = 59;
+
+/// The 6 GHz channel at `index`.
+pub fn sixChannel(index: usize) u8 {
+    return @intCast(1 + 4 * index);
+}
+
+/// The place of the 6 GHz channel `number`; null for a number that is
+/// not one of 20 MHz.
+pub fn sixIndex(number: u8) ?u6 {
+    if (number == 0 or number > 233 or (number - 1) % 4 != 0) return null;
+    return @intCast((number - 1) / 4);
+}
+
+/// The preferred scanning channels: 5, 21, 37 ... 229.
+pub const six_psc: u64 = blk: {
+    var bits: u64 = 0;
+    var index = 1;
+    while (index < six_count) : (index += 4) bits |= 1 << index;
+    break :blk bits;
+};
+
+/// The most channels a request names.
+pub const scan_max = 2 * listed_max;
+
+/// A scan's first pass: 2.4 GHz's channels, and 5 GHz's on a card that
+/// has them.
+pub fn firstChannels(has_5g: bool) []const Channel {
+    return channels[0..if (has_5g) channels.len else channels_2g4];
+}
+
+/// The 6 GHz channels of `six`, in `into`.
+pub fn sixChannels(into: *[six_count]Channel, six: u64) []const Channel {
+    var count: usize = 0;
+    for (0..six_count) |index| {
+        if (six & (@as(u64, 1) << @intCast(index)) == 0) continue;
+        into[count] = .{ .band = BAND_6G, .number = sixChannel(index), .flags = NO_IR };
+        count += 1;
+    }
+    return into[0..count];
+}
+
 /// START_HW_SCAN's request.
 pub const request_bytes = 1186;
 const REQ_SEQ = 0;
@@ -101,6 +159,7 @@ const REQ_EXT_CHANNELS = 830;
 const REQ_BSSID = 1110;
 const REQ_SSID_TYPE_EXT = 1185;
 
+const SCAN_PASSIVE = 0;
 const SCAN_ACTIVE = 1;
 const SSID_WILDCARD = 1 << 0;
 const SSID_SPECIFIED = 1 << 2;
@@ -116,16 +175,18 @@ const min_dwell_ms = 40;
 /// speaks, the first eight, then the rest.
 const probe_elements = [_]u8{ 1, 8, 0x02, 0x04, 0x0b, 0x16, 0x0c, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6c };
 
-/// The request for a scan numbered `seq` of every channel the device
-/// has (`has_5g`), for any network, or for the one called `ssid` too.
-pub fn request(into: *[request_bytes]u8, seq: u8, has_5g: bool, ssid: []const u8) void {
+/// The request for a scan numbered `seq` of the channels `list` (at
+/// most `scan_max`, 2.4 and 5 GHz's or 6 GHz's), for any network, or
+/// for the one called `ssid` too; 6 GHz's only listened on, for any.
+pub fn request(into: *[request_bytes]u8, seq: u8, list: []const Channel, ssid: []const u8) void {
     @memset(into, 0);
+    const listen = list.len != 0 and list[0].band == BAND_6G;
     into[REQ_SEQ] = seq & 0x7f;
-    into[REQ_SCAN_TYPE] = SCAN_ACTIVE;
-    into[REQ_PROBE_REQ_NUM] = 2;
+    into[REQ_SCAN_TYPE] = if (listen) SCAN_PASSIVE else SCAN_ACTIVE;
+    into[REQ_PROBE_REQ_NUM] = if (listen) 0 else 2;
     into[REQ_SCAN_FUNC] = SCAN_FUNC_SPLIT;
     into[REQ_VERSION] = 1;
-    if (ssid.len != 0) {
+    if (ssid.len != 0 and !listen) {
         into[REQ_SSID_TYPE] = SSID_SPECIFIED;
         into[REQ_SSIDS_NUM] = 1;
         mcu.put32(into, REQ_SSIDS, @intCast(ssid.len));
@@ -133,11 +194,11 @@ pub fn request(into: *[request_bytes]u8, seq: u8, has_5g: bool, ssid: []const u8
     } else {
         into[REQ_SSID_TYPE] = SSID_WILDCARD;
     }
-    const count: usize = if (has_5g) channels.len else channels_2g4;
+    const count = list.len;
     into[REQ_CHANNEL_TYPE] = CHANNELS_LISTED;
     into[REQ_CHANNELS_NUM] = @intCast(@min(count, listed_max));
     into[REQ_EXT_CHANNELS_NUM] = @intCast(count -| listed_max);
-    for (channels[0..count], 0..) |channel, index| {
+    for (list, 0..) |channel, index| {
         const at = if (index < listed_max) REQ_CHANNELS + index * 2 else REQ_EXT_CHANNELS + (index - listed_max) * 2;
         into[at] = channel.band;
         into[at + 1] = channel.number;
@@ -168,8 +229,17 @@ pub const Network = struct {
     ssid: [ssid_max]u8 = @splat(0),
     ssid_len: u8 = 0,
     bssid: [6]u8 = @splat(0),
+    band: u8 = BAND_2G4,
     channel: u8 = 0,
     signal: i8 = 0,
+    /// The country its Country element names, and how the country uses
+    /// its radio there ('I' indoors, 'O' outdoors, else either); zero for
+    /// none.
+    country: [2]u8 = @splat(0),
+    country_env: u8 = 0,
+    /// The 6 GHz channels its reduced neighbour report names access
+    /// points on, a bit each.
+    six_named: u64 = 0,
     /// The capability's privacy bit: it is protected somehow.
     privacy: bool = false,
     /// A WPA element (the older, vendor's one) beside the RSN one.
@@ -209,7 +279,7 @@ pub const Network = struct {
     }
 
     pub fn onFive(heard: *const Network) bool {
-        return heard.channel > 14;
+        return heard.band == BAND_5G;
     }
 
     /// Whether it does HE: both its HE elements were heard.
@@ -217,8 +287,10 @@ pub const Network = struct {
         return heard.he_cap_len != 0 and heard.he_oper_seen;
     }
 
-    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any).
+    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any): a 6 GHz
+    /// one is on none.
     pub fn onBands(heard: *const Network, bands: u32) bool {
+        if (heard.band == BAND_6G) return false;
         const band = if (heard.onFive()) wireless.S2BANDF_5GHZ else wireless.S2BANDF_2GHZ;
         return bands == 0 or bands & band != 0;
     }
@@ -279,10 +351,12 @@ const EID_SSID = 0;
 const EID_RATES = 1;
 const EID_DS_PARAMETERS = 3;
 const EID_TIM = 5;
+const EID_COUNTRY = 7;
 const EID_HT_CAPABILITIES = 45;
 const EID_RSN = 48;
 const EID_EXTENDED_RATES = 50;
 const EID_HT_OPERATION = 61;
+const EID_RNR = 201;
 const EID_VENDOR = 221;
 const EID_RSNXE = 244;
 /// An element whose first byte numbers it among the extension elements.
@@ -292,6 +366,15 @@ const EXT_HE_OPERATION = 36;
 /// The shortest HE capabilities body: MAC and PHY capabilities and the
 /// MCS maps for up to 80 MHz.
 const he_cap_least = 6 + 11 + 4;
+/// The HE operation's parameters: what follows its start - the VHT
+/// operation, the co-hosted BSS, the 6 GHz operation (its primary
+/// channel first).
+const HE_OPER_VHT_INFO: u32 = 1 << 14;
+const HE_OPER_CO_HOSTED: u32 = 1 << 15;
+const HE_OPER_6GHZ_INFO: u32 = 1 << 17;
+/// The operating classes of 6 GHz, in a reduced neighbour report.
+const class_6ghz_first = 131;
+const class_6ghz_last = 137;
 
 /// The fastest rate there is without HT, in 500 kbit/s steps: a larger
 /// value in a rates element is no rate but a feature the network asks for.
@@ -304,7 +387,11 @@ pub fn network(received: rxd.Received) ?Network {
     const frame = received.frame;
     if (frame.len < ELEMENTS) return null;
     if (frame[0] != FC_BEACON and frame[0] != FC_PROBE_RESPONSE) return null;
-    var found = Network{ .channel = received.channel, .signal = received.signal };
+    var found = Network{
+        .band = if (received.six_ghz) BAND_6G else if (received.channel > 14) BAND_5G else BAND_2G4,
+        .channel = received.channel,
+        .signal = received.signal,
+    };
     @memcpy(&found.bssid, frame[BSSID..][0..6]);
     found.beacon_interval = mcu.get16(frame, BEACON_INTERVAL);
     found.capability = mcu.get16(frame, CAPABILITY);
@@ -315,9 +402,9 @@ pub fn network(received: rxd.Received) ?Network {
 }
 
 /// A frame's elements read into `found`: its name, rates, HT, HE and
-/// QoS, how it is protected (the RSN element and its extension). The
-/// channel the elements name, 0 for none. Rates are added to those
-/// `found` holds.
+/// QoS, how it is protected (the RSN element and its extension), its
+/// country, the 6 GHz channels it names. The channel the elements name,
+/// 0 for none. Rates are added to those `found` holds.
 pub fn readElements(found: *Network, elements: []const u8) u8 {
     var named_channel: u8 = 0;
     var at: usize = 0;
@@ -342,6 +429,11 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
             EID_TIM => if (size >= 2) {
                 found.dtim = body[1];
             },
+            EID_COUNTRY => if (size >= 3) {
+                found.country = body[0..2].*;
+                found.country_env = body[2];
+            },
+            EID_RNR => found.six_named |= sixNamed(body),
             EID_HT_CAPABILITIES => if (size >= ht_cap_bytes) {
                 @memcpy(&found.ht_cap, body[0..ht_cap_bytes]);
                 found.ht = true;
@@ -366,6 +458,7 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
                 EXT_HE_OPERATION => if (size - 1 >= he_oper_bytes) {
                     @memcpy(&found.he_oper, body[1..][0..he_oper_bytes]);
                     found.he_oper_seen = true;
+                    if (named_channel == 0) named_channel = sixPrimary(body[1..]);
                 },
                 else => {},
             },
@@ -383,14 +476,46 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
     return named_channel;
 }
 
+/// The primary channel of a 6 GHz access point's HE operation `oper`
+/// (after its extension number); 0 when it says none.
+fn sixPrimary(oper: []const u8) u8 {
+    const params = @as(u32, oper[0]) | @as(u32, oper[1]) << 8 | @as(u32, oper[2]) << 16;
+    if (params & HE_OPER_6GHZ_INFO == 0) return 0;
+    var at: usize = he_oper_bytes;
+    if (params & HE_OPER_VHT_INFO != 0) at += 3;
+    if (params & HE_OPER_CO_HOSTED != 0) at += 1;
+    if (at + 5 > oper.len) return 0;
+    return oper[at];
+}
+
+/// The 6 GHz channels a reduced neighbour report names access points on,
+/// a bit each: each of its neighbour fields says how many access points
+/// it holds and how long each one's information is, then the operating
+/// class and the channel they share.
+fn sixNamed(body: []const u8) u64 {
+    var named: u64 = 0;
+    var at: usize = 0;
+    while (at + 4 <= body.len) {
+        const header = mcu.get16(body, at);
+        const class = body[at + 2];
+        const number = body[at + 3];
+        at += 4 + (@as(usize, (header >> 4) & 0xf) + 1) * @as(usize, header >> 8);
+        if (class < class_6ghz_first or class > class_6ghz_last) continue;
+        if (sixIndex(number)) |index| named |= @as(u64, 1) << index;
+    }
+    return named;
+}
+
 /// The networks a scan heard, each access point once - at the strongest
-/// it was heard.
+/// it was heard - and the 6 GHz channels their neighbour reports name.
 pub const Heard = struct {
     pub const max = 64;
     networks: [max]Network = undefined,
     count: usize = 0,
+    six_named: u64 = 0,
 
     pub fn add(heard: *Heard, found: Network) void {
+        heard.six_named |= found.six_named;
         for (heard.networks[0..heard.count]) |*known| {
             if (!sameBytes(&known.bssid, &found.bssid)) continue;
             if (found.signal > known.signal or known.ssid_len == 0) {
@@ -415,6 +540,17 @@ pub const Heard = struct {
 
     pub fn list(heard: *const Heard) []const Network {
         return heard.networks[0..heard.count];
+    }
+
+    /// The strongest access point that names its country; null when none
+    /// does.
+    pub fn countryNamer(heard: *const Heard) ?*const Network {
+        var best: ?*const Network = null;
+        for (heard.list()) |*known| {
+            if (!isLetter(known.country[0]) or !isLetter(known.country[1])) continue;
+            if (best == null or known.signal > best.?.signal) best = known;
+        }
+        return best;
     }
 
     /// The access point of the network `name` to join, on one of `bands`
@@ -461,6 +597,10 @@ pub const Heard = struct {
 /// least this well.
 const five_bonus_db = 10;
 const five_well_dbm = -70;
+
+fn isLetter(char: u8) bool {
+    return char >= 'A' and char <= 'Z';
+}
 
 pub fn sameBytes(one: []const u8, other: []const u8) bool {
     if (one.len != other.len) return false;
@@ -515,23 +655,96 @@ test "a beacon's elements: name, rates, channel, DTIM, HT, HE, RSN and its exten
     try testing.expect(found.wpa and found.wmm);
 }
 
-test "a scan's request: every channel, a beacon interval on each, the name asked for" {
+test "a scan's request: the channels listed, a beacon interval on each, the name asked for; 6 GHz's listened on" {
     var into: [request_bytes]u8 = undefined;
-    request(&into, 0x85, true, "net");
+    const first = firstChannels(true);
+    try testing.expectEqual(channels.len, first.len);
+    request(&into, 0x85, first, "net");
     try testing.expectEqual(@as(u8, 5), into[REQ_SEQ]);
+    try testing.expectEqual(@as(u8, SCAN_ACTIVE), into[REQ_SCAN_TYPE]);
     try testing.expectEqual(@as(u8, SSID_SPECIFIED), into[REQ_SSID_TYPE]);
     try testing.expectEqual(@as(u32, 3), mcu.get32(&into, REQ_SSIDS));
     try testing.expectEqualSlices(u8, "net", into[REQ_SSIDS + 4 ..][0..3]);
     try testing.expectEqual(@as(u8, listed_max), into[REQ_CHANNELS_NUM]);
-    try testing.expectEqual(@as(u8, channels.len - listed_max), into[REQ_EXT_CHANNELS_NUM]);
+    try testing.expectEqual(@as(u8, @intCast(first.len - listed_max)), into[REQ_EXT_CHANNELS_NUM]);
     try testing.expectEqualSlices(u8, &.{ BAND_5G, 36 }, into[REQ_CHANNELS + channels_2g4 * 2 ..][0..2]);
-    try testing.expectEqualSlices(u8, &.{ BAND_5G, 165 }, into[REQ_EXT_CHANNELS + (channels.len - listed_max - 1) * 2 ..][0..2]);
+    try testing.expectEqualSlices(u8, &.{ BAND_5G, 165 }, into[REQ_EXT_CHANNELS + (first.len - listed_max - 1) * 2 ..][0..2]);
     try testing.expect(mcu.get16(&into, REQ_DWELL) > 1024 / 10);
-    try testing.expectEqual(@as(u16, channels.len * dwell_ms), mcu.get16(&into, REQ_TIMEOUT));
-    request(&into, 1, false, "");
+    try testing.expectEqual(@as(u16, @intCast(first.len * dwell_ms)), mcu.get16(&into, REQ_TIMEOUT));
+    request(&into, 1, firstChannels(false), "");
     try testing.expectEqual(@as(u8, SSID_WILDCARD), into[REQ_SSID_TYPE]);
     try testing.expectEqual(@as(u8, channels_2g4), into[REQ_CHANNELS_NUM]);
     try testing.expectEqual(@as(u8, 0), into[REQ_EXT_CHANNELS_NUM]);
+    // 6 GHz's preferred channels: listened on, for any network.
+    var list: [six_count]Channel = undefined;
+    const preferred = sixChannels(&list, six_psc);
+    request(&into, 2, preferred, "net");
+    try testing.expectEqual(@as(u8, SCAN_PASSIVE), into[REQ_SCAN_TYPE]);
+    try testing.expectEqual(@as(u8, 0), into[REQ_PROBE_REQ_NUM]);
+    try testing.expectEqual(@as(u8, SSID_WILDCARD), into[REQ_SSID_TYPE]);
+    try testing.expectEqual(@as(u8, 15), into[REQ_CHANNELS_NUM]);
+    try testing.expectEqualSlices(u8, &.{ BAND_6G, 5 }, into[REQ_CHANNELS..][0..2]);
+    try testing.expectEqualSlices(u8, &.{ BAND_6G, 229 }, into[REQ_CHANNELS + 14 * 2 ..][0..2]);
+    // Every one, past the first list.
+    const every = sixChannels(&list, (@as(u64, 1) << six_count) - 1);
+    try testing.expectEqual(@as(usize, six_count), every.len);
+    try testing.expectEqual(@as(u8, 233), every[every.len - 1].number);
+    request(&into, 3, every, "");
+    try testing.expectEqual(@as(u8, six_count - listed_max), into[REQ_EXT_CHANNELS_NUM]);
+    try testing.expectEqualSlices(u8, &.{ BAND_6G, 233 }, into[REQ_EXT_CHANNELS + (six_count - listed_max - 1) * 2 ..][0..2]);
+}
+
+test "6 GHz's channels: their places, the preferred ones" {
+    try testing.expectEqual(@as(?u6, 0), sixIndex(1));
+    try testing.expectEqual(@as(?u6, 58), sixIndex(233));
+    try testing.expectEqual(@as(?u6, null), sixIndex(2));
+    try testing.expectEqual(@as(?u6, null), sixIndex(237));
+    try testing.expectEqual(@as(u8, 37), sixChannel(sixIndex(37).?));
+    try testing.expectEqual(@as(u7, 15), @popCount(six_psc));
+    try testing.expect(six_psc & (@as(u64, 1) << sixIndex(21).?) != 0);
+    try testing.expect(six_psc & (@as(u64, 1) << sixIndex(25).?) == 0);
+}
+
+test "a 6 GHz beacon's elements: its country, its channel from the HE operation; a neighbour report's 6 GHz channels" {
+    // HE operation: the 6 GHz information present, primary channel 37.
+    const he_oper = [_]u8{ EID_EXTENSION, 1 + 6 + 5, EXT_HE_OPERATION, 0xf4, 0x3f, 0x02, 0x32, 0xfc, 0xff, 37, 0x03, 39, 47, 1 };
+    const country = [_]u8{ EID_COUNTRY, 6, 'D', 'E', 0x04, 201, 131, 0 };
+    var found = Network{};
+    try testing.expectEqual(@as(u8, 37), readElements(&found, &(country ++ he_oper)));
+    try testing.expectEqualSlices(u8, "DE", &found.country);
+    try testing.expectEqual(@as(u8, 0x04), found.country_env);
+    // With the VHT operation and the co-hosted BSS before it.
+    const he_oper_more = [_]u8{ EID_EXTENSION, 1 + 6 + 3 + 1 + 5, EXT_HE_OPERATION, 0x00, 0xc0, 0x02, 0, 0, 0, 1, 2, 3, 9, 21, 0, 0, 0, 0 };
+    var other = Network{};
+    try testing.expectEqual(@as(u8, 21), readElements(&other, &he_oper_more));
+    // A 5 GHz access point's report: two on 5 GHz (class 128), one on
+    // 6 GHz channel 37 (class 131) and three on 69 (class 134).
+    const rnr = [_]u8{ EID_RNR, 4 + 2 * 13 + 4 + 13 + 4 + 3 * 13 } ++
+        [_]u8{ 0x10, 13, 128, 36 } ++ [_]u8{0} ** (2 * 13) ++
+        [_]u8{ 0x00, 13, 131, 37 } ++ [_]u8{0} ** 13 ++
+        [_]u8{ 0x20, 13, 134, 69 } ++ [_]u8{0} ** (3 * 13);
+    var five = Network{};
+    _ = readElements(&five, &rnr);
+    try testing.expectEqual((@as(u64, 1) << sixIndex(37).?) | (@as(u64, 1) << sixIndex(69).?), five.six_named);
+    // Heard: the named channels gathered; the country of the strongest
+    // that names one.
+    var heard = Heard{};
+    five.bssid = .{ 1, 0, 0, 0, 0, 0 };
+    five.signal = -30;
+    heard.add(five);
+    found.bssid = .{ 2, 0, 0, 0, 0, 0 };
+    found.signal = -50;
+    heard.add(found);
+    var weaker = found;
+    weaker.bssid = .{ 3, 0, 0, 0, 0, 0 };
+    weaker.signal = -70;
+    weaker.country = "US".*;
+    heard.add(weaker);
+    try testing.expectEqual(five.six_named, heard.six_named);
+    try testing.expectEqualSlices(u8, "DE", &heard.countryNamer().?.country);
+    // A 6 GHz access point is on no band a join asks for.
+    found.band = BAND_6G;
+    try testing.expect(!found.onBands(0));
 }
 
 test "the strongest access point of a network, or the one asked for" {
@@ -563,7 +776,7 @@ test "the strongest access point of a network, or the one asked for" {
 test "a 5 GHz access point counts stronger while it is heard well" {
     var heard = Heard{};
     for ([_]i8{ -50, -58 }, [_]u8{ 6, 36 }, 0..) |signal, channel, index| {
-        var found = Network{ .signal = signal, .channel = channel };
+        var found = Network{ .signal = signal, .band = if (channel > 14) BAND_5G else BAND_2G4, .channel = channel };
         found.bssid[5] = @intCast(index);
         @memcpy(found.ssid[0..3], "net");
         found.ssid_len = 3;
@@ -580,7 +793,7 @@ test "a 5 GHz access point counts stronger while it is heard well" {
 test "an access point only on the bands asked for" {
     var heard = Heard{};
     for ([_]i8{ -40, -75 }, [_]u8{ 6, 36 }, 0..) |signal, channel, index| {
-        var found = Network{ .signal = signal, .channel = channel };
+        var found = Network{ .signal = signal, .band = if (channel > 14) BAND_5G else BAND_2G4, .channel = channel };
         found.bssid[5] = @intCast(index);
         @memcpy(found.ssid[0..3], "net");
         found.ssid_len = 3;

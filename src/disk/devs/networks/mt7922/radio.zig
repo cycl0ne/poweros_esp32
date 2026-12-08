@@ -10,12 +10,17 @@
 //! for the network that request names if it names one (scan.zig); every
 //! S2_GETNETWORKS that comes while it runs waits for it. What the chip
 //! hears meanwhile is taken off the data ring and kept (`Heard`). The
-//! firmware's scan-done event ends it, once the frames that came before
-//! it are taken too - they are on the data ring, the event on the
-//! firmware's - and every request waiting is answered: the networks
-//! heard, each a tag list in the caller's pool, how each is protected
-//! read by wpa.library. A scan the firmware has not ended after
-//! `scan_limit_ms` is cancelled and answered the same way.
+//! firmware's scan-done event ends its pass, once the frames that came
+//! before it are taken too - they are on the data ring, the event on the
+//! firmware's. A scan's first pass goes over 2.4 and 5 GHz. After each,
+//! the country the access points name is taken (country.zig), and the
+//! open 6 GHz channels not listened on yet that are preferred, or that a
+//! neighbour report heard so far names, are gone over in a pass of their
+//! own (scan.zig), which adds to what was heard. Then every request
+//! waiting is answered: the networks heard, each a tag list in the
+//! caller's pool, how each is protected read by wpa.library. A pass the
+//! firmware has not ended after `scan_limit_ms` is cancelled and the
+//! scan answered with what it heard.
 //!
 //! **A join's scan** is the same, waited for by the join itself
 //! (`scanFor`).
@@ -37,6 +42,7 @@ const mcu = @import("mcu.zig");
 const rxd = @import("rxd.zig");
 const scan = @import("scan.zig");
 const station = @import("station.zig");
+const country = @import("country.zig");
 const peer = @import("peer.zig");
 const tx = @import("tx.zig");
 const joining = @import("join.zig");
@@ -84,7 +90,7 @@ pub fn event(work: *Work, eid: u8, unified: bool, bytes: []const u8) void {
 
 /// What the events and frames just taken leave to be done, done.
 pub fn due(work: *Work) void {
-    if (work.scan_done) endScan(work, 0);
+    if (work.scan_done) passDone(work);
     while (joining.due(work)) {}
 }
 
@@ -135,32 +141,57 @@ pub fn stop(work: *Work) void {
 /// One already running is waited for instead.
 pub fn scanFor(work: *Work, name: []const u8) void {
     if (!work.scanning) startScan(work, name);
-    while (work.scanning and !work.scan_done) {
+    while (work.scanning) {
         if (passed(elapsed(work), work.scan_ends)) return cancelScan(work);
         _ = mcu.takeEvents(work, 0);
-        if (work.scan_done) break;
+        if (work.scan_done) {
+            passDone(work);
+            continue;
+        }
         work.pause(1000);
     }
-    if (work.scanning) endScan(work, 0);
 }
 
+/// A scan's first pass: 2.4 and 5 GHz.
 fn startScan(work: *Work, ssid: []const u8) void {
     work.heard.count = 0;
+    work.heard.six_named = 0;
+    @memcpy(work.scan_ssid[0..ssid.len], ssid);
+    work.scan_ssid_len = @intCast(ssid.len);
+    work.six_scanned = 0;
+    startPass(work, scan.firstChannels(work.has_5g));
+}
+
+/// A pass over the channels `list`: 2.4 and 5 GHz's, or 6 GHz's.
+fn startPass(work: *Work, list: []const scan.Channel) void {
     work.scan_done = false;
     work.scan_seq = (work.scan_seq +% 1) & 0x7f;
     if (work.scan_seq == 0) work.scan_seq = 1;
     const payload = work.scratch[0..scan.request_bytes];
-    scan.request(payload, work.scan_seq, work.has_5g, ssid);
+    scan.request(payload, work.scan_seq, list, work.scan_ssid[0..work.scan_ssid_len]);
     // Frames heard are kept from here: a command waited for later takes
     // them off the ring too.
     work.scanning = true;
     _ = mcu.send(work, mcu.ce(mcu.CE_START_HW_SCAN), payload, false) catch |failure| {
         work.scanning = false;
         say(work.sys, "the scan cannot be started: %s", .{@as([*:0]const u8, @errorName(failure))});
-        return answerScans(work, net.S2ERR_SOFTWARE);
+        // A 6 GHz pass's failure leaves what the first heard.
+        return if (list[0].band == scan.BAND_6G) endScan(work, 0) else answerScans(work, net.S2ERR_SOFTWARE);
     };
     work.scan_ends = elapsed(work) +% scan_limit_ms;
     keepTime(work);
+}
+
+/// A pass done: the country the access points name taken, then a pass
+/// over the open 6 GHz channels not yet listened on that are preferred
+/// or named, if there are any; else the scan ends.
+fn passDone(work: *Work) void {
+    country.learn(work);
+    const more = work.six_open & (scan.six_psc | work.heard.six_named) & ~work.six_scanned;
+    if (more == 0) return endScan(work, 0);
+    work.six_scanned |= more;
+    var list: [scan.six_count]scan.Channel = undefined;
+    startPass(work, scan.sixChannels(&list, more));
 }
 
 fn cancelScan(work: *Work) void {

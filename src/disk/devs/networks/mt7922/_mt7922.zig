@@ -257,14 +257,28 @@ pub const Work = struct {
     has_5g: bool = false,
     has_6g: bool = false,
     streams: u8 = 0,
+    /// The chip's capability bits.
+    chip_cap: u64 = 0,
+
+    /// The country (country.zig): its power tables, kept from the
+    /// firmware file; its code and how it uses its radio, as the
+    /// firmware was told; the 6 GHz channels its rules open, a bit each.
+    clc: ?[]u8 = null,
+    country: [2:0]u8 = "00".*,
+    country_env: u8 = 0,
+    six_open: u64 = 0,
 
     /// A scan: whether one runs, its number, when it is given up, whether
-    /// the firmware said it is done; the requests waiting for it, and what
-    /// it heard.
+    /// the firmware said it is done; the name it asks for; the 6 GHz
+    /// channels its passes listened on; the requests waiting for it, and
+    /// what it heard.
     scanning: bool = false,
     scan_done: bool = false,
     scan_seq: u8 = 0,
     scan_ends: u32 = 0,
+    scan_ssid: [scan.ssid_max]u8 = @splat(0),
+    scan_ssid_len: u8 = 0,
+    six_scanned: u64 = 0,
     scans: exec.List = .{},
     heard: scan.Heard = .{},
 
