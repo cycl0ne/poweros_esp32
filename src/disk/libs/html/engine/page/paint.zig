@@ -75,6 +75,7 @@ const line = @import("line.zig");
 const forms_mod = @import("forms.zig");
 const shape_mod = @import("shape.zig");
 const motion = @import("motion.zig");
+const emphasis = @import("emphasis.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -4110,6 +4111,7 @@ pub const Painter = struct {
         const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, false);
         if (!g.tab and text.len > 0) try p.addText(st, run);
+        if (!g.tab) try p.emphasisMarks(b, st, face, text, spacing, g.rtl(), 0, 0, 0);
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, true);
         p.coverage_lines = p.coverage != null;
         defer p.coverage_lines = false;
@@ -4153,6 +4155,65 @@ pub const Painter = struct {
         const point = cx + ln.baseline;
         const area = Area{ .x = point - (if (up) sides[0] else sides[1]), .y = cy + (if (up) high - to else from), .width = sides[0] + sides[1], .height = to - from };
         try p.background(block, st, area, all_sides, area, null);
+    }
+
+    /// A text's emphasis marks (`emphasis.zig`, since 1.33): `text` in
+    /// `face`, set from `x` across, `width` wide, on the baseline at
+    /// `baseline` - or down its column as `column_run` has it -, read
+    /// from right to left where `rtl`. A mark centred on each cluster
+    /// that gets one, in the band on the side `text-emphasis-position`
+    /// names - centred on its glyphs, the letter spacing after them
+    /// left out -; standing upright in a column.
+    fn emphasisMarks(p: *Painter, b: *const Box, st: *const css.Style, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, rtl: bool, x: i32, baseline: i32, width: i32) Error!void {
+        const mark = emphasis.markOf(p.layout.unicode_base, st) orelse return;
+        const colour = colourOf(st, st.text.text_emphasis_colour);
+        if (colour >> 24 == 0 and p.coverage == null) return;
+        const block = (p.line_block orelse return).box;
+        const fonts = p.layout.fonts;
+        const mf = try p.layout.variant(st.font, .mark);
+        const over = emphasis.overSide(st, block.style.text.writing_mode, b.node);
+        const band = emphasis.room(st);
+        const run = p.column_run;
+        const upright = seam.Orientation.upright;
+        const ms = if (run != null) upright.sides(&mf.metrics) else [2]i32{ mf.metrics.ascent, mf.metrics.descent };
+        const inner = emphasis.inset(band, ms[0], ms[1]);
+        const long = fonts.lengthIn(mf.font, mark, .{}, if (run != null) upright else null, false);
+        var item = Item{ .kind = .text, .box = b, .x = 0, .y = 0, .colour = colour, .font = mf.font, .text = mark };
+        // The line the marks stand on: across, a baseline; down a
+        // column, the middle line of their strip.
+        if (run) |r| {
+            const s: i32 = if (r.right) 1 else -1;
+            item.baseline = if (over) r.point + s * (r.over + band - inner) else r.point - s * (r.under + inner);
+            item.x = item.baseline - (if (r.right) ms[1] else ms[0]);
+            item.width = ms[0] + ms[1];
+            item.height = long;
+            item.column = @intFromEnum(upright);
+        } else {
+            item.baseline = if (over) baseline - face.metrics.ascent - band + inner else baseline + face.metrics.descent + inner;
+            item.y = item.baseline - ms[0];
+            item.width = long;
+            item.height = ms[0] + ms[1];
+        }
+        const up = if (run) |r| (r.orientation == .sideways_left) != rtl else false;
+        var at: usize = 0;
+        var from: i32 = 0;
+        while (at < text.len) {
+            const next = p.layout.unicode_base.ClusterEnd(text.ptr, text.len, at);
+            const to = fonts.lengthIn(face.font, text[0..next], spacing, if (run) |r| r.orientation else null, rtl);
+            defer {
+                from = to;
+                at = next;
+            }
+            if (!emphasis.marked(p.layout.unicode_base, text[at..next])) continue;
+            // On the cluster's glyphs, not the letter spacing after them.
+            const mid = @divTrunc(from + to - spacing.letter, 2);
+            if (run) |r| {
+                item.y = (if (up) r.y + r.length - mid else r.y + mid) - @divTrunc(long, 2);
+            } else {
+                item.x = (if (rtl) x + width - mid else x + mid) - @divTrunc(long, 2);
+            }
+            try p.add(item);
+        }
     }
 
     /// Where a line set down a column is cut for `mark` (`cutLine`):
@@ -4358,6 +4419,7 @@ pub const Painter = struct {
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
                         // A tab is room, with the text's lines across it.
                         if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
+                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx + fx, ly + f.y, width);
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;

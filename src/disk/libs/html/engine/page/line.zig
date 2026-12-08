@@ -118,6 +118,8 @@ const transform = @import("transform.zig");
 const wrap = @import("wrap.zig");
 const position = @import("position.zig");
 const ruby = @import("ruby.zig");
+const emphasis = @import("emphasis.zig");
+const tree = @import("../tree.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -306,7 +308,7 @@ const Content = struct {
         c.flipped = c.block.frame == .lr;
         const st = c.styleOf(c.block);
         c.block_face = try c.l.face(st.font);
-        c.root = c.verticalIn(st, c.block_face);
+        c.root = c.verticalIn(st, c.block_face, c.block.node);
         c.root_first = c.root;
         if (c.block.marker) |marker| {
             if (!c.block.flags.marker_outside) try c.collectOne(marker);
@@ -511,11 +513,21 @@ const Content = struct {
     /// A box's ascent and descent with its leading (`verticalOf`): in a
     /// block of columns, its font's line split about the line its text
     /// stands on as its orientation splits it - the central baseline for
-    /// mixed and upright text (`seam.Orientation.sides`).
-    fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face) Vertical {
-        const o = c.columnOf(style) orelse return verticalOf(c.l, style, face);
-        const sides = o.sides(&face.metrics);
-        return verticalAbout(style, face, sides[0], sides[1]);
+    /// mixed and upright text (`seam.Orientation.sides`). Its emphasis
+    /// marks' band beside its font's line in it (`node` its box's), as
+    /// a ruby's annotation is (since 1.33).
+    fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face, node: ?*const tree.Node) Vertical {
+        var v = if (c.columnOf(style)) |o| blk: {
+            const sides = o.sides(&face.metrics);
+            break :blk verticalAbout(style, face, sides[0], sides[1]);
+        } else verticalOf(c.l, style, face);
+        if (emphasis.markOf(c.l.unicode_base, style) != null) {
+            const band = emphasis.room(style);
+            if (emphasis.overSide(style, c.block.style.text.writing_mode, node)) {
+                v.ascent = @max(v.ascent, v.font_ascent + band);
+            } else v.descent = @max(v.descent, v.font_descent + band);
+        }
+        return v;
     }
 
     /// The first line's content in: from here on the boxes' own styles,
@@ -526,13 +538,13 @@ const Content = struct {
         c.switched_item = @intCast(c.items.len);
         c.root_first = c.root;
         c.block_face = try c.l.face(c.block.style.font);
-        c.root = c.verticalIn(c.block.style, c.block_face);
+        c.root = c.verticalIn(c.block.style, c.block_face, c.block.node);
         for (c.stack.items(), 0..) |k, depth| {
             const b = c.items.items()[k].box;
             const face = try c.l.face(b.style.font);
             const parent: Vertical = if (depth == 0) c.root else c.later.items()[depth - 1].v;
             const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
-            var v = c.verticalIn(b.style, face);
+            var v = c.verticalIn(b.style, face, b.node);
             v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
             placeVertically(c.l, &v, b.style, &parent, parent_face);
             try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
@@ -607,7 +619,7 @@ const Content = struct {
                 flow.resolveEdges(c.l, b, c.inner.width);
                 const st = c.styleOf(b);
                 const face = try c.l.face(st.font);
-                const v = try c.boxVertical(st, face);
+                const v = try c.boxVertical(st, face, b.node);
                 const at: u32 = @intCast(c.text.len);
                 // Its start side is its right where it reads from right
                 // to left.
@@ -623,7 +635,7 @@ const Content = struct {
                 try c.reachSwitch();
                 const end_style = c.styleOf(b);
                 const end_face = if (end_style == st) face else try c.l.face(end_style.font);
-                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face);
+                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face, b.node);
                 const end_at: u32 = @intCast(c.text.len);
                 const end = b.margin[end_side] + b.border[end_side] + b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
@@ -738,9 +750,9 @@ const Content = struct {
     }
 
     /// An inline box's measures in `st`, placed against the box it is in.
-    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face) Error!Vertical {
+    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face, node: ?*const tree.Node) Error!Vertical {
         const parent = c.parentVertical().*;
-        var v = c.verticalIn(st, face);
+        var v = c.verticalIn(st, face, node);
         v.parent = c.parentIndex();
         placeVertically(c.l, &v, st, &parent, c.parentFace());
         return v;

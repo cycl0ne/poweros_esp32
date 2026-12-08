@@ -22,6 +22,7 @@ const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
 const data = @import("../data.zig");
 const unicode_tests = @import("_unicode.zig");
+const emphasis = @import("../page/emphasis.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -4826,4 +4827,57 @@ test "vertical fields (row 17's G): the caret and what is marked drawn across a 
     // A press on its second character, nearer its start: before it.
     _ = try laid.page.activate(q, r.x + seam.unit * 5, r.y + 8 * seam.unit);
     try testing.expectEqual(@as(u32, 1), laid.page.forms.caret);
+}
+
+test "emphasis marks (row 17's E): a mark half the size centred over each character but spaces, the line grown for its band; under; right of a column" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px x } div { width: 200px }</style>
+        \\<body><div id=o style="text-emphasis: dot">ab c</div><div id=u style="text-emphasis: dot; text-emphasis-position: under">ab</div>
+        \\<div id=v style="writing-mode: vertical-rl; width: auto; height: 100px; text-emphasis: sesame">ab</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The font's 16 over the baseline and 4 under it, a band of 10 for
+    // the marks over it: the line 30 high, its baseline at 26; under it,
+    // its baseline at 16.
+    try expectRect(&laid, "o", .{ 0, 0, 200, 30 });
+    try expectRect(&laid, "u", .{ 0, 30, 200, 30 });
+    var room: [16]paint.Item = undefined;
+    var marks: [8]paint.Item = undefined;
+    var n: usize = 0;
+    for (textItems(&laid, &room)) |t| {
+        if (t.lines != null) continue;
+        marks[n] = t;
+        n += 1;
+    }
+    // A, b and c each, the space none; a and b under; a and b down the
+    // column. The mark's 10-pixel font's line fills the band, its
+    // baseline 8 down it; each centred on its character, 5 wide.
+    try testing.expectEqual(@as(usize, 7), n);
+    try testing.expectEqualStrings("\u{2022}", marks[0].text);
+    try testing.expectEqual(@as(i32, 8 * 64), marks[0].baseline);
+    try testing.expectEqual([3]i32{ 160, 800, 2080 }, [3]i32{ marks[0].x, marks[1].x, marks[2].x });
+    try testing.expectEqual(@as(i32, (30 + 16 + 4 + 8) * 64), marks[3].baseline);
+    // Down the column, standing upright right of the text's strip, its
+    // middle line 5 into the band of 10 there.
+    try testing.expectEqualStrings("\u{FE45}", marks[5].text);
+    try testing.expectEqual(@as(u8, @intFromEnum(seam.Orientation.upright)), marks[5].column);
+    try testing.expectEqual(@as(i32, 25), px(marks[5].baseline));
+    try testing.expectEqual(@as(i32, 60 * 64 + 160), marks[5].y);
+    try expectRect(&laid, "v", .{ 0, 60, 30, 100 });
+}
+
+test "emphasis marks: the characters they go on" {
+    const unicode_base = unicode_tests.base();
+    try testing.expect(emphasis.marked(unicode_base, "\u{8A66}"));
+    try testing.expect(emphasis.marked(unicode_base, "a"));
+    try testing.expect(emphasis.marked(unicode_base, "%"));
+    try testing.expect(emphasis.marked(unicode_base, "\u{FF05}"));
+    try testing.expect(!emphasis.marked(unicode_base, " "));
+    try testing.expect(!emphasis.marked(unicode_base, "\u{3000}"));
+    try testing.expect(!emphasis.marked(unicode_base, "\u{3002}"));
+    try testing.expect(!emphasis.marked(unicode_base, "("));
+    try testing.expect(!emphasis.marked(unicode_base, "-"));
+    try testing.expect(!emphasis.marked(unicode_base, "\u{200B}"));
+    try testing.expect(emphasis.marked(unicode_base, " \u{301}"));
 }

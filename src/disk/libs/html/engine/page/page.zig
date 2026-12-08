@@ -448,6 +448,7 @@ pub const Page = struct {
         page.layout.deinit();
         page.layout.faces = .{};
         page.layout.face_list = .{};
+        page.layout.variants = .{};
         page.root = null;
         page.boxes.deinit();
         page.results.deinit();

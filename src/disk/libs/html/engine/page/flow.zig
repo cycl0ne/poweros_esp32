@@ -84,6 +84,10 @@ pub const Layout = struct {
     /// The fonts opened, one for each font group the cascade made.
     faces: PointerMap(*Face) = .{},
     face_list: memory_mod.List(*Face) = .{},
+    /// The faces made of a font group's for what is drawn in it
+    /// otherwise (`variant`): its emphasis marks', its forms a third and
+    /// a quarter as wide. In `face_list` too.
+    variants: PointerMap(Variants) = .{},
     quirks: bool = false,
     /// The floats of the block formatting context being laid out.
     bfc: *float_mod.Context = undefined,
@@ -146,6 +150,7 @@ pub const Layout = struct {
         }
         l.face_list.deinit(l.memory);
         l.faces.deinit(l.memory);
+        l.variants.deinit(l.memory);
         l.waiting.deinit(l.memory);
         l.frames.deinit(l.memory);
     }
@@ -160,15 +165,50 @@ pub const Layout = struct {
     /// The font of a font group, opened once.
     pub fn face(l: *Layout, font: *const css.Font) memory_mod.Error!*const Face {
         if (l.faces.get(font)) |f| return f.*;
+        const f = try l.opened(font);
+        try l.faces.put(l.memory, font, f);
+        return f;
+    }
+
+    /// What a font group's face is made for besides its own text
+    /// (`variant`).
+    pub const Variant = enum(u8) {
+        /// Emphasis marks (`emphasis.zig`): the font at half its size, as
+        /// CSS Text Decoration 3's 3.1 draws them. Since 1.33.
+        mark,
+    };
+
+    pub const Variants = struct {
+        faces: [@typeInfo(Variant).@"enum".fields.len]?*Face = @splat(null),
+    };
+
+    /// A font group's face made for `which`, opened once.
+    pub fn variant(l: *Layout, font: *const css.Font, which: Variant) memory_mod.Error!*const Face {
+        const at = @intFromEnum(which);
+        var v: Variants = .{};
+        if (l.variants.get(font)) |kept| {
+            if (kept.faces[at]) |f| return f;
+            v = kept.*;
+        }
+        var made = font.*;
+        switch (which) {
+            .mark => made.size = font.size * 0.5,
+        }
+        const f = try l.opened(&made);
+        v.faces[at] = f;
+        try l.variants.put(l.memory, font, v);
+        return f;
+    }
+
+    /// `font` opened, its face in `face_list`, closed with the layout.
+    fn opened(l: *Layout, font: *const css.Font) memory_mod.Error!*Face {
         const f = l.memory.create(Face) orelse return error.OutOfMemory;
         errdefer l.memory.destroy(Face, f);
         var metrics: seam.Metrics = undefined;
-        const opened = l.fonts.open(font, &metrics) orelse return error.OutOfMemory;
-        errdefer l.fonts.close(opened);
-        f.* = .{ .font = opened, .metrics = metrics, .size = seam.fromPx(font.size) };
+        const handle = l.fonts.open(font, &metrics) orelse return error.OutOfMemory;
+        errdefer l.fonts.close(handle);
+        f.* = .{ .font = handle, .metrics = metrics, .size = seam.fromPx(font.size) };
         try l.face_list.append(l.memory, f);
-        errdefer l.face_list.len -= 1;
-        try l.faces.put(l.memory, font, f);
         return f;
     }
 
