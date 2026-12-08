@@ -53,6 +53,10 @@ tags and constants, each with its doc comment.
 - [utility.library](guides/utility.md) - tag lists, pack tables, hooks,
   dates, arithmetic, strings and case, patterns, named objects, unique
   numbers, and comparing records.
+- [unicode.library](guides/unicode.md) - what each character is: case
+  and folding, classes, widths, emoji, base letters, mirrors and
+  compositions; clusters, folded compares, and the places lines and
+  words break.
 - [Intuition](guides/intuition.md) - screens and their pens, windows and
   their messages, window objects, BOOPSI objects and how they are
   connected, gadgets and layouts, the keyboard, gadgets in the border,

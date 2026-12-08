@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+//! unicode.library's functions: what each character is by Unicode's
+//! tables - its case, its class, its width, the clusters, compositions
+//! and breaks of a text - for every part of the system that reads text
+//! (sdk.unicode). Open it with OpenLibrary("unicode.library", 1).
+##include libs/unicode/unicode as unicode
+##basetype UnicodeBase
+##name unicode.library
+##bias 4
+##public
+// Case
+/// A character's simple case folding: what names are compared by.
+u32 FoldChar(u32 char)
+/// A character's simple upper case; the character where it has none.
+u32 UpperChar(u32 char)
+/// A character's simple lower case; the character where it has none.
+u32 LowerChar(u32 char)
+/// A character's simple title case; the character where it has none.
+u32 TitleChar(u32 char)
+/// A character's full upper, lower or title case (UNICODE_UPPER, _LOWER, _LOWER_FINAL, _TITLE) into `into`: how many characters, one to three.
+u32 FullCase(u32 char, u32 how, *[3]u32 into)
+/// Whether a character is cased: a letter of a case, or one written as one.
+bool IsCased(u32 char)
+/// Whether a character is passed over between cased ones in finding the end of a word.
+bool IsCaseIgnorable(u32 char)
+/// Whether a capital sigma between `before` and `after` ends a word.
+bool IsFinalSigma([*]const u8 before, usize before_length, [*]const u8 after, usize after_length)
+// Characters
+/// What a character is, by its general category.
+unicode.Class CharClass(u32 char)
+/// The cells of a console a character takes: 0, 1 or 2.
+u32 CharWidth(u32 char)
+/// How a character stands to the emoji.
+unicode.Emoji CharEmoji(u32 char)
+/// The full-width form of a character; the character where it has none.
+u32 FullWidthChar(u32 char)
+/// The letter a letter with marks is written on; 0 for none.
+u32 BaseLetter(u32 char)
+/// The character a character is mirrored to in text read from right to left; 0 for none.
+u32 MirrorChar(u32 char)
+/// The character two characters compose to; 0 for none.
+u32 ComposeChars(u32 first, u32 second)
+// Clusters
+/// The byte the cluster that starts at `start` ends at.
+usize ClusterEnd([*]const u8 text, usize length, usize start)
+/// The byte the cluster that holds the byte `at` starts at.
+usize ClusterStart([*]const u8 text, usize length, usize at)
+/// Whether a cluster is drawn as a picture.
+bool IsPictured([*]const u8 cluster, usize length)
+// Comparing
+/// Two texts compared by their folded characters: < 0, 0 or > 0.
+i32 CompareFolded([*]const u8 one, usize one_length, [*]const u8 other, usize other_length)
+// Breaks
+/// The next place a line may or must break at into `place`; false after the end.
+bool NextLineBreak(*unicode.LineBreaker breaker, *unicode.LineBreak place)
+/// The next place a word begins or ends at into `at`; false after the end.
+bool NextWordBreak(*unicode.WordBreaker breaker, *usize at)
+##end

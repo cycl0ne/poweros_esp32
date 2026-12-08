@@ -1,0 +1,1320 @@
+# unicode.library
+
+unicode.library's functions: what each character is by Unicode's
+tables - its case, its class, its width, the clusters, compositions
+and breaks of a text - for every part of the system that reads text
+(sdk.unicode). Open it with OpenLibrary("unicode.library", 1).
+
+Generated from the source by `./zig build autodoc`.
+
+## Index
+
+- [BaseLetter](#baseletter) - The letter a letter with marks is written on.
+- [CharClass](#charclass) - What a character is.
+- [CharEmoji](#charemoji) - How a character stands to the emoji.
+- [CharWidth](#charwidth) - The cells of a console a character takes.
+- [ClusterEnd](#clusterend) - Where a cluster ends.
+- [ClusterStart](#clusterstart) - Where the cluster a byte is in starts.
+- [CompareFolded](#comparefolded) - Two texts compared by their folded characters.
+- [ComposeChars](#composechars) - The character two characters compose to.
+- [FoldChar](#foldchar) - A character's simple case folding.
+- [FullCase](#fullcase) - A character's full upper, lower or title case.
+- [FullWidthChar](#fullwidthchar) - A character's full-width form.
+- [IsCaseIgnorable](#iscaseignorable) - Whether a character is passed over in finding a word's end.
+- [IsCased](#iscased) - Whether a character is cased.
+- [IsFinalSigma](#isfinalsigma) - Whether a capital sigma ends a word.
+- [IsPictured](#ispictured) - Whether a cluster is drawn as a picture.
+- [LowerChar](#lowerchar) - A character's simple lower case.
+- [MirrorChar](#mirrorchar) - The character a character is mirrored to.
+- [NextLineBreak](#nextlinebreak) - The next place a line may break at.
+- [NextWordBreak](#nextwordbreak) - The next place a word begins or ends at.
+- [TitleChar](#titlechar) - A character's simple title case.
+- [UpperChar](#upperchar) - A character's simple upper case.
+
+## BaseLetter
+
+The letter a letter with marks is written on.
+
+**SYNOPSIS**
+
+```zig
+fn BaseLetter(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -68.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+The letter `char` is with its marks taken off - `A` for `Ā`, `α` for
+`ἀ`, `Å` for `Ǻ` -, or 0 for a character that is no Latin, Greek or
+Cyrillic letter of the BMP with marks.
+
+**BEHAVIOR**
+
+One step: the first code point of the canonical decomposition, or for
+a letter with none, the letter its name is followed by " WITH ..."
+(`Ħ`, `ł`, `Ґ`). Asked again of the answer, it goes on to the bare
+letter.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+What a font that lacks a letter draws instead.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ComposeChars`
+
+**EXAMPLES**
+
+```zig
+var letter = char;
+while (letter != 0 and !has(font, letter)) letter = ub.BaseLetter(letter);
+```
+
+## CharClass
+
+What a character is.
+
+**SYNOPSIS**
+
+```zig
+fn CharClass(ub: *UnicodeBase, char: u32) unicode.Class
+```
+
+**SINCE**
+
+1.0. LVO -52.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Its class by its general category: a letter of a case or of none, a
+mark, a digit, another number, punctuation - opening, a dash, other -,
+a symbol, a space, a line or paragraph separator, a control, a format
+character, one for private use; `.unassigned` for a code point Unicode
+gives no character, for half of a UTF-16 pair and past U+10FFFF.
+
+**BEHAVIOR**
+
+The code points where the class changes, sorted, searched for the last
+at or before `char`; the capitals and small letters that alternate
+(`Ā ā Ă ă ...`) are one entry.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+locale.library's `IsAlpha`, `IsUpper` and the rest are made from it.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharWidth`, `CharEmoji`
+
+**EXAMPLES**
+
+```zig
+if (ub.CharClass(char) == .mark) continue;
+```
+
+## CharEmoji
+
+How a character stands to the emoji.
+
+**SYNOPSIS**
+
+```zig
+fn CharEmoji(ub: *UnicodeBase, char: u32) unicode.Emoji
+```
+
+**SINCE**
+
+1.0. LVO -60.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+`.none` for no emoji; `.text` for one drawn as text until U+FE0F asks
+for its picture (a heart, a digit); `.picture` for one drawn as a
+picture until U+FE0E asks for its text (a face); `.toned_text` and
+`.toned_picture` for the same that a skin tone may follow.
+
+**BEHAVIOR**
+
+The code points where that changes, from emoji-data.txt's
+Emoji_Presentation and Emoji_Modifier_Base, searched by halves.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+What a cluster is drawn as is `IsPictured`'s answer, which reads the
+selectors and the tones behind the first character.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsPictured`
+
+**EXAMPLES**
+
+```zig
+if (ub.CharEmoji(char) != .none) return emojiFont(gb);
+```
+
+## CharWidth
+
+The cells of a console a character takes.
+
+**SYNOPSIS**
+
+```zig
+fn CharWidth(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -56.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+0 for a mark written on the character before (Mn, Me), a format
+character but the soft hyphen, and the Hangul vowels and finals that
+join the syllable before them; 2 for what EastAsianWidth.txt calls wide
+or full width, emoji among them; 1 for the rest.
+
+**BEHAVIOR**
+
+Two lists of sorted ranges, those of no width and the wide ones,
+searched by halves; below the first range of no width nothing is
+searched.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+An emoji drawn as a picture takes two cells whatever its first
+character's width (`IsPictured`).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsPictured`, `ClusterEnd`
+
+**EXAMPLES**
+
+```zig
+column += ub.CharWidth(char);
+```
+
+## ClusterEnd
+
+Where a cluster ends.
+
+**SYNOPSIS**
+
+```zig
+fn ClusterEnd(ub: *UnicodeBase, text: [*]const u8, length: usize, start: usize) usize
+```
+
+**SINCE**
+
+1.0. LVO -80.
+
+**INPUTS**
+
+- `text`: UTF-8, `length` bytes.
+- `start`: where a cluster starts - 0, or what this or `ClusterStart`
+  answered.
+
+**RESULT**
+
+The byte behind the last of the cluster that starts at `start`;
+`length` for the last cluster and for a `start` at or past the end.
+
+**BEHAVIOR**
+
+Unicode's extended grapheme clusters (UAX #29): a letter with its
+marks, a carriage return with its line feed, a Hangul syllable written
+as its parts, consonants a virama joins, two regional indicators that
+are a flag, pictographs a joiner makes one. A byte that is no UTF-8 is
+read as U+FFFD.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the text and constant tables only.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+Nothing is drawn, moved over or cut inside a cluster: a cursor steps
+from one end to the next.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ClusterStart`, `IsPictured`
+
+**EXAMPLES**
+
+```zig
+var at: usize = 0;
+while (at < text.len) : (at = ub.ClusterEnd(text.ptr, text.len, at)) count += 1;
+```
+
+## ClusterStart
+
+Where the cluster a byte is in starts.
+
+**SYNOPSIS**
+
+```zig
+fn ClusterStart(ub: *UnicodeBase, text: [*]const u8, length: usize, at: usize) usize
+```
+
+**SINCE**
+
+1.0. LVO -84.
+
+**INPUTS**
+
+- `text`: UTF-8, `length` bytes.
+- `at`: any byte of it.
+
+**RESULT**
+
+Where the cluster that holds the byte `at` starts: `at` itself when
+one starts there; `length` for an `at` at or past the end.
+
+**BEHAVIOR**
+
+Back over the character `at` is in, then back while the character
+before can join the one after it, to a place a cluster starts whatever
+stands before; forward from there by `ClusterEnd` to the cluster that
+holds `at`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the text and constant tables only.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A cursor moved back steps to the cluster that holds the byte before
+it.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ClusterEnd`
+
+**EXAMPLES**
+
+```zig
+cursor = ub.ClusterStart(text.ptr, text.len, cursor - 1);
+```
+
+## CompareFolded
+
+Two texts compared by their folded characters.
+
+**SYNOPSIS**
+
+```zig
+fn CompareFolded(ub: *UnicodeBase, one: [*]const u8, one_length: usize, other: [*]const u8, other_length: usize) i32
+```
+
+**SINCE**
+
+1.0. LVO -92.
+
+**INPUTS**
+
+- `one`: UTF-8, `one_length` bytes.
+- `other`: UTF-8, `other_length` bytes.
+
+**RESULT**
+
+0 when both are the same characters once folded (`FoldChar`); else
+the difference of the first two characters that differ once folded,
+the end of a text counting as 0: below 0 when `one` comes first.
+
+**BEHAVIOR**
+
+Character by character, each folded; a byte that is no UTF-8 is read
+as U+FFFD.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the texts and constant tables only.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+What every name is compared by - files, volumes, keymaps, a shortcut's
+letter. An order for people to read is locale.library's `StrnCmp`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FoldChar`
+
+**EXAMPLES**
+
+```zig
+if (ub.CompareFolded(name.ptr, name.len, wanted.ptr, wanted.len) == 0) return node;
+```
+
+## ComposeChars
+
+The character two characters compose to.
+
+**SYNOPSIS**
+
+```zig
+fn ComposeChars(ub: *UnicodeBase, first: u32, second: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -76.
+
+**INPUTS**
+
+- `first`: a character.
+- `second`: the mark or the character after it.
+
+**RESULT**
+
+The one character the two are put together as - `é` for `e` and
+U+0301, `が` for `か` and U+3099 -, or 0 for two that make none.
+
+**BEHAVIOR**
+
+Unicode's canonical pairs of the BMP, without the exclusions,
+searched by halves. A letter with two marks is made a mark at a time:
+the answer asked again with the next.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A keymap's dead keys and a font that lacks the mark are what ask.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`BaseLetter`
+
+**EXAMPLES**
+
+```zig
+const one = ub.ComposeChars(letter, mark);
+if (one != 0) letter = one;
+```
+
+## FoldChar
+
+A character's simple case folding.
+
+**SYNOPSIS**
+
+```zig
+fn FoldChar(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -20.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+The character Unicode's simple case folding makes of `char`: `ä` for
+`Ä`, `ß` for `ẞ`, `σ` for `Σ` and `ς`; `char` itself where it folds to
+none.
+
+**BEHAVIOR**
+
+One code point to one, the same whatever language is set - the C and
+S lines of CaseFolding.txt. The case table is runs of code points that
+move by the same amount, searched by halves; ASCII needs no search.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+What names are compared by (`CompareFolded`). A character whose full
+folding is more than one (`ß` to `ss`) keeps its simple one, so
+`Straße` and `STRASSE` are two names.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CompareFolded`, `UpperChar`, `LowerChar`
+
+**EXAMPLES**
+
+```zig
+if (ub.FoldChar(typed) == ub.FoldChar(shortcut)) return item;
+```
+
+## FullCase
+
+A character's full upper, lower or title case.
+
+**SYNOPSIS**
+
+```zig
+fn FullCase(ub: *UnicodeBase, char: u32, how: u32, into: *[3]u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -36.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+- `how`: `UNICODE_UPPER`, `UNICODE_LOWER`, `UNICODE_LOWER_FINAL` (a
+  capital sigma that ends a word, as `IsFinalSigma` says) or
+  `UNICODE_TITLE`.
+- `into`: where the characters go.
+
+**RESULT**
+
+How many characters were written to `into`, one to three: `SS` for
+`ß` in capitals, `FFI` for `ﬃ`, `Ss` for `ß` in title case, `i` with a
+dot above for `İ` in small letters, `ς` for `Σ` with
+`UNICODE_LOWER_FINAL`. A `how` that is none of the four writes `char`
+itself, one character.
+
+**BEHAVIOR**
+
+SpecialCasing.txt's mappings that hold in every language first, the
+simple case where a character has none of them.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and writes `into` only.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+The rules of one language - Turkish's dotted and dotless i,
+Lithuanian's dots - are not kept. On the ESP32s, whose ROM has no
+full case, it is the simple one, one character - and the final
+sigma still `ς`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`UpperChar`, `LowerChar`, `TitleChar`, `IsFinalSigma`
+
+**EXAMPLES**
+
+```zig
+var written: [3]u32 = undefined;
+const count = ub.FullCase(char, sdk.unicode.UNICODE_UPPER, &written);
+```
+
+## FullWidthChar
+
+A character's full-width form.
+
+**SYNOPSIS**
+
+```zig
+fn FullWidthChar(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -64.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Its full-width form - `Ａ` for `A`, U+3000 for the space, `￥` for `¥`,
+`カ` for the half-width `ｶ` -, or `char` itself where it has none.
+
+**BEHAVIOR**
+
+The character whose `<wide>` decomposition `char` is, or `char`'s own
+`<narrow>` one, as CSS's `text-transform: full-width` asks.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharWidth`
+
+**EXAMPLES**
+
+```zig
+out[at] = ub.FullWidthChar(char);
+```
+
+## IsCaseIgnorable
+
+Whether a character is passed over in finding a word's end.
+
+**SYNOPSIS**
+
+```zig
+fn IsCaseIgnorable(ub: *UnicodeBase, char: u32) bool
+```
+
+**SINCE**
+
+1.0. LVO -44.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+True for a character passed over between cased ones in finding the end
+of a word: a mark, a format character, a modifier, the apostrophe, the
+full stop, the colon; false for the rest.
+
+**BEHAVIOR**
+
+Unicode's Case_Ignorable property (DerivedCoreProperties.txt), as
+sorted ranges searched by halves.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+On the ESP32s, whose ROM has not the property, it is the marks and the
+format characters (`CharClass`).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsCased`, `IsFinalSigma`
+
+**EXAMPLES**
+
+```zig
+while (at > 0 and ub.IsCaseIgnorable(before[at - 1])) at -= 1;
+```
+
+## IsCased
+
+Whether a character is cased.
+
+**SYNOPSIS**
+
+```zig
+fn IsCased(ub: *UnicodeBase, char: u32) bool
+```
+
+**SINCE**
+
+1.0. LVO -40.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+True for a letter of upper, lower or title case, and for one written
+as one - `ª`, `ⓐ`, the modifier letter `ʰ`; false for the rest.
+
+**BEHAVIOR**
+
+Unicode's Cased property (DerivedCoreProperties.txt), as sorted
+ranges searched by halves.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+With `IsCaseIgnorable`, what tells where a word's last letter is - the
+end of a word a capital sigma is lowered at. On the ESP32s, whose ROM
+has not the property, it is the letters of upper, lower and title
+case (`CharClass`).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsCaseIgnorable`, `IsFinalSigma`
+
+**EXAMPLES**
+
+```zig
+if (!ub.IsCased(char)) return false;
+```
+
+## IsFinalSigma
+
+Whether a capital sigma ends a word.
+
+**SYNOPSIS**
+
+```zig
+fn IsFinalSigma(ub: *UnicodeBase, before: [*]const u8, before_length: usize, after: [*]const u8, after_length: usize) bool
+```
+
+**SINCE**
+
+1.0. LVO -48.
+
+**INPUTS**
+
+- `before`: the text before the sigma, UTF-8, `before_length` bytes.
+- `after`: the text after it, `after_length` bytes.
+
+**RESULT**
+
+True when the sigma between them ends a word and is lowered to `ς`:
+a cased character before it, none after it, the case-ignorable ones
+between passed over on both sides.
+
+**BEHAVIOR**
+
+Unicode's Final_Sigma condition. A byte that is no UTF-8 is read as
+U+FFFD.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A caller with the text round the sigma in more than one piece gives the
+pieces nearest it. On the ESP32s, whose ROM has not the properties
+it reads, the answer is always false.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FullCase`, `IsCased`, `IsCaseIgnorable`
+
+**EXAMPLES**
+
+```zig
+const final = ub.IsFinalSigma(text.ptr, at, text[at + 2 ..].ptr, text.len - at - 2);
+```
+
+## IsPictured
+
+Whether a cluster is drawn as a picture.
+
+**SYNOPSIS**
+
+```zig
+fn IsPictured(ub: *UnicodeBase, cluster: [*]const u8, length: usize) bool
+```
+
+**SINCE**
+
+1.0. LVO -88.
+
+**INPUTS**
+
+- `cluster`: one cluster as `ClusterEnd` cuts them, UTF-8, `length`
+  bytes.
+
+**RESULT**
+
+True for an emoji drawn as a picture: its first character one by
+default (a face, a flag's regional indicator, a skin tone), one a skin
+tone stands behind, or one U+FE0F asks the picture of (`❤️`, the digit
+of a keycap) - and none U+FE0E asks the text of. False for an empty
+cluster and one whose first character is no emoji.
+
+**BEHAVIOR**
+
+The first character's `CharEmoji`, then the selectors and tones behind
+it.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the cluster and constant tables only.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+Who chooses the font a cluster is drawn in asks, and the console for
+the two cells such a cluster takes.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharEmoji`, `ClusterEnd`, `CharWidth`
+
+**EXAMPLES**
+
+```zig
+const end = ub.ClusterEnd(text.ptr, text.len, at);
+if (ub.IsPictured(text[at..end].ptr, end - at)) cells = 2;
+```
+
+## LowerChar
+
+A character's simple lower case.
+
+**SYNOPSIS**
+
+```zig
+fn LowerChar(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -28.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Its lower case, one character - `ä` for `Ä`, `i` for `İ`, `σ` for
+`Σ`; `char` itself where it has none.
+
+**BEHAVIOR**
+
+UnicodeData.txt's simple lower case mapping, from the same runs as
+`FoldChar`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A capital sigma is always `σ` here; the one that ends a word is
+`FullCase`'s `UNICODE_LOWER_FINAL`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FullCase`, `UpperChar`, `FoldChar`
+
+**EXAMPLES**
+
+```zig
+const small = ub.LowerChar(letter);
+```
+
+## MirrorChar
+
+The character a character is mirrored to.
+
+**SYNOPSIS**
+
+```zig
+fn MirrorChar(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -72.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+The character `char` is drawn as in a text read from right to left -
+`)` for `(`, `»` for `«` -, or 0 for one Unicode does not mirror to
+another.
+
+**BEHAVIOR**
+
+BidiMirroring.txt's pairs, sorted, searched by halves.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A character Unicode mirrors without a pair is drawn as itself turned
+round by whoever draws it.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharClass`
+
+**EXAMPLES**
+
+```zig
+const mirrored = ub.MirrorChar(char);
+const drawn = if (right_to_left and mirrored != 0) mirrored else char;
+```
+
+## NextLineBreak
+
+The next place a line may break at.
+
+**SYNOPSIS**
+
+```zig
+fn NextLineBreak(ub: *UnicodeBase, breaker: *unicode.LineBreaker, place: *unicode.LineBreak) bool
+```
+
+**SINCE**
+
+1.0. LVO -96.
+
+**INPUTS**
+
+- `breaker`: where the walk is: `text` and `tailoring` set by the
+  caller, every other field left as it starts.
+- `place`: where the answer goes.
+
+**RESULT**
+
+True with `place` set: the byte the next line would start at, and
+whether it must start there - after a line feed, a carriage return, a
+next line, a line or paragraph separator, a form feed or a vertical
+tab, and at the end of the text. False after the end.
+
+**BEHAVIOR**
+
+Unicode's line breaking algorithm (UAX #14), tailored as CSS asks -
+`line-break`'s strictness, `word-break`, whether a soft hyphen breaks.
+Each call reads on from where the last stopped. A byte that is no UTF-8
+is read as U+FFFD.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the text and constant tables and writes
+  `breaker` and `place`.
+- Locks: none needed; one walk is one task's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; `breaker` and `place` are the caller's.
+
+**NOTES**
+
+The text is read where it is: it stays the caller's and unchanged
+until the walk is done.
+On the ESP32s, whose ROM has not the line break tables, it answers
+false at once.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NextWordBreak`, `ClusterEnd`
+
+**EXAMPLES**
+
+```zig
+var breaker: sdk.unicode.LineBreaker = .{ .text = text, .tailoring = .{} };
+var place: sdk.unicode.LineBreak = undefined;
+while (ub.NextLineBreak(&breaker, &place)) { ... } // 2, 8, 12 of "A dog's day."
+```
+
+## NextWordBreak
+
+The next place a word begins or ends at.
+
+**SYNOPSIS**
+
+```zig
+fn NextWordBreak(ub: *UnicodeBase, breaker: *unicode.WordBreaker, at: *usize) bool
+```
+
+**SINCE**
+
+1.0. LVO -100.
+
+**INPUTS**
+
+- `breaker`: where the walk is: `text` set by the caller, every other
+  field left as it starts.
+- `at`: where the answer goes.
+
+**RESULT**
+
+True with `at` set to the next place a word begins or ends at, the
+end of the text the last; false after the end.
+
+**BEHAVIOR**
+
+Unicode's word boundaries (UAX #29): a word of letters with the
+apostrophes and points inside it, a number with its separators, a run
+of katakana, pictographs a joiner makes one, each space and each
+punctuation mark a piece of its own. Each call reads on from where the
+last stopped. A byte that is no UTF-8 is read as U+FFFD.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the text and constant tables and writes
+  `breaker` and `at`.
+- Locks: none needed; one walk is one task's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; `breaker` and `at` are the caller's.
+
+**NOTES**
+
+What a double click selects, and where a word for capitalizing
+begins.
+On the ESP32s, whose ROM has not the word break tables, it answers
+false at once.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NextLineBreak`
+
+**EXAMPLES**
+
+```zig
+var breaker: sdk.unicode.WordBreaker = .{ .text = text };
+var at: usize = undefined;
+while (ub.NextWordBreak(&breaker, &at)) { ... } // 5, 6, 10, 11 of "Don't stop."
+```
+
+## TitleChar
+
+A character's simple title case.
+
+**SYNOPSIS**
+
+```zig
+fn TitleChar(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -32.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Its title case, one character: `ǅ` for `ǆ` and `Ǆ`, the upper case for
+the letters that are one letter; `char` itself where it has none.
+
+**BEHAVIOR**
+
+UnicodeData.txt's simple title case mapping, from the same runs as
+`FoldChar`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+What the first letter of a word is written as when only that one is
+capital.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FullCase`, `UpperChar`
+
+**EXAMPLES**
+
+```zig
+into[0] = ub.TitleChar(first);
+```
+
+## UpperChar
+
+A character's simple upper case.
+
+**SYNOPSIS**
+
+```zig
+fn UpperChar(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -24.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Its upper case, one character - `Ä` for `ä`, `Σ` for `ς`; `char`
+itself where it has none, `ß` among them, whose upper case is two
+characters.
+
+**BEHAVIOR**
+
+UnicodeData.txt's simple upper case mapping, from the same runs as
+`FoldChar`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A text written in capitals takes the full case (`FullCase`), which
+makes `SS` of `ß`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FullCase`, `LowerChar`, `TitleChar`, `FoldChar`
+
+**EXAMPLES**
+
+```zig
+const capital = ub.UpperChar(letter);
+```

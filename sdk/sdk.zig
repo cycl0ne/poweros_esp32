@@ -15,6 +15,8 @@
 pub const release = @import("release.zig");
 pub const exec = @import("libs/exec/exec.zig");
 pub const utility = @import("libs/utility/utility.zig");
+/// unicode.library: what each character is.
+pub const unicode = @import("libs/unicode/unicode.zig");
 pub const devices = @import("devices/devices.zig");
 pub const dos = @import("libs/dos/dos.zig");
 pub const resources = @import("resources/resources.zig");

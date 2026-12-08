@@ -7,6 +7,7 @@
 test {
     _ = @import("libs/exec/exec.zig");
     _ = @import("libs/utility/utility.zig");
+    _ = @import("libs/unicode/unicode.zig");
     _ = @import("libs/expansion/expansion.zig");
     _ = @import("resources/gpio/gpio.zig");
     _ = @import("resources/usbport/usbport.zig");
