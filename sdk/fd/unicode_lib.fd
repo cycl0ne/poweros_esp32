@@ -17,7 +17,7 @@ u32 UpperChar(u32 char)
 u32 LowerChar(u32 char)
 /// A character's simple title case; the character where it has none.
 u32 TitleChar(u32 char)
-/// A character's full upper, lower or title case (UNICODE_UPPER, _LOWER, _LOWER_FINAL, _TITLE) into `into`: how many characters, one to three.
+/// A character's full upper, lower or title case or its full folding (UNICODE_UPPER, _LOWER, _LOWER_FINAL, _TITLE, _FOLD) into `into`: how many characters, one to three.
 u32 FullCase(u32 char, u32 how, *[3]u32 into)
 /// Whether a character is cased: a letter of a case, or one written as one.
 bool IsCased(u32 char)
@@ -62,4 +62,15 @@ u32 GetCharSet([*:0]const u8 name, ?[*:0]const u8 value, u32 flags, ?[*][2]u32 i
 u32 GetCharStrings([*:0]const u8 name, u32 flags, ?[*]u8 into, u32 size)
 /// A set's image under the simple case folding or the upper case, as ranges into `into`: how many ranges.
 u32 FoldCharSet([*]const [2]u32 set, u32 count, u32 how, ?[*][2]u32 into, u32 capacity)
+// Characters, further
+/// Whether a character may start an identifier (ID_Start).
+bool IsIdStart(u32 char)
+/// Whether a character may go on in an identifier (ID_Continue).
+bool IsIdContinue(u32 char)
+/// Whether a character is white space (White_Space).
+bool IsSpace(u32 char)
+/// Whether a character's dot goes when a mark is put above it (Soft_Dotted).
+bool IsSoftDotted(u32 char)
+/// The order a mark is sorted in among the marks of a letter: 0 to 254.
+u32 CombiningClass(u32 char)
 ##end

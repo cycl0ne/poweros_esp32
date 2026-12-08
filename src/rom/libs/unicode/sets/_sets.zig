@@ -269,6 +269,24 @@ fn leb128(at: *usize) u32 {
     }
 }
 
+/// The full case folding of `char` where it is more than one character.
+pub fn fullFold(char: u32) ?*const table.FullFold {
+    const all = &table.full_folds;
+    var low: usize = 0;
+    var high: usize = all.len;
+    while (low < high) {
+        const middle = (low + high) / 2;
+        if (all[middle].char < char) {
+            low = middle + 1;
+        } else if (all[middle].char > char) {
+            high = middle;
+        } else {
+            return &all[middle];
+        }
+    }
+    return null;
+}
+
 /// The case runs `FoldCharSet` maps by.
 pub const Run = table.Run;
 pub const fold_runs: []const Run = &table.fold_runs;

@@ -39,6 +39,11 @@ pub const LVO = struct {
     pub const GetCharSet = libraries.lvo(25);
     pub const GetCharStrings = libraries.lvo(26);
     pub const FoldCharSet = libraries.lvo(27);
+    pub const IsIdStart = libraries.lvo(28);
+    pub const IsIdContinue = libraries.lvo(29);
+    pub const IsSpace = libraries.lvo(30);
+    pub const IsSoftDotted = libraries.lvo(31);
+    pub const CombiningClass = libraries.lvo(32);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -68,6 +73,11 @@ pub const Fn = struct {
     pub const GetCharSet = *const fn (*UnicodeBase, [*:0]const u8, ?[*:0]const u8, u32, ?[*][2]u32, u32) callconv(.c) u32;
     pub const GetCharStrings = *const fn (*UnicodeBase, [*:0]const u8, u32, ?[*]u8, u32) callconv(.c) u32;
     pub const FoldCharSet = *const fn (*UnicodeBase, [*]const [2]u32, u32, u32, ?[*][2]u32, u32) callconv(.c) u32;
+    pub const IsIdStart = *const fn (*UnicodeBase, u32) callconv(.c) bool;
+    pub const IsIdContinue = *const fn (*UnicodeBase, u32) callconv(.c) bool;
+    pub const IsSpace = *const fn (*UnicodeBase, u32) callconv(.c) bool;
+    pub const IsSoftDotted = *const fn (*UnicodeBase, u32) callconv(.c) bool;
+    pub const CombiningClass = *const fn (*UnicodeBase, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -98,7 +108,7 @@ pub const UnicodeBase = opaque {
         return libraries.call(self, LVO.TitleChar, Fn.TitleChar, .{char});
     }
 
-    /// A character's full upper, lower or title case (UNICODE_UPPER, _LOWER, _LOWER_FINAL, _TITLE) into `into`: how many characters, one to three.
+    /// A character's full upper, lower or title case or its full folding (UNICODE_UPPER, _LOWER, _LOWER_FINAL, _TITLE, _FOLD) into `into`: how many characters, one to three.
     pub fn FullCase(self: *UnicodeBase, char: u32, how: u32, into: *[3]u32) u32 {
         return libraries.call(self, LVO.FullCase, Fn.FullCase, .{ char, how, into });
     }
@@ -196,5 +206,30 @@ pub const UnicodeBase = opaque {
     /// A set's image under the simple case folding or the upper case, as ranges into `into`: how many ranges.
     pub fn FoldCharSet(self: *UnicodeBase, set: [*]const [2]u32, count: u32, how: u32, into: ?[*][2]u32, capacity: u32) u32 {
         return libraries.call(self, LVO.FoldCharSet, Fn.FoldCharSet, .{ set, count, how, into, capacity });
+    }
+
+    /// Whether a character may start an identifier (ID_Start).
+    pub fn IsIdStart(self: *UnicodeBase, char: u32) bool {
+        return libraries.call(self, LVO.IsIdStart, Fn.IsIdStart, .{char});
+    }
+
+    /// Whether a character may go on in an identifier (ID_Continue).
+    pub fn IsIdContinue(self: *UnicodeBase, char: u32) bool {
+        return libraries.call(self, LVO.IsIdContinue, Fn.IsIdContinue, .{char});
+    }
+
+    /// Whether a character is white space (White_Space).
+    pub fn IsSpace(self: *UnicodeBase, char: u32) bool {
+        return libraries.call(self, LVO.IsSpace, Fn.IsSpace, .{char});
+    }
+
+    /// Whether a character's dot goes when a mark is put above it (Soft_Dotted).
+    pub fn IsSoftDotted(self: *UnicodeBase, char: u32) bool {
+        return libraries.call(self, LVO.IsSoftDotted, Fn.IsSoftDotted, .{char});
+    }
+
+    /// The order a mark is sorted in among the marks of a letter: 0 to 254.
+    pub fn CombiningClass(self: *UnicodeBase, char: u32) u32 {
+        return libraries.call(self, LVO.CombiningClass, Fn.CombiningClass, .{char});
     }
 };

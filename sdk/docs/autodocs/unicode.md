@@ -15,18 +15,23 @@ Generated from the source by `./zig build autodoc`.
 - [CharWidth](#charwidth) - The cells of a console a character takes.
 - [ClusterEnd](#clusterend) - Where a cluster ends.
 - [ClusterStart](#clusterstart) - Where the cluster a byte is in starts.
+- [CombiningClass](#combiningclass) - The order a mark is sorted in among the marks of a letter.
 - [CompareFolded](#comparefolded) - Two texts compared by their folded characters.
 - [ComposeChars](#composechars) - The character two characters compose to.
 - [FoldChar](#foldchar) - A character's simple case folding.
 - [FoldCharSet](#foldcharset) - A set's image under the simple case folding or the upper case, as ranges.
-- [FullCase](#fullcase) - A character's full upper, lower or title case.
+- [FullCase](#fullcase) - A character's full upper, lower or title case, or its full case folding.
 - [FullWidthChar](#fullwidthchar) - A character's full-width form.
 - [GetCharSet](#getcharset) - The characters a property has, or that have a property's value, as ranges.
 - [GetCharStrings](#getcharstrings) - The strings of two characters or more a property of strings has.
 - [IsCaseIgnorable](#iscaseignorable) - Whether a character is passed over in finding a word's end.
 - [IsCased](#iscased) - Whether a character is cased.
 - [IsFinalSigma](#isfinalsigma) - Whether a capital sigma ends a word.
+- [IsIdContinue](#isidcontinue) - Whether a character may go on in an identifier.
+- [IsIdStart](#isidstart) - Whether a character may start an identifier.
 - [IsPictured](#ispictured) - Whether a cluster is drawn as a picture.
+- [IsSoftDotted](#issoftdotted) - Whether a character's dot goes when a mark is put above it.
+- [IsSpace](#isspace) - Whether a character is white space.
 - [LowerChar](#lowerchar) - A character's simple lower case.
 - [MirrorChar](#mirrorchar) - The character a character is mirrored to.
 - [NextLineBreak](#nextlinebreak) - The next place a line may break at.
@@ -402,6 +407,69 @@ None known.
 cursor = ub.ClusterStart(text.ptr, text.len, cursor - 1);
 ```
 
+## CombiningClass
+
+The order a mark is sorted in among the marks of a letter.
+
+**SYNOPSIS**
+
+```zig
+fn CombiningClass(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.3. LVO -132.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Unicode's Canonical_Combining_Class, 0 to 254: 0 for a character
+that starts a cluster of its own and for most marks written beside a
+letter; 220 for a mark below, 230 for one above, 1 for one drawn
+through, 9 for a virama, and the numbers of their own of Hebrew's and
+Arabic's points.
+
+**BEHAVIOR**
+
+UnicodeData.txt's fourth field, the classes found by halves among
+the places they change.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+Two marks whose classes are not 0 and differ are put in the order of
+their classes when a text is brought to a normal form; marks of one
+class keep theirs, so a mark above that comes first stays nearest
+the letter. On the ESP32s, whose ROM has no property tables, it is 0.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ComposeChars`, `CharClass`
+
+**EXAMPLES**
+
+```zig
+const above = ub.CombiningClass(0x301) == 230; // the acute accent
+```
+
 ## CompareFolded
 
 Two texts compared by their folded characters.
@@ -664,7 +732,7 @@ const count = ub.FoldCharSet(&letters, 1, sdk.unicode.CHARSET_FOLD, &folded, fol
 
 ## FullCase
 
-A character's full upper, lower or title case.
+A character's full upper, lower or title case, or its full case folding.
 
 **SYNOPSIS**
 
@@ -680,8 +748,8 @@ fn FullCase(ub: *UnicodeBase, char: u32, how: u32, into: *[3]u32) u32
 
 - `char`: a code point; one past U+10FFFF is no character.
 - `how`: `UNICODE_UPPER`, `UNICODE_LOWER`, `UNICODE_LOWER_FINAL` (a
-  capital sigma that ends a word, as `IsFinalSigma` says) or
-  `UNICODE_TITLE`.
+  capital sigma that ends a word, as `IsFinalSigma` says),
+  `UNICODE_TITLE` or `UNICODE_FOLD`.
 - `into`: where the characters go.
 
 **RESULT**
@@ -689,13 +757,15 @@ fn FullCase(ub: *UnicodeBase, char: u32, how: u32, into: *[3]u32) u32
 How many characters were written to `into`, one to three: `SS` for
 `ß` in capitals, `FFI` for `ﬃ`, `Ss` for `ß` in title case, `i` with a
 dot above for `İ` in small letters, `ς` for `Σ` with
-`UNICODE_LOWER_FINAL`. A `how` that is none of the four writes `char`
-itself, one character.
+`UNICODE_LOWER_FINAL`, `ss` for `ß` and `ẞ` folded. A `how` that is
+none of the five writes `char` itself, one character.
 
 **BEHAVIOR**
 
 SpecialCasing.txt's mappings that hold in every language first, the
-simple case where a character has none of them.
+simple case where a character has none of them. The folding is
+CaseFolding.txt's full one (its C and F lines): what two texts are
+compared by when `STRASSE` and `Straße` are to be one.
 
 **CONTEXT**
 
@@ -711,9 +781,9 @@ Nothing is allocated.
 **NOTES**
 
 The rules of one language - Turkish's dotted and dotless i,
-Lithuanian's dots - are not kept. On the ESP32s, whose ROM has no
-full case, it is the simple one, one character - and the final
-sigma still `ς`.
+Lithuanian's dots - are not kept. `UNICODE_FOLD` is there since 1.3.
+On the ESP32s, whose ROM has no full case, it is the simple one, one
+character - and the final sigma still `ς`.
 
 **BUGS**
 
@@ -721,7 +791,7 @@ None known.
 
 **SEE ALSO**
 
-`UpperChar`, `LowerChar`, `TitleChar`, `IsFinalSigma`
+`UpperChar`, `LowerChar`, `TitleChar`, `FoldChar`, `IsFinalSigma`
 
 **EXAMPLES**
 
@@ -1122,6 +1192,123 @@ None known.
 const final = ub.IsFinalSigma(text.ptr, at, text[at + 2 ..].ptr, text.len - at - 2);
 ```
 
+## IsIdContinue
+
+Whether a character may go on in an identifier.
+
+**SYNOPSIS**
+
+```zig
+fn IsIdContinue(ub: *UnicodeBase, char: u32) bool
+```
+
+**SINCE**
+
+1.3. LVO -120.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+True for a character Unicode's ID_Continue holds: ID_Start's, and
+the marks, the decimal digits and the connecting punctuation (`_`).
+
+**BEHAVIOR**
+
+DerivedCoreProperties.txt's ID_Continue, which keeps every character
+it holds in every later version.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+On the ESP32s, whose ROM has no property tables, it is a letter, a
+mark or a digit of `CharClass`, or `_`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsIdStart`, `CharClass`, `GetCharSet`
+
+**EXAMPLES**
+
+```zig
+while (at < length and ub.IsIdContinue(chars[at])) at += 1;
+```
+
+## IsIdStart
+
+Whether a character may start an identifier.
+
+**SYNOPSIS**
+
+```zig
+fn IsIdStart(ub: *UnicodeBase, char: u32) bool
+```
+
+**SINCE**
+
+1.3. LVO -116.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+True for a character Unicode's ID_Start holds: the letters, the
+letter numbers (`Ⅻ`), and the few kept for what they were before.
+
+**BEHAVIOR**
+
+DerivedCoreProperties.txt's ID_Start, which keeps every character it
+holds in every later version.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+A pattern's group names and a script's names are made of them. On
+the ESP32s, whose ROM has no property tables, it is a letter of
+`CharClass` (of a case or of none).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`IsIdContinue`, `CharClass`, `GetCharSet`
+
+**EXAMPLES**
+
+```zig
+if (!ub.IsIdStart(first)) return error.NoName;
+```
+
 ## IsPictured
 
 Whether a cluster is drawn as a picture.
@@ -1183,6 +1370,123 @@ None known.
 ```zig
 const end = ub.ClusterEnd(text.ptr, text.len, at);
 if (ub.IsPictured(text[at..end].ptr, end - at)) cells = 2;
+```
+
+## IsSoftDotted
+
+Whether a character's dot goes when a mark is put above it.
+
+**SYNOPSIS**
+
+```zig
+fn IsSoftDotted(ub: *UnicodeBase, char: u32) bool
+```
+
+**SINCE**
+
+1.3. LVO -128.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+True for a character Unicode's Soft_Dotted holds: `i`, `j`, and the
+letters written with their dot (`į`, `ɨ`, `ⅈ`).
+
+**BEHAVIOR**
+
+PropList.txt's Soft_Dotted.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+An `i` with an accent above is drawn without its dot. On the ESP32s,
+whose ROM has no property tables, it is `i` and `j`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CombiningClass`, `GetCharSet`
+
+**EXAMPLES**
+
+```zig
+const dotless = ub.IsSoftDotted(letter) and ub.CombiningClass(mark) == 230;
+```
+
+## IsSpace
+
+Whether a character is white space.
+
+**SYNOPSIS**
+
+```zig
+fn IsSpace(ub: *UnicodeBase, char: u32) bool
+```
+
+**SINCE**
+
+1.3. LVO -124.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+True for a character Unicode's White_Space holds: TAB to CR, the
+space, U+0085, the no-break space, the spaces of U+2000 to U+200A,
+the line and paragraph separators and the ideographic space among
+them.
+
+**BEHAVIOR**
+
+PropList.txt's White_Space. The joiners and the zero-width space are
+none: they are format characters.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+On the ESP32s, whose ROM has no property tables, it is a space or a
+separator of `CharClass`, or TAB to CR.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharClass`, `GetCharSet`
+
+**EXAMPLES**
+
+```zig
+while (at < length and ub.IsSpace(chars[at])) at += 1;
 ```
 
 ## LowerChar

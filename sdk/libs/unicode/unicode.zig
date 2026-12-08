@@ -15,12 +15,14 @@ pub const Class = utility_unicode.Class;
 /// How a character stands to the emoji (`CharEmoji`).
 pub const Emoji = utility_unicode.Emoji;
 
-/// What `FullCase` writes: the full upper, lower or title case. A capital
-/// sigma lowered with `UNICODE_LOWER_FINAL` is the one that ends a word.
+/// What `FullCase` writes: the full upper, lower or title case, or the
+/// full case folding (`ss` for `ß`). A capital sigma lowered with
+/// `UNICODE_LOWER_FINAL` is the one that ends a word.
 pub const UNICODE_UPPER: u32 = 0;
 pub const UNICODE_LOWER: u32 = 1;
 pub const UNICODE_LOWER_FINAL: u32 = 2;
 pub const UNICODE_TITLE: u32 = 3;
+pub const UNICODE_FOLD: u32 = 4;
 
 /// What `GetCharSet`, `GetCharStrings` and `FoldCharSet` answer instead
 /// of a count: no property or value of that name (or a `how` that is

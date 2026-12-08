@@ -18,8 +18,12 @@ the 64-bit machines. On the ESP32s, whose disk holds nothing that lays
 text out, those calls answer from what is there: `NextLineBreak` and
 `NextWordBreak` find no place, `FullCase` gives the simple case,
 `IsCased` and `IsCaseIgnorable` go by the character's class, and
-`IsFinalSigma` says no. The sets are in the 64-bit ROMs only too; on
-the ESP32s their calls answer `CHARSET_ABSENT`.
+`IsFinalSigma` says no. The sets and the properties behind them are in
+the 64-bit ROMs only too: on the ESP32s the set calls answer
+`CHARSET_ABSENT`, `IsIdStart` is a letter, `IsIdContinue` a letter, a
+mark, a digit or `_`, `IsSpace` a space, a separator or TAB to CR,
+`IsSoftDotted` `i` and `j`, `CombiningClass` 0, and `UNICODE_FOLD` the
+simple folding.
 
 ```zig
 const ub: *sdk.interface.unicode.UnicodeBase = @ptrCast(sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse return error.NoUnicode);
@@ -32,7 +36,7 @@ defer sys.CloseLibrary(ub.lib());
 | --- | --- |
 | `FoldChar` | the simple case folding: `ä` for `Ä`, `ß` for `ẞ`, `σ` for `Σ` and `ς` |
 | `UpperChar`, `LowerChar`, `TitleChar` | the simple case, one character; the character itself where it has none |
-| `FullCase(char, how, into)` | the full case, one to three characters: `SS` for `ß` in capitals, `Ss` in title case, `ς` for a sigma that ends a word |
+| `FullCase(char, how, into)` | the full case, one to three characters: `SS` for `ß` in capitals, `Ss` in title case, `ς` for a sigma that ends a word; with `UNICODE_FOLD` the full folding, `ss` for `ß` |
 | `IsCased`, `IsCaseIgnorable` | Unicode's Cased and Case_Ignorable |
 | `IsFinalSigma(before, after)` | whether a capital sigma between the two ends a word |
 
@@ -40,7 +44,9 @@ Folding is one code point to one, the same whatever language is set,
 and it is what every name is compared by: files, volumes, keymaps, a
 shortcut's letter. `ß` keeps its folding, so `Straße` and `STRASSE`
 are two names. A text written in capitals takes `FullCase`; the rules
-of one language - Turkish's dotted and dotless i - are not kept.
+of one language - Turkish's dotted and dotless i - are not kept. Texts
+that are to compare as one however they are written - `Straße` and
+`STRASSE` - are compared by `FullCase`'s `UNICODE_FOLD`.
 
 ## Characters
 
@@ -53,6 +59,10 @@ of one language - Turkish's dotted and dotless i - are not kept.
 | `BaseLetter` | `A` for `Ā`, `α` for `ἀ`; 0 for no letter with marks |
 | `MirrorChar` | `)` for `(` in text read from right to left; 0 for none |
 | `ComposeChars` | `é` for `e` and U+0301; 0 for two that make none |
+| `IsIdStart`, `IsIdContinue` | whether a character may start an identifier, or go on in one: Unicode's ID_Start and ID_Continue |
+| `IsSpace` | Unicode's White_Space: TAB to CR, the spaces, U+0085, the line and paragraph separators |
+| `IsSoftDotted` | whether a letter's dot goes when a mark is put above it: `i`, `j`, `į` |
+| `CombiningClass` | the order marks are sorted in: 0 for a letter, 220 for a mark below, 230 for one above |
 
 A font that lacks a letter draws its base letter, asked again until
 there is one the font has; a mark it lacks is composed with the letter

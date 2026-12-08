@@ -676,3 +676,115 @@ test "sets: a set's image under folding and upper case, against each member mapp
     }
     try tearDown(ub);
 }
+
+test "what a character is, further: identifiers, white space, soft dots, combining classes, the full folding" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    try testing.expect(ub.IsIdStart('a') and ub.IsIdStart(0x4E2D) and ub.IsIdStart(0x216B)); // 中, Ⅻ
+    try testing.expect(!ub.IsIdStart('1') and !ub.IsIdStart('_') and !ub.IsIdStart(0x110000));
+    try testing.expect(ub.IsIdContinue('1') and ub.IsIdContinue('_') and ub.IsIdContinue(0x301));
+    try testing.expect(!ub.IsIdContinue('-') and !ub.IsIdContinue(' '));
+    try testing.expect(ub.IsSpace(' ') and ub.IsSpace('\t') and ub.IsSpace(0x85) and ub.IsSpace(0x3000) and ub.IsSpace(0x2029));
+    try testing.expect(!ub.IsSpace(0x200B) and !ub.IsSpace('a'));
+    try testing.expect(ub.IsSoftDotted('i') and ub.IsSoftDotted('j') and ub.IsSoftDotted(0x12F)); // į
+    try testing.expect(!ub.IsSoftDotted('k') and !ub.IsSoftDotted(0x131)); // ı has no dot
+    try testing.expectEqual(@as(u32, 230), ub.CombiningClass(0x301));
+    try testing.expectEqual(@as(u32, 220), ub.CombiningClass(0x316));
+    try testing.expectEqual(@as(u32, 9), ub.CombiningClass(0x94D)); // the Devanagari virama
+    try testing.expectEqual(@as(u32, 0), ub.CombiningClass('a'));
+    try testing.expectEqual(@as(u32, 0), ub.CombiningClass(0x110000));
+
+    var into: [3]u32 = undefined;
+    try testing.expectEqual(@as(u32, 2), ub.FullCase(0xDF, unicode.UNICODE_FOLD, &into));
+    try testing.expectEqualSlices(u32, &.{ 's', 's' }, into[0..2]);
+    try testing.expectEqual(@as(u32, 2), ub.FullCase(0x1E9E, unicode.UNICODE_FOLD, &into)); // ẞ
+    try testing.expectEqualSlices(u32, &.{ 's', 's' }, into[0..2]);
+    try testing.expectEqual(@as(u32, 2), ub.FullCase(0x130, unicode.UNICODE_FOLD, &into)); // İ
+    try testing.expectEqualSlices(u32, &.{ 'i', 0x307 }, into[0..2]);
+    try testing.expectEqual(@as(u32, 3), ub.FullCase(0x390, unicode.UNICODE_FOLD, &into)); // ΐ
+    try testing.expectEqual(@as(u32, 1), ub.FullCase('A', unicode.UNICODE_FOLD, &into));
+    try testing.expectEqual(@as(u32, 'a'), into[0]);
+    try testing.expectEqual(@as(u32, 1), ub.FullCase(0x3C2, unicode.UNICODE_FOLD, &into)); // ς σ
+    try testing.expectEqual(@as(u32, 0x3C3), into[0]);
+    try tearDown(ub);
+}
+
+test "what a character is, further: every code point against Unicode's files" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const core = try ucdFile("DerivedCoreProperties.txt") orelse return error.SkipZigTest;
+    defer allocator.free(core);
+    const list = try ucdFile("PropList.txt") orelse return error.SkipZigTest;
+    defer allocator.free(list);
+    const data = try ucdFile("UnicodeData.txt") orelse return error.SkipZigTest;
+    defer allocator.free(data);
+    const folding = try ucdFile("CaseFolding.txt") orelse return error.SkipZigTest;
+    defer allocator.free(folding);
+
+    // The four properties, a bit each.
+    const held = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(held);
+    @memset(held, 0);
+    const listed = [_]struct { text: []const u8, name: []const u8, bit: u8 }{
+        .{ .text = core, .name = "ID_Start", .bit = 1 },
+        .{ .text = core, .name = "ID_Continue", .bit = 2 },
+        .{ .text = list, .name = "White_Space", .bit = 4 },
+        .{ .text = list, .name = "Soft_Dotted", .bit = 8 },
+    };
+    for (listed) |property| {
+        var lines = std.mem.splitScalar(u8, property.text, '\n');
+        while (lines.next()) |raw| {
+            const line = try ucdLine(raw) orelse continue;
+            if (!std.mem.eql(u8, line.fields[0], property.name)) continue;
+            for (held[line.first .. line.last + 1]) |*bits| bits.* |= property.bit;
+        }
+    }
+    // The combining classes, 0 where UnicodeData.txt has no line.
+    const classes = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(classes);
+    @memset(classes, 0);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, ';');
+        const code = std.fmt.parseInt(u32, fields.next().?, 16) catch continue;
+        _ = fields.next();
+        _ = fields.next();
+        classes[code] = try std.fmt.parseInt(u8, fields.next().?, 10);
+    }
+    // The full folding: C, then F where a character has one.
+    const folds = try allocator.alloc([4]u32, 0x110000);
+    defer allocator.free(folds);
+    for (folds, 0..) |*fold, code| fold.* = .{ 1, @intCast(code), 0, 0 };
+    lines = std.mem.splitScalar(u8, folding, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, line, ';');
+        const code = try std.fmt.parseInt(u32, std.mem.trim(u8, fields.next().?, " "), 16);
+        const status = std.mem.trim(u8, fields.next().?, " ");
+        if (!std.mem.eql(u8, status, "C") and !std.mem.eql(u8, status, "F")) continue;
+        var fold: [4]u32 = .{ 0, 0, 0, 0 };
+        var words = std.mem.tokenizeScalar(u8, fields.next().?, ' ');
+        while (words.next()) |word| : (fold[0] += 1) fold[fold[0] + 1] = try std.fmt.parseInt(u32, word, 16);
+        folds[code] = fold;
+    }
+    var into: [3]u32 = undefined;
+    for (0..0x110000) |at| {
+        const code: u32 = @intCast(at);
+        const bits = held[at];
+        if (ub.IsIdStart(code) != (bits & 1 != 0) or ub.IsIdContinue(code) != (bits & 2 != 0) or
+            ub.IsSpace(code) != (bits & 4 != 0) or ub.IsSoftDotted(code) != (bits & 8 != 0))
+        {
+            std.debug.print("U+{X}: properties {b}\n", .{ code, bits });
+            return error.PropertyDiffers;
+        }
+        try testing.expectEqual(@as(u32, classes[at]), ub.CombiningClass(code));
+        const length = ub.FullCase(code, unicode.UNICODE_FOLD, &into);
+        if (length != folds[at][0] or !std.mem.eql(u32, into[0..length], folds[at][1 .. 1 + length])) {
+            std.debug.print("U+{X}: folds to {d} characters\n", .{ code, length });
+            return error.FoldDiffers;
+        }
+    }
+    try tearDown(ub);
+}

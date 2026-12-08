@@ -21,6 +21,7 @@
 //!   foldgen mirror <BidiMirroring.txt> <out.zig>
 //!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
 //!   foldgen props <unicode-dir> <out.zig>
+//!   foldgen forms <unicode-dir> <out.zig>
 //!
 //! `posfs` writes posfs's case fold table (sdk/libs/dos/posfs/fold1.zig):
 //! simple case folding, the file's C and S lines, one code point to one,
@@ -216,8 +217,10 @@
 //! LineBreak.txt's, and EastAsianWidth.txt must be of it.
 //!
 //! `props` writes the sets unicode.library hands out
-//! (src/rom/libs/unicode/sets/_set_table.zig) from the directory of the
-//! files: props.zig says what it reads.
+//! (src/rom/libs/unicode/sets/_set_table.zig), and `forms` what it takes
+//! characters apart and puts them together by
+//! (src/rom/libs/unicode/normal/_normal_table.zig), each from the
+//! directory of the files: props.zig and forms.zig say what they read.
 //!
 //! A case table is runs: code points one or two apart that all move by the same
 //! amount (A-Z by +32; Ā, Ă, Ą... by +1 every second one), each run packed
@@ -228,6 +231,7 @@ const std = @import("std");
 const mem = std.mem;
 const Io = std.Io;
 const props = @import("props.zig");
+const normal_forms = @import("forms.zig");
 
 pub const Mapping = struct { from: u21, to: u21 };
 pub const Run = struct { first: u21, count: u8, stride: u2, delta: i32 };
@@ -237,7 +241,7 @@ pub fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -247,6 +251,11 @@ pub fn main(init: std.process.Init) !void {
     const cwd = Io.Dir.cwd();
     const limit: Io.Limit = .limited(8 * 1024 * 1024);
     var out: std.ArrayList(u8) = .empty;
+
+    if (mem.eql(u8, args[1], "forms")) {
+        if (args.len != 4) fatal(usage, .{});
+        return normal_forms.write(arena, io, args[2], args[3]);
+    }
 
     if (mem.eql(u8, args[1], "props")) {
         if (args.len != 4) fatal(usage, .{});
@@ -1336,7 +1345,7 @@ fn lineStarts(arena: mem.Allocator, values: []const u8) ![]u32 {
 }
 
 /// What `normal` writes.
-const Normal = struct {
+pub const Normal = struct {
     starts: []u32,
     parts: []u64,
     joined: []u16,
@@ -1357,7 +1366,7 @@ fn fullLength(parts: []const u64, code: u32) usize {
 
 /// The three lists of `normal`, from UnicodeData.txt in `data` and
 /// CompositionExclusions.txt in `exclusions`.
-fn normalOf(arena: mem.Allocator, data: []const u8, exclusions: []const u8) !Normal {
+pub fn normalOf(arena: mem.Allocator, data: []const u8, exclusions: []const u8) !Normal {
     const classes = try classesOf(arena, data);
     const combining = try arena.alloc(u8, 0x110000);
     @memset(combining, 0);

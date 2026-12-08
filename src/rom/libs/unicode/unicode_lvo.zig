@@ -35,6 +35,11 @@ const NextWordBreak = @import("breaks/nextwordbreak.zig").NextWordBreak;
 const GetCharSet = @import("sets/getcharset.zig").GetCharSet;
 const GetCharStrings = @import("sets/getcharstrings.zig").GetCharStrings;
 const FoldCharSet = @import("sets/foldcharset.zig").FoldCharSet;
+const IsIdStart = @import("chars/isidstart.zig").IsIdStart;
+const IsIdContinue = @import("chars/isidcontinue.zig").IsIdContinue;
+const IsSpace = @import("chars/isspace.zig").IsSpace;
+const IsSoftDotted = @import("chars/issoftdotted.zig").IsSoftDotted;
+const CombiningClass = @import("chars/combiningclass.zig").CombiningClass;
 
 /// unicode.library's interface, as the SDK generates it from
 /// sdk/fd/unicode_lib.fd.
@@ -83,6 +88,11 @@ const contract_files = [_][]const u8{
     @embedFile("sets/getcharset.zig"),
     @embedFile("sets/getcharstrings.zig"),
     @embedFile("sets/foldcharset.zig"),
+    @embedFile("chars/isidstart.zig"),
+    @embedFile("chars/isidcontinue.zig"),
+    @embedFile("chars/isspace.zig"),
+    @embedFile("chars/issoftdotted.zig"),
+    @embedFile("chars/combiningclass.zig"),
 };
 
 fn lvoFoldChar(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
@@ -157,6 +167,21 @@ fn lvoGetCharStrings(ub: *UnicodeBase, name: [*:0]const u8, flags: u32, into: ?[
 fn lvoFoldCharSet(ub: *UnicodeBase, set: [*]const [2]u32, count: u32, how: u32, into: ?[*][2]u32, capacity: u32) callconv(.c) u32 {
     return FoldCharSet(ub, set, count, how, into, capacity);
 }
+fn lvoIsIdStart(ub: *UnicodeBase, char: u32) callconv(.c) bool {
+    return IsIdStart(ub, char);
+}
+fn lvoIsIdContinue(ub: *UnicodeBase, char: u32) callconv(.c) bool {
+    return IsIdContinue(ub, char);
+}
+fn lvoIsSpace(ub: *UnicodeBase, char: u32) callconv(.c) bool {
+    return IsSpace(ub, char);
+}
+fn lvoIsSoftDotted(ub: *UnicodeBase, char: u32) callconv(.c) bool {
+    return IsSoftDotted(ub, char);
+}
+fn lvoCombiningClass(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
+    return CombiningClass(ub, char);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -189,6 +214,11 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoGetCharSet),
     vec(lvoGetCharStrings),
     vec(lvoFoldCharSet),
+    vec(lvoIsIdStart),
+    vec(lvoIsIdContinue),
+    vec(lvoIsSpace),
+    vec(lvoIsSoftDotted),
+    vec(lvoCombiningClass),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
