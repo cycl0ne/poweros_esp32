@@ -12,7 +12,11 @@
 //! a list item by item where both have as many items - shadows padded
 //! with transparent ones, transforms and filters with the functions that
 //! do nothing (CSS Transforms 1 §9, Filter Effects 1 §11) -; a struct
-//! field by field where its kinds agree. Everything else - a keyword, a
+//! field by field where its kinds agree. Transforms with a
+//! three-dimensional function in them (1.20) as CSS Transforms 2 has
+//! them: function by function while the two lists' pair up, the rest of
+//! each as one matrix, taken apart and put together again
+//! (matrix.zig). Everything else - a keyword, a
 //! name, a calculation, items of two kinds - is discrete: the first
 //! value up to half way, the second from there (CSS Values 4 §3.1.1);
 //! `visibility`, `display` and `content-visibility` show between the two
@@ -30,6 +34,7 @@ const computed = @import("computed.zig");
 const properties = @import("properties.zig");
 const colour = @import("colour.zig");
 const memory_module = @import("memory.zig");
+const matrix = @import("matrix.zig");
 const Builder = computed.Builder;
 const Group = computed.Group;
 const Error = computed.Error;
@@ -399,6 +404,15 @@ fn mixList(comptime P: type, b: *Builder, out_count: *u32, out_items: *?P, xn: u
         out_items.* = xs;
         return true;
     }
+    if (comptime Item == css.Transform) {
+        if (deep(xn, xs) or deep(yn, ys)) {
+            var mixed: [most_items]css.Transform = undefined;
+            const count = mixDeep(itemsOf(xn, xs), itemsOf(yn, ys), p, &mixed) orelse return discrete.take(out_count, out_items, xn, xs, yn, ys, p);
+            out_count.* = @intCast(count);
+            out_items.* = if (count == 0) null else try computed.keepSlice(b, css.Transform, mixed[0..count]);
+            return true;
+        }
+    }
     const pads = Item == css.Shadow or Item == css.Transform or Item == css.Filter;
     if ((xn != yn and !pads) or n > most_items or (xn == 0 and xs == null and yn != 0 and !pads) or (yn == 0 and ys == null and xn != 0 and !pads))
         return discrete.take(out_count, out_items, xn, xs, yn, ys, p);
@@ -422,7 +436,8 @@ fn mixList(comptime P: type, b: *Builder, out_count: *u32, out_items: *?P, xn: u
 }
 
 /// The item that does nothing beside `other`: a transparent shadow, an
-/// identity transform, a filter that changes nothing.
+/// identity transform - a turn of nothing about `other`'s axis,
+/// `perspective(none)` -, a filter that changes nothing.
 fn neutral(comptime Item: type, other: Item) ?Item {
     if (Item == css.Shadow) return .{ .colour = .{ .argb = 0, .alpha = 0 }, .inset = other.inset };
     if (Item == css.Transform) {
@@ -436,6 +451,12 @@ fn neutral(comptime Item: type, other: Item) ?Item {
                 t.values[0] = 1;
                 t.values[1] = 1;
             },
+            .matrix3d => for ([_]usize{ 0, 5, 10, 15 }) |i| {
+                t.values[i] = 1;
+            },
+            .scale3d => t.values[0..3].* = .{ 1, 1, 1 },
+            .rotate3d => t.values[0..3].* = other.values[0..3].*,
+            .perspective => t.values[0] = std.math.inf(f32),
             else => {},
         }
         return t;
@@ -582,6 +603,12 @@ fn smoothRange(group: Group, x: *const anyopaque, y: *const anyopaque, offset: u
 fn smoothList(comptime P: type, xn: u32, xs: ?P, yn: u32, ys: ?P) bool {
     const Item = @typeInfo(P).pointer.child;
     if (xn == yn and xs == ys) return true;
+    if (comptime Item == css.Transform) {
+        if (deep(xn, xs) or deep(yn, ys)) {
+            var mixed: [most_items]css.Transform = undefined;
+            return mixDeep(itemsOf(xn, xs), itemsOf(yn, ys), 0.5, &mixed) != null;
+        }
+    }
     const pads = Item == css.Shadow or Item == css.Transform or Item == css.Filter;
     const n = @max(xn, yn);
     if ((xn != yn and !pads) or n > most_items) return false;
@@ -842,24 +869,30 @@ fn sameItems(comptime P: type, n: u32, xs: ?P, ys: ?P) bool {
 
 /// A transform function summed with the one beneath of its kind: a
 /// translation's lengths, a rotation's and a skew's angles, a scale's
-/// factors as `a + b - 1`; a matrix not.
+/// factors as `a + b - 1`, a turn's about the same axis; a matrix and a
+/// perspective not.
 fn accumulateTransform(t: *css.Transform, beneath: *const css.Transform) bool {
     if (t.kind != beneath.kind) return false;
     switch (t.kind) {
-        .matrix => return false,
-        .translate => {
+        .translate, .translate3d => {
             var x = t.x;
             var y = t.y;
             if (!addLength(&x, &beneath.x) or !addLength(&y, &beneath.y)) return false;
             t.x = x;
             t.y = y;
+            if (t.kind == .translate3d) t.values[0] += beneath.values[0];
         },
-        .scale => for (0..2) |i| {
+        .scale, .scale3d => for (0..@as(usize, if (t.kind == .scale) 2 else 3)) |i| {
             t.values[i] = t.values[i] + beneath.values[i] - 1;
         },
         .rotate, .skew => for (0..2) |i| {
             t.values[i] += beneath.values[i];
         },
+        .rotate3d => {
+            if (!sameAxis(t.values[0..3].*, beneath.values[0..3].*)) return false;
+            t.values[3] += beneath.values[3];
+        },
+        else => return false,
     }
     return true;
 }
@@ -901,8 +934,9 @@ fn sameAxis(a: [3]f32, b: [3]f32) bool {
 }
 
 /// Two of them mixed at `p`: each `none` the identity; turns about
-/// different axes flipped half way (a browser turns them as
-/// quaternions).
+/// different axes along the arc between them as quaternions (CSS
+/// Transforms 2, as Blink turns them), one about no axis flipped half
+/// way.
 fn mixIndividual(comptime T: type, out: *T, x: *const T, y: *const T, p: f64) bool {
     if (x.none and y.none) {
         out.* = x.*;
@@ -922,8 +956,12 @@ fn mixIndividual(comptime T: type, out: *T, x: *const T, y: *const T, p: f64) bo
         },
         css.Rotate => {
             if (!sameAxis(a.axis, c.axis) and a.angle != 0 and c.angle != 0) {
-                out.* = if (p < 0.5) x.* else y.*;
-                return false;
+                const turned = slerpTurn(a.axis, a.angle, c.axis, c.angle, p) orelse {
+                    out.* = if (p < 0.5) x.* else y.*;
+                    return false;
+                };
+                out.* = .{ .none = false, .axis = turned.axis, .angle = turned.angle };
+                return true;
             }
             out.* = .{ .none = false, .axis = if (a.angle != 0) a.axis else c.axis, .angle = @floatCast(lerp(a.angle, c.angle, p)) };
         },
@@ -963,4 +1001,174 @@ fn addIndividual(comptime T: type, out: *T, beneath: *const T, accumulate: bool)
         else => unreachable,
     }
     return true;
+}
+
+/// Two turns at `p` along the arc between their quaternions, as an axis
+/// of length 1 and an angle; null where either is about no axis.
+fn slerpTurn(axis_a: [3]f32, angle_a: f32, axis_b: [3]f32, angle_b: f32, p: f64) ?struct { axis: [3]f32, angle: f32 } {
+    const qa = matrix.quaternionOf(.{ axis_a[0], axis_a[1], axis_a[2] }, angle_a) orelse return null;
+    const qb = matrix.quaternionOf(.{ axis_b[0], axis_b[1], axis_b[2] }, angle_b) orelse return null;
+    const turn = matrix.axisAngleOf(matrix.slerp(qa, qb, p));
+    return .{ .axis = .{ @floatCast(turn.axis[0]), @floatCast(turn.axis[1]), @floatCast(turn.axis[2]) }, .angle = @floatCast(turn.angle) };
+}
+
+// --- transforms in three dimensions (1.20) ----------------------------------------------
+
+/// Whether a list of transform functions has a three-dimensional one -
+/// or one of a kind this revision does not know -, which CSS
+/// Transforms 2's rules mix (`mixDeep`). Lists of two-dimensional ones
+/// alone are mixed as they always were: item by item where their kinds
+/// pair up, else flipped.
+fn deep(n: u32, items: ?[*]const css.Transform) bool {
+    const list = items orelse return false;
+    for (list[0..n]) |t| switch (t.kind) {
+        .matrix, .translate, .scale, .rotate, .skew => {},
+        else => return true,
+    };
+    return false;
+}
+
+fn itemsOf(n: u32, items: ?[*]const css.Transform) []const css.Transform {
+    const list = items orelse return &.{};
+    return list[0..n];
+}
+
+/// Two lists of transform functions at `p` (CSS Transforms 2's
+/// interpolation of transforms), into `out`: the shorter one padded with
+/// functions that do nothing, then the two function by function while
+/// each pair has a primitive in common, and from the first that has not
+/// the rest of each as one matrix, the two matrices mixed. Their length,
+/// or null where they are flipped: a translation by a percentage in what
+/// is made a matrix, which only the layout could make one, or a matrix
+/// that cannot be taken apart.
+fn mixDeep(xs: []const css.Transform, ys: []const css.Transform, p: f64, out: *[most_items]css.Transform) ?usize {
+    const n = @max(xs.len, ys.len);
+    if (n > most_items) return null;
+    var a: [most_items]css.Transform = undefined;
+    var c: [most_items]css.Transform = undefined;
+    for (0..n) |i| {
+        a[i] = if (i < xs.len) xs[i] else neutral(css.Transform, ys[i]).?;
+        c[i] = if (i < ys.len) ys[i] else neutral(css.Transform, xs[i]).?;
+    }
+    for (0..n) |i| {
+        switch (mixPair(a[i], c[i], p)) {
+            .mixed => |t| out[i] = t,
+            .flipped => return null,
+            .apart => {
+                const from = matrix.ofList(a[i..n]) orelse return null;
+                const to = matrix.ofList(c[i..n]) orelse return null;
+                out[i] = transformOf(matrix.mix(from, to, p) orelse return null);
+                return i + 1;
+            },
+        }
+    }
+    return n;
+}
+
+/// What two functions come to: mixed, flipped, or with no primitive in
+/// common (`apart`).
+const Pair = union(enum) { mixed: css.Transform, flipped, apart };
+
+/// The primitive a function is a form of (CSS Transforms 2 §"Interpolation
+/// of primitives and derived transform functions"): `translate3d`'s,
+/// `scale3d`'s, `rotate3d`'s, a matrix's; a skew and a perspective their
+/// own.
+const Primitive = enum { translate, scale, rotate, skew, matrix, perspective, unknown };
+
+fn primitiveOf(kind: css.TransformKind) Primitive {
+    return switch (kind) {
+        .translate, .translate3d => .translate,
+        .scale, .scale3d => .scale,
+        .rotate, .rotate3d => .rotate,
+        .skew => .skew,
+        .matrix, .matrix3d => .matrix,
+        .perspective => .perspective,
+        _ => .unknown,
+    };
+}
+
+/// A turn's axis as written - a two-dimensional one's z's - and its angle.
+fn turnOf(t: css.Transform) struct { axis: [3]f32, angle: f32 } {
+    if (t.kind == .rotate) return .{ .axis = .{ 0, 0, 1 }, .angle = t.values[0] };
+    return .{ .axis = t.values[0..3].*, .angle = t.values[3] };
+}
+
+/// How far a perspective's eye is as the matrix has it, `1 / d` of a
+/// pixel at least; 0 for `none`.
+fn nearness(t: css.Transform) f64 {
+    if (!std.math.isFinite(t.values[0])) return 0;
+    return 1 / @max(@as(f64, t.values[0]), 1);
+}
+
+/// Two functions at `p`, as CSS Transforms 2 mixes a pair: of one kind
+/// as that kind, of two forms of one primitive as the primitive - a
+/// two-dimensional translation, scale or turn the three-dimensional one
+/// with z's 0, 1 or axis -, turns about the same axis by their angles
+/// and about two along the arc between them, perspectives by how near
+/// their eyes are (the matrices' way), matrices taken apart.
+fn mixPair(x: css.Transform, y: css.Transform, p: f64) Pair {
+    if (std.meta.eql(x, y)) return .{ .mixed = x };
+    const primitive = primitiveOf(x.kind);
+    if (primitive != primitiveOf(y.kind) or primitive == .unknown) return .apart;
+    const one_kind = x.kind == y.kind;
+    var t = css.Transform{ .kind = x.kind };
+    switch (primitive) {
+        .translate => {
+            if (!one_kind) t.kind = .translate3d;
+            if (!mixLength(&t.x, &x.x, &y.x, p) or !mixLength(&t.y, &x.y, &y.y, p)) return .flipped;
+            if (t.kind == .translate3d) {
+                const zx: f64 = if (x.kind == .translate3d) x.values[0] else 0;
+                const zy: f64 = if (y.kind == .translate3d) y.values[0] else 0;
+                t.values[0] = @floatCast(lerp(zx, zy, p));
+            }
+        },
+        .scale => {
+            if (!one_kind) t.kind = .scale3d;
+            for (0..@as(usize, if (t.kind == .scale) 2 else 3)) |i| {
+                const fx: f64 = if (i == 2 and x.kind == .scale) 1 else x.values[i];
+                const fy: f64 = if (i == 2 and y.kind == .scale) 1 else y.values[i];
+                t.values[i] = @floatCast(lerp(fx, fy, p));
+            }
+        },
+        .skew => for (0..2) |i| {
+            t.values[i] = @floatCast(lerp(x.values[i], y.values[i], p));
+        },
+        .rotate => {
+            if (one_kind and x.kind == .rotate) {
+                t.values[0] = @floatCast(lerp(x.values[0], y.values[0], p));
+                return .{ .mixed = t };
+            }
+            t.kind = .rotate3d;
+            const a = turnOf(x);
+            const c = turnOf(y);
+            if (a.angle == 0 or c.angle == 0 or sameAxis(a.axis, c.axis)) {
+                t.values[0..3].* = if (a.angle != 0) a.axis else if (c.angle != 0) c.axis else .{ 0, 0, 1 };
+                t.values[3] = @floatCast(lerp(a.angle, c.angle, p));
+            } else {
+                const turned = slerpTurn(a.axis, a.angle, c.axis, c.angle, p) orelse return .apart;
+                t.values[0..3].* = turned.axis;
+                t.values[3] = turned.angle;
+            }
+        },
+        .perspective => {
+            const near = lerp(nearness(x), nearness(y), p);
+            t.values[0] = if (near > 0 and std.math.isNormal(near)) @floatCast(1 / near) else std.math.inf(f32);
+        },
+        .matrix => return .{ .mixed = transformOf(matrix.mix(matrix.ofFunction(x).?, matrix.ofFunction(y).?, p) orelse return .flipped) },
+        .unknown => unreachable,
+    }
+    return .{ .mixed = t };
+}
+
+/// A matrix as a function: `matrix()` where it is two-dimensional, else
+/// `matrix3d()`.
+fn transformOf(m: matrix.Matrix) css.Transform {
+    if (matrix.is2d(m)) {
+        var t = css.Transform{ .kind = .matrix };
+        for ([_]usize{ 0, 1, 4, 5, 12, 13 }, 0..) |from, i| t.values[i] = @floatCast(m[from]);
+        return t;
+    }
+    var t = css.Transform{ .kind = .matrix3d };
+    for (&t.values, m) |*v, n| v.* = @floatCast(n);
+    return t;
 }

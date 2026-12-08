@@ -1359,3 +1359,49 @@ test "animation-composition (1.17): keyframes added to the value beneath, or acc
     try testing.expectEqual(@as(u32, 1), s.box.transform_count);
     try testing.expectApproxEqAbs(@as(f32, 30), s.box.transforms.?[0].values[0], 1e-3);
 }
+
+test "three dimensions (1.20): transform written back as getComputedStyle answers it - matrix3d() where it is not flat -, and the four properties" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.y { transform: rotateY(90deg) }
+        \\.z { transform: rotateZ(90deg) translateZ(0) }
+        \\.p { transform: perspective(10px) translate3d(1px, 2px, 3px) }
+        \\.n { transform: perspective(none) scale3d(2, 3, 1) }
+        \\.q { transform: translate3d(50%, 0, 0) }
+        \\.s { perspective: 100px; perspective-origin: 10px 20px; transform-style: preserve-3d; backface-visibility: hidden }
+        \\.t { perspective-origin: left }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    // Null: the layout's to answer.
+    const Case = struct { class: [*:0]const u8, property: []const u8, text: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .class = "y", .property = "transform", .text = "matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)" },
+        .{ .class = "z", .property = "transform", .text = "matrix(0, 1, -1, 0, 0, 0)" },
+        .{ .class = "p", .property = "transform", .text = "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.1, 1, 2, 3, 0.7)" },
+        .{ .class = "n", .property = "transform", .text = "matrix(2, 0, 0, 3, 0, 0)" },
+        .{ .class = "q", .property = "transform", .text = null },
+        .{ .class = "s", .property = "perspective", .text = "100px" },
+        .{ .class = "s", .property = "perspective-origin", .text = "10px 20px" },
+        .{ .class = "s", .property = "transform-style", .text = "preserve-3d" },
+        .{ .class = "s", .property = "backface-visibility", .text = "hidden" },
+        .{ .class = "t", .property = "perspective", .text = "none" },
+        .{ .class = "t", .property = "perspective-origin", .text = null },
+        .{ .class = "t", .property = "transform-style", .text = "flat" },
+        .{ .class = "t", .property = "backface-visibility", .text = "visible" },
+    };
+    for (cases) |case| {
+        const classes = [_][*:0]const u8{case.class};
+        const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .flags = .{ .root = true } };
+        const s = try styleAlone(page.cascade, &e);
+        var buffer: [256]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        const written = try computed_text.write(&out, s, null, properties.lookup(case.property).?);
+        if (case.text) |text| {
+            try testing.expectEqual(computed_text.Written.written, written);
+            try testing.expectEqualStrings(text, out.buffered());
+        } else try testing.expectEqual(computed_text.Written.needs_layout, written);
+        page.cascade.restart();
+    }
+}

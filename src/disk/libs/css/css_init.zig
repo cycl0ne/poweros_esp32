@@ -146,7 +146,7 @@ pub const LIBRARY_VERSION = 1;
 /// with `var()` read once for the same custom properties; the custom
 /// properties' group ordered by their names' rank, and taken again for
 /// a map with the entries of one before it.
-pub const LIBRARY_REVISION = 19;
+pub const LIBRARY_REVISION = 20;
 const BUILD_DATE = "08.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

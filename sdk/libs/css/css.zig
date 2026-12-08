@@ -845,18 +845,39 @@ pub const TransformOrigin = extern struct {
 /// A transform function as it computes (1.2), the one of each kind
 /// standing for its `X` and `Y` forms: `translateX(5px)` is a `translate`
 /// of 5 pixels and 0, `scaleY(2)` a `scale` of 1 and 2, `skewX(10deg)` a
-/// `skew` of 10 and 0 degrees.
-pub const TransformKind = enum(u8) { matrix, translate, scale, rotate, skew };
+/// `skew` of 10 and 0 degrees. Since 1.20 the three dimensional ones too,
+/// each standing for its `X`, `Y` and `Z` forms likewise:
+/// `rotateY(30deg)` is a `rotate3d` about `0 1 0`, `rotateZ()` one about
+/// `0 0 1`, `translateZ(5px)` a `translate3d` of 0, 0 and 5 pixels,
+/// `scaleZ(2)` a `scale3d` of 1, 1 and 2. A kind a caller does not know
+/// - one that a later revision adds - is to be passed by.
+pub const TransformKind = enum(u8) {
+    matrix,
+    translate,
+    scale,
+    rotate,
+    skew,
+    matrix3d,
+    translate3d,
+    scale3d,
+    rotate3d,
+    perspective,
+    _,
+};
 pub const Transform = extern struct {
     kind: TransformKind,
-    /// A translation's two lengths; a percentage is of the size of the
-    /// box it is the transform of, which the layout knows.
+    /// A translation's two lengths across and down; a percentage is of
+    /// the size of the box it is the transform of, which the layout
+    /// knows.
     x: LengthPercentage = .{},
     y: LengthPercentage = .{},
     /// The numbers: a matrix's `a b c d e f`, a scale's two factors, a
-    /// rotation's angle, a skew's two angles; angles in degrees, and the
-    /// numbers a kind does not use 0. Sixteen, room for the three
-    /// dimensional functions to come (row 16 of the plan).
+    /// rotation's angle, a skew's two angles; since 1.20 `matrix3d()`'s
+    /// sixteen as written (column by column), a `translate3d`'s depth in
+    /// pixels (`x` and `y` its other two), a `scale3d`'s three factors, a
+    /// `rotate3d`'s axis - three numbers, as written - and its angle, and
+    /// `perspective()`'s length in pixels, infinite for `none`. Angles in
+    /// degrees, and the numbers a kind does not use 0.
     values: [16]f32 = @splat(0),
 };
 
@@ -1718,7 +1739,40 @@ pub const Effects = extern struct {
     text_stroke_width: f32 = 0,
     text_stroke_color: Colour = .{ .current = true },
     text_fill_color: Colour = .{ .current = true },
+
+    /// `perspective` (since 1.20): none, or how far the eye is from the
+    /// plane its children's 3D transforms are drawn on, in pixels.
+    perspective: Perspective = .{},
+    /// `perspective-origin`: where on the box the eye looks from; a
+    /// percentage is of the box's size.
+    perspective_origin: LengthPair = .{
+        .x = .{ .percent = 50, .kind = .percentage },
+        .y = .{ .percent = 50, .kind = .percentage },
+    },
+    /// `transform-style`: whether its children are drawn in its 3D space
+    /// with it - planes in front of and behind each other - or flattened
+    /// onto it first.
+    transform_style: TransformStyle = .flat,
+    /// `backface-visibility`: whether the box shows when it is turned away.
+    backface_visibility: BackfaceVisibility = .visible,
 };
+
+/// `perspective`'s value (since 1.20). A length under a pixel is used as
+/// one, as CSS Transforms 2 has it.
+pub const Perspective = extern struct {
+    none: bool = true,
+    length: f32 = 0,
+};
+
+/// `transform-style` (since 1.20), as it computes: the keyword as it is
+/// written. A box that a grouping property flattens anyway - `overflow`
+/// that cuts, `opacity` under 1, a filter, a clip or a mask, a blend,
+/// `isolation` - is drawn flat whatever it says: CSS Transforms 2's used
+/// value, which is the drawing's to work out.
+pub const TransformStyle = enum(u8) { flat, preserve_3d };
+
+/// `backface-visibility` (since 1.20).
+pub const BackfaceVisibility = enum(u8) { visible, hidden };
 
 // --- grids (1.10) ---------------------------------------------------------------------
 

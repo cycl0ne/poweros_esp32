@@ -585,6 +585,9 @@ fn GroupType(comptime group: Group) type {
 
 /// The bytes of fields `first` to `last` of a group.
 pub fn fields(comptime group: Group, comptime first: []const u8, comptime last: []const u8, handler: Handler) Slot {
+    // Room for the slot table's every property, which is worked out
+    // with these.
+    @setEvalBranchQuota(10_000);
     const G = GroupType(group);
     const start = @offsetOf(G, first);
     const end = @offsetOf(G, last) + @sizeOf(@FieldType(G, last));
@@ -922,6 +925,11 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "-webkit-text-stroke-width", field(.effects, "text_stroke_width", effects.textStrokeWidth) },
     .{ "-webkit-text-stroke-color", field(.effects, "text_stroke_color", colourInto(.effects, "text_stroke_color")) },
     .{ "-webkit-text-fill-color", field(.effects, "text_fill_color", colourInto(.effects, "text_fill_color")) },
+    // Three dimensions (1.20).
+    .{ "perspective", field(.effects, "perspective", effects.perspective) },
+    .{ "perspective-origin", field(.effects, "perspective_origin", effects.perspectiveOrigin) },
+    .{ "transform-style", keywordInto(.effects, "transform_style") },
+    .{ "backface-visibility", keywordInto(.effects, "backface_visibility") },
     // The grid group (1.10).
     .{ "grid-template-columns", field(.grid, "template_columns", grid.templateColumns) },
     .{ "grid-template-rows", field(.grid, "template_rows", grid.templateRows) },
@@ -1849,27 +1857,46 @@ fn writingMode(b: *Builder, s: Source) Error!void {
 }
 
 /// `transform`: its functions in their order, each `X` and `Y` form as
-/// the function of both (E24).
+/// the function of both (E24); the three-dimensional ones (row 16) each
+/// `X`, `Y` and `Z` form as the function of three - `rotateX()` a
+/// `rotate3d` about `1 0 0`, `translateZ()` a `translate3d` of 0, 0 and
+/// its length, `scaleZ()` a `scale3d` of 1, 1 and its factor -, and
+/// `perspective(none)` a perspective infinitely far.
 fn transformList(b: *Builder, s: Source) Error!void {
     var list: [64]css.Transform = undefined;
     var n: usize = 0;
     var i: usize = 0;
+    const env = b.environment();
     while (i < s.matches.len) : (i += 1) {
         const f = s.matches[i];
         if (f.role != .function) continue;
         const inner = s.matches[i + 1 ..][0..f.inner];
         i += f.inner;
         if (n == list.len) continue;
-        // The function's leaves, in order.
-        var leaves: [6]Match = undefined;
+        // The function's leaves, in order: matrix3d()'s sixteen at most;
+        // a keyword is perspective()'s none.
+        var leaves: [16]Match = undefined;
         var count: usize = 0;
-        for (inner) |m| if (m.role == .leaf and m.node.kind == .basic and count < leaves.len) {
-            leaves[count] = m;
-            count += 1;
-        };
-        if (count == 0) continue;
+        var none = false;
+        for (inner) |m| {
+            if (m.role != .leaf) continue;
+            if (m.node.kind == .keyword) {
+                none = true;
+            } else if (m.node.kind == .basic and count < leaves.len) {
+                leaves[count] = m;
+                count += 1;
+            }
+        }
         const name = f.node.text;
         var t = css.Transform{ .kind = .matrix };
+        if (std.ascii.eqlIgnoreCase(name, "perspective")) {
+            t.kind = .perspective;
+            t.values[0] = if (none or count == 0) std.math.inf(f32) else @floatCast(@max(0, try pixels(b, s, leaves[0], &env)));
+            list[n] = t;
+            n += 1;
+            continue;
+        }
+        if (count == 0) continue;
         if (std.ascii.eqlIgnoreCase(name, "matrix")) {
             if (count < 6) continue;
             for (0..6) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
@@ -1908,12 +1935,51 @@ fn transformList(b: *Builder, s: Source) Error!void {
         } else if (std.ascii.eqlIgnoreCase(name, "skewY")) {
             t.kind = .skew;
             t.values[1] = @floatCast(try angleOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "matrix3d")) {
+            if (count < 16) continue;
+            t.kind = .matrix3d;
+            for (0..16) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
+        } else if (std.ascii.eqlIgnoreCase(name, "translate3d")) {
+            if (count < 3) continue;
+            t.kind = .translate3d;
+            t.x = try lengthPercentage(b, s, leaves[0]);
+            t.y = try lengthPercentage(b, s, leaves[1]);
+            t.values[0] = @floatCast(try pixels(b, s, leaves[2], &env));
+        } else if (std.ascii.eqlIgnoreCase(name, "translateZ")) {
+            t.kind = .translate3d;
+            t.values[0] = @floatCast(try pixels(b, s, leaves[0], &env));
+        } else if (std.ascii.eqlIgnoreCase(name, "scale3d")) {
+            if (count < 3) continue;
+            t.kind = .scale3d;
+            for (0..3) |k| t.values[k] = @floatCast(try factorOf(b, s, leaves[k]));
+        } else if (std.ascii.eqlIgnoreCase(name, "scaleZ")) {
+            t.kind = .scale3d;
+            t.values[0] = 1;
+            t.values[1] = 1;
+            t.values[2] = @floatCast(try factorOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "rotate3d")) {
+            if (count < 4) continue;
+            t.kind = .rotate3d;
+            for (0..3) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
+            t.values[3] = @floatCast(try angleOf(b, s, leaves[3]));
+        } else if (axisOf(name)) |axis| {
+            t.kind = .rotate3d;
+            t.values[axis] = 1;
+            t.values[3] = @floatCast(try angleOf(b, s, leaves[0]));
         } else continue;
         list[n] = t;
         n += 1;
     }
     b.box.transform_count = @intCast(n);
     b.box.transforms = if (n == 0) null else try keepSlice(b, css.Transform, list[0..n]);
+}
+
+/// The axis `rotateX()`, `rotateY()` and `rotateZ()` turn about: 0, 1
+/// or 2.
+fn axisOf(name: []const u8) ?usize {
+    const names = [_][]const u8{ "rotateX", "rotateY", "rotateZ" };
+    for (names, 0..) |n, axis| if (std.ascii.eqlIgnoreCase(name, n)) return axis;
+    return null;
 }
 
 // --- the backgrounds ---------------------------------------------------------------
@@ -3016,9 +3082,11 @@ fn flexOrder(b: *Builder, s: Source) Error!void {
 /// The properties whose values other than their initial ones make a box
 /// a stacking context, and those that make it the containing block of
 /// boxes positioned fixed inside it: what `will-change` naming them
-/// brings at once (CSS Will Change 1 §3).
-const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "contain", "view-transition-name", "offset-path" };
-const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter", "contain", "offset-path" };
+/// brings at once (CSS Will Change 1 §3). `perspective` other than none
+/// and `transform-style: preserve-3d` make both, as a transform does
+/// (CSS Transforms 2).
+const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "transform-style", "contain", "view-transition-name", "offset-path" };
+const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "transform-style", "filter", "backdrop-filter", "contain", "offset-path" };
 
 fn named(list: []const []const u8, word: []const u8) bool {
     for (list) |name| if (std.ascii.eqlIgnoreCase(name, word)) return true;

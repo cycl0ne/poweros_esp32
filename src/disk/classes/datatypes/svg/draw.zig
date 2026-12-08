@@ -4789,6 +4789,9 @@ fn transformFrom(list: []const css.Transform, viewport: [2]f32) Matrix {
             .scale => Matrix.scale(v[0], v[1]),
             .rotate => Matrix.rotate(v[0]),
             .skew => .{ .b = @tan(v[1] * std.math.pi / 180), .c = @tan(v[0] * std.math.pi / 180) },
+            // The three-dimensional functions (css.library 1.20) passed
+            // by for now.
+            else => .{},
         };
         m = m.then(one);
     }

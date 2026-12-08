@@ -2136,6 +2136,9 @@ pub const Painter = struct {
                     .scale => vector.Matrix.scale(v[0], v[1]),
                     .rotate => vector.Matrix.rotate(v[0]),
                     .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
+                    // The three-dimensional functions (css.library 1.20)
+                    // passed by for now.
+                    else => .{},
                 };
                 m = m.then(f);
             }
