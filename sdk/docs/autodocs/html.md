@@ -772,6 +772,11 @@ is laid over what is drawn beneath it. Text marked with `MarkPage`
 Since 1.3 a run of text that reads from right to left is drawn so,
 through graphics' `RPTAG_TextDirection`: from its right end, its
 mirrored characters as their mirror images.
+Since 1.29 a text set down a column of vertical text (`writing-mode`'s
+vertical and sideways modes) is drawn so through graphics.library
+0.65's `RPTAG_TextOrientation` - each character upright or turned as
+`text-orientation` has it -, its marks, shadows, lines and stroke
+down the column with it; graphics before 0.65 draws it across.
 Since 1.4 a box's corners are rounded (`border-radius`), its
 background and borders with them and what it cuts off cut off
 round; a background's gradients are drawn - linear, radial and

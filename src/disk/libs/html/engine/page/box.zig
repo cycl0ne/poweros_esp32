@@ -667,6 +667,10 @@ pub const Lines = struct {
     /// The characters `text-transform` made other than one character of
     /// their own length, in the order of the text.
     anchors: []const Anchor = &.{},
+    /// The frame its lines were laid out in, once they are put back
+    /// (`frame.zig`): a vertical one for lines set down columns (row
+    /// 17's part C2, since 1.29).
+    frame: Frame = .horizontal,
 };
 
 /// A character of a text's source that `text-transform` put in the
@@ -723,9 +727,10 @@ pub const Line = struct {
     /// In a block whose frame is vertical, once put back (`frame.zig`):
     /// the line box runs down the whole content box - `top` 0, `height`
     /// the content box's -, `x` and `width` are where it is across it,
-    /// and `baseline` is how far its baseline is from its block-start
-    /// side, as the layout had it. Its fragments' places are from the
-    /// content box's top left.
+    /// and `baseline` is where across it its baseline is - the column's
+    /// middle line, or the turned alphabetic baseline of a sideways one
+    /// -, from the content box's left (since 1.29). Its fragments'
+    /// places are from the content box's top left.
     top: i32 = 0,
     height: i32 = 0,
     baseline: i32 = 0,
@@ -792,10 +797,23 @@ pub const Fragment = struct {
     /// On the block's first formatted line, its boxes in their `line`
     /// styles.
     first_line: bool = false,
+    /// A text set down a column (row 17's part C2, since 1.29): the
+    /// `seam.Orientation` it is set in, once its block's lines are put
+    /// back (`frame.zig`); 0 for a text across. Its `x` and `width` are
+    /// then the strip it takes across the column - its font's line,
+    /// split about the line it stands on as the orientation splits it
+    /// (`seam.Orientation.sides`) -, and `y` and `height` where it runs
+    /// down the column.
+    column: u8 = 0,
 
     /// A piece of text read from right to left.
     pub fn rtl(f: Fragment) bool {
         return f.level & 1 != 0;
+    }
+
+    /// How a text set down a column stands in it; null for one across.
+    pub fn orientation(f: Fragment) ?seam.Orientation {
+        return if (f.column == 0) null else @enumFromInt(f.column);
     }
 };
 

@@ -265,6 +265,14 @@ const Content = struct {
     paragraphs: List(Paragraph) = .{},
     /// Ruby: a ruby's annotation is in the content (`addAnnotation`).
     ruby: bool = false,
+    /// The block lays its lines out in a vertical frame: its text is set
+    /// down columns (row 17's part C2, since 1.29), measured along them
+    /// (`columnOf`) and its lines' measures split about the line it
+    /// stands on as its orientation splits them (`verticalIn`). In a
+    /// `vertical-lr` block the lines are turned over once laid out, their
+    /// over side at the block's end (`flipped`, `flipLine`).
+    column: bool = false,
+    flipped: bool = false,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -293,9 +301,11 @@ const Content = struct {
     /// The block's font and its root inline box's measures, in its first
     /// line's style while that is being put in, and its content put in.
     fn begin(c: *Content) Error!void {
+        c.column = c.block.frame.vertical();
+        c.flipped = c.block.frame == .lr;
         const st = c.styleOf(c.block);
         c.block_face = try c.l.face(st.font);
-        c.root = verticalOf(c.l, st, c.block_face);
+        c.root = c.verticalIn(st, c.block_face);
         c.root_first = c.root;
         if (c.block.marker) |marker| {
             if (!c.block.flags.marker_outside) try c.collectOne(marker);
@@ -323,6 +333,9 @@ const Content = struct {
         const items = c.items.items();
         const text = c.text.items();
         const block_style = c.block.style;
+        // Upright in a column, every character is a strong one read from
+        // left to right (CSS Writing Modes 3's 5.1, since 1.29).
+        if (c.columnOf(block_style) == .upright) return;
         const block_rtl = block_style.text.direction == .rtl;
         var rtl_box = false;
         for (items) |item| {
@@ -471,10 +484,37 @@ const Content = struct {
         return ps[k - 1].level;
     }
 
-    /// How far the text from `start` to `end`, one level's, moves the
-    /// point, read in that level's direction.
-    fn widthOf(c: *const Content, face: *const Face, start: u32, end: u32, spacing: seam.Spacing) i32 {
-        return c.l.fonts.widthRead(face.font, c.text.items()[start..end], spacing, c.levelAt(start) & 1 != 0);
+    /// How far the text from `start` to `end` of text item `item`, one
+    /// level's, moves the point, read in that level's direction: down
+    /// its column in a block of columns.
+    fn widthOf(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing) i32 {
+        const rtl = c.levelAt(start) & 1 != 0;
+        if (c.column) return c.l.fonts.lengthIn(item.face.?.font, c.text.items()[start..end], spacing, c.columnOf(item.style), rtl);
+        return c.l.fonts.widthRead(item.face.?.font, c.text.items()[start..end], spacing, rtl);
+    }
+
+    /// How far `text` in text item `item`'s font moves the point, read
+    /// as `rtl` says: down its column in a block of columns.
+    fn lengthOf(c: *const Content, item: Item, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+        if (c.column) return c.l.fonts.lengthIn(item.face.?.font, text, spacing, c.columnOf(item.style), rtl);
+        return c.l.fonts.widthRead(item.face.?.font, text, spacing, rtl);
+    }
+
+    /// How a text in `style` stands in the block's columns; null where
+    /// its lines run across.
+    fn columnOf(c: *const Content, style: *const css.Style) ?seam.Orientation {
+        if (!c.column) return null;
+        return orientationIn(c.block.style.text.writing_mode, style);
+    }
+
+    /// A box's ascent and descent with its leading (`verticalOf`): in a
+    /// block of columns, its font's line split about the line its text
+    /// stands on as its orientation splits it - the central baseline for
+    /// mixed and upright text (`seam.Orientation.sides`).
+    fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face) Vertical {
+        const o = c.columnOf(style) orelse return verticalOf(c.l, style, face);
+        const sides = o.sides(&face.metrics);
+        return verticalAbout(style, face, sides[0], sides[1]);
     }
 
     /// The first line's content in: from here on the boxes' own styles,
@@ -485,13 +525,13 @@ const Content = struct {
         c.switched_item = @intCast(c.items.len);
         c.root_first = c.root;
         c.block_face = try c.l.face(c.block.style.font);
-        c.root = verticalOf(c.l, c.block.style, c.block_face);
+        c.root = c.verticalIn(c.block.style, c.block_face);
         for (c.stack.items(), 0..) |k, depth| {
             const b = c.items.items()[k].box;
             const face = try c.l.face(b.style.font);
             const parent: Vertical = if (depth == 0) c.root else c.later.items()[depth - 1].v;
             const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
-            var v = verticalOf(c.l, b.style, face);
+            var v = c.verticalIn(b.style, face);
             v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
             placeVertically(c.l, &v, b.style, &parent, parent_face);
             try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
@@ -616,8 +656,18 @@ const Content = struct {
                     else if (field_baseline != null)
                         b.margin[top] + field_baseline.?
                     else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
-                    v.ascent = baseline;
-                    v.descent = outer - baseline;
+                    // One with none of its own, down a column whose
+                    // baseline is the central one: that line through its
+                    // middle, the larger half toward the over side, as
+                    // Blink makes one up (`BaselineMetrics`). A line of a
+                    // `vertical-lr` block is turned over once laid out
+                    // (`flipLine`): a baseline of its content is then as
+                    // far from its over side as it was from its
+                    // block-start side.
+                    v.ascent = if (baseline == outer and c.column and (c.columnOf(c.block.style) orelse seam.Orientation.sideways).central())
+                        outer - @divTrunc(outer, 2)
+                    else if (c.flipped and baseline != outer) outer - baseline else baseline;
+                    v.descent = outer - v.ascent;
                     v.font_ascent = v.ascent;
                     v.font_descent = v.descent;
                     const parent = c.parentVertical().*;
@@ -683,7 +733,7 @@ const Content = struct {
     /// An inline box's measures in `st`, placed against the box it is in.
     fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face) Error!Vertical {
         const parent = c.parentVertical().*;
-        var v = verticalOf(c.l, st, face);
+        var v = c.verticalIn(st, face);
         v.parent = c.parentIndex();
         placeVertically(c.l, &v, st, &parent, c.parentFace());
         return v;
@@ -821,7 +871,6 @@ const Content = struct {
         const l = c.l;
         const text = c.text.items();
         const item = c.items.items()[u.item];
-        const face = item.face.?;
         const spacing = spacingOf(l, item.style);
         var word_end = u.end;
         while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
@@ -829,7 +878,7 @@ const Content = struct {
         var at: usize = u.start;
         while (at < word_end) {
             const next = unicode.clusterEnd(text[0..word_end], at);
-            least.* = @max(least.*, before + c.widthOf(face, @intCast(at), @intCast(next), spacing));
+            least.* = @max(least.*, before + c.widthOf(item, @intCast(at), @intCast(next), spacing));
             before = 0;
             at = next;
         }
@@ -1040,8 +1089,30 @@ pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
 /// (`CalculateLeadingSpace`).
 fn verticalOf(l: *Layout, style: *const css.Style, face: *const Face) Vertical {
     _ = l;
-    const a = face.metrics.ascent;
-    const d = face.metrics.descent;
+    return verticalAbout(style, face, face.metrics.ascent, face.metrics.descent);
+}
+
+/// How a text in `style` stands in a column of a block whose writing
+/// mode is `mode`, a vertical one (CSS Writing Modes 3's 5.1): as its
+/// `text-orientation` says, all of it turned in `sideways-rl` and
+/// `sideways-lr`. Since 1.29.
+pub fn orientationIn(mode: css.WritingMode, style: *const css.Style) seam.Orientation {
+    // `text-combine-upright` (row 17's part F) sets its text across
+    // here, as one upright unit.
+    return switch (mode) {
+        .sideways_rl => .sideways,
+        .sideways_lr => .sideways_left,
+        .horizontal_tb, .vertical_rl, .vertical_lr => switch (style.text.text_orientation) {
+            .mixed => .mixed,
+            .upright => .upright,
+            .sideways => .sideways,
+        },
+    };
+}
+
+/// `verticalOf` with the font's line split into `a` above the line its
+/// text stands on and `d` below it.
+fn verticalAbout(style: *const css.Style, face: *const Face, a: i32, d: i32) Vertical {
     const lead = lineHeight(style, face) - (a + d);
     const above = @divFloor(@divTrunc(lead, 2), seam.unit) * seam.unit;
     return .{ .ascent = a + above, .descent = d + (lead - above), .font_ascent = a, .font_descent = d };
@@ -1440,13 +1511,14 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
                     }
                     const spaces: i32 = @intCast(end - word_end);
-                    const word = c.widthOf(face, at, word_end, spacing);
-                    u.hang = spaces * (face.metrics.space + spacing.letter + spacing.word);
+                    const word = c.widthOf(item, at, word_end, spacing);
+                    // Down a column the spaces as they stand there.
+                    u.hang = if (c.column and spaces > 0) c.widthOf(item, word_end, end, spacing) else spaces * (face.metrics.space + spacing.letter + spacing.word);
                     u.kept = item.style.text.white_space_collapse == .preserve;
                     u.width = word + u.hang;
                     u.least = u.width;
                     if (item.style.text.hyphens != .none and mem.endsWith(u8, text[at..end], soft_hyphen)) {
-                        u.hyphen = l.fonts.width(face.font, hyphenOf(item.style), spacing);
+                        u.hyphen = c.lengthOf(item, hyphenOf(item.style), spacing, false);
                     }
                     try units.append(m, u);
                     at = end;
@@ -1612,14 +1684,13 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         var word_end = u.end;
         while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
         if (word_end == u.start) continue;
-        const face = item.face.?;
         const spacing = spacingOf(l, item.style);
         if (first == null) {
             const at: u32 = @intCast(unicode.clusterEnd(text[0..word_end], u.start));
             first = if (at == word_end)
                 .{ .unit = j, .at = u.end, .width = w }
             else
-                .{ .unit = j, .at = at, .width = c.widthOf(face, u.start, at, spacing) };
+                .{ .unit = j, .at = at, .width = c.widthOf(item, u.start, at, spacing) };
         }
         if (start_x + w - u.hang <= available) {
             last = .{ .unit = j, .at = u.end, .width = w };
@@ -1639,7 +1710,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         var fitted: i32 = 0;
         while (low < high) {
             const middle = low + (high - low) / 2;
-            const width = c.widthOf(face, u.start, ends.items()[middle], spacing);
+            const width = c.widthOf(item, u.start, ends.items()[middle], spacing);
             if (start_x + width <= available) {
                 low = middle + 1;
                 fitted = width;
@@ -1666,7 +1737,7 @@ fn splitUnit(c: *Content, units: *List(Unit), b: WordBreak) Error!void {
     var rest = u;
     rest.start = b.at;
     rest.break_before = true;
-    rest.width = c.widthOf(item.face.?, b.at, word_end, spacingOf(l, item.style)) + u.hang;
+    rest.width = c.widthOf(item, b.at, word_end, spacingOf(l, item.style)) + u.hang;
     rest.least = rest.width;
     var before = u;
     before.end = b.at;
@@ -2350,7 +2421,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 while (piece < end) {
                     const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
                     if (tab_at > piece) {
-                        const w = c.widthOf(face, piece, tab_at, spacing);
+                        const w = c.widthOf(item, piece, tab_at, spacing);
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level });
                         x += w;
                     }
@@ -2715,7 +2786,7 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
         var spacing = spacingOf(l, item.style);
         spacing.word += each;
         f.word_spacing = each;
-        const w = l.fonts.width(item.face.?.font, text[f.start..f.end], spacing);
+        const w = c.lengthOf(item, text[f.start..f.end], spacing, false);
         moved += w - f.width;
         f.width = w;
     }
@@ -2747,7 +2818,7 @@ fn justifyDrawn(l: *Layout, c: *Content, frags: []box_mod.Fragment, each: i32) v
         var spacing = spacingOf(l, item.style);
         spacing.word += each;
         f.word_spacing = each;
-        const w = l.fonts.widthRead(item.face.?.font, text[f.start..f.end], spacing, f.rtl());
+        const w = c.lengthOf(item, text[f.start..f.end], spacing, f.rtl());
         g.* = w - f.width;
     }
     for (frags, before, within) |f, *b, *w| {
@@ -2874,7 +2945,29 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             .out => f.y = 0,
         }
     }
+    if (c.flipped) flipLine(items, frags, ln);
     return true;
+}
+
+/// A line of a `vertical-lr` block, laid out with its over side at the
+/// top of the turned frame - its block-start side, the left -, turned
+/// over within its height: the over side of a column is its right
+/// (CSS Writing Modes 3's 4.1), the block's end here. Its baseline is
+/// then as far from its block-start side as its under side reaches.
+/// What is out of the flow stays at the line's start. Since 1.29.
+fn flipLine(items: []const Item, frags: []box_mod.Fragment, ln: *box_mod.Line) void {
+    const h = ln.height;
+    ln.baseline = h - ln.baseline;
+    for (frags) |*f| switch (f.kind) {
+        .text => f.y = h - f.y,
+        .box => f.y = h - f.y - f.height,
+        .atomic => {
+            const b = items[f.item].box;
+            const outer = b.margin[top] + b.height + b.margin[bottom];
+            f.y = h - f.y - outer + 2 * b.margin[top];
+        },
+        .out => {},
+    };
 }
 
 /// A block's least and greatest widths: its widest unit that cannot be
@@ -2991,14 +3084,21 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     }
     const face = try l.face(marker.style.font);
     const spacing = spacingOf(l, marker.style);
-    const w = l.fonts.width(face.font, run.text, spacing);
+    // In a block of columns, set down its column (since 1.29): its line
+    // split as the item's lines are, its baseline from its block-start
+    // side - the under side's reach in a `vertical-lr` one, whose lines
+    // are turned over (`flipLine`).
+    const column: ?seam.Orientation = if (item.frame.vertical()) orientationIn(item.style.text.writing_mode, marker.style) else null;
+    const w = if (column) |o| l.fonts.columnLength(face.font, run.text, spacing, o, false) else l.fonts.width(face.font, run.text, spacing);
+    const sides: [2]i32 = if (column) |o| o.sides(&face.metrics) else .{ face.metrics.ascent, face.metrics.descent };
     const a = face.metrics.ascent;
     const symbol = marker.style.generated.content == .normal and marker.style.list.list_style_type.kind == .counter_style and counters.isSymbolic(mem.span(marker.style.list.list_style_type.name));
     const offset: i32 = if (symbol) (@divTrunc(@divTrunc(a, seam.unit) * 2, 3) + 8) * seam.unit else w;
     marker.width = w;
-    marker.height = a + face.metrics.descent;
+    marker.height = sides[0] + sides[1];
     marker.x = if (item.style.text.direction == .rtl) item.width - item.border[right] - item.padding[right] + offset - w else content_start - offset;
-    const baseline = item.first_baseline orelse (item.border[top] + item.padding[top] + a);
-    marker.y = baseline - a;
-    marker.first_baseline = a;
+    const before = if (item.frame == .lr) sides[1] else sides[0];
+    const baseline = item.first_baseline orelse (item.border[top] + item.padding[top] + before);
+    marker.y = baseline - before;
+    marker.first_baseline = before;
 }

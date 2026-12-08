@@ -4565,3 +4565,104 @@ test "positioned across frames (row 17): insets in the containing block's frame,
     try expectRect(&laid, "d", .{ 40, 100, 10, 10 });
     try expectRect(&laid, "e", .{ 5, 105, 10, 10 });
 }
+
+/// The text items of the display list, in order.
+fn textItems(laid: *Laid, into: []paint.Item) []paint.Item {
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .text or n == into.len) continue;
+        into[n] = item;
+        n += 1;
+    }
+    return into[0..n];
+}
+
+test "columns (row 17's C2): a vertical-rl block's lines set down columns from the right, each text a strip about its line's middle; vertical-lr's from the left; sideways about the turned baseline" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { height: 80px; width: 200px }
+        \\#rl { writing-mode: vertical-rl } #lr { writing-mode: vertical-lr } #s { writing-mode: sideways-rl }</style>
+        \\<body><div id=rl>abc defghi</div><div id=lr>abc defghi</div><div id=s>abc</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    var room: [8]paint.Item = undefined;
+    const texts = textItems(&laid, &room);
+    try testing.expectEqual(@as(usize, 5), texts.len);
+    // The first line at the right: its middle 10 pixels of half the
+    // leading and half the font's 20 from its right edge; the text the
+    // strip the font's line takes about it, from the top down.
+    try testing.expectEqualStrings("abc", mem.trimEnd(u8, texts[0].text, " "));
+    try testing.expectEqual(@as(u8, @intFromEnum(seam.Orientation.mixed)), texts[0].column);
+    try testing.expectEqual(@as(i32, 180), px(texts[0].baseline));
+    try testing.expectEqual(@as(i32, 170), px(texts[0].x));
+    try testing.expectEqual(@as(i32, 20), px(texts[0].width));
+    try testing.expectEqual(@as(i32, 0), px(texts[0].y));
+    // The second to its left, ten characters' room down.
+    try testing.expectEqualStrings("defghi", texts[1].text);
+    try testing.expectEqual(@as(i32, 140), px(texts[1].baseline));
+    try testing.expectEqual(@as(i32, 60), px(texts[1].height));
+    // vertical-lr: the first line at the left.
+    try testing.expectEqual(@as(i32, 20), px(texts[2].baseline));
+    try testing.expectEqual(@as(i32, 60), px(texts[3].baseline));
+    try testing.expectEqual(@as(i32, 80), px(texts[3].y));
+    // sideways-rl: on the turned baseline, the ascent of 16 left of the
+    // line's over side at its right, 10 pixels in.
+    try testing.expectEqual(@as(u8, @intFromEnum(seam.Orientation.sideways)), texts[4].column);
+    try testing.expectEqual(@as(i32, 200 - 10 - 16), px(texts[4].baseline));
+    try testing.expectEqual(@as(i32, 200 - 10 - 20), px(texts[4].x));
+    // A place found down the column: the second line, two characters
+    // and a bit down - after the d and e.
+    const text = byId(&laid, "rl").first.?;
+    const hit = laid.page.hit(140 * 64, 22 * 64).?;
+    try testing.expectEqual(@as(?*const Node, text), hit.place.node);
+    try testing.expectEqual(@as(u32, 6), hit.place.offset);
+}
+
+test "columns (row 17's C2): an underline beside a column - at the right in Japanese, at the left otherwise -, an inline box's borders round its column, text-overflow's mark at the column's end" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 40px; float: left }
+        \\u { color: #00f } span { border: 5px solid #f00 } #o { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }</style>
+        \\<body><div lang=ja><u>ab</u></div><div><u>ab</u></div><div><span>ab</span></div><div id=o>abcdefghijklmn</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The underlines: a pixel wide, 20 long, at the right of the font's
+    // line in Japanese (its middle at 20, its over side at 30), at its
+    // left otherwise (its under side at 50 - 40 + 10 = 50).
+    var lines: [4][4]i32 = undefined;
+    var n: usize = 0;
+    var span_sides: [4][4]i32 = undefined;
+    var m: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .rect) continue;
+        const r = [4]i32{ px(item.x), px(item.y), px(item.width), px(item.height) };
+        if (item.colour == 0xFF0000FF and n < lines.len) {
+            lines[n] = r;
+            n += 1;
+        }
+        if (item.colour == 0xFFFF0000 and m < span_sides.len) {
+            span_sides[m] = r;
+            m += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqual([4]i32{ 29, 0, 1, 20 }, lines[0]);
+    try testing.expectEqual([4]i32{ 50, 0, 1, 20 }, lines[1]);
+    // The span's borders: its top and bottom ends across its column -
+    // 20 wide and 5 thick about the line's middle at 100 -, its sides
+    // the whole of its length down it.
+    try testing.expectEqual(@as(usize, 4), m);
+    try testing.expectEqual([4]i32{ 85, 0, 30, 5 }, span_sides[0]);
+    try testing.expectEqual([4]i32{ 85, 25, 30, 5 }, span_sides[1]);
+    try testing.expectEqual([4]i32{ 85, 5, 5, 20 }, span_sides[2]);
+    try testing.expectEqual([4]i32{ 110, 5, 5, 20 }, span_sides[3]);
+    // The line cut for its ellipsis: what fits before the mark, the mark
+    // set down the column on the same middle line, ending at its foot.
+    var room: [8]paint.Item = undefined;
+    const texts = textItems(&laid, &room);
+    const mark = texts[texts.len - 1];
+    try testing.expectEqualStrings("\u{2026}", mark.text);
+    try testing.expectEqual(@as(i32, 140), px(mark.baseline));
+    try testing.expectEqual(@as(i32, 100), px(mark.y + mark.height));
+    try testing.expectEqualStrings("abcdefghi", texts[texts.len - 2].text);
+}

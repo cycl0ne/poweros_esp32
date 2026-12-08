@@ -76,6 +76,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
+const line = @import("line.zig");
 
 const Memory = memory_mod.Memory;
 const PointerMap = memory_mod.PointerMap;
@@ -180,6 +181,7 @@ const Turned = struct {
     containment: css.Containment,
     layout: css.Layout,
     columns: css.Columns,
+    text: css.Text,
 
     fn fill(t: *Turned, own: *const css.Style, f: Frame) void {
         t.own = own;
@@ -214,6 +216,14 @@ const Turned = struct {
             t.layout = lay.*;
             std.mem.swap(f32, &t.layout.border_spacing[0], &t.layout.border_spacing[1]);
             t.style.layout = &t.layout;
+        }
+        // Upright in a column, read from left to right whatever its
+        // `direction` (CSS Writing Modes 3's 5.1, since 1.29).
+        const tx = own.text;
+        if (tx.direction == .rtl and tx.text_orientation == .upright and (tx.writing_mode == .vertical_rl or tx.writing_mode == .vertical_lr)) {
+            t.text = tx.*;
+            t.text.direction = .ltr;
+            t.style.text = &t.text;
         }
         // A multi-column container one column: its columns would be cut
         // across, which what draws them does not do yet.
@@ -687,6 +697,13 @@ fn settleIn(l: *Layout, container: *Box, parent: *Box, f: Frame) Error!void {
     while (at) |c| : (at = c.next) {
         switch (c.kind) {
             .@"inline" => {
+                // Its edges physical, as the fragments of its lines are
+                // painted with them (since 1.29).
+                if (f.vertical()) {
+                    c.margin = physical(i32, c.margin, f);
+                    c.border = physical(i32, c.border, f);
+                    c.padding = physical(i32, c.padding, f);
+                }
                 restoreOwn(l, c);
                 try settleIn(l, container, c, f);
             },
@@ -730,22 +747,35 @@ fn ownBack(b: *Box, f: Frame, width: i32, height: i32) void {
 }
 
 /// A block's lines put onto the physical frame: each line box down the
-/// whole content box, across where it is; each piece where it is, from
-/// the content box's top left - a text's at the top left of its place
-/// down the line, its baseline its ascent below that (its glyphs are
-/// set down a column by part C2).
+/// whole content box, across where it is, its baseline where it is
+/// across it; each piece where it is, from the content box's top left -
+/// a text set down its column (part C2, since 1.29) as the strip its
+/// font's line takes across the column, split about its baseline as its
+/// orientation splits it (`seam.Orientation.sides`) - the over side at
+/// the top of the turned frame, or in a `vertical-lr` block, whose lines
+/// were turned over (`line.flipLine`), at its bottom -, and where it
+/// runs down the column.
 fn linesBack(b: *const Box, ls: *box_mod.Lines, f: Frame) void {
     const w = b.contentWidth();
     const h = b.contentHeight();
+    const mode = b.style.text.writing_mode;
+    ls.frame = f;
     for (ls.lines) |*ln| {
         const t = ln.top;
         for (ls.fragments[ln.first..][0..ln.count]) |*g| {
             switch (g.kind) {
                 .text => {
-                    const m: seam.Metrics = if (ls.items[g.item].face) |face| face.metrics else .{ .ascent = 0, .descent = 0 };
-                    const r = back(f, .{ .x = g.x, .y = t + g.y - m.ascent, .width = g.width, .height = m.ascent + m.descent }, w, h);
+                    const item = &ls.items[g.item];
+                    const m: seam.Metrics = if (item.face) |face| face.metrics else .{ .ascent = 0, .descent = 0 };
+                    const o = line.orientationIn(mode, item.style);
+                    const sides = o.sides(&m);
+                    const before = if (f == .lr) sides[1] else sides[0];
+                    const r = back(f, .{ .x = g.x, .y = t + g.y - before, .width = g.width, .height = sides[0] + sides[1] }, w, h);
                     g.x = r.x;
-                    g.y = r.y + m.ascent;
+                    g.y = r.y;
+                    g.width = r.width;
+                    g.height = r.height;
+                    g.column = @intFromEnum(o);
                 },
                 .box, .atomic => {
                     const r = back(f, .{ .x = g.x, .y = t + g.y, .width = g.width, .height = g.height }, w, h);
@@ -762,6 +792,7 @@ fn linesBack(b: *const Box, ls: *box_mod.Lines, f: Frame) void {
             }
         }
         const across = back(f, .{ .x = 0, .y = t, .width = h, .height = ln.height }, w, h);
+        ln.baseline = back(f, .{ .x = 0, .y = t + ln.baseline, .width = 0, .height = 0 }, w, h).x;
         ln.x = across.x;
         ln.width = across.width;
         ln.top = 0;

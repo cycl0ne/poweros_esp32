@@ -514,7 +514,7 @@ pub fn fonts(h: *Held) seam.Fonts {
     return .{ .context = h, .vtable = &fonts_vtable };
 }
 
-const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf, .levels = levelsOf, .painted = painted };
+const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf, .levels = levelsOf, .painted = painted, .column = columnOf };
 
 /// The page painted: what drawing it takes made ready (`DrawPage`'s
 /// `ready`).
@@ -1009,10 +1009,34 @@ pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spac
     // Measured before in a face the page keeps: as it was (1.8).
     const keyed = face.kept and text.len <= _measures.most_bytes;
     if (keyed) {
-        if (h.measures.get(face, text, spacing, rtl)) |width| return width;
+        if (h.measures.get(face, text, spacing, _measures.way(rtl, 0))) |width| return width;
     }
     const width = if (_runs.split(face)) _runs.measure(h, face, text, spacing, rtl) else measureIn(h, face.font, face.soft, text, spacing, rtl);
-    if (keyed) h.measures.put(_base.memoryOf(h.hb), face, text, spacing, rtl, width);
+    if (keyed) h.measures.put(_base.memoryOf(h.hb), face, text, spacing, _measures.way(rtl, 0), width);
+    return width;
+}
+
+fn columnOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) i32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    return measureColumn(h, @ptrCast(@alignCast(font)), text, spacing, orientation, rtl);
+}
+
+/// How far `text` moves the point down a column of vertical text set as
+/// `orientation` says, in `face` (row 17's part C2, since 1.29): as
+/// `measure`, with graphics.library 0.65's `RPTAG_TextOrientation` set
+/// on the page's RastPort while it is measured. On graphics before it
+/// the tag is not taken, and the text is measured as across.
+pub fn measureColumn(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) i32 {
+    if (face.none or text.len == 0) return 0;
+    const how = _measures.way(rtl, @intFromEnum(orientation));
+    const keyed = face.kept and text.len <= _measures.most_bytes;
+    if (keyed) {
+        if (h.measures.get(face, text, spacing, how)) |width| return width;
+    }
+    h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromEnum(orientation) }, .{} });
+    defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    const width = if (_runs.split(face)) _runs.measure(h, face, text, spacing, rtl) else measureIn(h, face.font, face.soft, text, spacing, rtl);
+    if (keyed) h.measures.put(_base.memoryOf(h.hb), face, text, spacing, how, width);
     return width;
 }
 

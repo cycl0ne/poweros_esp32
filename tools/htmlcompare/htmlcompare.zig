@@ -1712,10 +1712,59 @@ fn measureColumn(face: *const Face, text: []const u8, spacing: seam.Spacing, ori
     return setting.total;
 }
 
-// `Fonts.drawColumn` is html.library's columns' to call once its pages
-// paint them (row 17's part C2); compiled now so that it stays whole.
-comptime {
-    _ = &Fonts.drawColumn;
+/// A text item set down a column (`paint.Item.column`), as DrawPage
+/// draws one: from its point (`paint.columnPoint`) down the column -
+/// or up it -, its glyphs filled or with `stroke` stroked; the runs of
+/// it marked in their marks' ink alone over their ground, the rest in
+/// its own colour between them, as far across as its glyphs reach.
+fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, stroke: ?i32) void {
+    const handle = item.font orelse return;
+    const face: *const Face = @ptrCast(@alignCast(handle));
+    const o: seam.Orientation = @enumFromInt(item.column);
+    const point = paint.columnPoint(item);
+    const px = pixels(point[0]);
+    const py = pixels(point[1]);
+    var spans: [16]page_mod.Mark = undefined;
+    var count: usize = 0;
+    for (marks, mark_at) |list, *at| {
+        while (at.* < list.len and list[at.*].index < index) at.* += 1;
+        while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
+            if (count == spans.len) continue;
+            spans[count] = list[at.*];
+            count += 1;
+        }
+    }
+    if (count == 0) {
+        fonts.drawColumn(r, face, item.text, px, py, item.colour, item.spacing, o, item.rtl, stroke);
+        return;
+    }
+    const far = 1 << 28;
+    var order: [16]u8 = undefined;
+    for (0..count) |i| order[i] = @intCast(i);
+    std.mem.sort(u8, order[0..count], spans[0..count], struct {
+        fn less(all: []const page_mod.Mark, a: u8, b: u8) bool {
+            return all[a].x0 < all[b].x0;
+        }
+    }.less);
+    var from: i32 = -far;
+    for (0..count + 1) |k| {
+        const y0: i32 = if (k == count) far else pixels(item.y + spans[order[k]].x0);
+        if (y0 > from) {
+            r.pushClip(-far, from, far, y0);
+            fonts.drawColumn(r, face, item.text, px, py, item.colour, item.spacing, o, item.rtl, stroke);
+            r.popClip();
+        }
+        if (k < count) from = @max(from, pixels(item.y + spans[order[k]].x1));
+    }
+    for (spans[0..count]) |m| {
+        const y0 = pixels(item.y + m.x0);
+        const y1 = pixels(item.y + m.x1);
+        if (y1 <= y0) continue;
+        r.fillRect(pixels(item.x), y0, pixels(item.x +| item.width), y1, m.ground);
+        r.pushClip(-far, y0, far, y1);
+        fonts.drawColumn(r, face, item.text, px, py, m.ink, item.spacing, o, item.rtl, stroke);
+        r.popClip();
+    }
 }
 
 /// How wide a text is, run by run.
@@ -2448,7 +2497,8 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         const dy = shifts.y +| oy * unit -| view[1];
         item.x +|= dx;
         item.y +|= dy;
-        item.baseline +|= dy;
+        // A column's baseline is a line across it.
+        item.baseline +|= if (item.column != 0) dx else dy;
         item.tile.x +|= dx;
         item.tile.y +|= dy;
         if (item.kind == .thumb) {
@@ -2464,6 +2514,10 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .rect => r.fillRect(left, top, right, bottom, item.colour),
             .text => {
                 const handle = item.font orelse continue;
+                if (item.column != 0) {
+                    drawColumnItem(fonts, r, &item, index, marks, &mark_at, null);
+                    continue;
+                }
                 // A run read from right to left from its right end.
                 const at_x = if (item.rtl) right else left;
                 // The runs of it marked, as DrawPage draws them: in their
@@ -2514,6 +2568,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
 
             .stroke => {
                 const handle = item.font orelse continue;
+                if (item.column != 0) {
+                    var none = [2]usize{ 0, 0 };
+                    drawColumnItem(fonts, r, &item, index, .{ &.{}, &.{} }, &none, item.stroke);
+                    continue;
+                }
                 fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {

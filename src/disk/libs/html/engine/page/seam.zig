@@ -107,6 +107,27 @@ pub const Orientation = enum(u8) {
     sideways = 3,
     /// Every cluster turned a quarter counter-clockwise, read up.
     sideways_left = 4,
+
+    /// Whether its line's measures are split about the column's middle
+    /// line - the central baseline -, as the upright clusters stand on
+    /// it, rather than about the turned alphabetic baseline.
+    pub fn central(o: Orientation) bool {
+        return o == .mixed or o == .upright;
+    }
+
+    /// How far a font's text set so reaches from the line it stands on
+    /// toward the line's over side and its under side, in 64ths, each
+    /// a whole number of pixels: its ascent and descent about the
+    /// alphabetic baseline turned with it; about the central one, the
+    /// two halves of the font's line - the larger toward the over side
+    /// -, as Blink splits them (`FontMetrics::Ascent(kCentralBaseline)`).
+    /// Since html.library 1.29.
+    pub fn sides(o: Orientation, m: *const Metrics) [2]i32 {
+        if (!o.central()) return .{ m.ascent, m.descent };
+        const whole = @divFloor(m.ascent + m.descent, unit);
+        const half = @divFloor(whole, 2) * unit;
+        return .{ whole * unit - half, half };
+    }
 };
 
 /// The text seam.
@@ -169,6 +190,12 @@ pub const Fonts = struct {
         if (text.len == 0) return 0;
         const along = f.vtable.column orelse return f.vtable.width(f.context, font, text, spacing, rtl);
         return along(f.context, font, text, spacing, orientation, rtl);
+    }
+    /// How far `text` moves the point: down a column set as
+    /// `orientation` says where there is one, else across.
+    pub fn lengthIn(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, column: ?Orientation, rtl: bool) i32 {
+        const o = column orelse return f.widthRead(font, text, spacing, rtl);
+        return f.columnLength(font, text, spacing, o, rtl);
     }
     /// The bidirectional levels of `text` into `out`; false where the
     /// seam has none or they cannot be had.

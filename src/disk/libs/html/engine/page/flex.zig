@@ -58,6 +58,7 @@ const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
+const line_mod = @import("line.zig");
 const position = @import("position.zig");
 const table = @import("table.zig");
 
@@ -788,10 +789,13 @@ fn crossSizes(f: *Flex) Error!void {
             // its top, or its bottom where the lines go up. A column's
             // item has none across it, and is given one at its border
             // box's line-left edge - its left, whichever way its lines
-            // run (as Blink has it).
+            // run (as Blink has it). One with none of its own in a
+            // vertical container whose baseline is the central one is
+            // given one through its middle (since 1.29).
             const outer = it.outerCross();
+            const made_up = if (f.box.frame.vertical() and line_mod.orientationIn(f.box.style.text.writing_mode, f.box.style).central()) @divTrunc(c.height, 2) else c.height;
             const from_start = if (axes.horizontal)
-                c.margin[top] + (if (it.place == .baseline) c.first_baseline orelse c.height else c.last_baseline orelse c.height)
+                c.margin[top] + (if (it.place == .baseline) c.first_baseline orelse made_up else c.last_baseline orelse made_up)
             else
                 c.margin[left];
             it.ascent = if (axes.cross_reverse) outer - from_start else from_start;
