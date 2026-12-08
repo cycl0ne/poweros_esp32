@@ -948,30 +948,36 @@ pause when the station comes off it, and when the stick is plugged in
 again. It picks a network's access point as `mt7922.device` does. It
 does not answer `S2_GETCRYPTTYPES`.
 
-### WPA2- and WPA3-Personal for a radio that leaves it to the host: wpa.library
+### WPA2-, WPA3-Personal and OWE for a radio that leaves it to the host: wpa.library
 
 A radio that associates by itself but leaves the keys to the host - the
 ESP32-S3's and the AIC8800 do - takes WPA2-Personal from `LIBS:wpa.library`
 ([autodocs](../autodocs/wpa.md), structures in `sdk.wpa`), and a radio
 whose driver also sends and receives authentication frames takes
-WPA3-Personal (SAE) from it. A join, in order:
+WPA3-Personal (SAE) from it; one whose driver builds its association
+request takes OWE too - an open network that still makes keys, by a
+Diffie-Hellman exchange on P-256 inside the association (RFC 8110). A
+join, in order:
 
 1. `StationElement`: the elements to associate with, made from the
    access point's RSN element and its RSN extension element (or null),
-   and the key managements the driver can carry (`WPA_AKM_PSK`, and
-   `WPA_AKM_SAE`). SAE where the network offers it and the driver can,
-   with protected management frames (required where the access point
-   requires them, its management cipher BIP-CMAC-128), and H2E's
-   extension element after the RSN element where the access point has
-   H2E; else the pre-shared key. 0 for a network that asks for more than
-   that (802.1X, TKIP alone, protected management frames without SAE),
-   so a driver knows before it tries.
+   and the key managements the driver can carry (`WPA_AKM_PSK`,
+   `WPA_AKM_SAE`, `WPA_AKM_OWE`). SAE where the network offers it and the
+   driver can, with protected management frames (required where the
+   access point requires them, its management cipher BIP-CMAC-128), and
+   H2E's extension element after the RSN element where the access point
+   has H2E; then OWE, with protected management frames as the access
+   point offers or requires them; else the pre-shared key. 0 for a
+   network that asks for more than that (802.1X, TKIP alone, protected
+   management frames with the pre-shared key alone), so a driver knows
+   before it tries.
 2. With the pre-shared key, `PassphraseKey`: the network's key from its
    passphrase and name - PBKDF2's 8192 hashes, so a driver keeps it for
-   the next join. SAE makes its own key.
+   the next join. SAE and OWE make their own key.
 3. `CreateHandshake` with both sides' elements, both addresses, a
    utility Hook, and the key - or, for SAE, the passphrase, the network's
-   name and, for a passphrase that goes by one, its identifier.
+   name and, for a passphrase that goes by one, its identifier; for OWE
+   nothing more.
 4. For SAE, `StartAuthentication`: the hook is asked to send the commit
    (`WPAHM_AUTHENTICATE`, an authentication frame's body from the
    algorithm number on), and every authentication frame from the access
@@ -981,8 +987,12 @@ WPA3-Personal (SAE) from it. A join, in order:
    sends the frame the exchange is at once more. A refusal gives up
    with `WPAHM_LEAVE`, its `reason` the access point's status. Without
    SAE the radio authenticates with the open system.
-5. The radio associates, with the station's elements in its request;
-   every EAPOL frame from the access point goes to `HandshakeFrame`. The
+5. The radio associates, with the station's elements in its request and
+   `AssociationElements`' after them - OWE's public key, nothing for the
+   others - and hands the elements of the access point's response to
+   `AssociationResponse`, which makes OWE's key from the access point's
+   (false: no key, leave); every EAPOL frame from the access point goes
+   to `HandshakeFrame`. The
    hook is called with a `HandshakeMessage`: `WPAHM_SEND` a frame to send
    at once, `WPAHM_PAIRWISEKEY` and `WPAHM_GROUPKEY` a key to install
    (with protected management frames, the integrity group key too, number

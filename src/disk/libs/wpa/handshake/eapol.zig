@@ -17,12 +17,14 @@
 //! its own, under the pairwise key's MIC and wrapping; the station
 //! installs it and answers.
 //!
-//! **The two key managements.** With the pre-shared key (WPA2-Personal)
+//! **The three key managements.** With the pre-shared key (WPA2-Personal)
 //! the PTK is PRF-SHA1's, the MIC HMAC-SHA1's and the key descriptor
 //! version 2. After SAE (WPA3-Personal) the PTK is KDF-SHA-256's, the MIC
 //! AES-128-CMAC's, and the version the key management's own (0) - or 3,
 //! which some access points send for it; a reply repeats the version that
-//! came. The key data is AES key wrap's either way.
+//! came. After OWE (an open network's keys) the PTK is KDF-SHA-256's, the
+//! MIC HMAC-SHA-256's first 16 bytes, and the version 0. The key data is
+//! AES key wrap's in every case.
 //!
 //! **Protected management frames.** Where both sides offered them, message
 //! 3 and every group rekey carry the integrity group key (IGTK, a KDE of
@@ -51,7 +53,8 @@
 //!   ownIe(env) []const u8            the station's elements (message 2)
 //!   apIe(env) []const u8             the beacon's RSN element (checked)
 //!   apExtension(env) []const u8      the beacon's RSNXE, or none (checked)
-//!   usesSae(env) bool                the key management is SAE
+//!   management(env) u32              the key management: WPA_AKM_PSK,
+//!                                    WPA_AKM_SAE or WPA_AKM_OWE
 //!   managementProtected(env) bool    both sides offered protected
 //!                                    management frames: an IGTK comes
 //!   send(env, []const u8)            an Ethernet frame to the access point
@@ -248,7 +251,7 @@ pub fn Handshake(comptime Env: type) type {
 
         /// A fresh handshake, before message 1.
         pub fn init(env: *Env) Self {
-            return .{ .env = env, .key_version = if (Env.usesSae(env)) key_descriptor_akm else key_descriptor_version_2 };
+            return .{ .env = env, .key_version = if (Env.management(env) == wpa.WPA_AKM_PSK) key_descriptor_version_2 else key_descriptor_akm };
         }
 
         /// True while the 4-way handshake is under way: the pairwise key
@@ -276,9 +279,11 @@ pub fn Handshake(comptime Env: type) type {
             if (descriptor != descriptor_rsn and descriptor != descriptor_wpa) return;
             const key_info = get16(eapol, off_info);
             const key_version = key_info & info_version;
-            if (Env.usesSae(self.env)) {
-                if (key_version != key_descriptor_akm and key_version != key_descriptor_version_3) return;
-            } else if (key_version != key_descriptor_version_2) return;
+            switch (Env.management(self.env)) {
+                wpa.WPA_AKM_SAE => if (key_version != key_descriptor_akm and key_version != key_descriptor_version_3) return,
+                wpa.WPA_AKM_OWE => if (key_version != key_descriptor_akm) return,
+                else => if (key_version != key_descriptor_version_2) return,
+            }
             // The request bit is the station's to set, never the access
             // point's.
             if (key_info & info_request != 0) return;
@@ -321,8 +326,9 @@ pub fn Handshake(comptime Env: type) type {
         }
 
         /// The MIC of a received frame checked under the KCK - HMAC-SHA1's
-        /// first 16 bytes, or AES-128-CMAC's after SAE - over the frame
-        /// with its MIC field read as zeroes. Constant-time compare.
+        /// first 16 bytes, AES-128-CMAC's after SAE, HMAC-SHA-256's first
+        /// 16 after OWE - over the frame with its MIC field read as
+        /// zeroes. Constant-time compare.
         fn micOk(self: *Self, frame: []const u8) bool {
             const zeroes: [keys.mic_bytes]u8 = @splat(0);
             var computed: [keys.mic_bytes]u8 = undefined;
@@ -340,8 +346,11 @@ pub fn Handshake(comptime Env: type) type {
         /// The MIC over a frame in parts, as the key management makes it.
         fn micOf(self: *Self, parts: []const []const u8, out: *[keys.mic_bytes]u8) bool {
             const cb = Env.crypto(self.env);
-            if (Env.usesSae(self.env)) return keys.micPartsCmac(cb, &self.ptk.kck, parts, out);
-            return keys.micParts(cb, &self.ptk.kck, parts, out);
+            return switch (Env.management(self.env)) {
+                wpa.WPA_AKM_SAE => keys.micPartsCmac(cb, &self.ptk.kck, parts, out),
+                wpa.WPA_AKM_OWE => keys.micPartsSha256(cb, &self.ptk.kck, parts, out),
+                else => keys.micParts(cb, &self.ptk.kck, parts, out),
+            };
         }
 
         fn onMessage1(self: *Self, frame: []const u8) void {
@@ -353,7 +362,7 @@ pub fn Handshake(comptime Env: type) type {
             self.ptk_set = false;
             Env.nonce(self.env, &self.snonce);
             const anonce = frame[off_nonce .. off_nonce + nonce_bytes];
-            const derive = if (Env.usesSae(self.env)) &keys.pairwiseTransientSha256 else &keys.pairwiseTransient;
+            const derive = if (Env.management(self.env) == wpa.WPA_AKM_PSK) &keys.pairwiseTransient else &keys.pairwiseTransientSha256;
             if (!derive(Env.crypto(self.env), Env.pmk(self.env), Env.authenticator(self.env), Env.supplicant(self.env), anonce[0..nonce_bytes], &self.snonce, &self.ptk)) {
                 return Env.leave(self.env, reason_unspecified);
             }

@@ -73,7 +73,7 @@ const _handshake = @import("_handshake.zig");
 /// ```
 pub fn AuthenticationFrame(_: *WPABase, handshake: *wpa.Handshake, body: [*]const u8, length: u32) void {
     const session = _handshake.sessionOf(handshake);
-    if (!session.uses_sae) return;
+    if (session.key_management != wpa.WPA_AKM_SAE) return;
     const outcome = session.exchange.received(session.crypto_base, body[0..length]);
     session.authenticationOutcome(outcome);
 }

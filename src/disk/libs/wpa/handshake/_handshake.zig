@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The key handshake as a library object: what CreateHandshake makes, the
-//! machines inside it - SAE's (sae.zig) for a WPA3 network, then the key
-//! handshake's (eapol.zig) - and the key handshake's Env, the calls it
-//! makes outside itself, which become the maker's hook.
+//! machines inside it - SAE's (sae.zig) for a WPA3 network, OWE's
+//! (owe.zig) for an open one with keys, then the key handshake's
+//! (eapol.zig) - and the key handshake's Env, the calls it makes outside
+//! itself, which become the maker's hook.
 //!
 //! **One object per join.** It holds what the machines need and keep for
 //! the join's length: the network's key (from the passphrase, or from
-//! SAE once it is through), both addresses, the station's elements and
+//! SAE or OWE once it is through), both addresses, the station's elements and
 //! the access point's, the hook, and crypto.library. The key handshake's
 //! machine is the object's own field and points back at it, so the object
 //! is made in place (`AllocVec`) and never moved.
@@ -27,6 +28,7 @@ const WPABase = @import("../wpa_base.zig").WPABase;
 const keys = @import("../key/keys.zig");
 const eapol = @import("eapol.zig");
 const sae = @import("sae.zig");
+const owe = @import("owe.zig");
 
 pub const Machine = eapol.Handshake(Session);
 
@@ -49,10 +51,11 @@ pub const Session = struct {
     network_len: usize = 0,
     extension: [extension_max]u8 = @splat(0),
     extension_len: usize = 0,
-    /// The key management is SAE, and SAE's exchange, until it is
-    /// through.
-    uses_sae: bool = false,
+    /// The key management - WPA_AKM_PSK, WPA_AKM_SAE or WPA_AKM_OWE -
+    /// and SAE's exchange or OWE's, until it is through.
+    key_management: u32 = wpa.WPA_AKM_PSK,
     exchange: sae.Sae = .{},
+    diffie_hellman: owe.Owe = .{},
     /// Both sides offered protected management frames.
     protected: bool = false,
     /// The frames asked to be sent so far, and the number of message 4's
@@ -95,8 +98,8 @@ pub const Session = struct {
         return session.extension[0..session.extension_len];
     }
 
-    pub fn usesSae(session: *Session) bool {
-        return session.uses_sae;
+    pub fn management(session: *Session) u32 {
+        return session.key_management;
     }
 
     pub fn managementProtected(session: *Session) bool {

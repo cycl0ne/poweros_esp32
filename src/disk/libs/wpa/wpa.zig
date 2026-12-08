@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! wpa.library: a Wi-Fi station's WPA2- and WPA3-Personal side, for a
-//! driver whose radio leaves it to the host - on the disk in LIBS:.
+//! wpa.library: a Wi-Fi station's WPA2- and WPA3-Personal and OWE side,
+//! for a driver whose radio leaves it to the host - on the disk in LIBS:.
 //!
-//! The network's key comes from its passphrase (`key/`), or from SAE's
-//! exchange for WPA3; the station's elements from the access point's
+//! The network's key comes from its passphrase (`key/`), from SAE's
+//! exchange for WPA3, or from OWE's Diffie-Hellman exchange in the
+//! association; the station's elements from the access point's
 //! (`element/`); SAE's authentication runs on the authentication frames
 //! the driver hands in, and the 4-way and group key handshakes on the
 //! EAPOL frames, each asking the driver through its hook to send the
 //! replies, install the keys and open the port (`handshake/`). The hashes,
-//! the curve's arithmetic, AES-CMAC, AES key unwrap, PBKDF2 and the nonces
-//! are crypto.library's.
+//! the curve's arithmetic, HKDF, AES-CMAC, AES key unwrap, PBKDF2 and the
+//! nonces are crypto.library's.
 //!
 //! The jump table is wpa_lvo.zig, the ROM tag, init and expunge
 //! wpa_init.zig, the base wpa_base.zig. Each call is a file in its area's

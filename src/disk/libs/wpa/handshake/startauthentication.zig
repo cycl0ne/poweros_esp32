@@ -65,7 +65,7 @@ const _handshake = @import("_handshake.zig");
 /// ```
 pub fn StartAuthentication(_: *WPABase, handshake: *wpa.Handshake) bool {
     const session = _handshake.sessionOf(handshake);
-    if (!session.uses_sae) return false;
+    if (session.key_management != wpa.WPA_AKM_SAE) return false;
     switch (session.exchange.state) {
         .committed => {},
         .confirmed => session.exchange.again(session.crypto_base),

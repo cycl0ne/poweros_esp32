@@ -3,12 +3,13 @@
 //! element offers, the station's key handshake and what it asks of its
 //! driver, the tags it is made with. The calls are in `sdk.interface.wpa`.
 //!
-//! **What it is for.** A Wi-Fi driver whose radio leaves WPA2-Personal, or
-//! WPA3-Personal, to the host: the radio sends and receives the frames,
-//! and the host runs SAE's authentication (WPA3), derives the keys,
-//! answers the access point's EAPOL-Key frames and hands the keys back to
-//! the radio. The library does the host's part; the driver carries frames
-//! and installs keys.
+//! **What it is for.** A Wi-Fi driver whose radio leaves WPA2-Personal,
+//! WPA3-Personal or OWE (an open network that still makes keys, RFC 8110)
+//! to the host: the radio sends and receives the frames, and the host
+//! runs SAE's authentication (WPA3) or OWE's key exchange, derives the
+//! keys, answers the access point's EAPOL-Key frames and hands the keys
+//! back to the radio. The library does the host's part; the driver
+//! carries frames and installs keys.
 //!
 //! **A join, in order:**
 //!
@@ -16,15 +17,15 @@
 //!    from the access point's - CCMP for its traffic, the access point's
 //!    cipher for the group's, and SAE where the network offers it and the
 //!    driver says it can carry it (with protected management frames, and
-//!    H2E's RSN extension element where the access point has H2E), else
-//!    the pre-shared key.
+//!    H2E's RSN extension element where the access point has H2E), then
+//!    OWE, else the pre-shared key.
 //! 2. With the pre-shared key, `PassphraseKey`: the network's key, from
 //!    its passphrase and name. PBKDF2's rounds take a while; a driver
 //!    keeps the key and makes it again only for another network or
 //!    passphrase. SAE makes its own key from the passphrase.
 //! 3. `CreateHandshake`, with both sides' elements, both addresses, the
-//!    key (or, for SAE, the passphrase and the network's name) and the
-//!    driver's hook.
+//!    key (or, for SAE, the passphrase and the network's name; for OWE
+//!    nothing) and the driver's hook.
 //! 4. The radio authenticates. For SAE, `StartAuthentication` sends the
 //!    commit through the hook (WPAHM_AUTHENTICATE), every authentication
 //!    frame from the access point goes to `AuthenticationFrame`, and once
@@ -32,9 +33,11 @@
 //!    driver with no answer for a while calls `StartAuthentication` again,
 //!    which sends the frame the exchange is at once more. Without SAE the
 //!    radio authenticates with the open system on its own.
-//! 5. The radio associates, with the station's elements; every EAPOL frame
-//!    from the access point goes to `HandshakeFrame`. The hook is asked to
-//!    send the replies.
+//! 5. The radio associates, with the station's elements and
+//!    `AssociationElements`' after them (OWE's public key), and hands the
+//!    response's elements to `AssociationResponse` (OWE's key is made
+//!    from the access point's); every EAPOL frame from the access point
+//!    goes to `HandshakeFrame`. The hook is asked to send the replies.
 //! 6. `HandshakeSent` with each reply's number once it has gone over the
 //!    air. After message 4's the hook is handed the pairwise key, the
 //!    group key - and, with protected management frames, the integrity
@@ -58,6 +61,9 @@ pub const WPA_PASSPHRASE_MAX = 64;
 pub const WPA_ELEMENT_MAX = 25;
 /// The longest passphrase identifier SAE takes (WPAH_PasswordId).
 pub const WPA_IDENTIFIER_MAX = 32;
+/// The most AssociationElements makes: OWE's Diffie-Hellman parameter
+/// element on group 19 (since 1.3).
+pub const WPA_ASSOCIATION_MAX = 37;
 
 /// A key handshake: what CreateHandshake makes. Only wpa.library knows
 /// what is in it.

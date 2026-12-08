@@ -1,5 +1,7 @@
 TABLE OF CONTENTS
 
+wpa.library/AssociationElements
+wpa.library/AssociationResponse
 wpa.library/AuthenticationFrame
 wpa.library/CreateHandshake
 wpa.library/DeleteHandshake
@@ -10,6 +12,112 @@ wpa.library/ParseSecurity
 wpa.library/PassphraseKey
 wpa.library/StartAuthentication
 wpa.library/StationElement
+wpa.library/AssociationElements                wpa.library/AssociationElements
+
+   NAME
+	AssociationElements -- Makes the elements the association request carries for the key management, after the station's RSN element.
+
+   SYNOPSIS
+	    fn AssociationElements(base: *WPABase, handshake: *wpa.Handshake, into: [*]u8, size: u32) u32
+
+   SINCE
+	1.3. LVO -60.
+
+   INPUTS
+	- `handshake`: from CreateHandshake.
+	- `into`: where the elements go, `size` bytes; `WPA_ASSOCIATION_MAX`
+	  is always enough.
+
+   RESULT
+	The length of what was written, ids and length bytes included: 0 for
+	a key management that sends nothing more, or when `size` is too
+	small.
+
+   BEHAVIOR
+	For OWE, the station's Diffie-Hellman parameter element (an extension
+	element, 255 with extension id 32): group 19, then the X of the
+	public key CreateHandshake made. The same each time it is asked, so a
+	request sent again carries the same key. For SAE and the pre-shared
+	key, nothing.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated; the elements are the caller's copy.
+
+   NOTES
+	A driver asks for them for every join and appends what it gets to the
+	association request, after StationElement's elements: it needs no
+	test of its own for the key management.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`AssociationResponse`, `CreateHandshake`, `StationElement`
+
+   EXAMPLES
+	    var more: [sdk.wpa.WPA_ASSOCIATION_MAX]u8 = undefined;
+	    const more_length = wb.AssociationElements(handshake, &more, more.len);
+wpa.library/AssociationResponse                wpa.library/AssociationResponse
+
+   NAME
+	AssociationResponse -- Hands the handshake the elements of the access point's association response.
+
+   SYNOPSIS
+	    fn AssociationResponse(base: *WPABase, handshake: *wpa.Handshake, elements: [*]const u8, length: u32) bool
+
+   SINCE
+	1.3. LVO -64.
+
+   INPUTS
+	- `handshake`: from CreateHandshake.
+	- `elements`: the response's elements, from the first element's id
+	  on - past its capabilities, status and association id - `length`
+	  bytes, of a response that accepted the station (status 0).
+
+   RESULT
+	True when the handshake has what it needs to go on to message 1;
+	false when the key management needs something the response does not
+	give - the station has no key then, and leaves.
+
+   BEHAVIOR
+	For OWE the access point's Diffie-Hellman parameter element is looked
+	for: of group 19, its X on the curve. The shared secret with the
+	station's private key makes the network's key (RFC 8110: HKDF on
+	SHA-256 over the secret, the salt both X and the group), the private
+	key is forgotten, and the 4-way handshake takes EAPOL frames from
+	here on - HandshakeFrame drops them before. A response that has
+	already made the key, given again, changes nothing and answers true.
+
+	For SAE and the pre-shared key nothing is needed: true.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The elements stay the caller's.
+
+   NOTES
+	The secret takes a point's square root and one multiplication on
+	P-256, two HMACs after it: on a Ryzen 7 7840HS well under a
+	millisecond.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`AssociationElements`, `CreateHandshake`, `HandshakeFrame`
+
+   EXAMPLES
+	    if (!wb.AssociationResponse(handshake, body[6..].ptr, @intCast(body.len - 6))) return leave(work);
 wpa.library/AuthenticationFrame                wpa.library/AuthenticationFrame
 
    NAME
@@ -99,13 +207,15 @@ wpa.library/StationElement
 	  - with SAE, `WPAH_Password`, `WPAH_Ssid` and `WPAH_SsidLength`: the
 	    passphrase and the network's name, and `WPAH_PasswordId` for a
 	    passphrase that goes by an identifier;
+	  - with OWE, nothing more: its key comes from the association;
 	  - `WPAH_NetworkExtension`: the access point's RSN extension
 	    element, where its beacon has one - the one StationElement was
 	    given.
 
    RESULT
 	The handshake: for SAE, its commit made and waiting for
-	StartAuthentication; else waiting for message 1. Null when a tag the
+	StartAuthentication; for OWE, its key pair made and waiting for
+	AssociationResponse; else waiting for message 1. Null when a tag the
 	key management needs is missing, an element is too long to keep (the
 	station's past `WPA_ELEMENT_MAX` bytes and a little more, the access
 	point's past 96, its extension past 16), an identifier is past
@@ -113,11 +223,13 @@ wpa.library/StationElement
 	opened.
 
    BEHAVIOR
-	The key management is the station element's: SAE or the pre-shared
-	key. For SAE the password element is made here - by hash to element
-	where the access point's extension element offers it, as
+	The key management is the station element's: SAE, OWE or the
+	pre-shared key. For SAE the password element is made here - by hash to
+	element where the access point's extension element offers it, as
 	StationElement then did, by hunting and pecking where not - and the
-	commit with it, so StartAuthentication only sends. Protected management frames are on
+	commit with it, so StartAuthentication only sends. For OWE the
+	station's key pair is made here, for AssociationElements to send.
+	Protected management frames are on
 	where both sides' RSN elements offer them: message 3 must then bring
 	the integrity group key.
 
@@ -164,7 +276,7 @@ wpa.library/StationElement
 	stays the caller's, and must stay until then.
 
    NOTES
-	The handshake holds the network's key, and SAE's secrets;
+	The handshake holds the network's key, and SAE's or OWE's secrets;
 	DeleteHandshake wipes them. SAE's password element takes hunting and
 	pecking forty rounds of two HMACs and a square root, hash to element
 	two maps to the curve and a multiplication - each well under a
@@ -265,7 +377,8 @@ wpa.library/StationElement
 	**A group message** (a rekey) is checked the same way, its group key
 	handed over at once (WPAHM_GROUPKEY) and the reply sent.
 
-	Anything else, and any frame that does not check, is dropped.
+	Anything else, and any frame that does not check, is dropped - with
+	OWE, every frame before AssociationResponse has made the key.
 
    CONTEXT
 	- Waits: no, but the hook runs inside, and may.
@@ -569,9 +682,12 @@ wpa.library/StationElement
 	- `extension`: the access point's RSN extension element (244) from its
 	  id on, or null for none.
 	- `managements`: the key managements the driver can join with:
-	  WPA_AKM_PSK, and WPA_AKM_SAE for a driver that carries SAE's
+	  WPA_AKM_PSK, WPA_AKM_SAE for a driver that carries SAE's
 	  authentication frames (WPAHM_AUTHENTICATE) and installs the
-	  integrity group key of protected management frames.
+	  integrity group key of protected management frames, and
+	  WPA_AKM_OWE for one that puts AssociationElements into its
+	  association request and hands the response to AssociationResponse
+	  (since 1.3).
 	- `into`: where the elements go, `size` bytes; `WPA_ELEMENT_MAX` is
 	  always enough.
 
@@ -583,9 +699,10 @@ wpa.library/StationElement
    BEHAVIOR
 	The station takes CCMP for its own traffic and the access point's
 	cipher for the group's. Of the key managements, SAE (WPA3-Personal)
-	where the network offers it and `managements` has it, else the
-	pre-shared key (WPA2-Personal); a network in transition, offering
-	both, is joined with SAE by a driver that can.
+	where the network offers it and `managements` has it, then OWE (an
+	open network that makes keys in its association), else the pre-shared
+	key (WPA2-Personal); a network in transition, offering both SAE and
+	the pre-shared key, is joined with SAE by a driver that can.
 
 	With SAE the station offers protected management frames, and requires
 	them where the access point does; the access point's management group
@@ -593,6 +710,10 @@ wpa.library/StationElement
 	element says hash to element (H2E), the station's says so too and
 	follows the RSN element: the exchange is then H2E's, else hunting and
 	pecking's.
+
+	With OWE the station offers protected management frames where the
+	access point does, and requires them where it does; its management
+	group cipher must then be BIP-CMAC-128.
 
 	With the pre-shared key the station asks for no protected management
 	frames, and a network that requires them is refused. So is one that

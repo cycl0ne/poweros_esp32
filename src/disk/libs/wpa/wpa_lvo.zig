@@ -23,6 +23,8 @@ const HandshakeSent = @import("handshake/handshakesent.zig").HandshakeSent;
 const HandshakeStatus = @import("handshake/handshakestatus.zig").HandshakeStatus;
 const StartAuthentication = @import("handshake/startauthentication.zig").StartAuthentication;
 const AuthenticationFrame = @import("handshake/authenticationframe.zig").AuthenticationFrame;
+const AssociationElements = @import("handshake/associationelements.zig").AssociationElements;
+const AssociationResponse = @import("handshake/associationresponse.zig").AssociationResponse;
 
 /// wpa.library's interface, as the SDK generates it from sdk/fd/wpa_lib.fd.
 const interface = sdk.interface.wpa;
@@ -56,6 +58,8 @@ const contract_files = [_][]const u8{
     @embedFile("handshake/handshakestatus.zig"),
     @embedFile("handshake/startauthentication.zig"),
     @embedFile("handshake/authenticationframe.zig"),
+    @embedFile("handshake/associationelements.zig"),
+    @embedFile("handshake/associationresponse.zig"),
 };
 
 // --- keys ---------------------------------------------------------------------
@@ -96,6 +100,12 @@ fn lvoStartAuthentication(base: *WPABase, handshake: *wpa.Handshake) callconv(.c
 fn lvoAuthenticationFrame(base: *WPABase, handshake: *wpa.Handshake, body: [*]const u8, length: u32) callconv(.c) void {
     return AuthenticationFrame(base, handshake, body, length);
 }
+fn lvoAssociationElements(base: *WPABase, handshake: *wpa.Handshake, into: [*]u8, size: u32) callconv(.c) u32 {
+    return AssociationElements(base, handshake, into, size);
+}
+fn lvoAssociationResponse(base: *WPABase, handshake: *wpa.Handshake, elements: [*]const u8, length: u32) callconv(.c) bool {
+    return AssociationResponse(base, handshake, elements, length);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -114,6 +124,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoHandshakeStatus),
     vec(lvoStartAuthentication),
     vec(lvoAuthenticationFrame),
+    vec(lvoAssociationElements),
+    vec(lvoAssociationResponse),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

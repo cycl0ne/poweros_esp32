@@ -5,9 +5,11 @@
 //! digits, the elements read and made - SAE's among them - a handshake
 //! made, fed message 1, asking its hook to send message 2, and freed, and
 //! a WPA3 join through SAE's exchange against an access point's machine
-//! up to a message 2 under the PMK it made - with nothing left behind.
-//! The handshake itself, every message of it, is tests/eapol.zig, SAE's
-//! exchange tests/sae.zig.
+//! up to a message 2 under the PMK it made, and an OWE join - the
+//! station's key in the association, the access point's taken, message 2
+//! under the PMK both sides made - with nothing left behind. The
+//! handshake itself, every message of it, is tests/eapol.zig, SAE's
+//! exchange tests/sae.zig, OWE's tests/owe.zig.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -223,6 +225,11 @@ test "a handshake made, message 1 answered through the hook, freed" {
     tags[5] = .{ .tag = wpa.WPAH_Hook, .data = @intFromPtr(&hook) };
     const handshake = rig.wb.CreateHandshake(&tags) orelse return error.NoHandshake;
     try testing.expectEqual(wpa.WPAHS_WAITING, rig.wb.HandshakeStatus(handshake));
+    // The pre-shared key adds nothing to the association, and needs
+    // nothing from its response.
+    var more: [wpa.WPA_ASSOCIATION_MAX]u8 = undefined;
+    try testing.expectEqual(@as(u32, 0), rig.wb.AssociationElements(handshake, &more, more.len));
+    try testing.expect(rig.wb.AssociationResponse(handshake, &network_rsn, network_rsn.len));
 
     // Message 1: the 802.1X header, an RSN key descriptor, pairwise and
     // ack, version 2, replay counter 1, the access point's nonce.
@@ -401,4 +408,108 @@ test "SAE given up: the access point's refusal leaves with its status; a handsha
     rig.wb.AuthenticationFrame(psk, &refusal, refusal.len);
     try testing.expectEqual(calls, heard.calls);
     rig.wb.DeleteHandshake(psk);
+}
+
+/// An OWE access point's RSN element: CCMP for both, OWE, protected
+/// management frames required.
+const owe_rsn = [_]u8{
+    0x30, 0x14, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x12, 0xC0, 0x00,
+};
+
+test "an OWE join: the station's key in the association, the access point's taken, message 2 under the PMK both made" {
+    var rig = try Rig.init();
+    defer rig.deinit() catch unreachable;
+    const cb: *CryptoBase = @ptrCast(rig.sys.OpenLibrary(crypto.CRYPTONAME, 1) orelse return error.NoCrypto);
+    defer rig.sys.CloseLibrary(cb.lib());
+    var heard: Heard = .{};
+    var hook: utility.Hook = .{ .entry = &hookEntry, .data = &heard };
+    const authenticator = [6]u8{ 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    const supplicant = [6]u8{ 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB };
+
+    // A driver without OWE is refused; one with it gets OWE's suite,
+    // protection required back.
+    var own: [wpa.WPA_ELEMENT_MAX]u8 = undefined;
+    const psk_sae = wpa.WPA_AKM_PSK | wpa.WPA_AKM_SAE;
+    try testing.expectEqual(@as(u32, 0), rig.wb.StationElement(&owe_rsn, null, psk_sae, &own, own.len));
+    const own_length = rig.wb.StationElement(&owe_rsn, null, psk_sae | wpa.WPA_AKM_OWE, &own, own.len);
+    try testing.expectEqual(@as(u32, rsn_length), own_length);
+    var security: wpa.Security = .{};
+    try testing.expect(rig.wb.ParseSecurity(&own, &security));
+    try testing.expectEqual(wpa.WPA_AKM_OWE, security.managements);
+    try testing.expectEqual(@as(u32, 0x00C0), security.capabilities);
+
+    // No key, no passphrase: OWE makes its own.
+    const tags = [_]utility.TagItem{
+        .{ .tag = wpa.WPAH_Authenticator, .data = @intFromPtr(&authenticator) },
+        .{ .tag = wpa.WPAH_Supplicant, .data = @intFromPtr(&supplicant) },
+        .{ .tag = wpa.WPAH_StationElement, .data = @intFromPtr(&own) },
+        .{ .tag = wpa.WPAH_NetworkElement, .data = @intFromPtr(&owe_rsn) },
+        .{ .tag = wpa.WPAH_Hook, .data = @intFromPtr(&hook) },
+        .{},
+    };
+    const handshake = rig.wb.CreateHandshake(&tags) orelse return error.NoHandshake;
+    defer rig.wb.DeleteHandshake(handshake);
+    try testing.expect(!rig.wb.StartAuthentication(handshake));
+
+    // The station's Diffie-Hellman parameter element, the same when asked
+    // again; none into a buffer too short.
+    var element: [wpa.WPA_ASSOCIATION_MAX]u8 = undefined;
+    try testing.expectEqual(@as(u32, 37), rig.wb.AssociationElements(handshake, &element, element.len));
+    try testing.expectEqualSlices(u8, &.{ 255, 35, 32, 19, 0 }, element[0..5]);
+    var again: [wpa.WPA_ASSOCIATION_MAX]u8 = undefined;
+    _ = rig.wb.AssociationElements(handshake, &again, again.len);
+    try testing.expectEqualSlices(u8, &element, &again);
+    try testing.expectEqual(@as(u32, 0), rig.wb.AssociationElements(handshake, &again, 36));
+
+    // Message 1, key descriptor version 0, before the response: dropped.
+    var message1: [99]u8 = @splat(0);
+    message1[0] = 2;
+    message1[1] = 3;
+    message1[3] = 95;
+    message1[4] = 2;
+    message1[6] = 0x88;
+    message1[16] = 1;
+    @memset(message1[17..49], 0xA1);
+    rig.wb.HandshakeFrame(handshake, &message1, message1.len);
+    try testing.expectEqual(@as(u32, 0), heard.calls);
+
+    // A response without the access point's key gives none; one with it,
+    // made with std, does.
+    const rates = [_]u8{ 1, 2, 0x82, 0x84 };
+    try testing.expect(!rig.wb.AssociationResponse(handshake, &rates, rates.len));
+    var ap_secret: [32]u8 = @splat(0x5A);
+    ap_secret[0] = 0x3C;
+    const P256 = std.crypto.ecc.P256;
+    const ap_x = (try P256.basePoint.mul(ap_secret, .big)).affineCoordinates().x.toBytes(.big);
+    const response = rates ++ [_]u8{ 255, 35, 32, 19, 0 } ++ ap_x;
+    try testing.expect(rig.wb.AssociationResponse(handshake, &response, response.len));
+    try testing.expect(rig.wb.AssociationResponse(handshake, &response, response.len));
+
+    // The PMK as the access point makes it: the station's X with either
+    // Y gives the same secret.
+    const station_x = element[5..37].*;
+    const station_point = try P256.fromSec1(&([_]u8{2} ++ station_x));
+    const secret = (try station_point.mul(ap_secret, .big)).affineCoordinates().x.toBytes(.big);
+    const HkdfSha256 = std.crypto.kdf.hkdf.HkdfSha256;
+    var pmk: [32]u8 = undefined;
+    HkdfSha256.expand(&pmk, "OWE Key Generation", HkdfSha256.extract(&(station_x ++ ap_x ++ [2]u8{ 19, 0 }), &secret));
+
+    // Message 1 now: message 2 carries the station's element under
+    // HMAC-SHA-256's first 16 bytes, with the KCK of a PTK from that PMK.
+    rig.wb.HandshakeFrame(handshake, &message1, message1.len);
+    try testing.expectEqual(wpa.WPAHM_SEND, heard.kind);
+    try testing.expectEqual(@as(usize, 14 + 99 + own_length), heard.length);
+    const message2 = heard.frame[14..heard.length];
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x08 }, message2[5..7]);
+    try testing.expectEqualSlices(u8, own[0..own_length], message2[99..]);
+    var ptk: keys.Ptk = undefined;
+    try testing.expect(keys.pairwiseTransientSha256(cb, &pmk, &authenticator, &supplicant, message1[17..49], message2[17..49], &ptk));
+    var copy: [256]u8 = @splat(0);
+    @memcpy(copy[0..message2.len], message2);
+    @memset(copy[81..97], 0);
+    var mic: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&mic, copy[0..message2.len], &ptk.kck);
+    try testing.expectEqualSlices(u8, mic[0..16], message2[81..97]);
 }

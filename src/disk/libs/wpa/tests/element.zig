@@ -146,8 +146,10 @@ test "SAE's element: its key management, and the extension element saying hash t
     try testing.expect(!ie.offersH2e(&.{ 244, 1, 0x10 }));
     try testing.expect(!ie.offersH2e(&.{ 244, 0 }));
     try testing.expectEqual(@as(usize, 0), ie.buildExtension(out[0..2]));
-    // A key management with no suite.
-    try testing.expectEqual(@as(usize, 0), ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_OWE, 0));
+    // OWE's suite, 18; a key management with no suite.
+    try testing.expectEqual(@as(usize, ie.rsn_max), ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_OWE, 0));
+    try testing.expectEqualSlices(u8, &.{ 0x00, 0x0F, 0xAC, 18 }, out[16..20]);
+    try testing.expectEqual(@as(usize, 0), ie.buildRsn(&out, wpa.WPA_CIPHER_CCMP, wpa.WPA_CIPHER_CCMP, wpa.WPA_AKM_FT_PSK, 0));
 }
 
 test "buildRsn refuses what it cannot write" {

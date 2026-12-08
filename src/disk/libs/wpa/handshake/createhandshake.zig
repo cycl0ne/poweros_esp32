@@ -36,13 +36,15 @@ const Session = _handshake.Session;
 ///   - with SAE, `WPAH_Password`, `WPAH_Ssid` and `WPAH_SsidLength`: the
 ///     passphrase and the network's name, and `WPAH_PasswordId` for a
 ///     passphrase that goes by an identifier;
+///   - with OWE, nothing more: its key comes from the association;
 ///   - `WPAH_NetworkExtension`: the access point's RSN extension
 ///     element, where its beacon has one - the one StationElement was
 ///     given.
 ///
 /// RESULT:
 /// The handshake: for SAE, its commit made and waiting for
-/// StartAuthentication; else waiting for message 1. Null when a tag the
+/// StartAuthentication; for OWE, its key pair made and waiting for
+/// AssociationResponse; else waiting for message 1. Null when a tag the
 /// key management needs is missing, an element is too long to keep (the
 /// station's past `WPA_ELEMENT_MAX` bytes and a little more, the access
 /// point's past 96, its extension past 16), an identifier is past
@@ -50,11 +52,13 @@ const Session = _handshake.Session;
 /// opened.
 ///
 /// BEHAVIOR:
-/// The key management is the station element's: SAE or the pre-shared
-/// key. For SAE the password element is made here - by hash to element
-/// where the access point's extension element offers it, as
+/// The key management is the station element's: SAE, OWE or the
+/// pre-shared key. For SAE the password element is made here - by hash to
+/// element where the access point's extension element offers it, as
 /// StationElement then did, by hunting and pecking where not - and the
-/// commit with it, so StartAuthentication only sends. Protected management frames are on
+/// commit with it, so StartAuthentication only sends. For OWE the
+/// station's key pair is made here, for AssociationElements to send.
+/// Protected management frames are on
 /// where both sides' RSN elements offer them: message 3 must then bring
 /// the integrity group key.
 ///
@@ -101,7 +105,7 @@ const Session = _handshake.Session;
 /// stays the caller's, and must stay until then.
 ///
 /// NOTES:
-/// The handshake holds the network's key, and SAE's secrets;
+/// The handshake holds the network's key, and SAE's or OWE's secrets;
 /// DeleteHandshake wipes them. SAE's password element takes hunting and
 /// pecking forty rounds of two HMACs and a square root, hash to element
 /// two maps to the curve and a multiplication - each well under a
@@ -145,7 +149,9 @@ pub fn CreateHandshake(base: *WPABase, tags: ?[*]const utility.TagItem) ?*wpa.Ha
     const network_element = _element.elementAt(network.?, _handshake.network_max) orelse return null;
     const network_fields = _element.fields(network_element) orelse return null;
     const network_extension: []const u8 = if (extension) |start| _element.elementAt(start, _handshake.extension_max) orelse return null else &.{};
-    const uses_sae = own_fields.key_mgmt == wpa.WPA_AKM_SAE;
+    const management = own_fields.key_mgmt;
+    if (management != wpa.WPA_AKM_PSK and management != wpa.WPA_AKM_SAE and management != wpa.WPA_AKM_OWE) return null;
+    const uses_sae = management == wpa.WPA_AKM_SAE;
     // SAE by hash to element where the access point offers it: the
     // station's elements then end in the extension element StationElement
     // put after the RSN element, made the same way here.
@@ -157,9 +163,11 @@ pub fn CreateHandshake(base: *WPABase, tags: ?[*]const utility.TagItem) ?*wpa.Ha
     const ssid: ?[*]const u8 = @ptrFromInt(ub.GetTagData(wpa.WPAH_Ssid, 0, list));
     const ssid_length = ub.GetTagData(wpa.WPAH_SsidLength, 0, list);
     const identifier: ?[*:0]const u8 = @ptrFromInt(ub.GetTagData(wpa.WPAH_PasswordId, 0, list));
-    if (uses_sae) {
-        if (password == null or ssid == null or ssid_length == 0 or ssid_length > 32) return null;
-    } else if (key == null) return null;
+    switch (management) {
+        wpa.WPA_AKM_SAE => if (password == null or ssid == null or ssid_length == 0 or ssid_length > 32) return null,
+        wpa.WPA_AKM_OWE => {},
+        else => if (key == null) return null,
+    }
 
     const memory = sys.AllocVec(@sizeOf(Session), exec.MEMF_CLEAR) orelse return null;
     const session: *Session = @ptrCast(@alignCast(memory));
@@ -170,7 +178,7 @@ pub fn CreateHandshake(base: *WPABase, tags: ?[*]const utility.TagItem) ?*wpa.Ha
         .key = if (key) |given| given.* else @splat(0),
         .authenticator_address = authenticator.?.*,
         .supplicant_address = supplicant.?.*,
-        .uses_sae = uses_sae,
+        .key_management = management,
         .protected = own_fields.capabilities & _element.capability_mfp_capable != 0 and
             network_fields.capabilities & _element.capability_mfp_capable != 0,
     };
@@ -181,15 +189,20 @@ pub fn CreateHandshake(base: *WPABase, tags: ?[*]const utility.TagItem) ?*wpa.Ha
     session.network_len = network_element.len;
     @memcpy(session.extension[0..network_extension.len], network_extension);
     session.extension_len = network_extension.len;
-    if (uses_sae) {
-        const given = password.?[0..lengthOf(password.?)];
-        const named: []const u8 = if (identifier) |id| id[0..lengthOf(id)] else &.{};
-        if (!session.exchange.prepare(cb, given, named, ssid.?[0..ssid_length], &session.supplicant_address, &session.authenticator_address, h2e)) {
-            const bytes: [*]volatile u8 = @ptrCast(session);
-            @memset(bytes[0..@sizeOf(Session)], 0);
-            sys.FreeVec(session);
-            return null;
-        }
+    const prepared = switch (management) {
+        wpa.WPA_AKM_SAE => prepared: {
+            const given = password.?[0..lengthOf(password.?)];
+            const named: []const u8 = if (identifier) |id| id[0..lengthOf(id)] else &.{};
+            break :prepared session.exchange.prepare(cb, given, named, ssid.?[0..ssid_length], &session.supplicant_address, &session.authenticator_address, h2e);
+        },
+        wpa.WPA_AKM_OWE => session.diffie_hellman.prepare(cb),
+        else => true,
+    };
+    if (!prepared) {
+        const bytes: [*]volatile u8 = @ptrCast(session);
+        @memset(bytes[0..@sizeOf(Session)], 0);
+        sys.FreeVec(session);
+        return null;
     }
     session.machine = _handshake.Machine.init(session);
     return @ptrCast(session);

@@ -227,11 +227,12 @@ fn rsnSuite(bits: u32) ?[4]u8 {
 /// The longest element `buildRsn` writes.
 pub const rsn_max: usize = 22;
 
-/// The RSN suite of a key management bit: PSK or SAE.
+/// The RSN suite of a key management bit: PSK, SAE or OWE.
 fn akmSuite(bits: u32) ?[4]u8 {
     const kind: u8 = switch (bits) {
         wpa.WPA_AKM_PSK => 2,
         wpa.WPA_AKM_SAE => 8,
+        wpa.WPA_AKM_OWE => 18,
         else => return null,
     };
     return .{ 0x00, 0x0F, 0xAC, kind };

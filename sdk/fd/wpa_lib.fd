@@ -1,7 +1,8 @@
 //! wpa.library's functions: a Wi-Fi station's WPA2- and WPA3-Personal
-//! side for a driver whose radio leaves it to the host - the network's
-//! key from its passphrase, the station's RSN element, SAE's
-//! authentication, and the 4-way and group key handshakes. Open it with OpenLibrary("wpa.library", 1); the structures
+//! and OWE side for a driver whose radio leaves it to the host - the
+//! network's key from its passphrase, the station's RSN element, SAE's
+//! authentication, OWE's key exchange, and the 4-way and group key
+//! handshakes. Open it with OpenLibrary("wpa.library", 1); the structures
 //! are in sdk.wpa.
 ##include libs/wpa/wpa as wpa
 ##include libs/utility/utility as utility
@@ -40,4 +41,12 @@ bool StartAuthentication(*wpa.Handshake handshake)
 /// An authentication frame from the access point, its body from the
 /// algorithm number on (`length` bytes), into SAE's exchange.
 void AuthenticationFrame(*wpa.Handshake handshake, [*]const u8 body, u32 length)
+/// The elements the association request carries for the key management
+/// after the station's (OWE's Diffie-Hellman parameter element), into
+/// `into` (`size` bytes): their length, 0 for none.
+u32 AssociationElements(*wpa.Handshake handshake, [*]u8 into, u32 size)
+/// The access point's association response's elements (`length` bytes),
+/// for what the key management takes from them (OWE's key): false when
+/// it needs what they lack.
+bool AssociationResponse(*wpa.Handshake handshake, [*]const u8 elements, u32 length)
 ##end

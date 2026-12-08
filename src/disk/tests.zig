@@ -87,6 +87,7 @@ test {
     _ = @import("libs/wpa/tests/element.zig");
     _ = @import("libs/wpa/tests/eapol.zig");
     _ = @import("libs/wpa/tests/sae.zig");
+    _ = @import("libs/wpa/tests/owe.zig");
     _ = @import("libs/wpa/tests/library.zig");
     _ = @import("libs/wpa/wpa_lvo.zig");
     _ = @import("libs/rdb/tests/rdb.zig");

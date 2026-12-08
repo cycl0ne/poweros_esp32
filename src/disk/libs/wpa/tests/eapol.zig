@@ -13,14 +13,15 @@
 //! later tests are the awkward frames: key data too long to fit an
 //! outgoing frame, bytes past the length the 802.1X header declares, a
 //! forged replay counter, a handshake the access point starts over, and a
-//! group rekey. The last ones are the handshake after SAE, the access
-//! point's keys and MICs made with std's HMAC-SHA-256 and AES-CMAC: key
-//! descriptor version 0 or 3, the integrity group key, and the RSN
-//! extension element message 3 must repeat.
+//! group rekey. The last ones are the handshake after SAE and after OWE,
+//! the access point's keys and MICs made with std's HMAC-SHA-256 and
+//! AES-CMAC: key descriptor version 0 (or 3 after SAE), the integrity
+//! group key, and the RSN extension element message 3 must repeat.
 
 const std = @import("std");
 const sdk = @import("sdk");
 const crypto = sdk.crypto;
+const wpa = sdk.wpa;
 const ExecBase = sdk.interface.exec.ExecBase;
 const CryptoBase = sdk.interface.crypto.CryptoBase;
 const crypto_init = @import("../../crypto/crypto_init.zig");
@@ -46,10 +47,11 @@ const Ap = struct {
     /// The beacon's RSN extension element, if it had one.
     ap_rsnxe: [3]u8 = .{ 244, 1, 0x20 },
     ap_rsnxe_len: usize = 0,
-    /// The key management is SAE's, with this key descriptor version (0
-    /// or 3); management frames are protected.
+    /// The key management is SAE's or OWE's, with this key descriptor
+    /// version (0, or 3 after SAE); management frames are protected.
     sae: bool = false,
-    sae_version: u16 = 0,
+    owe: bool = false,
+    akm_version: u16 = 0,
     protected: bool = false,
     /// The integrity group key, its number and its packet number.
     igtk: [16]u8 = @splat(0x49),
@@ -100,8 +102,9 @@ const Ap = struct {
     pub fn apExtension(ap: *Ap) []const u8 {
         return ap.ap_rsnxe[0..ap.ap_rsnxe_len];
     }
-    pub fn usesSae(ap: *Ap) bool {
-        return ap.sae;
+    pub fn management(ap: *Ap) u32 {
+        if (ap.owe) return wpa.WPA_AKM_OWE;
+        return if (ap.sae) wpa.WPA_AKM_SAE else wpa.WPA_AKM_PSK;
     }
     pub fn managementProtected(ap: *Ap) bool {
         return ap.protected;
@@ -222,8 +225,8 @@ const gtk_kde = [_]u8{ 0xDD, 0x16, 0x00, 0x0F, 0xAC, 0x01, 0x05, 0x00 } ++ [_]u8
 /// `counter`, and its MIC (where `mic`) under the KCK. `key_data` is
 /// already in the clear or wrapped as the key information says.
 fn apFrameAt(ap: *Ap, out: []u8, key_info_v2: u16, mic: bool, key_data: []const u8, counter: u64) usize {
-    // After SAE, the key management's version in place of 2.
-    const key_info = if (ap.sae) key_info_v2 & ~@as(u16, 7) | ap.sae_version else key_info_v2;
+    // After SAE or OWE, the key management's version in place of 2.
+    const key_info = if (ap.sae or ap.owe) key_info_v2 & ~@as(u16, 7) | ap.akm_version else key_info_v2;
     const total = header_bytes + key_data.len;
     @memset(out[0..total], 0);
     out[0] = 1; // version
@@ -247,17 +250,21 @@ fn apFrameAt(ap: *Ap, out: []u8, key_info_v2: u16, mic: bool, key_data: []const 
 /// The MIC the access point makes, or checks: HMAC-SHA1's first 16
 /// bytes, or after SAE std's AES-128-CMAC.
 fn apMic(ap: *Ap, frame: []const u8, out: *[16]u8) void {
-    if (ap.sae) {
+    if (ap.owe) {
+        var full: [32]u8 = undefined;
+        std.crypto.auth.hmac.sha2.HmacSha256.create(&full, frame, &ap.ptk.kck);
+        out.* = full[0..16].*;
+    } else if (ap.sae) {
         std.crypto.auth.cmac.CmacAes128.create(out, frame, &ap.ptk.kck);
     } else {
         _ = keys.mic(ap.cb, &ap.ptk.kck, frame, out);
     }
 }
 
-/// After SAE, the pairwise key as the access point derives it with std:
+/// After SAE or OWE, the pairwise key as the access point derives it with std:
 /// 802.11's KDF on HMAC-SHA-256 under the PMK, "Pairwise key expansion",
 /// the addresses and the nonces each smaller first, 384 bits.
-fn saePtk(ap: *Ap) keys.Ptk {
+fn sha256Ptk(ap: *Ap) keys.Ptk {
     const order = std.mem.order;
     const addresses = if (order(u8, &ap.aa, &ap.spa) == .lt) ap.aa ++ ap.spa else ap.spa ++ ap.aa;
     const nonces = if (order(u8, &ap.anonce, &ap.snonce_given) == .lt) ap.anonce ++ ap.snonce_given else ap.snonce_given ++ ap.anonce;
@@ -323,11 +330,12 @@ const Joined = struct {
 };
 
 /// How an access point is set up: after SAE (key descriptor version 0
-/// or 3), with protected management frames, with an RSN extension
+/// or 3) or OWE, with protected management frames, with an RSN extension
 /// element in its beacon.
 const Setup = struct {
     sae: bool = false,
-    sae_version: u16 = 0,
+    owe: bool = false,
+    akm_version: u16 = 0,
     protected: bool = false,
     extension: bool = false,
 };
@@ -343,7 +351,8 @@ fn upToMessage2With(joined: *Joined, setup: Setup) !void {
         .cb = joined.rig.cb,
         .pmk_key = undefined,
         .sae = setup.sae,
-        .sae_version = setup.sae_version,
+        .owe = setup.owe,
+        .akm_version = setup.akm_version,
         .protected = setup.protected,
         .ap_rsnxe_len = if (setup.extension) 3 else 0,
     };
@@ -352,8 +361,8 @@ fn upToMessage2With(joined: *Joined, setup: Setup) !void {
     ap.ap_rsn_len = rsnElement(&ap.ap_rsn);
     ap.sta_rsn_len = rsnElement(&ap.sta_rsn);
     // The access point derives the same PTK.
-    if (setup.sae) {
-        ap.ptk = saePtk(ap);
+    if (setup.sae or setup.owe) {
+        ap.ptk = sha256Ptk(ap);
     } else {
         try testing.expect(keys.pairwiseTransient(ap.cb, &ap.pmk_key, &ap.aa, &ap.spa, &ap.anonce, &ap.snonce_given, &ap.ptk));
     }
@@ -618,18 +627,18 @@ test "after SAE: KDF-SHA-256's keys, AES-CMAC's MICs, version 0, and the integri
 
 test "after SAE: version 3 taken and echoed, version 2 dropped" {
     var joined: Joined = undefined;
-    try upToMessage2With(&joined, .{ .sae = true, .sae_version = 3 });
+    try upToMessage2With(&joined, .{ .sae = true, .akm_version = 3 });
     const ap = &joined.ap;
     try testing.expectEqual(@as(u16, 3 | key_pairwise | key_mic), replyInfo(ap));
     // Message 3 under version 2's bits: dropped, nothing sent.
-    ap.sae_version = 2;
+    ap.akm_version = 2;
     ap.last_len = 0;
     var msg: [rx_max]u8 = undefined;
     var length = try joined.message3(&msg, &.{});
     joined.hs.rx(msg[0..length]);
     try testing.expectEqual(@as(usize, 0), ap.last_len);
     // The same as version 3 is answered.
-    ap.sae_version = 3;
+    ap.akm_version = 3;
     length = try joined.message3(&msg, &.{});
     joined.hs.rx(msg[0..length]);
     try checkReply(&joined, 14 + header_bytes);
@@ -669,6 +678,36 @@ test "after SAE: message 3 without the integrity group key, or with another RSN 
         try testing.expectEqual(@as(?u8, 17), joined.ap.left);
         try joined.rig.deinit();
     }
+}
+
+test "after OWE: KDF-SHA-256's keys, HMAC-SHA-256's MICs, version 0 alone, and the integrity group key" {
+    var joined: Joined = undefined;
+    try upToMessage2With(&joined, .{ .owe = true, .protected = true });
+    const ap = &joined.ap;
+    // Message 2 under HMAC-SHA-256 (checked in upToMessage2With), version 0.
+    try testing.expectEqual(@as(u16, key_pairwise | key_mic), replyInfo(ap));
+
+    // Message 3 under version 3's bits, which only SAE takes: dropped.
+    var msg: [rx_max]u8 = undefined;
+    const igtk = igtkKde(ap, 4);
+    ap.akm_version = 3;
+    ap.last_len = 0;
+    var length = try joined.message3(&msg, &igtk);
+    joined.hs.rx(msg[0..length]);
+    try testing.expectEqual(@as(usize, 0), ap.last_len);
+    ap.akm_version = 0;
+    length = try joined.message3(&msg, &igtk);
+    joined.hs.rx(msg[0..length]);
+    try testing.expect(ap.left == null);
+    try checkReply(&joined, 14 + header_bytes);
+    try testing.expectEqual(@as(u16, key_pairwise | key_mic | key_secure), replyInfo(ap));
+
+    joined.hs.confirmSent();
+    try testing.expectEqualSlices(u8, &ap.ptk.tk, &ap.installed_ptk.?);
+    try testing.expectEqualSlices(u8, &ap.gtk, &ap.installed_gtk.?);
+    try testing.expectEqualSlices(u8, &ap.igtk, &ap.installed_igtk.?);
+    try testing.expect(ap.is_authorized);
+    try joined.rig.deinit();
 }
 
 /// RFC 3394 key wrap under `kek`, the test's own (the station only ever

@@ -4,18 +4,19 @@
 //!
 //! - the PMK, from the passphrase and the network's name by PBKDF2 with
 //!   HMAC-SHA1, 4096 rounds (`pairwiseMaster`) - WPA3's comes from SAE's
-//!   exchange instead;
+//!   exchange instead, OWE's from its Diffie-Hellman exchange;
 //! - the PRF that stretches a key over a label and some data, HMAC-SHA1
 //!   in counter mode (`prf`), and 802.11's KDF, HMAC-SHA-256 in counter
-//!   mode with the length in bits at the end (`kdf`), which SAE and the
-//!   handshake after it use;
-//! - the PTK, the PRF (or after SAE the KDF) over the PMK, both stations'
-//!   addresses and both nonces, cut into the key confirmation key (KCK),
-//!   the key encryption key (KEK) and the temporal key (TK)
+//!   mode with the length in bits at the end (`kdf`), which SAE, OWE and
+//!   the handshake after them use;
+//! - the PTK, the PRF (or after SAE and OWE the KDF) over the PMK, both
+//!   stations' addresses and both nonces, cut into the key confirmation
+//!   key (KCK), the key encryption key (KEK) and the temporal key (TK)
 //!   (`pairwiseTransient`, `pairwiseTransientSha256`);
 //! - the MIC of an EAPOL-Key frame under the KCK: HMAC-SHA1 cut to 16
-//!   bytes (`mic`, or `micParts` over a frame in pieces), or after SAE
-//!   AES-128-CMAC (`micPartsCmac`);
+//!   bytes (`mic`, or `micParts` over a frame in pieces), after SAE
+//!   AES-128-CMAC (`micPartsCmac`), after OWE HMAC-SHA-256 cut to 16
+//!   bytes (`micPartsSha256`);
 //! - AES key unwrap (RFC 3394) under the KEK, for the group keys the
 //!   access point sends (`unwrap`).
 //!
@@ -160,6 +161,20 @@ pub fn micPartsCmac(cb: *CryptoBase, kck: *const [kck_bytes]u8, parts: []const [
     if (parts.len > pieces.len) return false;
     for (parts, 0..) |part, index| pieces[index] = .of(part);
     return cb.CmacPieces(kck, kck_bytes, &pieces, @intCast(parts.len), out) == crypto.CRYPTOERR_OK;
+}
+
+/// The MIC of an EAPOL-Key frame given in parts, its MIC field zero, as
+/// OWE's key management makes it on group 19: HMAC-SHA-256 under the KCK,
+/// its first 16 bytes.
+pub fn micPartsSha256(cb: *CryptoBase, kck: *const [kck_bytes]u8, parts: []const []const u8, out: *[mic_bytes]u8) bool {
+    var pieces: [4]crypto.Bytes = undefined;
+    if (parts.len > pieces.len) return false;
+    for (parts, 0..) |part, index| pieces[index] = .of(part);
+    var digest: [sha256_bytes]u8 = undefined;
+    defer wipe(&digest);
+    if (cb.HmacPieces(crypto.HASH_SHA256, kck, kck_bytes, &pieces, @intCast(parts.len), &digest) != sha256_bytes) return false;
+    out.* = digest[0..mic_bytes].*;
+    return true;
 }
 
 /// The MIC of an EAPOL-Key frame given in parts, its MIC field zero:
