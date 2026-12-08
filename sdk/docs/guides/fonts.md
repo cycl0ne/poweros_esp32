@@ -1043,6 +1043,12 @@ the order they are drawn from left to right. A ligature has the lowest
 cluster of its parts, so a caret or a selection still finds the text a
 glyph stands for.
 
+What each character of a text is - its script, how it joins its
+neighbours, its class in the bidirectional algorithm, the bracket it
+pairs with, the characters it is made of - the library asks
+unicode.library, whose tables for these only the 64-bit machines' ROMs
+carry: truetypeshaping.library is on their disks alone (since 1.13).
+
 The script and the language are the font's four-letter names
 (`scriptTag("latn")`, `languageTag("TRK ")`), or the defaults. The
 features are a list ended by a tag of 0: each with its tag, a `value` -
@@ -1102,9 +1108,10 @@ and draws a line shaped at each place a font names.
 **A text** (since 1.1). `ShapeText(outline, text, length, direction,
 language, features, run)` takes the text itself, in UTF-8, and does what
 a caller of `ShapeGlyphs` would do by hand. It cuts the text into
-stretches of one script - a space, a digit, a comma and a mark belong to
-the stretch before them - and shapes each by what the font lists for
-that script. A stretch is first made the characters the font draws it
+stretches of one script (unicode.library's `CharScript`, a code point
+of none read as its neighbours) - a space, a digit, a comma and a mark
+belong to the stretch before them - and shapes each by what the font
+lists for that script. A stretch is first made the characters the font draws it
 with: a letter and a mark behind it become the one character there is
 for the two where the font has its glyph, a character the font lacks
 becomes its parts where it has those, and the marks on a letter are put
@@ -1172,7 +1179,7 @@ the other characters Unicode mirrors drawn as their mirror images
 (since 1.11). Since 1.11 a stretch of Arabic, Syriac, N'Ko, Mongolian
 or another script whose letters join is shaped with its joined forms:
 each letter takes `isol`, `init`, `medi` or `fina` by its neighbours'
-joining types, the marks between them passed over, Syriac's Alaph also
+joining types (`CharJoining`), the marks between them passed over, Syriac's Alaph also
 `fin2`, `fin3` and `med2`, and each form's lookups are applied before
 the next form's and before the ligatures. The marks of Arabic that
 change their letter - the hamza above and below, the small high seen

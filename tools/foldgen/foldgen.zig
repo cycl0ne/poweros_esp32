@@ -10,13 +10,12 @@
 //!   foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig>
 //!   foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig>
 //!   foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig>
-//!   foldgen normal <UnicodeData.txt> <CompositionExclusions.txt> <out.zig>
 //!   foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig>
 //!   foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig>
 //!   foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig>
 //!   foldgen collate <allkeys.txt> <out.zig>
 //!   foldgen kana <allkeys.txt> <out.zig>
-//!   foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig>
+//!   foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig>
 //!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig>
 //!   foldgen mirror <BidiMirroring.txt> <out.zig>
 //!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
@@ -66,40 +65,31 @@
 //! of its own kind. The version is CaseFolding.txt's, as `case` takes it.
 //!
 //! `script` writes the script each character is written in
-//! (src/disk/libs/truetypeshaping/shape/_script_table.zig), which
-//! truetypeshaping.library splits a text by: Scripts.txt's Script
-//! property, each script named by the four letters of ISO 15924 that
-//! PropertyValueAliases.txt's `sc` lines give it. The scripts are
-//! numbered in the order of those letters, behind `Zyyy` (what every
-//! script uses) and `Zinh` (the marks that take their letter's script).
-//! The table is where the script changes, as `class`'s is. A code point
-//! Scripts.txt leaves out has the script of the code points on both its
-//! sides when that is one script, and is `Zyyy` otherwise - the private
-//! use areas are. The version is Scripts.txt's.
-//!
-//! `normal` writes what truetypeshaping.library takes characters apart
-//! and puts them together by
-//! (src/disk/libs/truetypeshaping/shape/_normal_table.zig), three lists
-//! from UnicodeData.txt: where the combining class changes, as `class`'s
-//! table has the classes; each character that is one or two others, by
-//! its canonical decomposition - the mappings with a `<tag>` are left
-//! out; and of those the pairs two characters are put together by,
-//! sorted by the two. A pair is left out of the last list where
-//! CompositionExclusions.txt names its character, or where the
-//! character or the first of its two has a combining class, so that
-//! putting together never changes the order a text's marks are read in.
-//! It stops where the data are not what the code is written for: a
-//! character with a combining class that is no mark, a decomposition of
-//! more than two, or a character that is more than four once every part
-//! is taken apart. The version is CompositionExclusions.txt's.
+//! (src/rom/libs/unicode/chars/_script_table.zig), which unicode.library's
+//! `CharScript` answers and truetypeshaping.library splits a text by:
+//! Scripts.txt's Script property, each script named by the four letters
+//! of ISO 15924 that PropertyValueAliases.txt's `sc` lines give it. The
+//! scripts are numbered in the order of those letters, behind `Zyyy`
+//! (what every script uses), `Zinh` (the marks that take their letter's
+//! script) and `Zzzz` (none known). The table is where the script
+//! changes, as `class`'s is. A code point Scripts.txt leaves out - the
+//! private use areas among them - is `Zzzz`. The version is
+//! Scripts.txt's.
 //!
 //! `compose` writes the pairs graphics.library puts together when no
 //! font draws them apart (sdk/libs/utility/unicode_compose.zig), which
-//! `unicode.compose` answers: `normal`'s last list, cut to the pairs
-//! whose two characters and the one they make are all in the BMP - a
-//! letter and a mark as the letter with the mark, a kana and its voicing
-//! mark. Two columns, sorted by the pair. The version is
-//! CompositionExclusions.txt's.
+//! `unicode.compose` answers: the pairs two characters are put together
+//! by, from UnicodeData.txt's canonical decompositions - a pair is left
+//! out where CompositionExclusions.txt names its character, or where the
+//! character or the first of its two has a combining class, so that
+//! putting together never changes the order a text's marks are read in -
+//! cut to those whose two characters and the one they make are all in
+//! the BMP: a letter and a mark as the letter with the mark, a kana and
+//! its voicing mark. Two columns, sorted by the pair. It stops where the
+//! data are not what the code is written for: a character with a
+//! combining class that is no mark, a decomposition of more than two, or
+//! a character that is more than four once every part is taken apart.
+//! The version is CompositionExclusions.txt's.
 //!
 //! `cluster` writes what each character is to the clusters of a text
 //! (sdk/libs/utility/unicode_cluster.zig), which `unicode.clusterEnd`
@@ -156,9 +146,10 @@
 //! character of two letters (`ゟ`, `ヿ`) has its first letter's place.
 //!
 //! `joining` writes how each character joins its neighbours
-//! (src/disk/libs/truetypeshaping/shape/_joining_table.zig), which
-//! truetypeshaping.library gives the letters of Arabic and the other
-//! scripts whose letters join their forms by: ArabicShaping.txt's
+//! (src/rom/libs/unicode/chars/_joining_table.zig), which
+//! unicode.library's `CharJoining` answers and truetypeshaping.library
+//! gives the letters of Arabic and the other scripts whose letters join
+//! their forms by: ArabicShaping.txt's
 //! Joining_Type - joining on both sides, on the right (to the
 //! character before it), on the left (to the one after), causing the
 //! characters round it to join, transparent, or none - and the two
@@ -169,7 +160,8 @@
 //! where the type changes, as `class`'s is. The version is
 //! ArabicShaping.txt's.
 //!
-//! The same file gets the forms Unicode encodes Arabic's letters in
+//! A second file (src/disk/libs/truetypeshaping/shape/_forms_table.zig)
+//! gets the forms Unicode encodes Arabic's letters in
 //! where they join, by which the shaping draws a text in a font that has
 //! glyphs for those characters and no joining forms of its own: from
 //! UnicodeData.txt's decompositions tagged `<initial>`, `<medial>`,
@@ -185,7 +177,8 @@
 //! themselves, in the order they are read.
 //!
 //! `bidi` writes what the bidirectional algorithm reads
-//! (src/disk/libs/truetypeshaping/bidi/_bidi_table.zig): each
+//! (src/rom/libs/unicode/chars/_bidi_table.zig), which unicode.library's
+//! `CharBidi` and `BracketPair` answer: each
 //! character's Bidi_Class from DerivedBidiClass.txt - its @missing
 //! lines first, in their order, for the code points no line names, then
 //! its lines - where the class changes, as `class`'s table is; the
@@ -241,7 +234,7 @@ pub fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <types.zig> <forms.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig> | foldgen forms <unicode-dir> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -818,7 +811,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (mem.eql(u8, args[1], "joining")) {
-        if (args.len != 5) fatal(usage, .{});
+        if (args.len != 6) fatal(usage, .{});
         const shaping = try cwd.readFileAlloc(io, args[2], arena, limit);
         const data = try cwd.readFileAlloc(io, args[3], arena, limit);
         const version = try versionNamed(shaping, "# ArabicShaping-", args[2]);
@@ -829,10 +822,8 @@ pub fn main(init: std.process.Init) !void {
             \\//! How each character joins its neighbours, from Unicode {s}: the
             \\//! Joining_Type of ArabicShaping.txt, a character it leaves out
             \\//! transparent where UnicodeData.txt makes it a mark (Mn, Me) or a
-            \\//! format character (Cf), and joining none otherwise. And the
-            \\//! forms Unicode encodes Arabic's letters in where they join, with
-            \\//! the ligatures of them a text is drawn with, from UnicodeData.txt.
-            \\//! Written by tools/foldgen (`foldgen joining`) from the files
+            \\//! format character (Cf), and joining none otherwise. Written by
+            \\//! tools/foldgen (`foldgen joining`) from the files
             \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
             \\//!
             \\//! `starts` is where the type changes, sorted: each entry the code
@@ -861,8 +852,21 @@ pub fn main(init: std.process.Init) !void {
             \\
         , .{ version, starts.len, version, join_none, join_right, join_left, join_dual, join_causing, join_transparent, join_alaph, join_dalath_rish });
         try writeStarts(arena, &out, "Where the type changes: `code << 8 | type`, sorted.", starts);
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        out.clearRetainingCapacity();
         const presentation = try presentationOf(arena, data);
         try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! The forms Unicode encodes Arabic's letters in where they join, and
+            \\//! the ligatures of them a text is drawn with, from Unicode {s}'s
+            \\//! UnicodeData.txt and the ones fonts made of presentation forms
+            \\//! have in the private use area: what the shaping draws a text with
+            \\//! in a font that has no joining forms of its own. Written by
+            \\//! tools/foldgen (`foldgen joining`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
             \\
             \\/// The forms Unicode encodes Arabic's letters in where they join
             \\/// (UnicodeData.txt's presentation forms): for each letter from
@@ -871,7 +875,7 @@ pub fn main(init: std.process.Init) !void {
             \\pub const forms_first: u32 = 0x{X:0>4};
             \\pub const forms = [_][4]u16{{
             \\
-        , .{presentation.first});
+        , .{ version, version, presentation.first });
         for (presentation.forms, 0..) |row, at| {
             if (at % 2 == 0) try out.appendSlice(arena, "   ");
             try out.print(arena, " .{{ 0x{X:0>4}, 0x{X:0>4}, 0x{X:0>4}, 0x{X:0>4} }},", .{ row[0], row[1], row[2], row[3] });
@@ -889,7 +893,7 @@ pub fn main(init: std.process.Init) !void {
         try writeLigatures(arena, &out, "of_three", "The ligatures of three letters' forms, by their first part.", presentation.of_three);
         try writeLigatures(arena, &out, "of_two", "The ligatures of two letters' forms, by their first part.", presentation.of_two);
         try writeLigatures(arena, &out, "of_marks", "The ligatures of two marks, by their first.", presentation.of_marks);
-        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
         return;
     }
     if (mem.eql(u8, args[1], "linebreak")) {
@@ -969,7 +973,7 @@ pub fn main(init: std.process.Init) !void {
             \\//! What the bidirectional algorithm reads, from Unicode {s}: each
             \\//! character's Bidi_Class (DerivedBidiClass.txt) and the paired
             \\//! brackets (BidiBrackets.txt). The character each mirrored one is
-            \\//! drawn as is the SDK's (`unicode.mirrorOf`). Written by
+            \\//! drawn as is `MirrorChar`'s. Written by
             \\//! tools/foldgen (`foldgen bidi`) from the files
             \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
             \\//!
@@ -1034,82 +1038,29 @@ pub fn main(init: std.process.Init) !void {
             \\//! `starts` is where the script changes, sorted: each entry the code
             \\//! point it starts at shifted up by 8, the script's number in the low
             \\//! byte, the script good up to the next entry's code point. A code
-            \\//! point Unicode gives no script has the one of the code points on
-            \\//! both its sides when that is one script - a character a later
-            \\//! version adds to a block is read as its neighbours are - and is
-            \\//! `Zyyy` otherwise, as the private use areas are. {d} entries.
+            \\//! point Unicode gives no script - the private use areas, and what
+            \\//! is not assigned yet - is `Zzzz`. {d} entries.
             \\//!
             \\//! `codes` is the scripts' four letters, a script's at its number,
-            \\//! {d} of them. The first two are no writing system's: `Zyyy` is what
-            \\//! every script uses (digits, punctuation, spaces), `Zinh` the marks
-            \\//! that take the script of the letter they sit on.
+            \\//! {d} of them. The first three are no writing system's: `Zyyy` is
+            \\//! what every script uses (digits, punctuation, spaces), `Zinh` the
+            \\//! marks that take the script of the letter they sit on, `Zzzz` a
+            \\//! code point of no script known.
             \\
             \\/// The Unicode version the table is from.
             \\pub const unicode_version = "{s}";
             \\
-            \\/// The number of what every script uses, and of the marks that take
-            \\/// their letter's script.
+            \\/// The number of what every script uses, of the marks that take
+            \\/// their letter's script, and of a code point of none known.
             \\pub const common: u8 = 0;
             \\pub const inherited: u8 = 1;
+            \\pub const unknown: u8 = 2;
             \\
             \\
         , .{ version, scripts.starts.len, scripts.codes.len, version });
         try writeCodes(arena, &out, scripts.codes);
         try out.appendSlice(arena, "\n");
         try writeStarts(arena, &out, "Where the script changes: `code << 8 | number`, sorted.", scripts.starts);
-        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
-        return;
-    }
-    if (mem.eql(u8, args[1], "normal")) {
-        if (args.len != 5) fatal(usage, .{});
-        const data = try cwd.readFileAlloc(io, args[2], arena, limit);
-        const exclusions = try cwd.readFileAlloc(io, args[3], arena, limit);
-        const version = try versionNamed(exclusions, "# CompositionExclusions-", args[3]);
-        const normal = try normalOf(arena, data, exclusions);
-        try out.print(arena,
-            \\// SPDX-License-Identifier: MIT
-            \\//! What characters are taken apart and put together by, from Unicode
-            \\//! {s}: the combining classes and the canonical decompositions of
-            \\//! UnicodeData.txt, and which of them CompositionExclusions.txt keeps
-            \\//! from being put together. Written by tools/foldgen (`foldgen
-            \\//! normal`) from the files scripts/fetch-unicode.sh fetches; never
-            \\//! edited by hand.
-            \\//!
-            \\//! `starts` is where the combining class changes, sorted: each entry
-            \\//! the code point it starts at shifted up by 8, the class in the low
-            \\//! byte, the class good up to the next entry's code point. {d}
-            \\//! entries.
-            \\//!
-            \\//! `parts` is each character that is one or two others, sorted: the
-            \\//! character shifted up by 42, the first of the others by 21, the
-            \\//! second in the low bits, 0 for a character that is one other. Each
-            \\//! entry is one step: a part may be an entry itself. {d} entries.
-            \\//! The syllables of Hangul are not listed: their parts are counted
-            \\//! out.
-            \\//!
-            \\//! `joined` is the entries of `parts` two characters are put together
-            \\//! by, each the entry's place, sorted by the first of the two and
-            \\//! then the second. {d} entries.
-            \\
-            \\/// The Unicode version the table is from.
-            \\pub const unicode_version = "{s}";
-            \\
-            \\
-        , .{ version, normal.starts.len, normal.parts.len, normal.joined.len, version });
-        try writeStarts(arena, &out, "Where the combining class changes: `code << 8 | class`, sorted.", normal.starts);
-        try out.appendSlice(arena, "\n/// The characters that are others: `char << 42 | first << 21 | second`,\n/// sorted.\npub const parts = [_]u64{\n");
-        for (normal.parts, 0..) |part, at| {
-            if (at % 4 == 0) try out.appendSlice(arena, "   ");
-            try out.print(arena, " 0x{X:0>16},", .{part});
-            if (at % 4 == 3 or at + 1 == normal.parts.len) try out.appendSlice(arena, "\n");
-        }
-        try out.appendSlice(arena, "};\n\n/// The places in `parts` of what two characters are put together by,\n/// sorted by the two.\npub const joined = [_]u16{\n");
-        for (normal.joined, 0..) |place, at| {
-            if (at % 12 == 0) try out.appendSlice(arena, "   ");
-            try out.print(arena, " 0x{X:0>4},", .{place});
-            if (at % 12 == 11 or at + 1 == normal.joined.len) try out.appendSlice(arena, "\n");
-        }
-        try out.appendSlice(arena, "};\n");
         try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
         return;
     }
@@ -2218,13 +2169,15 @@ fn scriptsOf(arena: mem.Allocator, listing: []const u8, aliases: []const u8) !Sc
         @memset(places[first .. @as(usize, last) + 1], @intCast(place));
     }
 
-    // The numbers: `Zyyy`, `Zinh`, then the others in use by their letters.
+    // The numbers: `Zyyy`, `Zinh`, `Zzzz`, then the others in use by
+    // their letters.
     var codes: std.ArrayList([4]u8) = .empty;
     try codes.append(arena, "Zyyy".*);
     try codes.append(arena, "Zinh".*);
+    try codes.append(arena, "Zzzz".*);
     var others: std.ArrayList([4]u8) = .empty;
     for (known.items, used) |alias, in_use| {
-        if (!in_use or mem.eql(u8, &alias.code, "Zyyy") or mem.eql(u8, &alias.code, "Zinh")) continue;
+        if (!in_use or mem.eql(u8, &alias.code, "Zyyy") or mem.eql(u8, &alias.code, "Zinh") or mem.eql(u8, &alias.code, "Zzzz")) continue;
         try others.append(arena, alias.code);
     }
     mem.sort([4]u8, others.items, {}, struct {
@@ -2242,23 +2195,12 @@ fn scriptsOf(arena: mem.Allocator, listing: []const u8, aliases: []const u8) !Sc
         } else 0;
     }
 
-    // The code points left out: a stretch of them between two of one
-    // script takes it, any other is `Zyyy`.
-    const common: u16 = for (known.items, 0..) |alias, at| {
-        if (mem.eql(u8, &alias.code, "Zyyy")) break @intCast(at);
-    } else fatal("no script Zyyy", .{});
-    var code: usize = 0;
-    while (code < places.len) {
-        if (places[code] != none) {
-            code += 1;
-            continue;
-        }
-        var end = code;
-        while (end < places.len and places[end] == none) end += 1;
-        const before = if (code == 0) none else places[code - 1];
-        const after = if (end == places.len) none else places[end];
-        @memset(places[code..end], if (before == after and before != none) before else common);
-        code = end;
+    // The code points left out are `Zzzz`.
+    const unknown: u16 = for (known.items, 0..) |alias, at| {
+        if (mem.eql(u8, &alias.code, "Zzzz")) break @intCast(at);
+    } else fatal("no script Zzzz", .{});
+    for (places) |*place| {
+        if (place.* == none) place.* = unknown;
     }
 
     var starts: std.ArrayList(u32) = .empty;

@@ -42,6 +42,11 @@ const IsSoftDotted = @import("chars/issoftdotted.zig").IsSoftDotted;
 const CombiningClass = @import("chars/combiningclass.zig").CombiningClass;
 const NormalizeText = @import("normal/normalizetext.zig").NormalizeText;
 const IsNormalized = @import("normal/isnormalized.zig").IsNormalized;
+const CharScript = @import("chars/charscript.zig").CharScript;
+const CharJoining = @import("chars/charjoining.zig").CharJoining;
+const CharBidi = @import("chars/charbidi.zig").CharBidi;
+const BracketPair = @import("chars/bracketpair.zig").BracketPair;
+const DecomposeChar = @import("normal/decomposechar.zig").DecomposeChar;
 
 /// unicode.library's interface, as the SDK generates it from
 /// sdk/fd/unicode_lib.fd.
@@ -97,6 +102,11 @@ const contract_files = [_][]const u8{
     @embedFile("chars/combiningclass.zig"),
     @embedFile("normal/normalizetext.zig"),
     @embedFile("normal/isnormalized.zig"),
+    @embedFile("chars/charscript.zig"),
+    @embedFile("chars/charjoining.zig"),
+    @embedFile("chars/charbidi.zig"),
+    @embedFile("chars/bracketpair.zig"),
+    @embedFile("normal/decomposechar.zig"),
 };
 
 fn lvoFoldChar(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
@@ -192,6 +202,21 @@ fn lvoNormalizeText(ub: *UnicodeBase, text: [*]const u8, length: usize, form: u3
 fn lvoIsNormalized(ub: *UnicodeBase, text: [*]const u8, length: usize, form: u32) callconv(.c) bool {
     return IsNormalized(ub, text, length, form);
 }
+fn lvoCharScript(ub: *UnicodeBase, char: u32, how: u32) callconv(.c) u32 {
+    return CharScript(ub, char, how);
+}
+fn lvoCharJoining(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
+    return CharJoining(ub, char);
+}
+fn lvoCharBidi(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
+    return CharBidi(ub, char);
+}
+fn lvoBracketPair(ub: *UnicodeBase, char: u32, other: *u32) callconv(.c) u32 {
+    return BracketPair(ub, char, other);
+}
+fn lvoDecomposeChar(ub: *UnicodeBase, char: u32, into: *[2]u32) callconv(.c) u32 {
+    return DecomposeChar(ub, char, into);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -231,6 +256,11 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCombiningClass),
     vec(lvoNormalizeText),
     vec(lvoIsNormalized),
+    vec(lvoCharScript),
+    vec(lvoCharJoining),
+    vec(lvoCharBidi),
+    vec(lvoBracketPair),
+    vec(lvoDecomposeChar),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

@@ -4,16 +4,18 @@
 //! does not show, and the marks.
 
 const std = @import("std");
-const tts = @import("sdk").truetypeshaping;
+const sdk = @import("sdk");
+const tts = sdk.truetypeshaping;
 const _scripts = @import("../shape/_scripts.zig");
-const _table = @import("../shape/_script_table.zig");
 const _buffer = @import("../shape/_buffer.zig");
+const _unicode = @import("_unicode.zig");
 
 const testing = std.testing;
 
 /// The four letters of the script `char` is written in.
-fn lettersOf(char: u32) []const u8 {
-    return &_table.codes[_scripts.scriptOf(char)];
+fn lettersOf(char: u32) [4]u8 {
+    const script = _scripts.scriptOf(_unicode.base(), char);
+    return .{ @truncate(script >> 24), @truncate(script >> 16), @truncate(script >> 8), @truncate(script) };
 }
 
 test "a character's script" {
@@ -46,23 +48,15 @@ test "a character's script" {
         .{ .char = 0x1F600, .letters = "Zyyy" },
         .{ .char = 0x10FFFF, .letters = "Zyyy" },
     };
-    for (known) |entry| try testing.expectEqualStrings(entry.letters, lettersOf(entry.char));
-}
-
-test "the table is sorted, starts at 0 and names scripts it has" {
-    try testing.expectEqual(@as(u32, 0), _table.starts[0] >> 8);
-    for (_table.starts[1..], _table.starts[0 .. _table.starts.len - 1]) |entry, before| {
-        try testing.expect(entry >> 8 > before >> 8);
-        try testing.expect(@as(u8, @truncate(entry)) != @as(u8, @truncate(before)));
+    for (known) |entry| {
+        const letters = lettersOf(entry.char);
+        try testing.expectEqualStrings(entry.letters, &letters);
     }
-    for (_table.starts) |entry| try testing.expect(@as(u8, @truncate(entry)) < _table.codes.len);
-    try testing.expectEqualStrings("Zyyy", &_table.codes[_scripts.common]);
-    try testing.expectEqualStrings("Zinh", &_table.codes[_scripts.inherited]);
 }
 
 /// The tags of the script `char` is written in.
 fn tagsAt(char: u32) _scripts.Tags {
-    return _scripts.tagsOf(_scripts.scriptOf(char));
+    return _scripts.tagsOf(_scripts.scriptOf(_unicode.base(), char));
 }
 
 test "the tags a font lists a script under" {
@@ -95,15 +89,20 @@ test "the tags a font lists a script under" {
         try testing.expectEqual(tts.scriptTag(entry.first), tagsAt(entry.char).first);
         try testing.expectEqual(tts.scriptTag(entry.other), tagsAt(entry.char).other);
     }
-    // No writing system's, and a number the table does not have.
+    // No writing system's.
     try testing.expectEqual(tts.scriptTag("DFLT"), tagsAt(' ').first);
     try testing.expectEqual(tts.scriptTag("DFLT"), tagsAt(0x0301).first);
-    try testing.expectEqual(tts.scriptTag("DFLT"), _scripts.tagsOf(255).first);
+    try testing.expectEqual(tts.scriptTag("DFLT"), _scripts.tagsOf(sdk.unicode.SCRIPT_UNKNOWN).first);
 }
 
 test "every script's tag is four letters a font could list" {
-    for (_table.codes, 0..) |_, number| {
-        const tags = _scripts.tagsOf(@intCast(number));
+    const unicode_base = _unicode.base();
+    var last: u32 = 0;
+    for (0..0x110000) |code| {
+        const script = _scripts.scriptOf(unicode_base, @intCast(code));
+        if (script == last) continue;
+        last = script;
+        const tags = _scripts.tagsOf(script);
         for ([_]u32{ tags.first, tags.other }) |tag| {
             if (tag == 0) continue;
             var shift: u5 = 24;
@@ -153,17 +152,17 @@ test "the characters that select a form of the one before" {
 }
 
 test "the marks, where a font does not sort its glyphs" {
-    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(0x0301));
-    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(0x05B4));
-    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(0x093C));
-    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(0x20D7));
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf('a'));
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(0x00E9));
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(0x1F600));
+    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(_unicode.base(), 0x0301));
+    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(_unicode.base(), 0x05B4));
+    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(_unicode.base(), 0x093C));
+    try testing.expectEqual(_buffer.CLASS_MARK, _scripts.classOf(_unicode.base(), 0x20D7));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 'a'));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 0x00E9));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 0x1F600));
     // A mark that takes room on the line.
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(0x093E));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 0x093E));
     // One that encloses, and those a text does not show.
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(0x20DD));
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(0x200D));
-    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(0xFE0F));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 0x20DD));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 0x200D));
+    try testing.expectEqual(_buffer.CLASS_BASE, _scripts.classOf(_unicode.base(), 0xFE0F));
 }

@@ -10,14 +10,19 @@ Generated from the source by `./zig build autodoc`.
 ## Index
 
 - [BaseLetter](#baseletter) - The letter a letter with marks is written on.
+- [BracketPair](#bracketpair) - Whether a character opens or closes a pair of brackets, and the one it pairs with.
+- [CharBidi](#charbidi) - A character's class in the bidirectional algorithm.
 - [CharClass](#charclass) - What a character is.
 - [CharEmoji](#charemoji) - How a character stands to the emoji.
+- [CharJoining](#charjoining) - How a character joins its neighbours.
+- [CharScript](#charscript) - The script a character is written in.
 - [CharWidth](#charwidth) - The cells of a console a character takes.
 - [ClusterEnd](#clusterend) - Where a cluster ends.
 - [ClusterStart](#clusterstart) - Where the cluster a byte is in starts.
 - [CombiningClass](#combiningclass) - The order a mark is sorted in among the marks of a letter.
 - [CompareFolded](#comparefolded) - Two texts compared by their folded characters.
 - [ComposeChars](#composechars) - The character two characters compose to.
+- [DecomposeChar](#decomposechar) - The one or two characters a character is canonically, a step of its decomposition.
 - [FoldChar](#foldchar) - A character's simple case folding.
 - [FoldCharSet](#foldcharset) - A set's image under the simple case folding or the upper case, as ranges.
 - [FullCase](#fullcase) - A character's full upper, lower or title case, or its full case folding.
@@ -100,6 +105,139 @@ None known.
 ```zig
 var letter = char;
 while (letter != 0 and !has(font, letter)) letter = ub.BaseLetter(letter);
+```
+
+## BracketPair
+
+Whether a character opens or closes a pair of brackets, and the one it pairs with.
+
+**SYNOPSIS**
+
+```zig
+fn BracketPair(ub: *UnicodeBase, char: u32, other: *u32) u32
+```
+
+**SINCE**
+
+1.6. LVO -156.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+- `other`: where the bracket it pairs with goes.
+
+**RESULT**
+
+`UNICODE_BRACKET_OPEN` for one that opens a pair, `other` the one
+that closes it (`)` for `(`); `UNICODE_BRACKET_CLOSE` for one that
+closes, `other` the one that opens it; `UNICODE_BRACKET_NONE`, and
+`other` 0, for any other character.
+
+**BEHAVIOR**
+
+BidiBrackets.txt's Bidi_Paired_Bracket and Bidi_Paired_Bracket_Type:
+the opening ones found by halves, a closing one among them in turn.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; `other` is the caller's.
+
+**NOTES**
+
+The bidirectional algorithm gives the brackets of a pair one
+direction (its rule N0). `U+2329` and `U+232A` pair as `U+3008` and
+`U+3009` do, which they are canonically: the algorithm compares a
+pair's two in that form. On the ESP32s, whose ROM has no property
+tables, it is `UNICODE_BRACKET_NONE`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharBidi`, `MirrorChar`
+
+**EXAMPLES**
+
+```zig
+var closing: u32 = undefined;
+if (ub.BracketPair('[', &closing) == sdk.unicode.UNICODE_BRACKET_OPEN) { ... } // closing is ']'
+```
+
+## CharBidi
+
+A character's class in the bidirectional algorithm.
+
+**SYNOPSIS**
+
+```zig
+fn CharBidi(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.6. LVO -152.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+Its Bidi_Class, `UNICODE_BIDI_L` to `UNICODE_BIDI_PDI`: strong left
+to right (`L`), right to left (`R`) and Arabic (`AL`); European
+numbers (`EN`), their separators (`ES`) and terminators (`ET`);
+Arabic numbers (`AN`); the separators numbers share (`CS`); marks
+(`NSM`); what the algorithm passes over (`BN`); paragraph and segment
+separators (`B`, `S`); white space (`WS`); the other neutrals
+(`ON`); the embeddings, overrides and isolates and their ends.
+
+**BEHAVIOR**
+
+DerivedBidiClass.txt, its defaults for the code points no line names
+among them - `R` in the blocks of Hebrew and the other scripts read
+from right to left, `AL` in Arabic's, `ET` in the currency symbols'
+block, `L` everywhere else -, found by halves among the places the
+class changes.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+truetypeshaping.library's `BidiLevels` runs Unicode's bidirectional
+algorithm (UAX #9) on these classes; a program that wants the levels
+of a text asks it, not this. On the ESP32s, whose ROM has no
+property tables, it is `UNICODE_BIDI_L`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`BracketPair`, `MirrorChar`, `CharScript`
+
+**EXAMPLES**
+
+```zig
+const hebrew = ub.CharBidi(0x5D0) == sdk.unicode.UNICODE_BIDI_R; // alef
 ```
 
 ## CharClass
@@ -221,6 +359,150 @@ None known.
 
 ```zig
 if (ub.CharEmoji(char) != .none) return emojiFont(gb);
+```
+
+## CharJoining
+
+How a character joins its neighbours.
+
+**SYNOPSIS**
+
+```zig
+fn CharJoining(ub: *UnicodeBase, char: u32) u32
+```
+
+**SINCE**
+
+1.6. LVO -148.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+
+**RESULT**
+
+`UNICODE_JOIN_NONE`; `_RIGHT`, joining the character before it (on
+the right, in a script read from right to left); `_LEFT`, the one
+after it; `_DUAL`, both; `_CAUSING`, making the ones round it join,
+without forms of its own (the zero width joiner, tatweel);
+`_TRANSPARENT`, passed over as a mark on a letter is. And Syriac's
+letters that join on the right and take forms of their own by what
+comes before them: `_ALAPH`, `_DALATH_RISH`.
+
+**BEHAVIOR**
+
+ArabicShaping.txt's Joining_Type, its Joining_Group for Alaph,
+Dalath and Rish, found by halves among the places it changes. A
+character the file leaves out is transparent where it is a mark
+(Mn, Me) or a format character (Cf), and joins none otherwise.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+The letters of Arabic, Syriac, N'Ko, Mongolian and the other scripts
+that join take an initial, medial, final or isolated form by how they
+and their neighbours join: truetypeshaping.library gives each letter
+its form by it. On the ESP32s, whose ROM has no property tables, it
+is `UNICODE_JOIN_NONE`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharScript`, `CharClass`
+
+**EXAMPLES**
+
+```zig
+const both = ub.CharJoining(0x628) == sdk.unicode.UNICODE_JOIN_DUAL; // beh
+```
+
+## CharScript
+
+The script a character is written in.
+
+**SYNOPSIS**
+
+```zig
+fn CharScript(ub: *UnicodeBase, char: u32, how: u32) u32
+```
+
+**SINCE**
+
+1.6. LVO -144.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+- `how`: `UNICODE_SCRIPT`, or `UNICODE_SCRIPT_NEIGHBOURS` for a code
+  point of no script known read as its neighbours are.
+
+**RESULT**
+
+The script's four letters of ISO 15924 in a u32, the first in the
+top byte: 0x4C61746E (`Latn`) for `a`, `Arab`, `Deva`. Three are no
+writing system's: `SCRIPT_COMMON` (`Zyyy`) for what every script uses
+- digits, punctuation, spaces -, `SCRIPT_INHERITED` (`Zinh`) for the
+marks that take the script of the letter they sit on, and
+`SCRIPT_UNKNOWN` (`Zzzz`) for a code point Unicode gives no script.
+
+**BEHAVIOR**
+
+Scripts.txt's Script property, found by halves among the places it
+changes. With `UNICODE_SCRIPT_NEIGHBOURS` a code point of no script -
+the private use areas, what is not assigned yet - has the script of
+the characters on both sides of its stretch where that is one
+script, and `Zyyy` where it is not: a character a later version of
+Unicode adds to a block is read as its neighbours are. Any other
+`how` is `UNICODE_SCRIPT`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+What splits a text into the stretches a font's lookups of one script
+are applied to: truetypeshaping.library asks with
+`UNICODE_SCRIPT_NEIGHBOURS`, a mark (`Zinh`) and what every script
+uses (`Zyyy`) going with the stretch they are in. A font lists a
+script under the letters in small type (`latn`), some under tags of
+their own. The characters a script uses besides its own (Script_
+Extensions) are `GetCharSet("scx", ...)`'s. On the ESP32s, whose ROM
+has no property tables, it is `Zzzz`, or `Zyyy` with
+`UNICODE_SCRIPT_NEIGHBOURS`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CharJoining`, `CharBidi`, `GetCharSet`
+
+**EXAMPLES**
+
+```zig
+const arabic = ub.CharScript(0x627, sdk.unicode.UNICODE_SCRIPT) == 0x41726162; // "Arab"
 ```
 
 ## CharWidth
@@ -544,7 +826,7 @@ fn ComposeChars(ub: *UnicodeBase, first: u32, second: u32) u32
 
 **SINCE**
 
-1.0. LVO -76.
+1.0, every pair on the 64-bit machines since 1.6. LVO -76.
 
 **INPUTS**
 
@@ -558,9 +840,13 @@ U+0301, `が` for `か` and U+3099 -, or 0 for two that make none.
 
 **BEHAVIOR**
 
-Unicode's canonical pairs of the BMP, without the exclusions,
-searched by halves. A letter with two marks is made a mark at a time:
-the answer asked again with the next.
+Unicode's canonical pairs, without the exclusions and without a pair
+whose character or first has a combining class, searched by halves:
+on the 64-bit machines every pair - those past the BMP, and Hangul's
+syllables of two and three jamo, counted out -, the pairs the normal
+forms are made with; on the ESP32s the pairs of the BMP. A letter
+with two marks is made a mark at a time: the answer asked again with
+the next.
 
 **CONTEXT**
 
@@ -575,7 +861,8 @@ Nothing is allocated.
 
 **NOTES**
 
-A keymap's dead keys and a font that lacks the mark are what ask.
+A keymap's dead keys, a font that lacks the mark and the shaping of
+a text in a font that has the one character are what ask.
 
 **BUGS**
 
@@ -583,13 +870,80 @@ None known.
 
 **SEE ALSO**
 
-`BaseLetter`
+`DecomposeChar`, `BaseLetter`, `NormalizeText`
 
 **EXAMPLES**
 
 ```zig
 const one = ub.ComposeChars(letter, mark);
 if (one != 0) letter = one;
+```
+
+## DecomposeChar
+
+The one or two characters a character is canonically, a step of its decomposition.
+
+**SYNOPSIS**
+
+```zig
+fn DecomposeChar(ub: *UnicodeBase, char: u32, into: *[2]u32) u32
+```
+
+**SINCE**
+
+1.6. LVO -160.
+
+**INPUTS**
+
+- `char`: a code point; one past U+10FFFF is no character.
+- `into`: where the characters go.
+
+**RESULT**
+
+How many characters `char` is: 2 - `e` and U+0301 for `é`, `ç` and
+U+0301 for `ḉ` -; 1 for one that is another alone (`K` for the
+Kelvin sign, U+212A), `into[1]` 0; 0 for a character that is no
+others, `into` as it was.
+
+**BEHAVIOR**
+
+UnicodeData.txt's canonical decomposition, one step: a part may be
+taken apart again, asked in turn. A syllable of Hangul is counted
+out: one of three jamo is the syllable of the first two and the
+last, one of two its two jamo. Searched by halves.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads constant tables and nothing else.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; `into` is the caller's.
+
+**NOTES**
+
+A step at a time is what a font asks for: the shaping draws `ḉ` as
+`ç` and the acute where the font has those, and takes `ç` apart too
+only where it has not. A text brought to a normal form whole is
+`NormalizeText`'s. On the ESP32s, whose ROM has no property tables,
+it is 0.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ComposeChars`, `NormalizeText`, `CombiningClass`, `BaseLetter`
+
+**EXAMPLES**
+
+```zig
+var parts: [2]u32 = undefined;
+const count = ub.DecomposeChar(0xE9, &parts); // 2: 'e', 0x301
 ```
 
 ## FoldChar

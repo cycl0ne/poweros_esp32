@@ -339,6 +339,11 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare.root_module.addImport("css", svgcompare_css);
     svgcompare.root_module.addImport("truetype", svgcompare_truetype);
     svgcompare.root_module.addImport("shaping", svgcompare_shaping);
+    // The ROM's exec and unicode.library, which the shaping of a text
+    // asks; shared with htmlcompare, whose page's layout calls it too.
+    const tools_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    tools_rom.addImport("sdk", sdk);
+    svgcompare.root_module.addImport("host_rom", tools_rom);
     // vector.library's calls by their names onto its module, for code
     // handed the library as `vb`; shared with htmlcompare.
     const vectordirect = b.createModule(.{ .root_source_file = b.path("tools/vectordirect/direct.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -392,10 +397,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     });
     htmlcompare.root_module.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("html", htmlcompare_html);
-    // The ROM's exec and unicode.library, which a page's layout calls.
-    const htmlcompare_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
-    htmlcompare_rom.addImport("sdk", sdk);
-    htmlcompare.root_module.addImport("host_rom", htmlcompare_rom);
+    htmlcompare.root_module.addImport("host_rom", tools_rom);
     htmlcompare.root_module.addImport("css", svgcompare_css);
     htmlcompare.root_module.addImport("vector", svgcompare_vector);
     htmlcompare.root_module.addImport("vectordirect", vectordirect);

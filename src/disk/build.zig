@@ -600,8 +600,12 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// html.library goes in that set too, but on the 64-bit disks alone
 /// (decisions D and E26), and html.datatype 2 with it, which shows a
 /// page on it, and markdown.datatype 3, which shows a document as such
-/// a page (decision F).
-const rv64_only = [_][]const u8{ "html.library", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
+/// a page (decision F). truetypeshaping.library splits a text by script,
+/// joins its letters and orders its directions by what unicode.library
+/// says of each character, which only the 64-bit ROMs have the tables
+/// for; diskfont.library and svg.datatype draw a text unshaped without
+/// it, and C:test/Axes, which shows what the shaping does, goes with it.
+const rv64_only = [_][]const u8{ "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.

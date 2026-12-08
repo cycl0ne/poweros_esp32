@@ -2,10 +2,12 @@
 
 What each character is, by Unicode's tables: its case, its class, the
 cells of a console it takes, how it stands to the emoji, the letter
-under its marks, its mirror, what two characters compose to - and of a
-text, where its clusters, lines and words break, how two texts compare
-once folded, and its normal forms; and the sets of characters a
-property names. Every call is in
+under its marks, its mirror, what two characters compose to and what
+one is taken apart into, the script it is written in, how it joins its
+neighbours, its class in the bidirectional algorithm and the bracket it
+pairs with - and of a text, where its clusters, lines and words break,
+how two texts compare once folded, and its normal forms; and the sets
+of characters a property names. Every call is in
 [`autodocs/unicode.md`](../autodocs/unicode.md).
 
 The library is in the ROM of every machine. Its tables are Unicode
@@ -25,7 +27,9 @@ smb-handler writes a user's name in capitals by it for NTLM -;
 locale.library takes its classes, its case and an order's base letters
 from it, anvil.library a drawer a drag goes into, textedit.gadget its
 clusters and a search without case, html.library and markdown.datatype
-what each character is, a text's case and where it breaks; `More`,
+what each character is, a text's case and where it breaks,
+truetypeshaping.library a character's script, joining, class and
+brackets, and the characters a font draws a text with; `More`,
 `Mount`, `Hash`, `MountShare`, Shares and Sheet open it for what each
 needs. A call goes through the
 jump table; `C:test/UniBench` times it against the same look-up compiled
@@ -46,8 +50,11 @@ the 64-bit ROMs only too: on the ESP32s the set calls answer
 `CHARSET_ABSENT`, `IsIdStart` is a letter, `IsIdContinue` a letter, a
 mark, a digit or `_`, `IsSpace` a space, a separator or TAB to CR,
 `IsSoftDotted` `i` and `j`, `CombiningClass` 0, `UNICODE_FOLD` the
-simple folding, `NormalizeText` `NORMAL_ABSENT`, and `IsNormalized` is
-true for a text of ASCII alone.
+simple folding, `NormalizeText` `NORMAL_ABSENT`, `IsNormalized` is true
+for a text of ASCII alone, `CharScript` is `Zzzz` (`Zyyy` with
+`UNICODE_SCRIPT_NEIGHBOURS`), `CharJoining` none, `CharBidi` `L`,
+`BracketPair` none, `DecomposeChar` 0, and `ComposeChars` knows the
+pairs of the BMP.
 
 ```zig
 const ub: *sdk.interface.unicode.UnicodeBase = @ptrCast(sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse return error.NoUnicode);
@@ -82,11 +89,29 @@ that are to compare as one however they are written - `Straße` and
 | `FullWidthChar` | `Ａ` for `A`, U+3000 for the space |
 | `BaseLetter` | `A` for `Ā`, `α` for `ἀ`; 0 for no letter with marks |
 | `MirrorChar` | `)` for `(` in text read from right to left; 0 for none |
-| `ComposeChars` | `é` for `e` and U+0301; 0 for two that make none |
+| `ComposeChars` | `é` for `e` and U+0301, a Hangul syllable for its jamo; 0 for two that make none |
+| `DecomposeChar(char, into)` | a step of the canonical decomposition: `e` and U+0301 for `é`, `K` for the Kelvin sign; how many, 0 for none |
 | `IsIdStart`, `IsIdContinue` | whether a character may start an identifier, or go on in one: Unicode's ID_Start and ID_Continue |
 | `IsSpace` | Unicode's White_Space: TAB to CR, the spaces, U+0085, the line and paragraph separators |
 | `IsSoftDotted` | whether a letter's dot goes when a mark is put above it: `i`, `j`, `į` |
 | `CombiningClass` | the order marks are sorted in: 0 for a letter, 220 for a mark below, 230 for one above |
+
+## Writing systems
+
+| Call | Answers |
+| --- | --- |
+| `CharScript(char, how)` | the script's four letters of ISO 15924 in a u32, the first in the top byte: `Latn`, `Arab`, `Deva`; `Zyyy` for what every script uses, `Zinh` for a mark that takes its letter's, `Zzzz` for none |
+| `CharJoining` | how a letter joins its neighbours: none, on the right, on the left, on both sides, making them join, passed over; Syriac's Alaph and Dalath and Rish |
+| `CharBidi` | the class in the bidirectional algorithm: `UNICODE_BIDI_L`, `_R`, `_AL`, `_EN`, ... `_PDI` |
+| `BracketPair(char, other)` | whether it opens or closes a pair of brackets, and into `other` the one it pairs with |
+
+`UNICODE_SCRIPT_NEIGHBOURS` reads a code point Unicode gives no script
+- private use, what is not assigned yet - as the characters on both
+sides of its stretch when they are one script, and as `Zyyy` when they
+are not: a character a later version adds to a block goes with its
+neighbours. A font lists a script under the letters in small type
+(`latn`); a program that cuts a text into stretches of one script
+lets a `Zyyy` or a `Zinh` go with the stretch it is in.
 
 A font that lacks a letter draws its base letter, asked again until
 there is one the font has; a mark it lacks is composed with the letter

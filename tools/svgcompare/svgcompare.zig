@@ -79,6 +79,7 @@ const graphics = sdk.graphics;
 const document = svg.document;
 const pictures = @import("pictures");
 const svgdraw = @import("svgdraw");
+const host_rom = @import("host_rom");
 const Io = std.Io;
 
 /// The drawing, svg.datatype's on the host (`tools/svgdraw`).
@@ -321,6 +322,14 @@ fn earlierFolder(_: void, one: FolderCount, other: FolderCount) bool {
     return std.mem.lessThan(u8, one.name, other.name);
 }
 
+/// unicode.library as the system has it, laid out by hand on the host
+/// (exec stands on the host only in a test): what each character is,
+/// for a text's shaping and a page's layout.
+fn unicodeOnHost() !*sdk.interface.unicode.UnicodeBase {
+    const block = try std.heap.page_allocator.alignedAlloc(u8, .@"8", host_rom.unicode.host_size);
+    return host_rom.unicode.makeOnHost(block[0..host_rom.unicode.host_size]);
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -377,14 +386,14 @@ pub fn main(init: std.process.Init) !void {
     }
     if (suite) |root| {
         if (files.items.len != 1 or report == null) fatal("usage: svgcompare [--fonts DIR] --suite DIR --report FILE <folder>", .{});
-        var suite_sources = Sources{ .io = io, .fonts = fonts };
+        var suite_sources = Sources{ .io = io, .unicode_base = try unicodeOnHost(), .fonts = fonts };
         return runSuite(io, arena, &suite_sources, root, files.items[0], report.?);
     }
     if (files.items.len == 0 or files.items.len % 2 != 0 or width == 0 or width > 4096 or height == 0 or height > 4096) {
         fatal("usage: svgcompare [--size N|WxH] [--out DIR] <file.svg> <drawn.png> ...", .{});
     }
     const cwd = Io.Dir.cwd();
-    var sources = Sources{ .io = io, .fonts = fonts };
+    var sources = Sources{ .io = io, .unicode_base = try unicodeOnHost(), .fonts = fonts };
     var close: u32 = 0;
     var failed: std.ArrayList([]const u8) = .empty;
     var mean_sum: f64 = 0;

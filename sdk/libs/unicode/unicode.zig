@@ -57,6 +57,74 @@ pub const NORMAL_UNKNOWN: usize = ~@as(usize, 0);
 pub const NORMAL_ABSENT: usize = ~@as(usize, 0) - 1;
 pub const NORMAL_NOMEMORY: usize = ~@as(usize, 0) - 2;
 
+/// How `CharScript` answers for a code point Unicode gives no script -
+/// the private use areas, what is not assigned yet: `Zzzz`; or, with
+/// `UNICODE_SCRIPT_NEIGHBOURS`, the script of the characters on both
+/// sides of its stretch where that is one script, and `Zyyy` where it
+/// is not - a character a later version adds to a block is read as its
+/// neighbours are.
+pub const UNICODE_SCRIPT: u32 = 0;
+pub const UNICODE_SCRIPT_NEIGHBOURS: u32 = 1;
+
+/// The three scripts `CharScript` answers that are no writing system's,
+/// by their four letters: what every script uses (digits, punctuation,
+/// spaces), the marks that take the script of the letter they sit on,
+/// and a code point of no script known.
+pub const SCRIPT_COMMON: u32 = 0x5A79_7979; // "Zyyy"
+pub const SCRIPT_INHERITED: u32 = 0x5A69_6E68; // "Zinh"
+pub const SCRIPT_UNKNOWN: u32 = 0x5A7A_7A7A; // "Zzzz"
+
+/// How a character joins its neighbours (`CharJoining`): not at all;
+/// to the character before it (on the right, in a script read from right
+/// to left); to the one after it; on both sides; making the ones round
+/// it join, without forms of its own; passed over, as a mark on a letter
+/// is. And Syriac's letters that join on the right and take forms of
+/// their own by what comes before them: Alaph, and Dalath and Rish.
+pub const UNICODE_JOIN_NONE: u32 = 0;
+pub const UNICODE_JOIN_RIGHT: u32 = 1;
+pub const UNICODE_JOIN_LEFT: u32 = 2;
+pub const UNICODE_JOIN_DUAL: u32 = 3;
+pub const UNICODE_JOIN_CAUSING: u32 = 4;
+pub const UNICODE_JOIN_TRANSPARENT: u32 = 5;
+pub const UNICODE_JOIN_ALAPH: u32 = 6;
+pub const UNICODE_JOIN_DALATH_RISH: u32 = 7;
+
+/// A character's class in the bidirectional algorithm (`CharBidi`), by
+/// the short names Unicode gives them: strong left to right, right to
+/// left and Arabic; European numbers, their separators and terminators;
+/// Arabic numbers; the separators numbers share; marks; what the
+/// algorithm passes over; paragraph and segment separators; white space;
+/// other neutrals; the embeddings, overrides and isolates and their end.
+pub const UNICODE_BIDI_L: u32 = 0;
+pub const UNICODE_BIDI_R: u32 = 1;
+pub const UNICODE_BIDI_AL: u32 = 2;
+pub const UNICODE_BIDI_EN: u32 = 3;
+pub const UNICODE_BIDI_ES: u32 = 4;
+pub const UNICODE_BIDI_ET: u32 = 5;
+pub const UNICODE_BIDI_AN: u32 = 6;
+pub const UNICODE_BIDI_CS: u32 = 7;
+pub const UNICODE_BIDI_NSM: u32 = 8;
+pub const UNICODE_BIDI_BN: u32 = 9;
+pub const UNICODE_BIDI_B: u32 = 10;
+pub const UNICODE_BIDI_S: u32 = 11;
+pub const UNICODE_BIDI_WS: u32 = 12;
+pub const UNICODE_BIDI_ON: u32 = 13;
+pub const UNICODE_BIDI_LRE: u32 = 14;
+pub const UNICODE_BIDI_LRO: u32 = 15;
+pub const UNICODE_BIDI_RLE: u32 = 16;
+pub const UNICODE_BIDI_RLO: u32 = 17;
+pub const UNICODE_BIDI_PDF: u32 = 18;
+pub const UNICODE_BIDI_LRI: u32 = 19;
+pub const UNICODE_BIDI_RLI: u32 = 20;
+pub const UNICODE_BIDI_FSI: u32 = 21;
+pub const UNICODE_BIDI_PDI: u32 = 22;
+
+/// What `BracketPair` says of a character: no bracket of a pair, one
+/// that opens a pair, one that closes it.
+pub const UNICODE_BRACKET_NONE: u32 = 0;
+pub const UNICODE_BRACKET_OPEN: u32 = 1;
+pub const UNICODE_BRACKET_CLOSE: u32 = 2;
+
 /// The variation selectors behind an emoji: its text form, its picture.
 pub const TEXT_SELECTOR: u32 = 0xFE0E;
 pub const PICTURE_SELECTOR: u32 = 0xFE0F;

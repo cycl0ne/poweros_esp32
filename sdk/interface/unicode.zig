@@ -46,6 +46,11 @@ pub const LVO = struct {
     pub const CombiningClass = libraries.lvo(32);
     pub const NormalizeText = libraries.lvo(33);
     pub const IsNormalized = libraries.lvo(34);
+    pub const CharScript = libraries.lvo(35);
+    pub const CharJoining = libraries.lvo(36);
+    pub const CharBidi = libraries.lvo(37);
+    pub const BracketPair = libraries.lvo(38);
+    pub const DecomposeChar = libraries.lvo(39);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -82,6 +87,11 @@ pub const Fn = struct {
     pub const CombiningClass = *const fn (*UnicodeBase, u32) callconv(.c) u32;
     pub const NormalizeText = *const fn (*UnicodeBase, [*]const u8, usize, u32, ?[*]u8, usize) callconv(.c) usize;
     pub const IsNormalized = *const fn (*UnicodeBase, [*]const u8, usize, u32) callconv(.c) bool;
+    pub const CharScript = *const fn (*UnicodeBase, u32, u32) callconv(.c) u32;
+    pub const CharJoining = *const fn (*UnicodeBase, u32) callconv(.c) u32;
+    pub const CharBidi = *const fn (*UnicodeBase, u32) callconv(.c) u32;
+    pub const BracketPair = *const fn (*UnicodeBase, u32, *u32) callconv(.c) u32;
+    pub const DecomposeChar = *const fn (*UnicodeBase, u32, *[2]u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -245,5 +255,30 @@ pub const UnicodeBase = opaque {
     /// Whether a text is in a normal form already.
     pub fn IsNormalized(self: *UnicodeBase, text: [*]const u8, length: usize, form: u32) bool {
         return libraries.call(self, LVO.IsNormalized, Fn.IsNormalized, .{ text, length, form });
+    }
+
+    /// The script a character is written in, its four letters of ISO 15924 in a u32 (`Latn`, the first in the top byte); UNICODE_SCRIPT or _NEIGHBOURS for a code point of none.
+    pub fn CharScript(self: *UnicodeBase, char: u32, how: u32) u32 {
+        return libraries.call(self, LVO.CharScript, Fn.CharScript, .{ char, how });
+    }
+
+    /// How a character joins its neighbours (UNICODE_JOIN_NONE, _RIGHT, _LEFT, _DUAL, _CAUSING, _TRANSPARENT, _ALAPH, _DALATH_RISH).
+    pub fn CharJoining(self: *UnicodeBase, char: u32) u32 {
+        return libraries.call(self, LVO.CharJoining, Fn.CharJoining, .{char});
+    }
+
+    /// A character's class in the bidirectional algorithm (UNICODE_BIDI_L to _PDI).
+    pub fn CharBidi(self: *UnicodeBase, char: u32) u32 {
+        return libraries.call(self, LVO.CharBidi, Fn.CharBidi, .{char});
+    }
+
+    /// Whether a character opens or closes a pair of brackets (UNICODE_BRACKET_NONE, _OPEN, _CLOSE), and into `other` the one it pairs with.
+    pub fn BracketPair(self: *UnicodeBase, char: u32, other: *u32) u32 {
+        return libraries.call(self, LVO.BracketPair, Fn.BracketPair, .{ char, other });
+    }
+
+    /// The one or two characters a character is canonically, a step of its decomposition, into `into`: how many, 0 for none.
+    pub fn DecomposeChar(self: *UnicodeBase, char: u32, into: *[2]u32) u32 {
+        return libraries.call(self, LVO.DecomposeChar, Fn.DecomposeChar, .{ char, into });
     }
 };

@@ -894,7 +894,7 @@ const Fonts = struct {
     fn levels(_: *anyopaque, text: []const u8, base: seam.Base, out: []u8) bool {
         var context: u8 = 0;
         const lender: shaping.buffer.Memory = .{ .context = &context, .allocFn = lend, .freeFn = giveBack };
-        return shaping.bidi.resolve(lender, text, switch (base) {
+        return shaping.bidi.resolve(lender, host_unicode, text, switch (base) {
             .left_to_right => .left_to_right,
             .right_to_left => .right_to_left,
             .first_strong => .first_strong,
@@ -1651,6 +1651,7 @@ fn shape(face: *const Face, how: *const Shaping, text: []const u8, spacing: seam
     var lender_context: u8 = 0;
     const request: shaping.text.Text = .{
         .memory = .{ .context = &lender_context, .allocFn = Fonts.lend, .freeFn = Fonts.giveBack },
+        .unicode_base = host_unicode,
         .font = .{
             .gdef = .{ .bytes = tableOf(&face.font, "GDEF") },
             .gsub = .{ .bytes = tableOf(&face.font, "GSUB") },
@@ -4665,6 +4666,11 @@ var hover_all = false;
 /// The time for the engine's `Options.clock`.
 var clock_io: Io = undefined;
 
+/// unicode.library on the host's exec, which the shaping of a text and
+/// its levels ask what each character is: `Context.unicode_base`, for
+/// the font calls that get no context.
+var host_unicode: *UnicodeBase = undefined;
+
 fn hostClock() u64 {
     return @intCast(Io.Timestamp.now(clock_io, .awake).nanoseconds);
 }
@@ -4970,18 +4976,20 @@ fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, deta
 
 // --- main -----------------------------------------------------------------------------
 
-/// unicode.library as the system has it: exec brought up on the host, the
-/// library made on it and opened.
+/// unicode.library as the system has it, laid out by hand on the host
+/// (exec stands on the host only in a test): what each character is,
+/// for a text's shaping and a page's layout.
 fn unicodeOnHost() !*UnicodeBase {
-    try host_rom.exec.setUp();
-    return host_rom.unicode.makeForTests();
+    const block = try std.heap.page_allocator.alignedAlloc(u8, .@"8", host_rom.unicode.host_size);
+    return host_rom.unicode.makeOnHost(block[0..host_rom.unicode.host_size]);
 }
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var ctx = Context{ .io = io, .root = ".", .unicode_base = try unicodeOnHost() };
+    host_unicode = try unicodeOnHost();
+    var ctx = Context{ .io = io, .root = ".", .unicode_base = host_unicode };
     var report: ?[]const u8 = null;
     var summary: ?[]const u8 = null;
     var draw: ?[]const u8 = null;
@@ -5042,7 +5050,7 @@ pub fn main(init: std.process.Init) !void {
         } else try files.append(arena, arg);
     }
     // An SVG picture's generic families as the page's: Liberation's.
-    ctx.svg_sources = .{ .io = io, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" } };
+    ctx.svg_sources = .{ .io = io, .unicode_base = ctx.unicode_base, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" } };
     if (summary) |list| {
         if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
         return summarize(io, arena, list, files.items[0], write);

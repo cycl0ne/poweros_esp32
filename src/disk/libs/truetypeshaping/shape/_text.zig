@@ -2,8 +2,9 @@
 //! A text shaped: its characters read, split by script, and each stretch
 //! taken through the stages of `_shape.zig`.
 //!
-//! Like `shape`, `shapeText` needs nothing of the system but memory and
-//! what `Font` hands it, so a tool on the host shapes with the same code.
+//! Like `shape`, `shapeText` needs nothing of the system but memory,
+//! what `Font` hands it and unicode.library, which says what each
+//! character is, so a tool on the host shapes with the same code.
 //!
 //! The text is UTF-8; a byte that is none reads as U+FFFD. It is cut
 //! into stretches of one script each (`stretchAt`): a character many
@@ -52,7 +53,7 @@
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const truetypeshaping = sdk.truetypeshaping;
 const Feature = truetypeshaping.Feature;
 const ShapedGlyph = truetypeshaping.ShapedGlyph;
@@ -65,7 +66,6 @@ const _normal = @import("_normal.zig");
 const _plan = @import("_plan.zig");
 const _indic = @import("_indic.zig");
 const _joining = @import("_joining.zig");
-const _bidi = @import("../bidi/_bidi.zig");
 const _syllable = @import("_syllable.zig");
 
 const featureTag = truetypeshaping.featureTag;
@@ -90,6 +90,8 @@ const backward = [_]u32{ featureTag("rtla"), featureTag("rtlm") };
 /// What a call asks for.
 pub const Text = struct {
     memory: Memory,
+    /// What says what each character is.
+    unicode_base: *UnicodeBase,
     font: _shape.Font,
     bytes: []const u8,
     /// The text is read from right to left.
@@ -102,16 +104,17 @@ pub const Text = struct {
 /// A stretch of one script.
 const Stretch = struct {
     end: usize,
-    script: u8,
+    /// Its four letters.
+    script: u32,
     chars: u32,
     /// Its last character.
     last: u32,
 };
 
 /// The stretch of one script that starts at `start`.
-fn stretchAt(bytes: []const u8, start: usize) Stretch {
+fn stretchAt(unicode_base: *UnicodeBase, bytes: []const u8, start: usize) Stretch {
     var at = start;
-    var script: u8 = _scripts.common;
+    var script: u32 = _scripts.common;
     var chars: u32 = 0;
     var last: u32 = 0;
     // A sign Devanagari shares with its neighbours: the accents of the
@@ -119,7 +122,7 @@ fn stretchAt(bytes: []const u8, start: usize) Stretch {
     var shared_sign = false;
     while (at < bytes.len) {
         const read = utf8.read(bytes[at..]);
-        const its = _scripts.scriptOf(read.char);
+        const its = _scripts.scriptOf(unicode_base, read.char);
         if ((read.char >= 0x0951 and read.char <= 0x0954) or (read.char >= 0x1CD0 and read.char <= 0x1CFA)) shared_sign = true;
         if (its != _scripts.common and its != _scripts.inherited) {
             if (script == _scripts.common) {
@@ -135,7 +138,7 @@ fn stretchAt(bytes: []const u8, start: usize) Stretch {
     // A text of such signs with no letter of any script is Devanagari's:
     // the signs are in its block, and it is the one script shaped by its
     // syllables.
-    if (script == _scripts.common and shared_sign) script = _scripts.scriptOf(0x0915);
+    if (script == _scripts.common and shared_sign) script = _scripts.scriptOf(unicode_base, 0x0915);
     return .{ .end = at, .script = script, .chars = chars, .last = last };
 }
 
@@ -179,7 +182,7 @@ fn fractions(text: *const Text, merged: []Feature, count: *u32) void {
         const here = at;
         const char = utf8.next(bytes, &at);
         if (char != fraction_slash) {
-            const digit = unicode.class(char) == .digit;
+            const digit = text.unicode_base.CharClass(char) == .digit;
             if (digit and !in_digits) digits_from = here;
             in_digits = digit;
             continue;
@@ -188,7 +191,7 @@ fn fractions(text: *const Text, merged: []Feature, count: *u32) void {
         var last = at;
         while (last < bytes.len) {
             var after = last;
-            if (unicode.class(utf8.next(bytes, &after)) != .digit) break;
+            if (text.unicode_base.CharClass(utf8.next(bytes, &after)) != .digit) break;
             last = after;
         }
         in_digits = false;
@@ -251,8 +254,8 @@ fn merge(text: *const Text, merged: []Feature, kind: Kind) Merged {
 
 /// Whether a character counts as part of a word: a letter, a mark, or
 /// one that is not drawn.
-fn inWord(char: u32) bool {
-    return switch (sdk.utility.unicode.class(char)) {
+fn inWord(unicode_base: *UnicodeBase, char: u32) bool {
+    return switch (unicode_base.CharClass(char)) {
         .unassigned, .format, .private, .upper, .lower, .title, .letter, .mark => true,
         else => false,
     };
@@ -262,11 +265,13 @@ fn inWord(char: u32) bool {
 /// `list`, mirrored ones as their mirror images with `mirrored`. The
 /// buffer was made with the room.
 fn fill(list: *const _normal.List, buffer: *_buffer.Buffer, font: *const _shape.Font, mirrored: bool) void {
+    const unicode_base = list.unicode_base;
     for (list.slice()) |entry| {
         const hidden: u8 = if (entry.hidden) _buffer.ITEM_HIDDEN else 0;
         var glyph = entry.glyph;
         if (mirrored) {
-            if (_bidi.mirrorOf(entry.char)) |mirror| {
+            const mirror = unicode_base.MirrorChar(entry.char);
+            if (mirror != 0) {
                 if (font.glyphFn) |glyphFn| {
                     const its = glyphFn(font.context, mirror);
                     if (its != 0) glyph = its;
@@ -277,10 +282,10 @@ fn fill(list: *const _normal.List, buffer: *_buffer.Buffer, font: *const _shape.
             .glyph = glyph,
             .cluster = entry.cluster,
             .mask = 0,
-            .class = _scripts.classOf(entry.char),
+            .class = _scripts.classOf(unicode_base, entry.char),
             .flags = _scripts.flagsOf(entry.char) | hidden,
             .space = entry.space,
-            .combining = if (entry.mark) _normal.combiningOf(entry.char) else 0,
+            .combining = if (entry.mark) _normal.combiningOf(unicode_base, entry.char) else 0,
         };
         if (list.model) {
             // What the model goes by: the character's part in a
@@ -288,10 +293,10 @@ fn fill(list: *const _normal.List, buffer: *_buffer.Buffer, font: *const _shape.
             const kind = _syllable.kindOf(entry.char);
             item.category = kind.category;
             item.position = kind.position;
-            if (inWord(entry.char)) item.flags |= _buffer.ITEM_LETTER;
+            if (inWord(unicode_base, entry.char)) item.flags |= _buffer.ITEM_LETTER;
         }
         // What a stretch of `stch` is drawn over.
-        item.stretch = _joining.wordOf(entry.char);
+        item.stretch = _joining.wordOf(unicode_base, entry.char);
         buffer.append(item);
     }
 }
@@ -301,7 +306,7 @@ fn fill(list: *const _normal.List, buffer: *_buffer.Buffer, font: *const _shape.
 fn markForms(list: *const _normal.List, buffer: *_buffer.Buffer) void {
     const entries = list.slice();
     const items = buffer.slice();
-    var state: _joining.State = .{};
+    var state: _joining.State = .{ .unicode_base = list.unicode_base };
     for (entries, 0..) |entry, index| state.next(entry.char, items, index);
 }
 
@@ -337,7 +342,7 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
     var start: usize = 0;
     var after_letter = false;
     while (start < text.bytes.len) {
-        const stretch = stretchAt(text.bytes, start);
+        const stretch = stretchAt(text.unicode_base, text.bytes, start);
         const tags = _scripts.tagsOf(stretch.script);
         order.script = tags.first;
         order.other_script = tags.other;
@@ -354,8 +359,8 @@ pub fn shapeText(text: *const Text, run: *ShapedRun) i32 {
         order.model = by_model;
         order.joining = joining;
         order.after_letter = after_letter;
-        after_letter = inWord(stretch.last);
-        var list = _normal.List.init(memory, &text.font, stretch.chars) orelse return truetypeshaping.TTSERR_NOMEM;
+        after_letter = inWord(text.unicode_base, stretch.last);
+        var list = _normal.List.init(memory, text.unicode_base, &text.font, stretch.chars) orelse return truetypeshaping.TTSERR_NOMEM;
         defer list.deinit();
         list.model = by_model;
         list.joining = joining;

@@ -2,7 +2,7 @@
 //! What the bidirectional algorithm reads, from Unicode 18.0.0: each
 //! character's Bidi_Class (DerivedBidiClass.txt) and the paired
 //! brackets (BidiBrackets.txt). The character each mirrored one is
-//! drawn as is the SDK's (`unicode.mirrorOf`). Written by
+//! drawn as is `MirrorChar`'s. Written by
 //! tools/foldgen (`foldgen bidi`) from the files
 //! scripts/fetch-unicode.sh fetches; never edited by hand.
 //!

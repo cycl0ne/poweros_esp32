@@ -11,10 +11,10 @@
 //!
 //!   - one for each form, initial, medial, final and isolated: from the
 //!     glyph of each letter to the glyph of its form
-//!     (`_joining_table.forms`), holding for the items of that form and
+//!     (`_forms_table.forms`), holding for the items of that form and
 //!     passing over ligatures;
 //!   - one each for the ligatures of three letters' forms, of two, and of
-//!     two marks (`_joining_table.of_three`, `of_two`, `of_marks`): from
+//!     two marks (`_forms_table.of_three`, `of_two`, `of_marks`): from
 //!     the glyphs of the forms a ligature is made of to its own, holding
 //!     where `rlig` does, those of letters passing over marks.
 //!
@@ -26,7 +26,7 @@
 const sdk = @import("sdk");
 const truetypeshaping = sdk.truetypeshaping;
 const featureTag = truetypeshaping.featureTag;
-const _table = @import("_joining_table.zig");
+const _table = @import("_forms_table.zig");
 const _joining = @import("_joining.zig");
 const _plan = @import("_plan.zig");
 const _match = @import("_match.zig");

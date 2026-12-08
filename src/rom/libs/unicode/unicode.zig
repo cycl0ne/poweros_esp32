@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! unicode.library: what each character is by Unicode's tables - its
 //! case, its class, the cells it takes, how it stands to the emoji, the
-//! letter under its marks, its mirror, what two characters compose to -
-//! and of a text, where its clusters, lines and words break and how two
-//! texts compare once folded, and its normal forms; and the sets of
-//! characters a property names.
+//! letter under its marks, its mirror, what two characters compose to
+//! and what one is taken apart into, the script it is written in, how it
+//! joins its neighbours, its class in the bidirectional algorithm and
+//! the bracket it pairs with - and of a text, where its clusters, lines
+//! and words break and how two texts compare once folded, and its normal
+//! forms; and the sets of characters a property names.
 //!
 //! The calls answer from constant tables, Unicode 18.0.0, which
 //! tools/foldgen writes; they keep no state, so any task, and an
@@ -25,6 +27,7 @@ const unicode = sdk.unicode;
 const unicode_base = @import("unicode_base.zig");
 /// unicode.library's ROM tag and init routine (unicode_init.zig).
 const unicode_init = @import("unicode_init.zig");
+const unicode_lvo = @import("unicode_lvo.zig");
 
 // The tag is an export in .resident, found there by its address; this
 // keeps it in whatever is built from unicode.library.
@@ -47,7 +50,7 @@ const kexec = @import("../exec/exec.zig");
 test {
     _ = unicode_base;
     _ = unicode_init;
-    _ = @import("unicode_lvo.zig");
+    _ = unicode_lvo;
 }
 
 /// The library made from its ROM tag and opened as a program opens it.
@@ -77,6 +80,31 @@ pub fn makeForTests() !*sdk.interface.unicode.UnicodeBase {
 pub fn setUpForTests() !*sdk.interface.unicode.UnicodeBase {
     try kexec.setUp();
     return makeForTests();
+}
+
+/// The bytes `makeOnHost` lays the library out in: its jump table, then
+/// its base.
+pub const host_size = host_table_size + std.mem.alignForward(usize, @sizeOf(unicode_base.UnicodeBase), 8);
+const host_table_size = std.mem.alignForward(usize, unicode_lvo.vectors.len * exec.slot_size, 8);
+
+/// For a program on the host that is no test - a tool, which exec does
+/// not stand under -: the library laid out in `block`, `host_size`
+/// bytes, as exec lays a library out - its jump table in front of the
+/// base -, without exec. The calls answer from their tables as they do
+/// in the ROM; those that take memory - `FoldCharSet`, and
+/// `NormalizeText` and `IsNormalized` for a run of more than 32 marks -
+/// are not for it, since no exec is behind it to give any.
+pub fn makeOnHost(block: *align(8) [host_size]u8) *sdk.interface.unicode.UnicodeBase {
+    @memset(block, 0);
+    const vectors = &unicode_lvo.vectors;
+    const table: [*]*const anyopaque = @ptrCast(@alignCast(block[host_table_size - vectors.len * exec.slot_size ..].ptr));
+    for (vectors, 0..) |vector, index| table[vectors.len - 1 - index] = vector;
+    const lib: *exec.Library = @ptrCast(@alignCast(block[host_table_size..].ptr));
+    lib.* = .{ .neg_size = host_table_size, .pos_size = host_size - host_table_size };
+    lib.node.name = unicode.UNICODENAME;
+    lib.version = unicode_init.LIBRARY_VERSION;
+    lib.revision = unicode_init.LIBRARY_REVISION;
+    return @ptrCast(lib);
 }
 
 /// The library taken off exec's list and freed, whoever still has it
@@ -950,6 +978,313 @@ test "normal forms: every line of Unicode's NormalizationTest.txt in all four, a
                 std.debug.print("U+{X} changes in form {d}\n", .{ at, form });
                 return error.FormDiffers;
             }
+        }
+    }
+    try tearDown(ub);
+}
+
+test "a character's script, joining, class in the bidirectional algorithm, brackets and parts, through the jump table" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const scripts = [_]struct { char: u32, letters: *const [4]u8, neighbours: *const [4]u8 }{
+        .{ .char = 'A', .letters = "Latn", .neighbours = "Latn" },
+        .{ .char = ' ', .letters = "Zyyy", .neighbours = "Zyyy" },
+        .{ .char = 0x0301, .letters = "Zinh", .neighbours = "Zinh" },
+        .{ .char = 0x0627, .letters = "Arab", .neighbours = "Arab" },
+        .{ .char = 0x0915, .letters = "Deva", .neighbours = "Deva" },
+        .{ .char = 0x3042, .letters = "Hira", .neighbours = "Hira" },
+        .{ .char = 0xAC00, .letters = "Hang", .neighbours = "Hang" },
+        // Private use, between Hangul and the CJK compatibility
+        // ideographs; the last code point, after the variation selectors.
+        .{ .char = 0xE000, .letters = "Zzzz", .neighbours = "Zyyy" },
+        .{ .char = 0x10FFFF, .letters = "Zzzz", .neighbours = "Zyyy" },
+        // Not assigned, between characters of Arabic, and of Greek.
+        .{ .char = 0x0893, .letters = "Zzzz", .neighbours = "Arab" },
+        .{ .char = 0x0378, .letters = "Zzzz", .neighbours = "Grek" },
+    };
+    for (scripts) |entry| {
+        const letters = std.mem.readInt(u32, entry.letters, .big);
+        const neighbours = std.mem.readInt(u32, entry.neighbours, .big);
+        try testing.expectEqual(letters, ub.CharScript(entry.char, unicode.UNICODE_SCRIPT));
+        try testing.expectEqual(neighbours, ub.CharScript(entry.char, unicode.UNICODE_SCRIPT_NEIGHBOURS));
+    }
+    try testing.expectEqual(unicode.SCRIPT_COMMON, ub.CharScript('1', unicode.UNICODE_SCRIPT));
+    try testing.expectEqual(unicode.SCRIPT_INHERITED, ub.CharScript(0x064B, unicode.UNICODE_SCRIPT));
+    try testing.expectEqual(unicode.SCRIPT_UNKNOWN, ub.CharScript(0xF0000, unicode.UNICODE_SCRIPT));
+
+    try testing.expectEqual(unicode.UNICODE_JOIN_DUAL, ub.CharJoining(0x0628)); // beh
+    try testing.expectEqual(unicode.UNICODE_JOIN_RIGHT, ub.CharJoining(0x0627)); // alef
+    try testing.expectEqual(unicode.UNICODE_JOIN_CAUSING, ub.CharJoining(0x200D));
+    try testing.expectEqual(unicode.UNICODE_JOIN_TRANSPARENT, ub.CharJoining(0x064B));
+    try testing.expectEqual(unicode.UNICODE_JOIN_ALAPH, ub.CharJoining(0x0710));
+    try testing.expectEqual(unicode.UNICODE_JOIN_DALATH_RISH, ub.CharJoining(0x0715));
+    try testing.expectEqual(unicode.UNICODE_JOIN_NONE, ub.CharJoining('a'));
+
+    try testing.expectEqual(unicode.UNICODE_BIDI_L, ub.CharBidi('x'));
+    try testing.expectEqual(unicode.UNICODE_BIDI_R, ub.CharBidi(0x05D0));
+    try testing.expectEqual(unicode.UNICODE_BIDI_AL, ub.CharBidi(0x0627));
+    try testing.expectEqual(unicode.UNICODE_BIDI_EN, ub.CharBidi('7'));
+    try testing.expectEqual(unicode.UNICODE_BIDI_WS, ub.CharBidi(' '));
+    try testing.expectEqual(unicode.UNICODE_BIDI_B, ub.CharBidi(0x2029));
+    try testing.expectEqual(unicode.UNICODE_BIDI_PDI, ub.CharBidi(0x2069));
+    // Not assigned: by the block it is in.
+    try testing.expectEqual(unicode.UNICODE_BIDI_R, ub.CharBidi(0x05FF));
+    try testing.expectEqual(unicode.UNICODE_BIDI_ET, ub.CharBidi(0x20CF));
+
+    var other: u32 = undefined;
+    try testing.expectEqual(unicode.UNICODE_BRACKET_OPEN, ub.BracketPair('(', &other));
+    try testing.expectEqual(@as(u32, ')'), other);
+    try testing.expectEqual(unicode.UNICODE_BRACKET_CLOSE, ub.BracketPair(0x300B, &other)); // 》
+    try testing.expectEqual(@as(u32, 0x300A), other);
+    try testing.expectEqual(unicode.UNICODE_BRACKET_NONE, ub.BracketPair('<', &other));
+    try testing.expectEqual(@as(u32, 0), other);
+
+    var parts: [2]u32 = .{ 7, 7 };
+    try testing.expectEqual(@as(u32, 0), ub.DecomposeChar('e', &parts));
+    try testing.expectEqual([2]u32{ 7, 7 }, parts);
+    try testing.expectEqual(@as(u32, 2), ub.DecomposeChar(0x1E09, &parts)); // ḉ
+    try testing.expectEqual([2]u32{ 0xE7, 0x301 }, parts);
+    try testing.expectEqual(@as(u32, 1), ub.DecomposeChar(0x212A, &parts)); // the Kelvin sign
+    try testing.expectEqual([2]u32{ 'K', 0 }, parts);
+    try testing.expectEqual(@as(u32, 2), ub.DecomposeChar(0xD55C, &parts)); // 한: 하 and ᆫ
+    try testing.expectEqual([2]u32{ 0xD558, 0x11AB }, parts);
+    try testing.expectEqual(@as(u32, 2), ub.DecomposeChar(0xD558, &parts)); // 하: ᄒ and ᅡ
+    try testing.expectEqual([2]u32{ 0x1112, 0x1161 }, parts);
+
+    // Past the BMP, and Hangul's jamo, put together.
+    try testing.expectEqual(@as(u32, 0x1109A), ub.ComposeChars(0x11099, 0x110BA));
+    try testing.expectEqual(@as(u32, 0xD558), ub.ComposeChars(0x1112, 0x1161));
+    try testing.expectEqual(@as(u32, 0xD55C), ub.ComposeChars(0xD558, 0x11AB));
+    // Excluded.
+    try testing.expectEqual(@as(u32, 0), ub.ComposeChars(0x0915, 0x093C));
+    try tearDown(ub);
+}
+
+test "the tables of the scripts, the joining and the classes: sorted, from 0, each a change" {
+    const tables = .{ @import("chars/_script_table.zig").starts, @import("chars/_joining_table.zig").starts, @import("chars/_bidi_table.zig").starts };
+    inline for (tables) |starts| {
+        try testing.expectEqual(@as(u32, 0), starts[0] >> 8);
+        for (starts[1..], starts[0 .. starts.len - 1]) |entry, before| {
+            try testing.expect(entry >> 8 > before >> 8);
+            try testing.expect(@as(u8, @truncate(entry)) != @as(u8, @truncate(before)));
+        }
+    }
+    const script_table = @import("chars/_script_table.zig");
+    for (script_table.starts) |entry| try testing.expect(@as(u8, @truncate(entry)) < script_table.codes.len);
+    try testing.expectEqualStrings("Zyyy", &script_table.codes[script_table.common]);
+    try testing.expectEqualStrings("Zinh", &script_table.codes[script_table.inherited]);
+    try testing.expectEqualStrings("Zzzz", &script_table.codes[script_table.unknown]);
+    const brackets = @import("chars/_bidi_table.zig").brackets;
+    for (brackets[1..], brackets[0 .. brackets.len - 1]) |pair, before| try testing.expect(pair >> 21 > before >> 21);
+}
+
+/// The scripts of every code point by Scripts.txt, their four letters
+/// from PropertyValueAliases.txt; `Zzzz` where no line names one.
+fn scriptsOfFiles(scripts_text: []const u8, aliases: []const u8) ![]u32 {
+    const allocator = testing.allocator;
+    const zzzz = std.mem.readInt(u32, "Zzzz", .big);
+    const held = try allocator.alloc(u32, 0x110000);
+    errdefer allocator.free(held);
+    @memset(held, zzzz);
+    var lines = std.mem.splitScalar(u8, scripts_text, '\n');
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        var names = std.mem.splitScalar(u8, aliases, '\n');
+        const letters: u32 = while (names.next()) |alias_line| {
+            var fields = std.mem.splitScalar(u8, alias_line, ';');
+            if (!std.mem.eql(u8, std.mem.trim(u8, fields.next().?, " "), "sc")) continue;
+            const short = std.mem.trim(u8, fields.next() orelse continue, " ");
+            const long = std.mem.trim(u8, fields.next() orelse continue, " \r");
+            if (std.mem.eql(u8, long, line.fields[0])) break std.mem.readInt(u32, short[0..4], .big);
+        } else return error.NoScriptName;
+        @memset(held[line.first .. line.last + 1], letters);
+    }
+    return held;
+}
+
+test "a character's script, joining, class, brackets and parts: every code point against Unicode's files" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const scripts_text = try ucdFile("Scripts.txt") orelse return error.SkipZigTest;
+    defer allocator.free(scripts_text);
+    const aliases = try ucdFile("PropertyValueAliases.txt") orelse return error.SkipZigTest;
+    defer allocator.free(aliases);
+    const shaping = try ucdFile("ArabicShaping.txt") orelse return error.SkipZigTest;
+    defer allocator.free(shaping);
+    const derived = try ucdFile("DerivedBidiClass.txt") orelse return error.SkipZigTest;
+    defer allocator.free(derived);
+    const bracket_text = try ucdFile("BidiBrackets.txt") orelse return error.SkipZigTest;
+    defer allocator.free(bracket_text);
+    const data = try ucdFile("UnicodeData.txt") orelse return error.SkipZigTest;
+    defer allocator.free(data);
+    const exclusions = try ucdFile("CompositionExclusions.txt") orelse return error.SkipZigTest;
+    defer allocator.free(exclusions);
+
+    // Scripts, and a stretch of none read as its neighbours.
+    const scripts = try scriptsOfFiles(scripts_text, aliases);
+    defer allocator.free(scripts);
+    const zzzz = unicode.SCRIPT_UNKNOWN;
+    var at: usize = 0;
+    while (at < 0x110000) {
+        var end = at + 1;
+        while (end < 0x110000 and scripts[end] == scripts[at]) end += 1;
+        var neighbours = scripts[at];
+        if (neighbours == zzzz) {
+            const before = if (at > 0) scripts[at - 1] else zzzz;
+            const after = if (end < 0x110000) scripts[end] else zzzz;
+            neighbours = if (before == after and before != zzzz) before else unicode.SCRIPT_COMMON;
+        }
+        for (at..end) |code| {
+            const char: u32 = @intCast(code);
+            if (ub.CharScript(char, unicode.UNICODE_SCRIPT) != scripts[code] or ub.CharScript(char, unicode.UNICODE_SCRIPT_NEIGHBOURS) != neighbours) {
+                std.debug.print("U+{X}: script\n", .{char});
+                return error.ScriptDiffers;
+            }
+        }
+        at = end;
+    }
+
+    // Joining: transparent where UnicodeData.txt has a mark or a format
+    // character, none elsewhere, then ArabicShaping.txt's lines.
+    const kinds = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(kinds);
+    @memset(kinds, @intCast(unicode.UNICODE_JOIN_NONE));
+    // And from UnicodeData.txt, the canonical parts and combining classes.
+    const parts = try allocator.alloc([2]u32, 0x110000);
+    defer allocator.free(parts);
+    @memset(parts, .{ 0, 0 });
+    const classes = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(classes);
+    @memset(classes, 0);
+    var first_of_range: ?u32 = null;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, ';');
+        const code = std.fmt.parseInt(u32, fields.next().?, 16) catch continue;
+        const name = fields.next().?;
+        const general = fields.next().?;
+        classes[code] = try std.fmt.parseInt(u8, fields.next().?, 10);
+        _ = fields.next();
+        const decomposition = fields.next().?;
+        const passed = std.mem.eql(u8, general, "Mn") or std.mem.eql(u8, general, "Me") or std.mem.eql(u8, general, "Cf");
+        const kind: u8 = @intCast(if (passed) unicode.UNICODE_JOIN_TRANSPARENT else unicode.UNICODE_JOIN_NONE);
+        if (std.mem.endsWith(u8, name, ", First>")) {
+            first_of_range = code;
+            continue;
+        }
+        if (std.mem.endsWith(u8, name, ", Last>")) {
+            @memset(kinds[first_of_range.? .. code + 1], kind);
+            continue;
+        }
+        kinds[code] = kind;
+        if (decomposition.len == 0 or decomposition[0] == '<') continue;
+        var words = std.mem.tokenizeScalar(u8, decomposition, ' ');
+        var count: usize = 0;
+        while (words.next()) |word| : (count += 1) parts[code][count] = try std.fmt.parseInt(u32, word, 16);
+    }
+    lines = std.mem.splitScalar(u8, shaping, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, line, ';');
+        const code = try std.fmt.parseInt(u32, std.mem.trim(u8, fields.next().?, " "), 16);
+        _ = fields.next();
+        const letter = std.mem.trim(u8, fields.next().?, " ");
+        const group = std.mem.trim(u8, fields.next() orelse "", " ");
+        const kind: u32 = if (std.mem.eql(u8, group, "ALAPH"))
+            unicode.UNICODE_JOIN_ALAPH
+        else if (std.mem.eql(u8, group, "DALATH RISH"))
+            unicode.UNICODE_JOIN_DALATH_RISH
+        else switch (letter[0]) {
+            'U' => unicode.UNICODE_JOIN_NONE,
+            'R' => unicode.UNICODE_JOIN_RIGHT,
+            'L' => unicode.UNICODE_JOIN_LEFT,
+            'D' => unicode.UNICODE_JOIN_DUAL,
+            'C' => unicode.UNICODE_JOIN_CAUSING,
+            'T' => unicode.UNICODE_JOIN_TRANSPARENT,
+            else => return error.JoiningType,
+        };
+        kinds[code] = @intCast(kind);
+    }
+
+    // The bidirectional classes: the defaults of the @missing lines,
+    // then the lines.
+    const bidi_names = [_][]const u8{ "L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON", "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI" };
+    const long_names = [_]struct { name: []const u8, class: u32 }{
+        .{ .name = "Left_To_Right", .class = unicode.UNICODE_BIDI_L },
+        .{ .name = "Right_To_Left", .class = unicode.UNICODE_BIDI_R },
+        .{ .name = "Arabic_Letter", .class = unicode.UNICODE_BIDI_AL },
+        .{ .name = "European_Terminator", .class = unicode.UNICODE_BIDI_ET },
+        .{ .name = "Boundary_Neutral", .class = unicode.UNICODE_BIDI_BN },
+    };
+    const bidi = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(bidi);
+    @memset(bidi, 0);
+    const missing = "# @missing:";
+    lines = std.mem.splitScalar(u8, derived, '\n');
+    while (lines.next()) |raw| {
+        if (!std.mem.startsWith(u8, raw, missing)) continue;
+        const line = try ucdLine(raw[missing.len..]) orelse continue;
+        const class = for (long_names) |entry| {
+            if (std.mem.eql(u8, entry.name, line.fields[0])) break entry.class;
+        } else return error.BidiDefault;
+        @memset(bidi[line.first .. line.last + 1], @intCast(class));
+    }
+    lines = std.mem.splitScalar(u8, derived, '\n');
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        const class = for (bidi_names, 0..) |name, number| {
+            if (std.mem.eql(u8, name, line.fields[0])) break number;
+        } else return error.BidiClass;
+        @memset(bidi[line.first .. line.last + 1], @intCast(class));
+    }
+
+    // The brackets: each code point's kind and the other of its pair.
+    const pairs = try allocator.alloc([2]u32, 0x110000);
+    defer allocator.free(pairs);
+    @memset(pairs, .{ unicode.UNICODE_BRACKET_NONE, 0 });
+    lines = std.mem.splitScalar(u8, bracket_text, '\n');
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        const other = try std.fmt.parseInt(u32, line.fields[0], 16);
+        const kind = if (std.mem.eql(u8, line.fields[1], "o")) unicode.UNICODE_BRACKET_OPEN else unicode.UNICODE_BRACKET_CLOSE;
+        pairs[line.first] = .{ kind, other };
+    }
+
+    // What two characters are put together as: each pair of a canonical
+    // decomposition, unless excluded or of a character or a first part
+    // with a combining class.
+    var excluded = std.AutoHashMap(u32, void).init(allocator);
+    defer excluded.deinit();
+    lines = std.mem.splitScalar(u8, exclusions, '\n');
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        for (line.first..line.last + 1) |code| try excluded.put(@intCast(code), {});
+    }
+    var composed = std.AutoHashMap(u64, u32).init(allocator);
+    defer composed.deinit();
+    for (parts, 0..) |pair, code| {
+        if (pair[1] == 0 or excluded.contains(@intCast(code)) or classes[code] != 0 or classes[pair[0]] != 0) continue;
+        try composed.put(@as(u64, pair[0]) << 21 | pair[1], @intCast(code));
+    }
+
+    var into: [2]u32 = undefined;
+    for (0..0x110000) |code| {
+        const char: u32 = @intCast(code);
+        try testing.expectEqual(@as(u32, kinds[code]), ub.CharJoining(char));
+        try testing.expectEqual(@as(u32, bidi[code]), ub.CharBidi(char));
+        var other: u32 = undefined;
+        try testing.expectEqual(pairs[code][0], ub.BracketPair(char, &other));
+        try testing.expectEqual(pairs[code][1], other);
+        // Hangul's syllables are counted out, not listed.
+        if (char >= 0xAC00 and char <= 0xD7A3) continue;
+        const count: u32 = if (parts[code][0] == 0) 0 else if (parts[code][1] == 0) 1 else 2;
+        try testing.expectEqual(count, ub.DecomposeChar(char, &into));
+        if (count != 0) try testing.expectEqualSlices(u32, parts[code][0..count], into[0..count]);
+        if (count == 2) {
+            const expected = composed.get(@as(u64, parts[code][0]) << 21 | parts[code][1]) orelse 0;
+            try testing.expectEqual(expected, ub.ComposeChars(parts[code][0], parts[code][1]));
         }
     }
     try tearDown(ub);

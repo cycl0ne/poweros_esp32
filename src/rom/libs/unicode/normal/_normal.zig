@@ -77,6 +77,26 @@ fn canonicalParts(char: u32) ?[2]u32 {
     return null;
 }
 
+/// The one or two characters `char` is canonically, a step, into
+/// `into`: a syllable of Hangul by its arithmetic - one of three jamo
+/// into the syllable of two and the last -, any other by the table. How
+/// many, 0 for a character that is no others.
+pub fn partsOf(char: u32, into: *[2]u32) u32 {
+    if (char >= s_base and char < s_base + s_count) {
+        const index = char - s_base;
+        const trailing = index % t_count;
+        into.* = if (trailing != 0)
+            .{ char - trailing, t_base + trailing }
+        else
+            .{ l_base + index / n_count, v_base + (index % n_count) / t_count };
+        return 2;
+    }
+    if (char < 0xC0) return 0;
+    const parts = canonicalParts(char) orelse return 0;
+    into.* = parts;
+    return if (parts[1] == 0) 1 else 2;
+}
+
 /// The characters a character is for compatibility, a step, in UTF-8.
 fn compatBytes(char: u32) ?[]const u8 {
     const index = &table.compat_index;
@@ -99,7 +119,7 @@ fn compatBytes(char: u32) ?[]const u8 {
 }
 
 /// The character two are put together as, Hangul's among them.
-fn composed(first: u32, second: u32) ?u32 {
+pub fn composed(first: u32, second: u32) ?u32 {
     if (first >= l_base and first < l_base + l_count and second >= v_base and second < v_base + v_count) {
         return s_base + ((first - l_base) * v_count + (second - v_base)) * t_count;
     }
