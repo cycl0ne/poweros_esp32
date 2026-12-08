@@ -2438,8 +2438,9 @@ const Hitter = struct {
         const back = if (column) |o| (o == .sideways_left) != rtl else rtl;
         const along = if (back) length - dx else dx;
         if (along <= 0) return f.start;
-        // A tab: before it in its first half, after it in its second.
-        if (f.tab) return if (along * 2 < length) f.start else f.end;
+        // A tab, or a text combined (since 1.34), one unit: before it in
+        // its first half, after it in its second.
+        if (f.tab or line.combinedFragment(&item, f)) return if (along * 2 < length) f.start else f.end;
         const fonts = h.page.layout.fonts;
         const face = item.face orelse return f.start;
         var spacing = paint.spacingOf(&h.page.layout, item.style);

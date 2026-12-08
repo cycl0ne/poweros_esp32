@@ -4068,7 +4068,8 @@ pub const Painter = struct {
 
     /// A text fragment set down its column (`columnLines`): `text` of
     /// it, `length` long from `y` down the column, with its shadows and
-    /// the lines its decorations draw beside it (`column_run`).
+    /// the lines its decorations draw beside it (`column_run`); a text
+    /// combined set across in it (`combinedText`).
     fn columnText(p: *Painter, ls: *const box_mod.Lines, g: box_mod.Fragment, index: u32, cx: i32, y: i32, length: i32, text: []const u8) Error!void {
         const item = ls.items[g.item];
         const b = item.box;
@@ -4082,6 +4083,11 @@ pub const Painter = struct {
         const strip = cx + g.x;
         const right_over = ls.frame != .lr_up;
         const point = strip + (if (right_over) sides[1] else sides[0]);
+        const was = p.column_run;
+        p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o };
+        defer p.column_run = was;
+        // Its own frame, not the lines': a text combined is rare.
+        if (line.combinedFragment(&item, g)) return @call(.never_inline, combinedText, .{ p, ls, g, index, strip, point, y, length, text });
         var run = Item{
             .kind = .text,
             .box = b,
@@ -4099,9 +4105,6 @@ pub const Painter = struct {
             .rtl = g.rtl(),
             .column = g.column,
         };
-        const was = p.column_run;
-        p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o };
-        defer p.column_run = was;
         // A summary's marker: its triangle drawn, as across (since 1.32).
         if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
             if (disclosureOf(text)) |open| try p.columnDisclosure(&run, face, o, open, ls.frame);
@@ -4111,8 +4114,78 @@ pub const Painter = struct {
         const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, false);
         if (!g.tab and text.len > 0) try p.addText(st, run);
-        if (!g.tab) try p.emphasisMarks(b, st, face, text, spacing, g.rtl(), 0, 0, 0);
+        if (!g.tab) try p.emphasisMarks(b, st, face, text, spacing, g.rtl(), 0, 0, 0, false);
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, true);
+        p.coverage_lines = p.coverage != null;
+        defer p.coverage_lines = false;
+        try p.decorations(b, face, strip, point, length, g.first_line);
+    }
+
+    /// A text combined (`line.combinedFragment`, since 1.34) down its
+    /// column, `length` long from `y`: set across as one upright unit,
+    /// its middle on the column's middle line `point`, its font's line
+    /// centred along it, as Blink sets it. Wider than an em, it is set in
+    /// the font's forms half, a third or a quarter as wide, the first
+    /// that fits where the font has them (`flow.Layout.Variant`), else
+    /// squeezed across to an em on a layer, as a transform is drawn - as
+    /// wide as it is where effects are not drawn. Its letter and word
+    /// spacing are none; its shadows are squeezed with it, its
+    /// decorations and its emphasis mark drawn down the column, as one
+    /// glyph's are.
+    fn combinedText(p: *Painter, ls: *const box_mod.Lines, g: box_mod.Fragment, index: u32, strip: i32, point: i32, y: i32, length: i32, text: []const u8) Error!void {
+        const item = ls.items[g.item];
+        const b = item.box;
+        const st = item.style;
+        const face = item.face.?;
+        const fonts = p.layout.fonts;
+        const rtl = g.rtl();
+        const em = face.size;
+        var drawn = face;
+        var w = fonts.widthRead(face.font, text, .{}, rtl);
+        if (w > em) {
+            for ([_]flow.Layout.Variant{ .half_width, .third_width, .quarter_width }) |v| {
+                const narrow = try p.layout.variant(st.font, v);
+                const narrow_w = fonts.widthRead(narrow.font, text, .{}, rtl);
+                if (narrow_w <= em) {
+                    drawn = narrow;
+                    w = narrow_w;
+                    break;
+                }
+            }
+        }
+        const m = drawn.metrics;
+        const baseline = y + seam.roundPixels(@divTrunc(length + m.ascent - m.descent, 2));
+        const run = Item{
+            .kind = .text,
+            .box = b,
+            .x = point - @divTrunc(w, 2),
+            .y = baseline - m.ascent,
+            .width = w,
+            .height = m.ascent + m.descent,
+            .colour = textColourOf(st),
+            .font = drawn.font,
+            .text = text,
+            .baseline = baseline,
+            .lines = ls,
+            .fragment = index,
+            .rtl = rtl,
+        };
+        // Squeezed about the column's middle line.
+        const squeezed = w > em and p.coverage == null and p.fx != null;
+        if (squeezed) {
+            const store = p.fx.?;
+            const gx = fx_mod.pixels(run.x) * seam.unit;
+            const gy = fx_mod.pixels(run.y) * seam.unit;
+            const ox = toPx(point - gx);
+            const scale = @as(f32, @floatFromInt(em)) / @as(f32, @floatFromInt(w));
+            const matrix = vector.Matrix.translate(ox, 0).then(vector.Matrix.scale(scale, 1)).then(vector.Matrix.translate(-ox, 0));
+            const at = try store.add(p.memory, .{ .group = .{ .matrix = matrix } });
+            try p.add(.{ .kind = .group, .box = b, .x = gx, .y = gy, .width = run.x + w - gx, .height = run.y + run.height - gy, .effect = at });
+        }
+        if (p.coverage == null) try p.textShadows(b, st, run, true, drawn, strip, point, length, g.first_line);
+        if (text.len > 0) try p.addText(st, run);
+        if (squeezed) try p.add(.{ .kind = .ungroup, .box = b, .x = 0, .y = 0 });
+        try p.emphasisMarks(b, st, face, text, .{}, rtl, 0, 0, 0, true);
         p.coverage_lines = p.coverage != null;
         defer p.coverage_lines = false;
         try p.decorations(b, face, strip, point, length, g.first_line);
@@ -4163,8 +4236,9 @@ pub const Painter = struct {
     /// from right to left where `rtl`. A mark centred on each cluster
     /// that gets one, in the band on the side `text-emphasis-position`
     /// names - centred on its glyphs, the letter spacing after them
-    /// left out -; standing upright in a column.
-    fn emphasisMarks(p: *Painter, b: *const Box, st: *const css.Style, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, rtl: bool, x: i32, baseline: i32, width: i32) Error!void {
+    /// left out -; standing upright in a column. A text combined
+    /// (`whole`, since 1.34) gets one, on its middle, as one glyph does.
+    fn emphasisMarks(p: *Painter, b: *const Box, st: *const css.Style, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, rtl: bool, x: i32, baseline: i32, width: i32, whole: bool) Error!void {
         const mark = emphasis.markOf(p.layout.unicode_base, st) orelse return;
         const colour = colourOf(st, st.text.text_emphasis_colour);
         if (colour >> 24 == 0 and p.coverage == null) return;
@@ -4199,12 +4273,17 @@ pub const Painter = struct {
         var from: i32 = 0;
         while (at < text.len) {
             const next = p.layout.unicode_base.ClusterEnd(text.ptr, text.len, at);
-            const to = fonts.lengthIn(face.font, text[0..next], spacing, if (run) |r| r.orientation else null, rtl);
+            const to = if (whole) 0 else fonts.lengthIn(face.font, text[0..next], spacing, if (run) |r| r.orientation else null, rtl);
             defer {
                 from = to;
                 at = next;
             }
             if (!emphasis.marked(p.layout.unicode_base, text[at..next])) continue;
+            if (whole) {
+                const r = run orelse return;
+                item.y = r.y + @divTrunc(r.length - long, 2);
+                return p.add(item);
+            }
             // On the cluster's glyphs, not the letter spacing after them.
             const mid = @divTrunc(from + to - spacing.letter, 2);
             if (run) |r| {
@@ -4419,7 +4498,7 @@ pub const Painter = struct {
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
                         // A tab is room, with the text's lines across it.
                         if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
-                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx + fx, ly + f.y, width);
+                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx + fx, ly + f.y, width, false);
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;

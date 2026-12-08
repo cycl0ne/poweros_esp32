@@ -99,6 +99,11 @@ comptime {
 /// or under each of its characters - right or left of it down a
 /// column -, each its mark's character in the text's font at half its
 /// size, in `text-emphasis-color`.
+/// Since 1.34 a text combined down a column (`text-combine-upright:
+/// all`) is drawn across as one upright unit an em long - in the font's
+/// forms half, a third or a quarter as wide where it is wider and the
+/// font has them, else squeezed to the em on a layer, as a transform
+/// is -, with one emphasis mark.
 /// Since 1.4 a box's corners are rounded (`border-radius`), its
 /// background and borders with them and what it cuts off cut off
 /// round; a background's gradients are drawn - linear, radial and

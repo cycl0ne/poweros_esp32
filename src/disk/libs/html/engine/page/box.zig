@@ -593,6 +593,10 @@ pub const Face = struct {
     metrics: seam.Metrics,
     /// The em, in 64ths.
     size: i32,
+    /// The features it was opened with, where they are not its font
+    /// group's own (`flow.Layout.variant`): kept while it is open, as the
+    /// seam may read them as long. Since 1.34.
+    features: []css.FeatureSetting = &.{},
 };
 
 /// The lines of a block whose children are inline, and the text they

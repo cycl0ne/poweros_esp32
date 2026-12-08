@@ -4881,3 +4881,52 @@ test "emphasis marks: the characters they go on" {
     try testing.expect(!emphasis.marked(unicode_base, "\u{200B}"));
     try testing.expect(emphasis.marked(unicode_base, " \u{301}"));
 }
+
+test "text combined (row 17's F): across as one upright unit an em long down its column, its middle on the column's, squeezed to the em where wider; no line broken inside it; one emphasis mark" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 40px; float: left }
+        \\.t { text-combine-upright: all }</style>
+        \\<body><div>a<span class=t id=s>12</span>b<span class=t id=w> 1234 </span>c</div><div style="height: 30px">ab <span class=t>1 2</span> cd</div>
+        \\<div style="text-emphasis: sesame"><span class=t>12</span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    var room: [16]paint.Item = undefined;
+    const texts = textItems(&laid, &room);
+    // Each character 10 down the column, a text combined 20 - the em -
+    // across the column's middle line at 20: "12" as wide as that, its
+    // font's line of 20 the unit's; "1234", its spaces gone, 40 wide,
+    // squeezed by half about the middle line.
+    try testing.expectEqualStrings("a", texts[0].text);
+    try testing.expectEqualStrings("12", texts[1].text);
+    try testing.expectEqual(@as(u8, 0), texts[1].column);
+    try testing.expectEqual([4]i32{ 10, 10, 20, 20 }, [4]i32{ px(texts[1].x), px(texts[1].y), px(texts[1].width), px(texts[1].height) });
+    try testing.expectEqual(@as(i32, 26), px(texts[1].baseline));
+    try testing.expectEqualStrings("b", texts[2].text);
+    try testing.expectEqual(@as(i32, 30), px(texts[2].y));
+    try testing.expectEqualStrings("1234", texts[3].text);
+    try testing.expectEqual([3]i32{ 0, 40, 56 }, [3]i32{ px(texts[3].x), px(texts[3].width), px(texts[3].baseline) });
+    const squeeze = groupMatrix(&laid, byId(&laid, "w").first.?).?;
+    try testing.expectEqual([3]f32{ 0.5, 1, 10 }, [3]f32{ squeeze.a, squeeze.d, squeeze.e });
+    try testing.expectEqual(@as(?vector.Matrix, null), groupMatrix(&laid, byId(&laid, "s").first.?));
+    try testing.expectEqualStrings("c", texts[4].text);
+    try testing.expectEqual(@as(i32, 60), px(texts[4].y));
+    // A line breaks round "1 2", not in it: one unit, its space kept.
+    var whole: usize = 0;
+    var marks: usize = 0;
+    for (texts) |t| {
+        if (mem.eql(u8, t.text, "1 2")) whole += 1;
+        if (mem.eql(u8, t.text, "\u{FE45}")) marks += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), whole);
+    // One mark on the unit, not one on each character.
+    try testing.expectEqual(@as(usize, 1), marks);
+    // A place in it: before it in its first half, after it in its second.
+    const s = byId(&laid, "s").first.?;
+    const before = laid.page.hit(15 * 64, 12 * 64).?;
+    try testing.expectEqual(@as(?*const Node, s), before.place.node);
+    try testing.expectEqual(@as(u32, 0), before.place.offset);
+    const after = laid.page.hit(15 * 64, 28 * 64).?;
+    try testing.expectEqual(@as(?*const Node, s), after.place.node);
+    try testing.expectEqual(@as(u32, 2), after.place.offset);
+}

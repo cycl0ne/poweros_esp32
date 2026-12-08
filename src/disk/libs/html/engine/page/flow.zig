@@ -85,8 +85,8 @@ pub const Layout = struct {
     faces: PointerMap(*Face) = .{},
     face_list: memory_mod.List(*Face) = .{},
     /// The faces made of a font group's for what is drawn in it
-    /// otherwise (`variant`): its emphasis marks', its forms a third and
-    /// a quarter as wide. In `face_list` too.
+    /// otherwise (`variant`): its emphasis marks', its forms half, a
+    /// third and a quarter as wide. In `face_list` too.
     variants: PointerMap(Variants) = .{},
     quirks: bool = false,
     /// The floats of the block formatting context being laid out.
@@ -146,6 +146,7 @@ pub const Layout = struct {
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
             l.fonts.close(f.font);
+            if (f.features.len > 0) l.memory.free(css.FeatureSetting, f.features);
             l.memory.destroy(Face, f);
         }
         l.face_list.deinit(l.memory);
@@ -176,6 +177,13 @@ pub const Layout = struct {
         /// Emphasis marks (`emphasis.zig`): the font at half its size, as
         /// CSS Text Decoration 3's 3.1 draws them. Since 1.33.
         mark,
+        /// A text set across as one upright unit (`text-combine-upright`)
+        /// wider than an em: the font's forms half, a third and a quarter
+        /// as wide (OpenType's `hwid`, `twid` and `qwid`), as Blink tries
+        /// them. Since 1.34.
+        half_width,
+        third_width,
+        quarter_width,
     };
 
     pub const Variants = struct {
@@ -191,10 +199,28 @@ pub const Layout = struct {
             v = kept.*;
         }
         var made = font.*;
+        var features: []css.FeatureSetting = &.{};
         switch (which) {
             .mark => made.size = font.size * 0.5,
+            .half_width, .third_width, .quarter_width => {
+                // The font group's own after it, which win (`_look.zig`).
+                const own: []const css.FeatureSetting = if (font.features) |list| list[0..font.feature_count] else &.{};
+                features = l.memory.alloc(css.FeatureSetting, own.len + 1) orelse return error.OutOfMemory;
+                features[0] = .{ .tag = switch (which) {
+                    .half_width => "hwid".*,
+                    .third_width => "twid".*,
+                    else => "qwid".*,
+                } };
+                @memcpy(features[1..], own);
+                made.features = features.ptr;
+                made.feature_count = @intCast(features.len);
+            },
         }
-        const f = try l.opened(&made);
+        const f = l.opened(&made) catch |e| {
+            if (features.len > 0) l.memory.free(css.FeatureSetting, features);
+            return e;
+        };
+        f.features = features;
         v.faces[at] = f;
         try l.variants.put(l.memory, font, v);
         return f;
