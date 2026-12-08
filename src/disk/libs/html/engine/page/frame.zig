@@ -39,11 +39,17 @@
 //! 3's 8); the initial containing block is laid out in it. A box whose
 //! writing mode is vertical the other way round - `vertical-lr` in
 //! `vertical-rl` - is a formatting context of its own, its content in a
-//! frame of its own (`layoutFramed`). One whose writing mode crosses the
-//! frame it is in - an orthogonal flow - is laid out in that frame for
-//! now: orthogonal flows are part C3's. So is a box positioned in a
-//! block of another frame. A page whose principal writing mode is
-//! `horizontal-tb` runs none of this.
+//! frame of its own (`layoutFramed`). So is one whose writing mode
+//! crosses the frame it is in - an orthogonal flow (CSS Writing Modes
+//! 3's 7.3): laid out in its own frame as wide as the block it is in is
+//! high where that is known, else as the initial containing block is
+//! along its lines, as wide as its content asks within that; its width
+//! and height then swapped into its parent's frame, where it has no
+//! baseline but what aligns it makes of its edges. What it adds to its
+//! parent's widths is its height so laid out (`crossingSizes`). A
+//! picture and a form control stay in their parent's frame. A page
+//! whose boxes are all `horizontal-tb` runs none of this: whether one
+//! is not is found as its boxes are made (`holdsVertical`).
 //!
 //! **A page that starts at its right** - `vertical-rl`, or read right to
 //! left - is moved right by as far as what it draws reaches left of the
@@ -243,20 +249,113 @@ fn contained(b: *const Box) bool {
     return box_mod.containOf(b) != 0;
 }
 
+/// Whether a page's boxes - `root` and those in it - hold one whose
+/// writing mode is vertical: found once its boxes are made, that a page
+/// whose boxes are all horizontal runs none of what is here.
+pub fn holdsVertical(root: *const Box) bool {
+    var at: ?*const Box = root;
+    while (at) |b| {
+        if (b.kind != .text and b.style.text.writing_mode != .horizontal_tb) return true;
+        if (b.marker) |m| {
+            if (m.style.text.writing_mode != .horizontal_tb) return true;
+        }
+        // Depth first, without a stack.
+        if (b.first) |c| {
+            at = c;
+            continue;
+        }
+        var up: ?*const Box = b;
+        at = null;
+        while (up) |u| : (up = u.parent) {
+            if (u == root) break;
+            if (u.next) |n| {
+                at = n;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
 /// The frame a box lays its content out in, laid out itself in `outer`:
 /// that of its writing mode, which only an element's box of its own
-/// has - not an anonymous box, an inline one, a row or a column - and
-/// where that does not cross `outer` (an orthogonal flow is part C3's).
+/// has - not an anonymous box, an inline one, a row or a column, nor a
+/// picture or a form control, whose sizes are physical ones. The root
+/// is not an orthogonal flow: where its writing mode crosses the
+/// principal one, it lays its content out in that, as Blink has it
+/// (CSS Writing Modes 3's 8, csswg-drafts issue 3066).
 fn frameFor(b: *const Box, outer: Frame) Frame {
     if (b.flags.anonymous or b.kind == .@"inline" or b.kind == .text or b.kind == .line_break) return outer;
+    if (b.flags.replaced or b.field != .none) return outer;
     switch (b.part) {
         .row_group, .row, .column_group, .column => return outer,
         else => {},
     }
     const own = Frame.of(b.style.text.writing_mode);
-    if (own.vertical() != outer.vertical()) return outer;
+    if (b.parent == null and own.vertical() != outer.vertical()) return outer;
     return own;
 }
+
+/// The frame a box is laid out in: its parent's, the principal one for
+/// the root.
+pub fn outerOf(l: *const Layout, b: *const Box) Frame {
+    return if (b.parent) |p| p.frame else l.principal;
+}
+
+/// Whether a box has its style seen in its own frame now - it is being
+/// laid out or measured in it -, not in the one it is laid out in.
+pub fn inOwn(l: *const Layout, b: *const Box) bool {
+    const s = &l.frames;
+    if (b.frame == .horizontal) return s.own.get(b.style) == null;
+    const t = s.of[@intFromEnum(b.frame) - 1].get(s.ownOf(b.style)) orelse return false;
+    return t.* == b.style;
+}
+
+/// Whether a box is an orthogonal flow seen from the frame it is laid
+/// out in: its own frame crosses that one, and its style is seen there.
+pub fn crossing(l: *const Layout, b: *const Box) bool {
+    if (b.frame.vertical() == outerOf(l, b).vertical()) return false;
+    return !inOwn(l, b);
+}
+
+/// The initial containing block's size along the lines of frame `f`:
+/// the viewport's width for a horizontal one, its height for a vertical
+/// one - the viewport turned while a vertical page is placed.
+fn icbAlong(l: *const Layout, f: Frame) i32 {
+    return if (f.vertical() == l.principal.vertical()) l.viewport_width else l.viewport_height;
+}
+
+/// The room an orthogonal flow has along its lines (CSS Writing Modes
+/// 3's 7.3): the height of the block it is in - `known`, else as that
+/// block's style gives it in length -, held in by that block's least
+/// and greatest heights; where none is known, that block's greatest
+/// height, no less than its least, within the initial containing
+/// block's along its lines - else the initial containing block's (as
+/// web-platform-tests' available-size tests have it). A flex or grid
+/// item's block is its line or area, which its container's style does
+/// not give. Percentages of the flow's width are of that room - but a
+/// flex or grid item's where its line or area is not known yet, as it is
+/// measured, where they are none (`Room.known`).
+fn roomAlong(l: *Layout, b: *Box, known: ?i32) Room {
+    const icb = icbAlong(l, b.frame);
+    const p = position.containerOf(b) orelse return .{ .width = known orelse icb };
+    if (box_mod.isFlexContainer(p) or box_mod.isGridContainer(p)) return .{ .width = known orelse icb, .known = known != null };
+    // Seen in the frame `b` is laid out in, which `p` lays out in.
+    const st = p.style.box;
+    const bp = flow.fixedBorderPadding(p.style, top, bottom);
+    const given = known orelse flow.specifiedSize(l, p, st.height, null, bp);
+    const least = flow.specifiedSize(l, p, st.min_height, null, bp) orelse 0;
+    const most: ?i32 = if (st.max_height.kind == .none) null else flow.specifiedSize(l, p, st.max_height, null, bp);
+    if (given) |h| return .{ .width = @max(if (most) |m| @min(h, m) else h, least) };
+    if (most) |m| return .{ .width = @min(@max(m, least), icb) };
+    return .{ .width = icb };
+}
+
+const Room = struct {
+    width: i32,
+    /// Percentages of the flow's width are of `width`.
+    known: bool = true,
+};
 
 /// `b` and the boxes in it given their frames - `b` laid out in `outer`
 /// - and the styles they are laid out with, seen in the frame they are
@@ -300,14 +399,31 @@ fn restoreOwn(l: *Layout, b: *Box) void {
 pub fn layoutFramed(l: *Layout, b: *Box, cb: flow.Containing, outer: Frame) Error!flow.Outcome {
     const seen = b.style;
     b.style = try l.frames.turn(l.memory, seen, b.frame);
-    defer b.style = seen;
-    _ = try flow.layoutFresh(l, b, cb);
-    b.margin = turned(i32, physical(i32, b.margin, b.frame), outer);
-    b.border = turned(i32, physical(i32, b.border, b.frame), outer);
-    b.padding = turned(i32, physical(i32, b.padding, b.frame), outer);
-    b.cell.border = turned(i32, physical(i32, b.cell.border, b.frame), outer);
-    // Its baselines from the side its parent's blocks start at.
-    if (opposite(b.frame, outer)) {
+    const crosses = b.frame.vertical() != outer.vertical();
+    if (crosses) {
+        layoutCrossing(l, b, cb) catch |e| {
+            b.style = seen;
+            return e;
+        };
+    } else {
+        _ = flow.layoutFresh(l, b, cb) catch |e| {
+            b.style = seen;
+            return e;
+        };
+    }
+    b.style = seen;
+    putInto(b, outer);
+    if (crosses) {
+        // Its width along its parent's lines its height, its height down
+        // its parent's blocks its width; no baseline of its own across
+        // its parent's lines - what aligns it makes one of its edges (CSS
+        // Writing Modes 3's 4.3).
+        std.mem.swap(i32, &b.width, &b.height);
+        b.first_baseline = null;
+        b.last_baseline = null;
+        acrossOuter(b, cb);
+    } else if (opposite(b.frame, outer)) {
+        // Its baselines from the side its parent's blocks start at.
         if (b.first_baseline) |*v| v.* = b.height - v.*;
         if (b.last_baseline) |*v| v.* = b.height - v.*;
     }
@@ -315,6 +431,123 @@ pub fn layoutFramed(l: *Layout, b: *Box, cb: flow.Containing, outer: Frame) Erro
     out.top.add(b.margin[top]);
     out.bottom.add(b.margin[bottom]);
     return out;
+}
+
+/// A box's edges, of its own frame, put into frame `outer`.
+fn putInto(b: *Box, outer: Frame) void {
+    b.margin = turned(i32, physical(i32, b.margin, b.frame), outer);
+    b.border = turned(i32, physical(i32, b.border, b.frame), outer);
+    b.padding = turned(i32, physical(i32, b.padding, b.frame), outer);
+    b.cell.border = turned(i32, physical(i32, b.cell.border, b.frame), outer);
+}
+
+/// An orthogonal flow laid out in its own frame (CSS Writing Modes 3's
+/// 7.3), `cb` given in its parent's: as wide as its content asks within
+/// the room its parent's block has down its blocks where that is known,
+/// else within the initial containing block's along its lines; a height
+/// its parent gives it is its width, a width its parent gives it its
+/// height - one measured for the height its content makes it (a flex
+/// item's) as wide as its content asks, its own width not applied; an
+/// `auto` width its ratio's of a height given.
+/// Percentages of its paddings and margins are of the width of the
+/// block it is in, as are those of its height. A table is a flex item's
+/// as its width is given.
+fn layoutCrossing(l: *Layout, b: *Box, cb: flow.Containing) Error!void {
+    const basis = cb.percent_basis orelse cb.width;
+    flow.resolveEdges(l, b, basis);
+    const bp_across = b.border[left] + b.border[right] + b.padding[left] + b.padding[right];
+    const bp_down = b.border[top] + b.border[bottom] + b.padding[top] + b.padding[bottom];
+    const room = roomAlong(l, b, cb.height);
+    var in = flow.Containing{
+        .width = room.width,
+        .unknown_width = !room.known,
+        .height = basis,
+        .percent_basis = basis,
+        .shrink = true,
+        .rtl = b.style.text.direction == .rtl,
+    };
+    const kept = l.crossing;
+    defer l.crossing = kept;
+    l.crossing = if (room.known) .{ .box = b, .room = room.width } else .{};
+    if (cb.forced_height) |h| {
+        in.width = h + bp_across;
+        in.exact = true;
+        in.shrink = false;
+        in.item = cb.item;
+    } else if (cb.exact and b.style.box.width.kind == .auto and flow.ratioOf(b) != null) {
+        // Its height given, an `auto` width its ratio makes of it.
+        in.width = flow.ratioOf(b).?.widthOf(@max(0, cb.width - bp_down), bp_across, bp_down) + bp_across;
+        in.exact = true;
+        in.shrink = false;
+    } else if (cb.unsized and b.part != .wrapper) {
+        const s = try flow.intrinsic(l, b);
+        const free = in.width - b.margin[left] - b.margin[right] - bp_across;
+        in.width = @min(s.max, @max(s.min, free)) + bp_across;
+        in.exact = true;
+        in.shrink = false;
+    }
+    if (cb.exact) in.forced_height = @max(0, cb.width - bp_down);
+    _ = try flow.layoutFresh(l, b, in);
+}
+
+/// An orthogonal flow's margins along its parent's lines, its width
+/// there known: as a block's of that width has them (CSS 2's 10.3.3),
+/// beside the floats where it is to avoid them.
+fn acrossOuter(b: *Box, cb: flow.Containing) void {
+    if (cb.exact) {
+        b.margin[left] = 0;
+        b.margin[right] = 0;
+        return;
+    }
+    const margins = b.style.edges.margin;
+    const bp = b.border[left] + b.border[right] + b.padding[left] + b.padding[right];
+    const used = flow.solve(b, cb, b.width - bp, margins[left].kind == .auto, margins[right].kind == .auto, bp);
+    if (cb.room) |room| _ = flow.avoid(b, cb, room, used, false, bp);
+}
+
+/// An orthogonal flow's least and greatest widths in the frame it is
+/// laid out in: its height laid out in its own frame, as wide as its
+/// content asks within the height its parent's block is known to have,
+/// else within the initial containing block's along its lines, both
+/// alike (CSS Writing Modes 3's 7.3) - its paddings and borders down
+/// not counted. Its edges are left as they were.
+pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
+    const kept = .{ b.width, b.height, b.margin, b.border, b.padding };
+    defer {
+        b.width = kept[0];
+        b.height = kept[1];
+        b.margin = kept[2];
+        b.border = kept[3];
+        b.padding = kept[4];
+    }
+    const measure = l.measure;
+    defer l.measure = measure;
+    const subgrid = l.subgrid;
+    defer l.subgrid = subgrid;
+    const spans = l.spans;
+    defer l.spans = spans;
+    const waiting_mark = l.waiting.len;
+    defer l.waiting.len = waiting_mark;
+    const known: ?i32 = if (measure.box == b) measure.own_basis else null;
+    l.measure = .{};
+    l.subgrid = null;
+    l.spans = null;
+    const seen = b.style;
+    b.style = try l.frames.turn(l.memory, seen, b.frame);
+    defer b.style = seen;
+    const room = roomAlong(l, b, known);
+    const crossing_kept = l.crossing;
+    defer l.crossing = crossing_kept;
+    l.crossing = if (room.known) .{ .box = b, .room = room.width } else .{};
+    _ = try flow.layoutBlock(l, b, .{
+        .width = room.width,
+        .unknown_width = !room.known,
+        .percent_basis = 0,
+        .shrink = true,
+        .rtl = b.style.text.direction == .rtl,
+    });
+    const h = b.height - b.border[top] - b.border[bottom] - b.padding[top] - b.padding[bottom];
+    return .{ .min = h, .max = h };
 }
 
 // --- the put-back --------------------------------------------------------

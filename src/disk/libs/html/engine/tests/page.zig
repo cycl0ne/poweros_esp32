@@ -4466,3 +4466,76 @@ test "ruby (row 17): a ruby as wide as its widest annotation for min-content and
     // Its end hangs 4 pixels over the "b" after it.
     try expectRect(&laid, "x", .{ 0, 24, 36, 24 });
 }
+
+test "orthogonal flows (row 17): a vertical box in a horizontal page laid out in its own frame - as high as its content within the viewport's height, as wide as its blocks; percentages of its width of the block it is in, else of the viewport's" {
+    var plain: Laid = undefined;
+    try plain.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style><body><div id=a>x</div></body>
+    , 400, 300);
+    defer plain.deinit();
+    // No vertical box: no frames given.
+    try testing.expect(!plain.page.layout.vertical);
+
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .vr { writing-mode: vertical-rl } .h { writing-mode: horizontal-tb; width: 50% }
+        \\#v div { width: 30px; height: 50px } .in { height: 10px }
+        \\#m { writing-mode: vertical-lr; margin-left: 10%; margin-top: 10% } #m div { width: 30px; height: 20px }
+        \\.n { writing-mode: vertical-rl; font-size: 0 } .ib { display: inline-block; width: 10px; height: 80px }</style>
+        \\<body><div class=vr id=v><div id=v1></div><div id=v2></div></div>
+        \\<div class=vr id=w style="width: 200px"><div class=h id=h><div class=in></div></div></div>
+        \\<div class=vr id=w2><div class=h id=h2><div class=in></div></div></div>
+        \\<div id=m><div></div></div>
+        \\<div style="max-height: 100px"><div class=n id=held><span class=ib></span> <span class=ib></span></div></div>
+        \\<div class=n id=free><span class=ib></span> <span class=ib></span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expect(laid.page.layout.vertical);
+    // As high as its blocks ask, as wide as they are, from the right.
+    try expectRect(&laid, "v", .{ 0, 0, 60, 50 });
+    try expectRect(&laid, "v1", .{ 30, 0, 30, 50 });
+    try expectRect(&laid, "v2", .{ 0, 0, 30, 50 });
+    // A horizontal box in it: half the width of the block it is in,
+    // else half the viewport's.
+    try expectRect(&laid, "w", .{ 0, 50, 200, 10 });
+    try expectRect(&laid, "h", .{ 100, 50, 100, 10 });
+    try expectRect(&laid, "w2", .{ 0, 60, 200, 10 });
+    try expectRect(&laid, "h2", .{ 0, 60, 200, 10 });
+    // Its margins' percentages of the width of the block it is in.
+    try expectRect(&laid, "m", .{ 40, 110, 30, 20 });
+    // Its lines broken within its container's greatest height, else
+    // within the viewport's.
+    try expectRect(&laid, "held", .{ 0, 130, 20, 100 });
+    try expectRect(&laid, "free", .{ 0, 230, 10, 160 });
+}
+
+test "orthogonal flows (row 17): a vertical flex item, grid item and table cell sized by their blocks across and their content down, stretched where they stretch" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .k { width: 30px; height: 40px }</style>
+        \\<body><div style="display: flex"><div id=fi style="writing-mode: vertical-rl"><div class=k></div></div></div>
+        \\<div style="display: flex; flex-direction: column; width: 200px"><div id=fc style="writing-mode: vertical-lr"><div class=k id=fck></div></div></div>
+        \\<div style="display: grid; grid-template: 60px / 100px"><div id=gi style="writing-mode: vertical-rl"><div class=k id=gik></div></div></div>
+        \\<table style="border-spacing: 0"><tr><td id=td style="writing-mode: vertical-rl; padding: 0"><div class=k></div></td></tr></table></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "fi", .{ 0, 0, 30, 40 });
+    // Across a column: stretched.
+    try expectRect(&laid, "fc", .{ 0, 40, 200, 40 });
+    try expectRect(&laid, "fck", .{ 0, 40, 30, 40 });
+    // Stretched in its area both ways, its block at its right.
+    try expectRect(&laid, "gi", .{ 0, 80, 100, 60 });
+    try expectRect(&laid, "gik", .{ 70, 80, 30, 40 });
+    try expectRect(&laid, "td", .{ 0, 140, 30, 40 });
+}
+
+test "orthogonal flows (row 17): a vertical scroller's bar along its lines at the physical bottom, read right to left too" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .s { writing-mode: vertical-lr; width: 100px; height: 50px; overflow-x: scroll } .s div { width: 20px }</style>
+        \\<body><div class=s><div id=ltr></div></div><div class=s style="direction: rtl"><div id=rtl></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "ltr", .{ 0, 0, 20, 35 });
+    try expectRect(&laid, "rtl", .{ 0, 50, 20, 35 });
+}
