@@ -58,6 +58,7 @@ const shape_mod = @import("shape.zig");
 const fields = @import("fields.zig");
 const transform = @import("transform.zig");
 const columns = @import("columns.zig");
+const frame_mod = @import("frame.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -108,6 +109,13 @@ pub const Layout = struct {
     /// How many blocks were laid out afresh, not given again from their
     /// `Laid`: what a page's layout costs, for the tests.
     fresh: u32 = 0,
+    /// The styles seen in vertical frames (`frame.zig`), kept as the
+    /// faces are.
+    frames: frame_mod.Styles = .{},
+    /// How far the last layout moved the page to the right, in 64ths: as
+    /// far as what a page whose start is at its right draws reaches left
+    /// of it (`frame.lead`).
+    lead: i32 = 0,
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
@@ -117,6 +125,7 @@ pub const Layout = struct {
         l.face_list.deinit(l.memory);
         l.faces.deinit(l.memory);
         l.waiting.deinit(l.memory);
+        l.frames.deinit(l.memory);
     }
 
     /// Stopped where the program asked (`AbortLayout`): before each
@@ -589,6 +598,11 @@ fn naturalOf(box: *const Box) Natural {
             else => {},
         }
     }
+    // In a vertical frame its width is along the blocks (`frame.zig`).
+    if (box.frame.vertical()) {
+        std.mem.swap(?i32, &n.width, &n.height);
+        if (n.ratio) |r| n.ratio = .{ r[1], r[0] };
+    }
     // Size containment: the size `contain-intrinsic-size` gives along
     // what is contained, and no ratio of its own (CSS Contain 2's 3.3).
     const width_contained = box_mod.widthContained(box);
@@ -827,9 +841,37 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     defer outside.deinit(l.memory);
     l.bfc = &outside;
     l.waiting.clear();
-    l.viewport_width = width;
-    l.viewport_height = height;
     l.root = root;
+    l.lead = 0;
+    // A page whose writing mode is vertical: laid out in its frame
+    // turned, the initial containing block with it, and put back once
+    // all is placed (`frame.zig`).
+    const principal = frame_mod.principalOf(root);
+    if (principal.vertical()) {
+        errdefer frame_mod.restore(l, root);
+        try frame_mod.enter(l, root, principal);
+        l.viewport_width = height;
+        l.viewport_height = width;
+        try placeRoot(l, root, height, width);
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try frame_mod.settleRoot(l, root, principal, width, height);
+    } else {
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try placeRoot(l, root, width, height);
+    }
+    // A page whose start is at its right begins where what it draws
+    // reaches leftwards.
+    frame_mod.lead(l, root, principal);
+    // Those `sticky`, told how they are held.
+    try position.settleSticky(l, root);
+}
+
+/// The root laid out in the initial containing block, `width` by
+/// `height`, and placed; the boxes positioned in that block or in the
+/// viewport laid out after it.
+fn placeRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     const rtl = root.style.text.direction == .rtl;
     const cb = Containing{ .width = width, .height = height, .rtl = rtl };
     // A root floated: as wide as its content, at its side of the
@@ -856,9 +898,8 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
         root.y += d[1];
     }
     // The boxes positioned in the initial containing block, or in the
-    // viewport; those `sticky`, told how they are held.
+    // viewport.
     try position.layOutAtRoot(l, root);
-    try position.settleSticky(l, root);
 }
 
 /// A block laid out in `cb`: its edges, width, children and height. Its
@@ -886,9 +927,9 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     while (up) |b| : (up = b.parent) {
         if (b.laid) |was| was.valid = false;
     }
-    if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutFresh(l, box, cb);
+    if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutOwn(l, box, cb);
     const waiting_mark = l.waiting.len;
-    const out = try layoutFresh(l, box, cb);
+    const out = try layoutOwn(l, box, cb);
     // The boxes in it positioned for a containing block outside it, which
     // it left put aside: kept with it, and put aside again where it is
     // given again - else they would not be laid out. GitHub's headings
@@ -1093,7 +1134,15 @@ fn isSubgrid(box: *const Box) bool {
     return gs.template_columns.kind == .subgrid or gs.template_rows.kind == .subgrid;
 }
 
-fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+/// A block laid out afresh: in its own frame where that is not the one
+/// its parent lays it out in (`frame.layoutFramed`).
+fn layoutOwn(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    const outer = if (box.parent) |p| p.frame else box.frame;
+    if (box.frame != outer) return frame_mod.layoutFramed(l, box, cb, outer);
+    return layoutFresh(l, box, cb);
+}
+
+pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     try l.stopped();
     l.fresh +%= 1;
     if (box.part == .wrapper) {
@@ -1675,6 +1724,43 @@ fn reachChild(c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     }
     if (c.out == .fixed) return;
     reachOf(c, x + c.x, y + c.y, reach, false);
+}
+
+/// How far left what `box` draws reaches, its border box at `x`, of
+/// `least`: its border box, and what it holds as `reachOf` counts it -
+/// not past a box that scrolls it or cuts it off across, nor what is
+/// fixed to the viewport. A multi-column container's content as its
+/// flow has it.
+pub fn leftmostOf(box: *const Box, x: i32, least: i32) i32 {
+    if (box.flags.clamped) return least;
+    const most_left = @min(least, x);
+    if (box.flags.skipped or box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return most_left;
+    if (box.flags.scrolls) return most_left;
+    if (box.flags.clips and (box_mod.containOf(box) & css.CSSCN_PAINT != 0 or box.style.box.overflow_x == .clip)) return most_left;
+    return leftmostInside(box, x, most_left);
+}
+
+fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
+    var most_left = least;
+    if (box.lines) |ls| {
+        const cx = x + box.border[left] + box.padding[left];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind != .out) most_left = @min(most_left, cx + f.x);
+            }
+        }
+    }
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        switch (c.kind) {
+            .text, .line_break => {},
+            .@"inline" => most_left = leftmostInside(c, x, most_left),
+            .block, .inline_block => if (c.out != .fixed) {
+                most_left = leftmostOf(c, x + c.x, most_left);
+            },
+        }
+    }
+    return most_left;
 }
 
 const Children = struct {

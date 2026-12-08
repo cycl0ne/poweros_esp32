@@ -198,6 +198,9 @@ pub const Page = struct {
     /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
     /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
     view: [2]i32 = .{ 0, 0 },
+    /// How far its last layout moved it right (`flow.Layout.lead`): the
+    /// view moves with it.
+    lead: i32 = 0,
     /// How long the last layout took to style the page and make its
     /// boxes, to lay them out, and to paint them, in `Options.clock`'s
     /// nanoseconds: what htmlcompare's `--memory` prints.
@@ -560,7 +563,7 @@ pub const Page = struct {
             page.laid = true;
             return;
         };
-        try flow.layoutRoot(&page.layout, root, w, h);
+        try page.layOutRoot(root, w, h);
         root = (try page.settle(root, width, height)) orelse {
             page.laid = true;
             return;
@@ -603,6 +606,16 @@ pub const Page = struct {
         // A transition started by the layout - from an element's starting
         // style - shown from where it starts.
         if (page.motion_started) _ = try page.frame();
+    }
+
+    /// Its root laid out for a viewport `width` by `height`, in 64ths: the
+    /// view moved with the page where the layout moved it right, a page
+    /// whose start is at its right (`frame.lead`) - first laid out, the
+    /// view at the page's start.
+    fn layOutRoot(page: *Page, root: *Box, width: i32, height: i32) Error!void {
+        try flow.layoutRoot(&page.layout, root, width, height);
+        page.view[0] += page.layout.lead - page.lead;
+        page.lead = page.layout.lead;
     }
 
     /// The page's time now: what `Options.seconds` says, else 0.
@@ -685,7 +698,7 @@ pub const Page = struct {
             above.clear();
             if (!try page.revealNear(root, &above)) return root;
             page.forget();
-            try flow.layoutRoot(&page.layout, root, page.width, page.height);
+            try page.layOutRoot(root, page.width, page.height);
             // What the view shows where it was: as far down as the parts
             // shown above it grew (CSS Scroll Anchoring 1, roughly).
             var grew: i32 = 0;
@@ -763,7 +776,7 @@ pub const Page = struct {
             if (rounds == max_container_rounds) return root;
             try page.style(width, height);
             root = page.root orelse return null;
-            try flow.layoutRoot(&page.layout, root, page.width, page.height);
+            try page.layOutRoot(root, page.width, page.height);
         }
     }
 

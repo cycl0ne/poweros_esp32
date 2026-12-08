@@ -4200,3 +4200,112 @@ test "3D transforms (html.library 1.21): a 3D rendering context - transform-styl
     try testing.expect(store.spaceOf(groupOf(&laid, "f2").?) == null);
     try testing.expect(store.spaceOf(groupOf(&laid, "cut").?) == null);
 }
+
+test "vertical-rl (row 17): blocks laid out from the right, each as high as the viewport where its height is auto, margins collapsing between them; vertical-lr from the left" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } div { width: 50px }
+        \\#a { height: 100px; margin-left: 20px } #b { margin-right: 30px }</style>
+        \\<body id=body><div id=a></div><div id=b></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The first block at the right, 100 pixels down; the second as high
+    // as the body, 30 pixels left of the first - the margins between
+    // them collapsed.
+    try expectRect(&laid, "a", .{ 350, 0, 50, 100 });
+    try expectRect(&laid, "b", .{ 270, 0, 50, 300 });
+    try expectRect(&laid, "body", .{ 270, 0, 130, 300 });
+    try testing.expectEqual(@as(i32, 400 * 64), laid.page.width);
+
+    var lr: Laid = undefined;
+    try lr.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-lr } body { margin: 0 } div { width: 50px }
+        \\#a { height: 100px; margin-left: 20px } #b { margin-right: 30px }</style>
+        \\<body id=body><div id=a></div><div id=b></div></body>
+    , 400, 300);
+    defer lr.deinit();
+    // The left margins are the block-start ones now: the first block's
+    // collapsed with the body's, the second's right one at its end.
+    try expectRect(&lr, "a", .{ 20, 0, 50, 100 });
+    try expectRect(&lr, "b", .{ 70, 0, 50, 300 });
+    try expectRect(&lr, "body", .{ 20, 0, 100, 300 });
+}
+
+test "vertical-rl (row 17): a float at the line-left end is at the top, the block beside it below it; one cleared after it to its left; a table's columns down and its rows from the right" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } #f { float: left; width: 40px; height: 60px }
+        \\#beside { width: 20px; overflow: hidden } #below { clear: both; width: 30px; height: 10px }
+        \\table { border-spacing: 0 } td { padding: 0; width: 10px; height: 20px }</style>
+        \\<body><div id=f></div><div id=beside></div><div id=below></div>
+        \\<table id=t><tr><td id=a><td id=b></tr><tr><td id=c><td id=d></tr></table></body>
+    , 400, 300);
+    defer laid.deinit();
+    // `float: left` is line-left: the top. The flow root beside it begins
+    // below it; the cleared block left of the float.
+    try expectRect(&laid, "f", .{ 360, 0, 40, 60 });
+    try expectRect(&laid, "beside", .{ 380, 60, 20, 240 });
+    try expectRect(&laid, "below", .{ 330, 0, 30, 10 });
+    // A row is a column of the page, the first at the right; a row's
+    // cells go down it. A cell's width is still across.
+    try expectRect(&laid, "a", .{ 320, 0, 10, 20 });
+    try expectRect(&laid, "b", .{ 320, 20, 10, 20 });
+    try expectRect(&laid, "c", .{ 310, 0, 10, 20 });
+    try expectRect(&laid, "d", .{ 310, 20, 10, 20 });
+    try expectRect(&laid, "t", .{ 310, 0, 20, 40 });
+}
+
+test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained root's; a column set is one column; a box of the other vertical mode starts at its own side" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { writing-mode: vertical-rl; margin: 0 } div { width: 50px }
+        \\#cols { columns: 3; height: 90px } #cols div { width: 10px } #lr { writing-mode: vertical-lr; width: 100px } #lr div { width: 30px }</style>
+        \\<body><div id=a></div><div id=cols><div id=c1></div><div id=c2></div></div>
+        \\<div id=lr><div id=l1></div><div id=l2></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 350, 0, 50, 300 });
+    // One column as high as the set: its blocks one after the other.
+    try expectRect(&laid, "c1", .{ 340, 0, 10, 90 });
+    try expectRect(&laid, "c2", .{ 330, 0, 10, 90 });
+    // vertical-lr in vertical-rl: its blocks from its left.
+    try expectRect(&laid, "lr", .{ 200, 0, 100, 300 });
+    try expectRect(&laid, "l1", .{ 200, 0, 30, 300 });
+    try expectRect(&laid, "l2", .{ 230, 0, 30, 300 });
+
+    var contained: Laid = undefined;
+    try contained.init(
+        \\<!DOCTYPE html><style>html { contain: paint } body { writing-mode: vertical-rl; margin: 0; width: 50px }</style>
+        \\<body id=body></body>
+    , 400, 300);
+    defer contained.deinit();
+    // The root's writing mode stays the page's: the body at its left.
+    try expectRect(&contained, "body", .{ 0, 0, 50, 0 });
+}
+
+test "vertical-rl (row 17): a page wider than the viewport is shown from its right end, and scrolls back to its left (html.library 1.24's PageSize and NodeScroll); a scroller's origin is at its right" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } .b { width: 200px }
+        \\#s { width: 100px; height: 100px; overflow: hidden } #in { width: 300px; height: 50px }</style>
+        \\<body><div class=b id=first></div><div class=b></div><div class=b id=last></div>
+        \\<div id=s><div id=in></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // 700 pixels wide in a viewport of 400: moved right by 300, its
+    // coordinates from its left end, the view at the right end.
+    try testing.expectEqual(@as(i32, 700 * 64), laid.page.width);
+    try expectRect(&laid, "first", .{ 500, 0, 200, 300 });
+    try expectRect(&laid, "s", .{ 0, 0, 100, 100 });
+    const doc = laid.doc.public.node;
+    const view = laid.page.nodeScroll(null).?;
+    try testing.expectEqual(@as(i32, 300 * 64), view.x);
+    // The scroller's content reaches 200 pixels left of it: its origin
+    // there, scrolled to its right end.
+    const s = tree.findId(doc, "s").?;
+    const state = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(@as(i32, 300 * 64), state.width);
+    try testing.expectEqual(@as(i32, 200 * 64), state.x);
+    try testing.expectEqual(@as(i32, 200 * 64), state.most_x);
+    try expectRect(&laid, "in", .{ 0, 0, 300, 50 });
+}

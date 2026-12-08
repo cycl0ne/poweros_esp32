@@ -378,6 +378,38 @@ pub const right = 1;
 pub const bottom = 2;
 pub const left = 3;
 
+/// How a writing mode's directions lie on the physical ones, as far as
+/// laying out blocks goes (CSS Writing Modes 3's 2, row 17): the frame a
+/// box lays its content out in. In a vertical one, the layout counts as
+/// it does across, in the frame turned - x along the lines from their
+/// line-left end, y along the blocks from the block-start side - and
+/// what it leaves is put onto the physical frame once the page is laid
+/// out (`frame.zig`).
+pub const Frame = enum(u8) {
+    horizontal,
+    /// `vertical-rl` and `sideways-rl`: lines down, line-left at the
+    /// top; blocks from the right to the left.
+    rl,
+    /// `vertical-lr`: lines down; blocks from the left to the right.
+    lr,
+    /// `sideways-lr`: lines up, line-left at the bottom; blocks from the
+    /// left to the right.
+    lr_up,
+
+    pub fn of(mode: css.WritingMode) Frame {
+        return switch (mode) {
+            .horizontal_tb => .horizontal,
+            .vertical_rl, .sideways_rl => .rl,
+            .vertical_lr => .lr,
+            .sideways_lr => .lr_up,
+        };
+    }
+
+    pub fn vertical(f: Frame) bool {
+        return f != .horizontal;
+    }
+};
+
 pub const Box = struct {
     kind: Kind,
     flags: Flags = .{},
@@ -385,6 +417,10 @@ pub const Box = struct {
     part: Part = .none,
     /// The form control it is, since row 10.
     field: Field = .none,
+    /// The frame it lays its content out in: set as a page whose
+    /// writing mode is vertical is laid out (`frame.zig`), horizontal
+    /// in any other.
+    frame: Frame = .horizontal,
     /// The element it is the box of; for text its text node; for a
     /// pseudo-element its element; null for an anonymous block.
     node: ?*const Node = null,
@@ -667,9 +703,18 @@ pub const Item = struct {
 pub const Line = struct {
     /// The line box's top, from the top of the block's content box, its
     /// height, and its baseline from its top.
+    ///
+    /// In a block whose frame is vertical, once put back (`frame.zig`):
+    /// the line box runs down the whole content box - `top` 0, `height`
+    /// the content box's -, `x` and `width` are where it is across it,
+    /// and `baseline` is how far its baseline is from its block-start
+    /// side, as the layout had it. Its fragments' places are from the
+    /// content box's top left.
     top: i32 = 0,
     height: i32 = 0,
     baseline: i32 = 0,
+    x: i32 = 0,
+    width: i32 = 0,
     /// Its fragments: `count` from `first`.
     first: u32 = 0,
     count: u32 = 0,

@@ -38,6 +38,14 @@ const _page = @import("_page.zig");
 /// moved as the boxes it is in are scrolled. For the viewport, the size
 /// it was laid out for, the page's size, and where it is scrolled to.
 ///
+/// A box, or a page, that starts at its right - in `vertical-rl`, or
+/// read right to left - has its scroll origin at its right end (since
+/// 1.24): what it holds reaches left from there, and `x` 0 is its left
+/// end. It is laid out scrolled to its origin, at `most_x`; so is the
+/// viewport after the page's first layout, which a program that keeps
+/// its own scroll position takes from here. A later layout keeps the
+/// viewport on what it showed, as the page grows or shrinks leftwards.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.

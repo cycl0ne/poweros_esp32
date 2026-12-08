@@ -29,6 +29,12 @@ const _page = @import("_page.zig");
 /// down as anything it draws reaches, a part of a pixel counted as a
 /// pixel: what a program scrolls through.
 ///
+/// A page that starts at its right - its writing mode `vertical-rl`,
+/// or read right to left - counts too what reaches left of the
+/// viewport (since 1.24): its coordinates begin at the leftmost thing
+/// it draws, and `NodeScroll` of no node tells where the viewport is,
+/// at its right end after its first layout.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.
