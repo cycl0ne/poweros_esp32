@@ -1046,6 +1046,7 @@ pub const Page = struct {
         page.markMoving();
         const v = page.viewportRect();
         page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] });
+        page.options.fonts.painted();
     }
 
     /// The viewport held to the page as large as it is now.

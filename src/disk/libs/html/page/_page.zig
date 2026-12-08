@@ -150,6 +150,13 @@ pub const Held = struct {
     /// where it cannot be.
     vb: ?*VectorBase = null,
     vb_tried: bool = false,
+    /// Held a moment while what a drawing makes the first time it needs
+    /// it is made - vector.library opened, a picture turned (1.23):
+    /// several tasks may draw the page at once.
+    lazy: exec.SignalSemaphore = undefined,
+    /// The outlines of the fonts the page's stroked text and its text in
+    /// colour are drawn from, opened as it is painted (1.23).
+    outlines: Outlines = .{},
     /// The layers of the groups that move, kept as drawn (`HDPL_MOVING`).
     kept: [engine.page_paint.Layers.most_moving]Kept = @splat(.{}),
     /// What its texts measured in the faces it keeps (`measure`).
@@ -504,7 +511,14 @@ pub fn fonts(h: *Held) seam.Fonts {
     return .{ .context = h, .vtable = &fonts_vtable };
 }
 
-const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf, .levels = levelsOf };
+const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf, .levels = levelsOf, .painted = painted };
+
+/// The page painted: what drawing it takes made ready (`DrawPage`'s
+/// `ready`).
+fn painted(context: *anyopaque) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    @import("drawpage.zig").ready(h);
+}
 
 /// The generic families diskfont.library's `GenericFamily` numbers, by
 /// CSS's: `system-ui` and the `ui-` ones as the nearest of them.
@@ -716,6 +730,7 @@ pub fn freeWebFonts(h: *Held) void {
 /// layout has let them go.
 pub fn closeFaces(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
+    h.outlines.closeAll(h);
     h.measures.deinit(memory);
     for (h.found.faces[0..h.found.face_count]) |f| {
         h.gb.CloseFont(f.font);
@@ -972,6 +987,7 @@ pub fn closeFace(h: *Held, face: *Face) void {
     } else if (face.web) |c| {
         _webfont.close(h, c);
     } else {
+        h.outlines.forget(h, face.font);
         h.gb.CloseFont(face.font);
     }
     _base.memoryOf(h.hb).destroy(Face, face);
@@ -1029,12 +1045,19 @@ fn levelsOf(context: *anyopaque, text: []const u8, base: seam.Base, levels: []u8
 /// vector.library, opened the first time a page draws an effect, at
 /// the revision that mixes gradients as CSS does; null where it cannot
 /// be, or graphics.library keeps no layer's alpha.
+///
+/// Opened as the page is painted where its drawing needs it (`ready`,
+/// 1.23); else under `lazy`, once, by the first of the tasks that draw
+/// it.
 pub fn vectorOf(h: *Held) ?*VectorBase {
+    if (@atomicLoad(bool, &h.vb_tried, .acquire)) return h.vb;
+    const sys = h.hb.sys_base;
+    sys.ObtainSemaphore(&h.lazy);
+    defer sys.ReleaseSemaphore(&h.lazy);
     if (h.vb_tried) return h.vb;
-    h.vb_tried = true;
+    defer @atomicStore(bool, &h.vb_tried, true, .release);
     const gfx = h.gb.lib();
     if (gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < GRAPHICS_ALPHA_REVISION) return null;
-    const sys = h.hb.sys_base;
     const lib = sys.OpenLibrary(vector.VECTORNAME, vector.VECTOR_VERSION) orelse return null;
     if (lib.version == vector.VECTOR_VERSION and lib.revision < VECTOR_REVISION) {
         sys.CloseLibrary(lib);
@@ -1043,6 +1066,99 @@ pub fn vectorOf(h: *Held) ?*VectorBase {
     h.vb = @ptrCast(lib);
     return h.vb;
 }
+
+/// The outlines the page's stroked text and its text in colour are drawn
+/// from, by the font of each glyph (`TextGlyphs`' `font`, which may be a
+/// fallback's): opened as the page is painted (`ready`, 1.23), on the
+/// task that paints it, and only read as it is drawn - a drawing opens
+/// no outline, which reads files, so several tasks may draw at once. One
+/// stays open till the page closes the font it was opened through - the
+/// glyph's own, or the one it fell back from -, or is disposed of; the
+/// next painting opens it again where it is still drawn.
+pub const Outlines = struct {
+    at: []Outline = &.{},
+    count: usize = 0,
+
+    /// A font's outline, and how many pixels a unit of it is; none for
+    /// a font made of no outline at an em - a font of bitmaps.
+    pub const Outline = struct {
+        font: *const graphics.TextFont,
+        /// The page's font the glyph was asked of: `font`, or the one
+        /// it fell back from.
+        via: *const graphics.TextFont,
+        held: ?*diskfont.OutlineFont,
+        scale: f32 = 0,
+        /// It has glyphs in colour (`COLR`, 1.7).
+        colour: bool = false,
+    };
+
+    /// `font`'s outline, where it was opened and it has one.
+    pub fn of(o: *const Outlines, font: *const graphics.TextFont) ?Outline {
+        for (o.at[0..o.count]) |one| {
+            if (one.font == font) return if (one.held != null) one else null;
+        }
+        return null;
+    }
+
+    /// `font`'s outline opened, where it is not yet: the face it was made
+    /// of, by its name and its tags, at the em they tell; asked of the
+    /// page's font `via`. A font of no outline is kept as one, so it is
+    /// not asked again; without memory for it, a font is drawn as one of
+    /// bitmaps.
+    pub fn open(o: *Outlines, h: *Held, font: *const graphics.TextFont, via: *const graphics.TextFont) void {
+        for (o.at[0..o.count]) |one| {
+            if (one.font == font) return;
+        }
+        const tb = h.tb orelse return;
+        if (o.count == o.at.len) {
+            const memory = _base.memoryOf(h.hb);
+            const more = memory.alloc(Outline, @max(8, o.at.len * 2)) orelse return;
+            @memcpy(more[0..o.count], o.at[0..o.count]);
+            if (o.at.len > 0) memory.free(Outline, o.at);
+            o.at = more;
+        }
+        var entry = Outline{ .font = font, .via = via, .held = null };
+        const em = h.ub.GetTagData(diskfont.DFA_Em, 0, font.tags);
+        const name = font.node.name;
+        if (font.tags != null and em != 0 and name != null) {
+            if (h.db.OpenOutlineFontTagList(name.?, font.tags)) |held| {
+                var metrics = truetype.FontMetrics{};
+                tb.FontMetrics(held.outline, &metrics);
+                if (metrics.units_per_em != 0) {
+                    entry.held = held;
+                    entry.scale = @as(f32, @floatFromInt(em)) / seam.unit / @as(f32, @floatFromInt(metrics.units_per_em));
+                    entry.colour = hasColour(tb, held.outline);
+                } else h.db.CloseOutlineFont(held);
+            }
+        }
+        o.at[o.count] = entry;
+        o.count += 1;
+    }
+
+    /// The outlines opened through `font` given back, as the page closes
+    /// it: another font may be made where it was, or where a font it
+    /// fell back to was.
+    pub fn forget(o: *Outlines, h: *Held, font: *const graphics.TextFont) void {
+        var i: usize = 0;
+        while (i < o.count) {
+            if (o.at[i].font != font and o.at[i].via != font) {
+                i += 1;
+                continue;
+            }
+            if (o.at[i].held) |held| h.db.CloseOutlineFont(held);
+            o.count -= 1;
+            o.at[i] = o.at[o.count];
+        }
+    }
+
+    pub fn closeAll(o: *Outlines, h: *Held) void {
+        for (o.at[0..o.count]) |one| {
+            if (one.held) |held| h.db.CloseOutlineFont(held);
+        }
+        if (o.at.len > 0) _base.memoryOf(h.hb).free(Outline, o.at);
+        o.* = .{};
+    }
+};
 
 /// truetypeshaping.library, opened the first time it is wanted, at the
 /// revision with `BidiLevels`; null where it cannot be.
@@ -1266,10 +1382,11 @@ pub const Picture = struct {
     /// How datatypes.library turned its pixels from the file's to stand
     /// up (`PDTA_Orientation`, Exif's 1 to 8).
     orientation: u8 = 1,
-    /// A copy turned by `turned_as`, made the first time it is drawn so
-    /// (`image-orientation: none`, since 1.4).
-    turned: ?[]u32 = null,
-    turned_as: u8 = 1,
+    /// Copies turned by Exif's 2 to 8, each made the first time it is
+    /// drawn so (`image-orientation: none`, since 1.4) and kept till the
+    /// picture goes (1.23): a task may draw from one while another task
+    /// makes another.
+    turned: [7]?[*]u32 = @splat(null),
     /// A drawn picture's file, kept to make it again at the sizes it is
     /// shown at (`openPictureIn`, since 1.4); null for the picture made
     /// at a size, and for one of pixels.
@@ -1278,29 +1395,32 @@ pub const Picture = struct {
     pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
 
     /// Its pixels turned by Exif's `turn`: as kept for 1, otherwise the
-    /// turned copy, made now where it is not yet; null without the
+    /// turned copy, made now where it is not yet - under the page's
+    /// `lazy`, by the first of the tasks that draw it; null without the
     /// memory for it.
     pub fn viewAs(p: *Picture, h: *Held, turn: u8) ?View {
         if (turn <= 1 or turn > 8) return .{ .pixels = p.pixels, .pitch = p.pitch, .width = p.width, .height = p.height };
         const across = if (turn >= 5) p.height else p.width;
         const down = if (turn >= 5) p.width else p.height;
-        if (p.turned == null or p.turned_as != turn) {
-            const memory = _base.memoryOf(h.hb);
-            if (p.turned) |old| memory.free(u32, old);
-            p.turned = null;
-            const copy = memory.alloc(u32, @as(usize, across) * down) orelse return null;
+        const slot = &p.turned[turn - 2];
+        const copy = @atomicLoad(?[*]u32, slot, .acquire) orelse made: {
+            const sys = h.hb.sys_base;
+            sys.ObtainSemaphore(&h.lazy);
+            defer sys.ReleaseSemaphore(&h.lazy);
+            if (slot.*) |other| break :made other;
+            const room = _base.memoryOf(h.hb).alloc(u32, @as(usize, across) * down) orelse return null;
             const from: [*]const u32 = @ptrCast(@alignCast(p.pixels));
             const row = p.pitch / 4;
             for (0..down) |y| {
                 for (0..across) |x| {
                     const at = seam.turnedFrom(turn, p.width, p.height, @intCast(x), @intCast(y));
-                    copy[y * across + x] = from[@as(usize, at[1]) * row + at[0]];
+                    room[y * across + x] = from[@as(usize, at[1]) * row + at[0]];
                 }
             }
-            p.turned = copy;
-            p.turned_as = turn;
-        }
-        return .{ .pixels = @ptrCast(p.turned.?.ptr), .pitch = across * 4, .width = across, .height = down };
+            @atomicStore(?[*]u32, slot, room.ptr, .release);
+            break :made room.ptr;
+        };
+        return .{ .pixels = @ptrCast(copy), .pitch = across * 4, .width = across, .height = down };
     }
 };
 
@@ -1457,7 +1577,10 @@ fn closePicture(context: *anyopaque, handle: *anyopaque) void {
     const h: *Held = @ptrCast(@alignCast(context));
     const picture: *Picture = @ptrCast(@alignCast(handle));
     if (h.dt) |dt| dt.DisposeDTObject(picture.object);
-    if (picture.turned) |copy| _base.memoryOf(h.hb).free(u32, copy);
+    for (picture.turned) |kept| {
+        const copy = kept orelse continue;
+        _base.memoryOf(h.hb).free(u32, copy[0 .. @as(usize, picture.width) * picture.height]);
+    }
     if (picture.bytes) |copy| _base.memoryOf(h.hb).free(u8, copy);
     _base.memoryOf(h.hb).destroy(Picture, picture);
 }

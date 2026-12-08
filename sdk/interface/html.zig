@@ -290,7 +290,7 @@ pub const HTMLBase = opaque {
         return libraries.call(self, LVO.AnimatePage, Fn.AnimatePage, .{ page, damage });
     }
 
-    /// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts.
+    /// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts. Since 1.23 several tasks may draw those two parts of one page at once.
     pub fn DrawPageTagList(self: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect, tags: ?[*]const utility.TagItem) bool {
         return libraries.call(self, LVO.DrawPageTagList, Fn.DrawPageTagList, .{ page, rp, x, y, area, tags });
     }

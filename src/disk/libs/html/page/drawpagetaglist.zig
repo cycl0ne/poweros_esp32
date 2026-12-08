@@ -90,11 +90,26 @@ const drawpage = @import("drawpage.zig");
 /// what is, or moving, has a viewport part of nothing. More than 64 stretches drawn over what is bound, or groups
 /// more than 64 deep, and the page is drawn whole.
 ///
+/// Since 1.23 several tasks may draw one page at once, `HDPL_PAGE` and
+/// `HDPL_VIEWPORT` - a program draws the pieces it keeps on the other
+/// cores (exec's `PostWork`), each into a RastPort of its own -, while
+/// the page is held from changes: no task lays it out, works it, marks
+/// it, scrolls it or shows a frame of it meanwhile. A drawing only reads
+/// the page: what it would make the first time - vector.library opened,
+/// the outlines a stroked text or a text in colour is drawn from - is
+/// made as the page is painted, and a picture turned back is made once,
+/// under a lock of the page's. Each task's pieces have the pixels one
+/// task drawing them all would draw. `HDPL_MOVING` keeps the layers it
+/// draws, and stays one task's at a time.
+///
 /// CONTEXT:
 /// - Waits: no, as `DrawPage`.
 /// - Interrupts: no.
-/// - Locks: none taken; the caller keeps other tasks off the page.
-/// - Process: a Task will do.
+/// - Locks: none taken but for a moment, as `DrawPage`; the caller keeps
+///   other tasks from changing the page - drawing it, since 1.23, from
+///   several tasks at once for `HDPL_PAGE` and `HDPL_VIEWPORT`.
+/// - Process: a Task will do; since 1.23 a worker of exec's (`PostWork`)
+///   will, as it opens nothing and reads no file.
 ///
 /// OWNERSHIP:
 /// None; the RastPort is the caller's. The pixels `HDPL_MOVING` keeps

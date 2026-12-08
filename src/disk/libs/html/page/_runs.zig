@@ -134,6 +134,9 @@ const Frame = union(enum) {
 /// The runs of a text in a face, in the order they are read.
 pub const Runs = struct {
     h: *Held,
+    /// As the page is drawn (`drawn`): a part of a page's own font not
+    /// yet opened is not opened now.
+    drawing: bool = false,
     stack: [most_depth]Frame = undefined,
     depth: usize = 0,
     plain: ?Run = null,
@@ -175,7 +178,7 @@ pub const Runs = struct {
                 return null;
             }
             if (face.web) |c| {
-                r.stack[r.depth] = .{ .pieces = _webfont.pieces(r.h, c, text) };
+                r.stack[r.depth] = .{ .pieces = _webfont.pieces(r.h, c, text, r.drawing) };
                 r.depth += 1;
                 return null;
             }
@@ -191,6 +194,17 @@ pub fn split(face: *const Face) bool {
 
 pub fn runs(h: *Held, face: *const Face, text: []const u8) Runs {
     var r = Runs{ .h = h };
+    r.plain = r.push(face, text);
+    return r;
+}
+
+/// The runs of a text as it is drawn (1.23): split as `runs` splits it,
+/// but in the parts of a page's own font its layout opened, opening
+/// none - a part opened reads its file, and several tasks may draw the
+/// page at once. The layout measured each text through the parts it
+/// holds, so none it draws in is left to open.
+pub fn drawn(h: *Held, face: *const Face, text: []const u8) Runs {
+    var r = Runs{ .h = h, .drawing = true };
     r.plain = r.push(face, text);
     return r;
 }

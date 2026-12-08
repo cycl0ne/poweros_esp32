@@ -804,9 +804,10 @@ group as if it were none. A text stroked (`-webkit-text-stroke`,
 over its fill or under it as `paint-order` says, its shadow too) is
 its glyphs' outlines on the places `Text` puts the glyphs
 (graphics.library 0.64's `TextGlyphs`), each font's outline opened
-by diskfont.library for the call and its glyphs' segments read by
-truetype.library, stroked by vector.library; a font of bitmaps, or
-graphics before 0.64, draws the text without its stroke.
+by diskfont.library - as the page is painted since 1.23, for the
+call before - and its glyphs' segments read by truetype.library,
+stroked by vector.library; a font of bitmaps, or graphics before
+0.64, draws the text without its stroke.
 Since 1.2 the page's boxes are floated, positioned and stacked as
 CSS has them; a box that cuts off what it holds (`overflow`) draws
 it within itself, one that scrolls where it is scrolled to
@@ -842,18 +843,23 @@ text is drawn by graphics in the fonts it was measured in.
 **CONTEXT**
 
 - Waits: no, but drawing text loads the glyphs it has not drawn
-  before, and the first page drawn with an effect opens
-  vector.library. The pictures were fetched and made as the page was
-  laid out.
+  before - for a moment, where another task loads the same. The
+  pictures were fetched and made as the page was laid out; since 1.23
+  vector.library and the outlines a stroked text or a text in colour
+  is drawn from are opened as the page is painted, before by the first
+  drawing that needed them. A picture turned back is made the first
+  time it is drawn so.
 - Interrupts: no.
-- Locks: none taken; the caller keeps other tasks off the page.
+- Locks: none taken but for a moment, while a picture is turned back
+  (since 1.23); the caller keeps other tasks from changing the page.
+  Several may draw it at once (`DrawPageTagList`).
 - Process: a Task will do.
 
 **OWNERSHIP**
 
-None; the RastPort is the caller's. An effect's layers, and the
-outlines a stroked text is drawn from, are taken for the call and
-given back before it returns.
+None; the RastPort is the caller's. An effect's layers are taken for
+the call and given back before it returns; the outlines a stroked
+text is drawn from are the page's (since 1.23).
 
 **NOTES**
 
@@ -967,12 +973,27 @@ drawn whole. A page with nothing bound to the viewport, drawn over
 what is, or moving, has a viewport part of nothing. More than 64 stretches drawn over what is bound, or groups
 more than 64 deep, and the page is drawn whole.
 
+Since 1.23 several tasks may draw one page at once, `HDPL_PAGE` and
+`HDPL_VIEWPORT` - a program draws the pieces it keeps on the other
+cores (exec's `PostWork`), each into a RastPort of its own -, while
+the page is held from changes: no task lays it out, works it, marks
+it, scrolls it or shows a frame of it meanwhile. A drawing only reads
+the page: what it would make the first time - vector.library opened,
+the outlines a stroked text or a text in colour is drawn from - is
+made as the page is painted, and a picture turned back is made once,
+under a lock of the page's. Each task's pieces have the pixels one
+task drawing them all would draw. `HDPL_MOVING` keeps the layers it
+draws, and stays one task's at a time.
+
 **CONTEXT**
 
 - Waits: no, as `DrawPage`.
 - Interrupts: no.
-- Locks: none taken; the caller keeps other tasks off the page.
-- Process: a Task will do.
+- Locks: none taken but for a moment, as `DrawPage`; the caller keeps
+  other tasks from changing the page - drawing it, since 1.23, from
+  several tasks at once for `HDPL_PAGE` and `HDPL_VIEWPORT`.
+- Process: a Task will do; since 1.23 a worker of exec's (`PostWork`)
+  will, as it opens nothing and reads no file.
 
 **OWNERSHIP**
 

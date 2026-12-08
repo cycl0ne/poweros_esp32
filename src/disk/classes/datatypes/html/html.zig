@@ -148,6 +148,23 @@
 //! (html.library 1.20); one that does so in what is bound to the
 //! viewport is still drawn whole.
 //!
+//! **Tiles drawn at once** (since 2.11, with html.library 1.23, which
+//! lets several tasks draw a page's pieces). Where a drawing needs more
+//! than one tile - the first view, a page down, a change across rows of
+//! them, a window made larger - the task that draws the view posts a job
+//! to exec's workers for each tile but one, as many as there are other
+//! cores (`PostWork`), and each job and the task itself draw the next
+//! tile not yet taken, till none is left; the view is put together from
+//! them as before. The first drawing after a change is drawn in tiles
+//! too, where the machine has as many cores as the view takes tiles -
+//! three of 256 rows for a view of 720 -, not whole: the tiles then
+//! take as long as one of them, and the next notch draws one row. With
+//! an older html.library, on one core, or where a drawing needs one tile
+//! - a wheel's notch -, they are drawn one after another on the task, as
+//! 2.10 drew them. The view is drawn on a stack of the object's own, and
+//! each job on one of its own, 64 KiB: a page's drawing goes deeper than
+//! a program's stack leaves room for under intuition's calls.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -222,7 +239,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 10,
+    .revision = 11,
     .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -275,6 +292,12 @@ const ABORT_REVISION = 17;
 /// The first that draws the boxes that move apart (`HDPL_MOVING`) and
 /// says where only they moved (`MovedPart`).
 const MOVING_REVISION = 20;
+/// The first that lets several tasks draw a page's pieces at once
+/// (`DrawPageTagList`'s `HDPL_PAGE`): the tiles drawn at once.
+const SHARED_REVISION = 23;
+/// The first exec that tells how many cores it runs on (`CoreCount`),
+/// and posts jobs to their workers (`PostWork`, 1.27).
+const EXEC_CORES_REVISION = 33;
 
 /// How long the layout process waits before a frame, in ticks of a
 /// fiftieth of a second: fifty frames a second at most.
@@ -288,6 +311,12 @@ const reduced_motion_var = "Sys/ReducedMotion";
 const layout_stack = 512 * 1024;
 /// The stack of what is asked on intuition's input task (`input_stack`).
 const input_stack_size = 64 * 1024;
+/// The stack a view is drawn on (`draw_stack`, since 2.11), and each job
+/// that draws its tiles on another core: DrawPage's calls go deep - a
+/// group's effects drawn by vector.library under a box's text -, deeper
+/// than a program's 32 KiB leave under intuition's and
+/// datatypes.library's calls, or an exec worker's.
+const draw_stack_size = 64 * 1024;
 
 /// The longest link told - a form's GET with its entries -, the longest
 /// body type and the longest title.
@@ -379,6 +408,10 @@ pub const Data = extern struct {
     /// is small. One call at a time is on it: a hit is asked on the input
     /// task alone, holding the page shared, and a mark holds it alone.
     input_stack: ?*anyopaque = null,
+    /// The stack the view is drawn on (2.11): one drawing at a time is on
+    /// it, under `shown_lock`. Null without memory for it: drawn on the
+    /// caller's.
+    draw_stack: ?*anyopaque = null,
     /// The link the press was let go on, or the form sent (`DTA_Link`);
     /// empty for none.
     link: [link_most + 1]u8 = @splat(0),
@@ -441,6 +474,11 @@ pub const Data = extern struct {
     aborts: bool = false,
     /// Whether html.library draws the boxes that move apart (1.20).
     moves: bool = false,
+    /// Whether several tasks may draw the page's pieces at once
+    /// (html.library 1.23), and how many cores exec runs on: the tiles a
+    /// drawing needs drawn at once where it is more than one.
+    shares: bool = false,
+    cores: u32 = 1,
     /// Counts the changes to what the page draws - laid out, worked,
     /// marked, a box in it scrolled, a frame shown -, all but the view
     /// scrolled: under `lock` held alone. A tile drawn at another count
@@ -527,6 +565,8 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.parts = hb.lib().revision >= PARTS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.aborts = hb.lib().revision >= ABORT_REVISION or hb.lib().version > html.HTML_VERSION;
     own.moves = hb.lib().revision >= MOVING_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.shares = hb.lib().revision >= SHARED_REVISION or hb.lib().version > html.HTML_VERSION;
+    if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
     if (own.forms) {
@@ -535,6 +575,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     }
 
     own.input_stack = sys.AllocVec(input_stack_size, exec.MEMF_ANY) orelse return dos.ERROR_NO_FREE_STORE;
+    own.draw_stack = sys.AllocVec(draw_stack_size, exec.MEMF_ANY);
     const bytes = switch (subclass.readSource(sys, dl, ib, cl, o)) {
         .got => |read| read,
         .too_large => return datatypes.DTERROR_TOO_LARGE,
@@ -647,6 +688,8 @@ fn dispose(base: *Base, own: *Data) void {
     own.document = null;
     if (own.input_stack) |stack| sys.FreeVec(stack);
     own.input_stack = null;
+    if (own.draw_stack) |stack| sys.FreeVec(stack);
+    own.draw_stack = null;
     if (own.body) |body| sys.FreeVec(body);
     own.body = null;
     if (own.keymap) |lib| sys.CloseLibrary(lib);
@@ -656,6 +699,7 @@ fn dispose(base: *Base, own: *Data) void {
     forgetShown(base.graphics_base, own);
     if (own.tiles) |tiles| {
         forgetTiles(base.graphics_base, tiles);
+        for (tiles.stacks) |kept| if (kept) |stack| sys.FreeVec(stack);
         sys.FreeVec(tiles);
         own.tiles = null;
     }
@@ -867,13 +911,36 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
     gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&part) }, .{} });
     // The ground where the page does not reach.
     groundBeyond(gb, to, .{ .left = at[0], .top = at[1], .width = box.width, .height = box.height }, own.width - top_horiz, own.height - top_vert, own.screen.ground);
-    if (into == null or !drawTiled(base, own, page, rp, to, part, area)) htmlOf(base).DrawPage(page, to, at[0] - top_horiz, at[1] - top_vert, &area);
+    // On the stack of its own (2.11), where there is one.
+    var job = DrawJob{ .base = base, .own = own, .page = page, .window = rp, .to = to, .tiled = into != null, .part = part, .area = area, .x = at[0] - top_horiz, .y = at[1] - top_vert };
+    if (own.draw_stack) |stack| _ = sys.StackRun(&drawOn, &job, stack, draw_stack_size) else _ = drawOn(&job);
     gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&was) }, .{} });
     if (into != null) gb.BltBitMapRastPort(own.shown.?, part.min_x, part.min_y, rp, within.min_x, within.min_y, within.max_x - within.min_x, within.max_y - within.min_y);
     sys.ReleaseSemaphore(&own.shown_lock);
     // A frame drawn while the page moves: the next handed to the layout
     // process, once till it is shown.
     if (own.moving and !@atomicRmw(bool, &own.frame_asked, .Xchg, true, .acq_rel)) kick(base, o, info);
+}
+
+/// What `drawOn` draws: the view in tiles where it is drawn into the
+/// picture of the page, else whole.
+const DrawJob = struct {
+    base: *Base,
+    own: *Data,
+    page: *html.Page,
+    window: *graphics.RastPort,
+    to: *graphics.RastPort,
+    tiled: bool,
+    part: graphics.Rect,
+    area: graphics.Rect,
+    x: i32,
+    y: i32,
+};
+
+fn drawOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *DrawJob = @ptrCast(@alignCast(arg.?));
+    if (!job.tiled or !drawTiled(job.base, job.own, job.page, job.window, job.to, job.part, job.area)) htmlOf(job.base).DrawPage(job.page, job.to, job.x, job.y, &job.area);
+    return 0;
 }
 
 /// The page as it was drawn last, laid onto the window at the box's
@@ -975,7 +1042,102 @@ const Tiles = struct {
     seen: u32 = 0,
     /// A count of changes the page may not be drawn in parts at.
     whole_at: ?u32 = null,
+    /// The tiles a drawing draws, and the jobs that draw them with the
+    /// task that draws the view (2.11): lent to exec till replied. Each
+    /// job's stack is made the first time it is posted, and kept.
+    batch: Batch = undefined,
+    jobs: [most_jobs]TileJob = undefined,
+    stacks: [most_jobs]?*anyopaque = @splat(null),
 };
+
+/// A job that draws tiles of a drawing, on a stack of its own.
+const TileJob = struct {
+    job: exec.WorkJob,
+    batch: *Batch,
+    stack: ?*anyopaque,
+};
+
+/// The most jobs posted for a drawing's tiles: the most cores drawn on
+/// beside the task that draws the view.
+const most_jobs = 15;
+
+/// The tiles a drawing draws (since 2.11): taken one at a time - each
+/// the next not yet taken - by the task that draws the view and by the
+/// jobs it posted, each drawing its own tile's RastPort, into which no
+/// other draws. The page is held shared meanwhile, and `shown_lock`.
+const Batch = struct {
+    sys: *sdk.interface.exec.ExecBase,
+    hb: *HTMLBase,
+    gb: *sdk.interface.graphics.GraphicsBase,
+    page: *html.Page,
+    ground: graphics.Pen,
+    /// The tiles' width (`Tiles.width`).
+    width: i32,
+    tiles: [most_tiles]*Tile = undefined,
+    count: u32 = 0,
+    /// The next to take, counted on by whoever takes it.
+    next: u32 = 0,
+    /// A tile the page would not draw: it may not be drawn in parts.
+    refused: bool = false,
+
+    /// Tiles taken and drawn till none is left: each on the page's
+    /// ground, then the page's part that scrolls with it
+    /// (`HDPL_PAGE`).
+    fn drawAll(b: *Batch) void {
+        while (true) {
+            const i = @atomicRmw(u32, &b.next, .Add, 1, .monotonic);
+            if (i >= b.count) return;
+            const tile = b.tiles[i];
+            const square = graphics.Rect{ .min_x = tile.column * b.width, .min_y = tile.row * tile_side, .max_x = (tile.column + 1) * b.width, .max_y = (tile.row + 1) * tile_side };
+            support.fill(b.gb, tile.rp.?, .{ .left = 0, .top = 0, .width = b.width, .height = tile_side }, b.ground);
+            if (!b.hb.DrawPageTagList(b.page, tile.rp.?, -square.min_x, -square.min_y, &square, &page_part)) @atomicStore(bool, &b.refused, true, .release);
+        }
+    }
+};
+
+/// A job of a drawing's tiles, on a worker of another core: what it
+/// takes of them drawn, on its own stack where it has one.
+fn drawTilesJob(job: *exec.WorkJob) callconv(.c) void {
+    const t: *TileJob = @fieldParentPtr("job", job);
+    if (t.stack) |stack| _ = t.batch.sys.StackRun(&drawAllOn, t.batch, stack, draw_stack_size) else t.batch.drawAll();
+}
+
+fn drawAllOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const b: *Batch = @ptrCast(@alignCast(arg.?));
+    b.drawAll();
+    return 0;
+}
+
+/// The tiles in `b` drawn: at once where there are more than one, the
+/// page lets several tasks draw it and there are other cores - a job
+/// posted for each but one, as many as the other cores at most, each and
+/// the task itself drawing the next tile not yet taken -, else one after
+/// another. False where the page would not draw one.
+fn drawBatch(sys: *sdk.interface.exec.ExecBase, own: *Data, tiles: *Tiles, b: *Batch) bool {
+    if (b.count == 0) return true;
+    var posted: u32 = 0;
+    var port: ?*exec.MsgPort = null;
+    if (own.shares and b.count > 1 and own.cores > 1) {
+        const others = @min(b.count - 1, own.cores - 1, most_jobs);
+        port = sys.CreateMsgPort();
+        if (port) |p| for (tiles.jobs[0..others], tiles.stacks[0..others]) |*job, *stack| {
+            if (stack.* == null) stack.* = sys.AllocVec(draw_stack_size, exec.MEMF_ANY);
+            job.* = .{ .job = .{ .message = .{ .reply_port = p }, .work = &drawTilesJob }, .batch = b, .stack = stack.* };
+            sys.PostWork(&job.job);
+            posted += 1;
+        };
+    }
+    b.drawAll();
+    if (port) |p| {
+        var back: u32 = 0;
+        while (back < posted) {
+            _ = sys.WaitPort(p);
+            while (sys.GetMsg(p)) |_| back += 1;
+        }
+        sys.DeleteMsgPort(p);
+    }
+    return !@atomicLoad(bool, &b.refused, .acquire);
+}
 
 /// The view of the page, `area` of it, put together in `to` from its
 /// tiles - those not yet drawn, or drawn before the page changed, drawn
@@ -985,17 +1147,18 @@ const Tiles = struct {
 /// that may not be drawn in parts, too large a view or no memory for its
 /// tiles; and in the first drawing after each change, which would draw
 /// every tile in view, more than the view is - a page that moves changes
-/// with each frame. From the next on, the view scrolled draws only the
-/// tiles that come into it.
+/// with each frame -, unless those are drawn at once, on as many cores as
+/// there are of them (2.11). From the next on, the view scrolled draws
+/// only the tiles that come into it - those it needs drawn at once
+/// (`drawBatch`).
 fn drawTiled(base: *Base, own: *Data, page: *html.Page, window: *graphics.RastPort, to: *graphics.RastPort, part: graphics.Rect, area: graphics.Rect) bool {
     if (!own.parts) return false;
     const gb = base.graphics_base;
     const hb = htmlOf(base);
     const tiles = tilesFor(base, own, window) orelse return false;
-    if (tiles.seen != own.painted) {
-        tiles.seen = own.painted;
-        return false;
-    }
+    const first = tiles.seen != own.painted;
+    tiles.seen = own.painted;
+    if (first and !(own.shares and own.cores > 1)) return false;
     if (tiles.whole_at) |count| if (count == own.painted) return false;
     // Whether the page may be drawn in parts: asked once for each change.
     const none: graphics.Rect = .{};
@@ -1029,11 +1192,21 @@ fn drawTiled(base: *Base, own: *Data, page: *html.Page, window: *graphics.RastPo
         const down: u32 = @intCast(@divFloor(area.max_y - area.min_y + tile_side - 1, tile_side) + 1);
         const budget = @min(most_tiles, @max(needed, across * (down + 2)));
         if (needed > most_tiles) return false;
+        // The first drawing after a change in tiles only where they are
+        // drawn at once, a core for each.
+        if (first and (needed < 2 or needed > own.cores)) return false;
         tiles.stamp +%= 1;
         // Those there already kept from being taken for others.
         for (tiles.at[0..tiles.count]) |*t| {
             if (t.column >= first_column and t.column <= last_column and t.row >= first_row and t.row <= last_row) t.used = tiles.stamp;
         }
+        // The tiles in view, and those of them to draw: drawn, at once
+        // where they are several (`drawBatch`), before the view is put
+        // together.
+        var shown: [most_tiles]*Tile = undefined;
+        var shown_count: usize = 0;
+        const batch = &tiles.batch;
+        batch.* = .{ .sys = base.sys_base, .hb = hb, .gb = gb, .page = page, .ground = own.screen.ground, .width = width };
         var row = first_row;
         while (row <= last_row) : (row += 1) {
             var column = first_column;
@@ -1043,28 +1216,35 @@ fn drawTiled(base: *Base, own: *Data, page: *html.Page, window: *graphics.RastPo
                     return false;
                 };
                 tile.used = tiles.stamp;
-                const square = graphics.Rect{ .min_x = column * width, .min_y = row * tile_side, .max_x = (column + 1) * width, .max_y = (row + 1) * tile_side };
+                shown[shown_count] = tile;
+                shown_count += 1;
                 if (!tile.drawn or tile.painted != own.painted) {
-                    support.fill(gb, tile.rp.?, .{ .left = 0, .top = 0, .width = width, .height = tile_side }, own.screen.ground);
-                    if (!hb.DrawPageTagList(page, tile.rp.?, -square.min_x, -square.min_y, &square, &page_part)) {
-                        tiles.whole_at = own.painted;
-                        forgetTiles(gb, tiles);
-                        return false;
-                    }
-                    tile.drawn = true;
-                    tile.painted = own.painted;
+                    batch.tiles[batch.count] = tile;
+                    batch.count += 1;
                 }
-                const from = graphics.Rect{
-                    .min_x = @max(square.min_x, want.min_x),
-                    .min_y = @max(square.min_y, want.min_y),
-                    .max_x = @min(square.max_x, want.max_x),
-                    .max_y = @min(square.max_y, want.max_y),
-                };
-                gb.BltBitMapRastPort(tile.surface.?, from.min_x - square.min_x, from.min_y - square.min_y, to, from.min_x - left, from.min_y - top, from.max_x - from.min_x, from.max_y - from.min_y);
             }
         }
+        if (!drawBatch(base.sys_base, own, tiles, batch)) {
+            tiles.whole_at = own.painted;
+            forgetTiles(gb, tiles);
+            return false;
+        }
+        for (batch.tiles[0..batch.count]) |tile| {
+            tile.drawn = true;
+            tile.painted = own.painted;
+        }
+        for (shown[0..shown_count]) |tile| {
+            const square = graphics.Rect{ .min_x = tile.column * width, .min_y = tile.row * tile_side, .max_x = (tile.column + 1) * width, .max_y = (tile.row + 1) * tile_side };
+            const from = graphics.Rect{
+                .min_x = @max(square.min_x, want.min_x),
+                .min_y = @max(square.min_y, want.min_y),
+                .max_x = @min(square.max_x, want.max_x),
+                .max_y = @min(square.max_y, want.max_y),
+            };
+            gb.BltBitMapRastPort(tile.surface.?, from.min_x - square.min_x, from.min_y - square.min_y, to, from.min_x - left, from.min_y - top, from.max_x - from.min_x, from.max_y - from.min_y);
+        }
         trimTiles(gb, tiles, budget);
-    }
+    } else if (first) return false;
     if (own.moves) _ = hb.DrawPageTagList(page, to, -left, -top, &area, &moving_part);
     _ = hb.DrawPageTagList(page, to, -left, -top, &area, &viewport_part);
     return true;

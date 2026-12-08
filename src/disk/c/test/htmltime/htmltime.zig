@@ -50,7 +50,15 @@
 //! together from tiles held against it drawn whole, pixel by pixel; and
 //! each of the thirty links hovered again, the view before drawn whole
 //! and where it damaged drawn again over it, held against the view after
-//! drawn whole.
+//! drawn whole. (1.6) The views a page apart down the page, each put
+//! together from tiles as html.datatype 2.11 puts them together after a
+//! change and as the reader pages down - the first view's tiles all
+//! drawn, the next's those that come into it -: one after another on the
+//! task, and (with html.library 1.23) at once, a job for each tile but
+//! one posted to the other cores (`PostWork`) on a stack of its own,
+//! each job and the task drawing the next tile not yet taken; the first
+//! view's time and a page down's, the tiles' part of each and the views
+//! drawn whole, each view held against it drawn whole.
 //! With each the time, and
 //! what the page keeps:
 //! the memory free before it was made less the memory free after - its
@@ -80,7 +88,7 @@ const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLTime";
-const VERSION_STRING = "\x00$VER: HTMLTime 1.5 (08.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLTime 1.6 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N";
@@ -128,6 +136,10 @@ const MSG_UNLIKE = "    put together against drawn whole: %lu pixels unlike, in 
 const MSG_NOTILES = "    not in tiles: the page may not be drawn in parts\n";
 const MSG_NOTILEROOM = "    not in tiles: no room for them\n";
 const MSG_GONE = "  disposed of: %lu KB not given back\n";
+const MSG_PAGED = "  the views a page apart in tiles drawn anew, %lu views, %lu tiles: one after another the first in %lu us (its tiles %lu), a page down %lu us (its tiles %lu; %lu at most)\n";
+const MSG_PAGED_AT_ONCE = "    at once on %lu cores: the first in %lu us (its tiles %lu), a page down %lu us (its tiles %lu; %lu at most)\n";
+const MSG_PAGED_WHOLE = "    drawn whole: the first in %lu us, a page down %lu us\n";
+const MSG_PAGED_UNLIKE = "    put together against drawn whole: %lu pixels unlike in %lu of %lu views one after another, %lu in %lu at once\n";
 const MSG_FRAMES = "  its animations, %lu frames: %lu us a frame; %lu drew again, the rows of tiles they touch in %lu us; %lu moved only the boxes that move, those drawn over the tiles in %lu us\n";
 
 /// Microseconds of timer.device's E-clock.
@@ -615,6 +627,212 @@ fn timeWheel(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, sta
     if (check != null) _ = Printf(dl, MSG_UNLIKE, .{ unlike, unlike_views, notches });
 }
 
+/// Whether several tasks may draw a page's pieces at once (1.23).
+fn shares(hb: *HTMLBase) bool {
+    return hb.lib().revision >= 23 or hb.lib().version > html.HTML_VERSION;
+}
+
+/// The most jobs posted for a view's tiles, beside the task.
+const most_jobs = 15;
+/// The stack each job draws on, as html.datatype 2.11 gives its jobs: a
+/// page's drawing may go deeper than an exec worker's stack.
+const job_stack = 64 * 1024;
+
+/// A job that draws tiles of a view, on a stack of its own.
+const TileJob = struct {
+    work: exec.WorkJob,
+    batch: *Batch,
+    stack: ?*anyopaque,
+};
+
+/// The tiles a view needs drawn, taken one at a time - each the next not
+/// yet taken - by the task and the jobs it posted, as html.datatype 2.11
+/// takes them.
+const Batch = struct {
+    sys: *ExecBase,
+    hb: *HTMLBase,
+    gb: *GraphicsBase,
+    page: *html.Page,
+    ground: u32,
+    band: i32,
+    tiles: [most_down * most_across]Stage = undefined,
+    squares: [most_down * most_across]graphics.Rect = undefined,
+    count: u32 = 0,
+    next: u32 = 0,
+
+    fn drawAll(b: *Batch) void {
+        const ground = [_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = b.ground }, .{} };
+        while (true) {
+            const i = @atomicRmw(u32, &b.next, .Add, 1, .monotonic);
+            if (i >= b.count) return;
+            const tile = b.tiles[i];
+            const square = b.squares[i];
+            b.gb.SetRPAttrs(tile.rp, &ground);
+            b.gb.RectFill(tile.rp, &.{ .max_x = b.band, .max_y = tile_side });
+            _ = b.hb.DrawPageTagList(b.page, tile.rp, -square.min_x, -square.min_y, &square, &page_part);
+        }
+    }
+
+    fn job(work: *exec.WorkJob) callconv(.c) void {
+        const t: *TileJob = @fieldParentPtr("work", work);
+        if (t.stack) |stack| _ = t.batch.sys.StackRun(&drawAllOn, t.batch, stack, job_stack) else t.batch.drawAll();
+    }
+
+    fn drawAllOn(arg: ?*anyopaque) callconv(.c) i32 {
+        const b: *Batch = @ptrCast(@alignCast(arg.?));
+        b.drawAll();
+        return 0;
+    }
+
+    /// Drawn: at once where `cores` is more than one and there is more
+    /// than one tile, else one after another.
+    fn draw(b: *Batch, sys: *ExecBase, cores: u32, jobs: []TileJob, stacks: []?*anyopaque) void {
+        b.next = 0;
+        var posted: u32 = 0;
+        var port: ?*exec.MsgPort = null;
+        if (cores > 1 and b.count > 1) {
+            port = sys.CreateMsgPort();
+            const others = @min(b.count - 1, cores - 1, jobs.len);
+            if (port) |p| for (jobs[0..others], stacks[0..others]) |*t, *stack| {
+                if (stack.* == null) stack.* = sys.AllocVec(job_stack, exec.MEMF_ANY);
+                t.* = .{ .work = .{ .message = .{ .reply_port = p }, .work = &job }, .batch = b, .stack = stack.* };
+                sys.PostWork(&t.work);
+                posted += 1;
+            };
+        }
+        b.drawAll();
+        if (port) |p| {
+            var back: u32 = 0;
+            while (back < posted) {
+                _ = sys.WaitPort(p);
+                while (sys.GetMsg(p)) |_| back += 1;
+            }
+            sys.DeleteMsgPort(p);
+        }
+    }
+};
+
+/// The views a page apart down the page, each put together from tiles
+/// as html.datatype 2.11 does after a change and as the reader pages
+/// down: the first view's tiles all drawn, then those that come into
+/// each view; `cores` drawing them at once, one after another for 1.
+/// The first view's time and the page downs', the tiles' part of each,
+/// the longest page down; how many tiles drawn, pixels unlike against
+/// the views drawn whole, in how many views, and the time of the views
+/// drawn whole.
+const Paged = struct { first: u64 = 0, first_tiles: u64 = 0, total: u64 = 0, total_tiles: u64 = 0, longest: u64 = 0, whole_first: u64 = 0, whole_total: u64 = 0, views: u64 = 0, drawn: u64 = 0, unlike: u64 = 0, unlike_views: u64 = 0 };
+
+fn pageDown(sys: *ExecBase, hb: *HTMLBase, tb: *TimerBase, show: *const Show, stage: Stage, check: ?Stage, page: *html.Page, most: i32, band: i32, across: usize, down: usize, tiles: *[most_down][most_across]?Stage, batch: *Batch, jobs: []TileJob, stacks: []?*anyopaque, cores: u32) Paged {
+    const gb = show.gb;
+    const view: i32 = @intCast(show.height);
+    const width: i32 = @intCast(show.width);
+    var rows: [most_down]i32 = @splat(-1);
+    var out: Paged = .{};
+    const ground = [_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = show.screen.ground }, .{} };
+    var damage: graphics.Rect = .{};
+    var y: i32 = 0;
+    while (true) : (y += view) {
+        const at = @min(y, most);
+        const start = now(tb);
+        _ = hb.ScrollNode(page, null, 0, at, &damage);
+        gb.SetRPAttrs(stage.rp, &ground);
+        gb.RectFill(stage.rp, &.{ .max_x = width, .max_y = view });
+        // The rows that come into the view drawn, then the view put
+        // together.
+        batch.count = 0;
+        var row: i32 = @divFloor(at, tile_side);
+        while (row * tile_side < at + view) : (row += 1) {
+            const slot: usize = @intCast(@mod(row, @as(i32, @intCast(down))));
+            if (rows[slot] == row) continue;
+            for (tiles[slot][0..across], 0..) |t, column| {
+                const left: i32 = @as(i32, @intCast(column)) * band;
+                batch.tiles[batch.count] = t.?;
+                batch.squares[batch.count] = .{ .min_x = left, .min_y = row * tile_side, .max_x = left + band, .max_y = (row + 1) * tile_side };
+                batch.count += 1;
+            }
+            rows[slot] = row;
+        }
+        const drawing = now(tb);
+        batch.draw(sys, cores, jobs, stacks);
+        const tiles_took = now(tb) - drawing;
+        out.drawn += batch.count;
+        row = @divFloor(at, tile_side);
+        while (row * tile_side < at + view) : (row += 1) {
+            const slot: usize = @intCast(@mod(row, @as(i32, @intCast(down))));
+            const top = @max(row * tile_side, at);
+            const bottom = @min((row + 1) * tile_side, at + view);
+            for (tiles[slot][0..across], 0..) |t, column| {
+                const left: i32 = @as(i32, @intCast(column)) * band;
+                gb.BltBitMapRastPort(t.?.surface, 0, top - row * tile_side, stage.rp, left, top - at, @min(band, width - left), bottom - top);
+            }
+        }
+        const area = graphics.Rect{ .min_y = at, .max_x = width, .max_y = at + view };
+        if (moves(hb)) _ = hb.DrawPageTagList(page, stage.rp, 0, -at, &area, &moving_part);
+        _ = hb.DrawPageTagList(page, stage.rp, 0, -at, &area, &viewport_part);
+        const took = now(tb) - start;
+        if (out.views == 0) {
+            out.first = took;
+            out.first_tiles = tiles_took;
+        } else {
+            out.total += took;
+            out.total_tiles += tiles_took;
+            out.longest = @max(out.longest, took);
+        }
+        out.views += 1;
+        if (check) |c| {
+            const whole = now(tb);
+            drawView(hb, show, c, page, at, 0, view);
+            const whole_took = now(tb) - whole;
+            if (out.views == 1) out.whole_first = whole_took else out.whole_total += whole_took;
+            const differ = unlikePixels(stage.surface, c.surface);
+            out.unlike += differ;
+            if (differ > 0) out.unlike_views += 1;
+        }
+        if (at == most) break;
+    }
+    return out;
+}
+
+/// The views a page apart, put together from tiles drawn anew one after
+/// another and (with 1.23) at once, timed and held against the views
+/// drawn whole.
+fn timePaged(sys: *ExecBase, hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, stage: Stage, page: *html.Page, most: i32, page_w: i32) void {
+    const gb = show.gb;
+    const view: i32 = @intCast(show.height);
+    const width: i32 = @intCast(show.width);
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, 0, &damage);
+    const none: graphics.Rect = .{};
+    if (!hb.DrawPageTagList(page, stage.rp, 0, 0, &none, &page_part)) return;
+    const band = std.math.clamp(@divFloor(page_w + 63, 64) * 64, 64, most_width);
+    const across: usize = @intCast(@divFloor(width + band - 1, band));
+    const down: usize = @as(usize, @intCast(@divFloor(view + tile_side - 1, tile_side))) + 2;
+    if (across > most_across or down > most_down) return;
+    var tiles: [most_down][most_across]?Stage = @splat(@splat(null));
+    defer for (&tiles) |*row| for (row) |t| if (t) |made| made.free(gb);
+    const tile_show = Show{ .gb = gb, .screen = show.screen, .friend = show.friend, .width = @intCast(band), .height = tile_side };
+    for (tiles[0..down]) |*row| for (row[0..across]) |*t| {
+        t.* = Stage.make(gb, &tile_show) orelse return;
+    };
+    const check = Stage.make(gb, show);
+    defer if (check) |c| c.free(gb);
+    var batch = Batch{ .sys = sys, .hb = hb, .gb = gb, .page = page, .ground = show.screen.ground, .band = band };
+    var jobs: [most_jobs]TileJob = undefined;
+    var stacks: [most_jobs]?*anyopaque = @splat(null);
+    defer for (stacks) |kept| if (kept) |stack| sys.FreeVec(stack);
+    const alone = pageDown(sys, hb, tb, show, stage, check, page, most, band, across, down, &tiles, &batch, &jobs, &stacks, 1);
+    const downs = @max(alone.views - 1, 1);
+    _ = Printf(dl, MSG_PAGED, .{ alone.views, alone.drawn, alone.first, alone.first_tiles, alone.total / downs, alone.total_tiles / downs, alone.longest });
+    var together: Paged = .{};
+    const cores = sys.CoreCount();
+    if (shares(hb) and cores > 1) {
+        together = pageDown(sys, hb, tb, show, stage, check, page, most, band, across, down, &tiles, &batch, &jobs, &stacks, cores);
+        _ = Printf(dl, MSG_PAGED_AT_ONCE, .{ @as(u64, cores), together.first, together.first_tiles, together.total / downs, together.total_tiles / downs, together.longest });
+    }
+    if (check != null) _ = Printf(dl, MSG_PAGED_WHOLE, .{ alone.whole_first, alone.whole_total / downs });
+    if (check != null) _ = Printf(dl, MSG_PAGED_UNLIKE, .{ alone.unlike, alone.unlike_views, alone.views, together.unlike, together.unlike_views });
+}
+
 /// How many pixels two pictures of a size and a format differ in.
 fn unlikePixels(a: *const rtg.Surface, b: *const rtg.Surface) u64 {
     const size: usize = switch (a.format) {
@@ -716,6 +934,7 @@ fn timePage(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, documen
 
     if (hb.lib().revision >= 15 or hb.lib().version > html.HTML_VERSION) {
         timeWheel(hb, dl, tb, show, stage, page, most, @intCast(page_w));
+        timePaged(sys, hb, dl, tb, show, stage, page, most, @intCast(page_w));
         // The view where the scrolls left it, as 1.2 laid it out again.
         var damage: graphics.Rect = .{};
         _ = hb.ScrollNode(page, null, 0, @divTrunc(most * (scroll_places - 1), scroll_places), &damage);

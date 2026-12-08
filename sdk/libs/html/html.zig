@@ -580,16 +580,19 @@ pub const HDPL_ALL: u32 = 0;
 /// `HDPA_Layer`: what scrolls with the page - all of it but what is
 /// bound to the viewport (`fixed` to it, `sticky` in it, a background
 /// fixed to it) and, since 1.18, what is drawn over that; since 1.20 the
-/// boxes that move without the groups that move (`HDPL_MOVING`).
+/// boxes that move without the groups that move (`HDPL_MOVING`). Since
+/// 1.23 drawn by several tasks at once, while the page is held from
+/// changes.
 pub const HDPL_PAGE: u32 = 1;
 /// `HDPA_Layer`: what is bound to the viewport, where it is now, and
 /// (since 1.18) what scrolls with the page but is drawn over it, over
-/// what is in the RastPort.
+/// what is in the RastPort. Since 1.23 drawn by several tasks at once,
+/// as `HDPL_PAGE` is.
 pub const HDPL_VIEWPORT: u32 = 2;
 /// `HDPA_Layer` (since 1.20): the boxes whose animations or transitions
 /// move or fade them, as they are now, from pixels the page keeps of
 /// them, over what is in the RastPort - drawn after `HDPL_PAGE` and
-/// before `HDPL_VIEWPORT`.
+/// before `HDPL_VIEWPORT`. One task's at a time: it keeps what it draws.
 pub const HDPL_MOVING: u32 = 3;
 
 /// `HPA_Look`: a page with no look of its own - no style sheet, no
