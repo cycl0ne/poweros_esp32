@@ -3,13 +3,14 @@
 //! case, its class, the cells it takes, how it stands to the emoji, the
 //! letter under its marks, its mirror, what two characters compose to -
 //! and of a text, where its clusters, lines and words break and how two
-//! texts compare once folded.
+//! texts compare once folded; and the sets of characters a property
+//! names.
 //!
 //! The calls answer from constant tables, Unicode 18.0.0, which
 //! tools/foldgen writes; they keep no state, so any task, and an
-//! interrupt, may call them at once. Each call is a file of its own in
-//! the folder of its area - `case/`, `chars/`, `clusters/`, `compare/`,
-//! `breaks/`. The jump table is unicode_lvo.zig, the ROM tag and init
+//! interrupt, may call them at once (`FoldCharSet`, which allocates,
+//! aside). Each call is a file of its own in the folder of its area -
+//! `case/`, `chars/`, `clusters/`, `compare/`, `breaks/`, `sets/`. The jump table is unicode_lvo.zig, the ROM tag and init
 //! unicode_init.zig, the base unicode_base.zig. This file holds the
 //! names the rest of the kernel reaches the library by, and the tests of
 //! the calls.
@@ -176,5 +177,502 @@ test "breaks: the places a line may break at, and where words begin and end" {
     count = 0;
     while (ub.NextWordBreak(&words, &at)) : (count += 1) found[count] = at;
     try testing.expectEqualSlices(usize, &.{ 5, 6, 10, 11 }, found[0..count]);
+    try tearDown(ub);
+}
+
+test "sets: names, counts, a capacity too small, strings, a set folded, through the jump table" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    var ranges: [4][2]u32 = undefined;
+    try testing.expectEqual(@as(u32, 1), ub.GetCharSet("ASCII", null, 0, &ranges, ranges.len));
+    try testing.expectEqual([2]u32{ 0, 0x7F }, ranges[0]);
+    try testing.expectEqual(@as(u32, 1), ub.GetCharSet("Any", null, 0, &ranges, ranges.len));
+    try testing.expectEqual([2]u32{ 0, 0x10FFFF }, ranges[0]);
+    // Upper case letters: A-Z first, then À-Ö; the count is all of them.
+    const upper = ub.GetCharSet("General_Category", "Lu", 0, null, 0);
+    try testing.expect(upper > 600);
+    try testing.expectEqual(upper, ub.GetCharSet("gc", "Uppercase_Letter", 0, &ranges, 2));
+    try testing.expectEqual([2]u32{ 'A', 'Z' }, ranges[0]);
+    try testing.expectEqual([2]u32{ 0xC0, 0xD6 }, ranges[1]);
+    try testing.expectEqual(upper, ub.GetCharSet("Lu", null, 0, null, 0));
+    try testing.expectEqual(upper, ub.GetCharSet("general category", "uppercase-letter", unicode.CHARSET_LOOSE, null, 0));
+    try testing.expectEqual(unicode.CHARSET_UNKNOWN, ub.GetCharSet("general category", "Lu", 0, null, 0));
+    try testing.expectEqual(unicode.CHARSET_UNKNOWN, ub.GetCharSet("gc", "Greek", 0, null, 0));
+    try testing.expectEqual(unicode.CHARSET_UNKNOWN, ub.GetCharSet("Greek", null, 0, null, 0)); // a script needs its property
+    // Short, long and loose names are one set; an `is` in front is passed over.
+    const alphabetic = ub.GetCharSet("Alphabetic", null, 0, null, 0);
+    try testing.expectEqual(alphabetic, ub.GetCharSet("Alpha", null, 0, null, 0));
+    try testing.expectEqual(alphabetic, ub.GetCharSet("isAlphabetic", null, unicode.CHARSET_LOOSE, null, 0));
+    try testing.expectEqual(unicode.CHARSET_UNKNOWN, ub.GetCharSet("alpha", null, 0, null, 0));
+    try testing.expectEqual(ub.GetCharSet("sc", "Greek", 0, null, 0), ub.GetCharSet("Script", "Grek", 0, null, 0));
+    try testing.expect(ub.GetCharSet("scx", "Grek", 0, null, 0) > ub.GetCharSet("sc", "Grek", 0, null, 0));
+    try testing.expectEqual(@as(u32, 10), ub.GetCharSet("White_Space", null, 0, &ranges, 1)); // the first only written
+    try testing.expectEqual([2]u32{ 9, 13 }, ranges[0]);
+
+    // Strings: a flag is two regional indicators; one character alone is a set's.
+    var flags: [256]u8 = undefined;
+    const size = ub.GetCharStrings("RGI_Emoji_Flag_Sequence", 0, null, 0);
+    try testing.expect(size > 8 * 200);
+    var big: [4096]u8 = undefined;
+    try testing.expectEqual(size, ub.GetCharStrings("RGI_Emoji_Flag_Sequence", 0, &big, big.len));
+    try testing.expect(std.mem.indexOf(u8, big[0..size], "\x00\u{1F1E9}\u{1F1EA}\x00") != null);
+    try testing.expectEqualSlices(u8, "\x00\x00", big[size - 2 .. size]);
+    try testing.expectEqual(size, ub.GetCharStrings("RGI_Emoji_Flag_Sequence", 0, &flags, flags.len)); // too small: nothing written
+    try testing.expectEqual(unicode.CHARSET_UNKNOWN, ub.GetCharStrings("Emoji", 0, null, 0));
+    try testing.expect(ub.GetCharSet("Basic_Emoji", null, 0, null, 0) > 50);
+    try testing.expectEqual(@as(u32, 0), ub.GetCharSet("RGI_Emoji_Flag_Sequence", null, 0, null, 0));
+    var whole: u32 = 1;
+    for ([_][*:0]const u8{ "Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence" }) |name| {
+        whole += ub.GetCharStrings(name, 0, null, 0) - 1;
+    }
+    try testing.expectEqual(whole, ub.GetCharStrings("RGI_Emoji", 0, null, 0));
+
+    // A-Z folds to a-z; ẞ to ß; ß has no upper case of one character,
+    // ſ none outside ASCII.
+    const capitals = [_][2]u32{.{ 'A', 'Z' }};
+    try testing.expectEqual(@as(u32, 1), ub.FoldCharSet(&capitals, 1, unicode.CHARSET_FOLD, &ranges, ranges.len));
+    try testing.expectEqual([2]u32{ 'a', 'z' }, ranges[0]);
+    const small = [_][2]u32{.{ 'a', 'z' }};
+    try testing.expectEqual(@as(u32, 1), ub.FoldCharSet(&small, 1, unicode.CHARSET_UPPER, &ranges, ranges.len));
+    try testing.expectEqual([2]u32{ 'A', 'Z' }, ranges[0]);
+    const sharp = [_][2]u32{ .{ 0xDF, 0xDF }, .{ 0x17F, 0x17F }, .{ 0x1E9E, 0x1E9E } };
+    try testing.expectEqual(@as(u32, 2), ub.FoldCharSet(&sharp, 3, unicode.CHARSET_FOLD, &ranges, ranges.len));
+    try testing.expectEqualSlices([2]u32, &.{ .{ 's', 's' }, .{ 0xDF, 0xDF } }, ranges[0..2]);
+    try testing.expectEqual(@as(u32, 3), ub.FoldCharSet(&sharp, 3, unicode.CHARSET_UPPER, &ranges, ranges.len));
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0xDF, 0xDF }, .{ 0x17F, 0x17F }, .{ 0x1E9E, 0x1E9E } }, ranges[0..3]);
+    try testing.expectEqual(unicode.CHARSET_UNKNOWN, ub.FoldCharSet(&sharp, 3, 7, null, 0));
+    try testing.expectEqual(@as(u32, 0), ub.FoldCharSet(&sharp, 0, unicode.CHARSET_FOLD, null, 0));
+    try tearDown(ub);
+}
+
+/// One of Unicode's files, read whole; null when they are not fetched.
+fn ucdFile(name: []const u8) !?[]u8 {
+    const test_options = @import("test_options");
+    if (test_options.unicode_dir.len == 0) return null;
+    var path_buffer: [1024]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ test_options.unicode_dir, name });
+    return std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(16 << 20)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => err,
+    };
+}
+
+/// A line of a file of Unicode's: its code points and its first two
+/// fields.
+const UcdLine = struct { first: u32, last: u32, fields: [2][]const u8 };
+
+fn ucdLine(raw: []const u8) !?UcdLine {
+    const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+    if (line.len == 0) return null;
+    var parts = std.mem.splitScalar(u8, line, ';');
+    const span = std.mem.trim(u8, parts.next().?, " ");
+    const dots = std.mem.indexOf(u8, span, "..");
+    var found: UcdLine = .{ .first = try std.fmt.parseInt(u32, span[0 .. dots orelse span.len], 16), .last = 0, .fields = .{ "", "" } };
+    found.last = if (dots) |at| try std.fmt.parseInt(u32, span[at + 2 ..], 16) else found.first;
+    for (&found.fields) |*field| field.* = std.mem.trim(u8, parts.next() orelse break, " ");
+    return found;
+}
+
+/// A set from the library, sorted, none overlapping or touching
+/// another; the caller frees it.
+fn charSet(ub: *sdk.interface.unicode.UnicodeBase, name: []const u8, value: ?[]const u8) ![][2]u32 {
+    const name_z = try testing.allocator.dupeZ(u8, name);
+    defer testing.allocator.free(name_z);
+    const value_z = if (value) |text| try testing.allocator.dupeZ(u8, text) else null;
+    defer if (value_z) |text| testing.allocator.free(text);
+    const count = ub.GetCharSet(name_z, if (value_z) |text| text.ptr else null, 0, null, 0);
+    if (count >= unicode.CHARSET_NOMEMORY) {
+        std.debug.print("no set {s} {s}\n", .{ name, value orelse "" });
+        return error.NoSet;
+    }
+    const ranges = try testing.allocator.alloc([2]u32, count);
+    errdefer testing.allocator.free(ranges);
+    try testing.expectEqual(count, ub.GetCharSet(name_z, if (value_z) |text| text.ptr else null, 0, ranges.ptr, count));
+    for (ranges, 0..) |range, at| {
+        try testing.expect(range[0] <= range[1] and range[1] <= 0x10FFFF);
+        if (at > 0) try testing.expect(range[0] > ranges[at - 1][1] + 1);
+    }
+    return ranges;
+}
+
+/// Ranges sorted and made one where they overlap or touch.
+fn mergedRanges(ranges: *std.ArrayList([2]u32)) void {
+    std.mem.sort([2]u32, ranges.items, {}, struct {
+        fn lessThan(_: void, a: [2]u32, b: [2]u32) bool {
+            return a[0] < b[0];
+        }
+    }.lessThan);
+    var kept: usize = 0;
+    for (ranges.items) |range| {
+        if (kept > 0 and range[0] <= ranges.items[kept - 1][1] + 1) {
+            ranges.items[kept - 1][1] = @max(ranges.items[kept - 1][1], range[1]);
+        } else {
+            ranges.items[kept] = range;
+            kept += 1;
+        }
+    }
+    ranges.shrinkRetainingCapacity(kept);
+}
+
+fn setSize(ranges: []const [2]u32) u64 {
+    var size: u64 = 0;
+    for (ranges) |range| size += range[1] - range[0] + 1;
+    return size;
+}
+
+/// Whether the ranges hold `char`, `cursor` kept between calls whose
+/// characters only go up.
+fn holdsAt(ranges: []const [2]u32, cursor: *usize, char: u32) bool {
+    while (cursor.* < ranges.len and ranges[cursor.*][1] < char) cursor.* += 1;
+    return cursor.* < ranges.len and ranges[cursor.*][0] <= char;
+}
+
+test "sets: every binary property against Unicode's files, and a look-up at each of its edges" {
+    const sets = @import("sets/_sets.zig");
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    var listed: std.StringArrayHashMapUnmanaged(std.ArrayList([2]u32)) = .empty;
+    defer {
+        for (listed.values()) |*ranges| ranges.deinit(allocator);
+        listed.deinit(allocator);
+    }
+    var texts: [5]?[]u8 = @splat(null);
+    defer for (texts) |text| if (text) |bytes| allocator.free(bytes);
+    for ([_][]const u8{ "PropList.txt", "DerivedCoreProperties.txt", "DerivedBinaryProperties.txt", "DerivedNormalizationProps.txt", "emoji-data.txt" }, 0..) |file, at| {
+        texts[at] = try ucdFile(file) orelse return error.SkipZigTest;
+        var lines = std.mem.splitScalar(u8, texts[at].?, '\n');
+        while (lines.next()) |raw| {
+            const line = try ucdLine(raw) orelse continue;
+            if (line.fields[1].len != 0) continue;
+            const entry = try listed.getOrPut(allocator, line.fields[0]);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            try entry.value_ptr.append(allocator, .{ line.first, line.last });
+        }
+    }
+    var checked: usize = 0;
+    for (listed.keys(), listed.values()) |name, *expected| {
+        const name_z = try allocator.dupeZ(u8, name);
+        defer allocator.free(name_z);
+        if (ub.GetCharSet(name_z, null, 0, null, 0) == unicode.CHARSET_UNKNOWN) continue; // not one a pattern names
+        mergedRanges(expected);
+        const got = try charSet(ub, name, null);
+        defer allocator.free(got);
+        try testing.expectEqualSlices([2]u32, expected.items, got);
+        const number = sets.find(name_z, false, &.{.binary}).?.number;
+        for (expected.items) |range| {
+            try testing.expect(sets.holds(number, range[0]) and sets.holds(number, range[1]));
+            if (range[0] > 0) try testing.expect(!sets.holds(number, range[0] - 1));
+            try testing.expect(!sets.holds(number, range[1] + 1));
+        }
+        checked += 1;
+    }
+    try testing.expectEqual(@as(usize, 50), checked);
+    try testing.expect(sets.holds(sets.assigned, 'A') and !sets.holds(sets.assigned, 0x378));
+    try tearDown(ub);
+}
+
+test "sets: every general category and group against UnicodeData.txt" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const data = try ucdFile("UnicodeData.txt") orelse return error.SkipZigTest;
+    defer allocator.free(data);
+    const aliases = try ucdFile("PropertyValueAliases.txt") orelse return error.SkipZigTest;
+    defer allocator.free(aliases);
+    const names = [_][]const u8{ "Cn", "Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po", "Sm", "Sc", "Sk", "So", "Zs", "Zl", "Zp", "Cc", "Cf", "Cs", "Co" };
+    const category_of = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(category_of);
+    @memset(category_of, 0);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    var range_first: u32 = 0;
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, ';');
+        const code = std.fmt.parseInt(u32, fields.next().?, 16) catch continue;
+        const name = fields.next().?;
+        const short = fields.next().?;
+        const category: u8 = for (names, 0..) |known, at| {
+            if (std.mem.eql(u8, known, short)) break @intCast(at);
+        } else return error.NoCategory;
+        if (std.mem.endsWith(u8, name, ", First>")) {
+            range_first = code;
+        } else if (std.mem.endsWith(u8, name, ", Last>")) {
+            @memset(category_of[range_first .. code + 1], category);
+        } else {
+            category_of[code] = category;
+        }
+    }
+    var all: [names.len][][2]u32 = undefined;
+    for (names, 0..) |name, at| all[at] = try charSet(ub, "gc", name);
+    defer for (all) |ranges| allocator.free(ranges);
+    var cursors: [names.len]usize = @splat(0);
+    var total: u64 = 0;
+    for (all) |ranges| total += setSize(ranges);
+    try testing.expectEqual(@as(u64, 0x110000), total);
+    for (category_of, 0..) |category, char| {
+        if (!holdsAt(all[category], &cursors[category], @intCast(char))) {
+            std.debug.print("U+{X}: not in {s}\n", .{ char, names[category] });
+            return error.NotInCategory;
+        }
+    }
+    // The groups: as large as their members together, and every member in.
+    var groups: usize = 0;
+    var alias_lines = std.mem.splitScalar(u8, aliases, '\n');
+    while (alias_lines.next()) |raw| {
+        if (!std.mem.startsWith(u8, raw, "gc ;")) continue;
+        const hash = std.mem.indexOfScalar(u8, raw, '#') orelse continue;
+        var fields = std.mem.splitScalar(u8, raw[0..hash], ';');
+        _ = fields.next();
+        const group_name = std.mem.trim(u8, fields.next().?, " ");
+        const long_name = std.mem.trim(u8, fields.next().?, " ");
+        const group = try charSet(ub, "gc", group_name);
+        defer allocator.free(group);
+        const long_z = try allocator.dupeZ(u8, long_name);
+        defer allocator.free(long_z);
+        try testing.expectEqual(@as(u32, @intCast(group.len)), ub.GetCharSet("gc", long_z, 0, null, 0));
+        var members = std.mem.tokenizeAny(u8, raw[hash + 1 ..], " |");
+        var size: u64 = 0;
+        while (members.next()) |member| {
+            const at = for (names, 0..) |known, number| {
+                if (std.mem.eql(u8, known, member)) break number;
+            } else return error.NoMember;
+            size += setSize(all[at]);
+            var cursor: usize = 0;
+            for (all[at]) |range| try testing.expect(holdsAt(group, &cursor, range[0]) and holdsAt(group, &cursor, range[1]));
+        }
+        try testing.expectEqual(size, setSize(group));
+        groups += 1;
+    }
+    try testing.expectEqual(@as(usize, 8), groups);
+    try tearDown(ub);
+}
+
+test "sets: every script and its extensions against Scripts.txt and ScriptExtensions.txt" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const aliases = try ucdFile("PropertyValueAliases.txt") orelse return error.SkipZigTest;
+    defer allocator.free(aliases);
+    const scripts_text = try ucdFile("Scripts.txt") orelse return error.SkipZigTest;
+    defer allocator.free(scripts_text);
+    const extensions_text = try ucdFile("ScriptExtensions.txt") orelse return error.SkipZigTest;
+    defer allocator.free(extensions_text);
+
+    // The scripts, by their short and long names.
+    var shorts: std.ArrayList([]const u8) = .empty;
+    defer shorts.deinit(allocator);
+    var longs: std.ArrayList([]const u8) = .empty;
+    defer longs.deinit(allocator);
+    var alias_lines = std.mem.splitScalar(u8, aliases, '\n');
+    while (alias_lines.next()) |raw| {
+        if (!std.mem.startsWith(u8, raw, "sc ;")) continue;
+        var fields = std.mem.splitScalar(u8, raw, ';');
+        _ = fields.next();
+        try shorts.append(allocator, std.mem.trim(u8, fields.next().?, " \r"));
+        try longs.append(allocator, std.mem.trim(u8, fields.next().?, " \r"));
+    }
+    const numberOf = struct {
+        fn of(names: []const []const u8, name: []const u8) !u8 {
+            for (names, 0..) |known, at| {
+                if (std.mem.eql(u8, known, name)) return @intCast(at);
+            }
+            return error.NoScript;
+        }
+    }.of;
+    const script_of = try allocator.alloc(u8, 0x110000);
+    defer allocator.free(script_of);
+    @memset(script_of, try numberOf(longs.items, "Unknown"));
+    var lines = std.mem.splitScalar(u8, scripts_text, '\n');
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        @memset(script_of[line.first .. line.last + 1], try numberOf(longs.items, line.fields[0]));
+    }
+    // Each character's extensions: the number of its line, 0 for none.
+    const extension_of = try allocator.alloc(u16, 0x110000);
+    defer allocator.free(extension_of);
+    @memset(extension_of, 0);
+    var lists: std.ArrayList([]const u8) = .empty;
+    defer lists.deinit(allocator);
+    try lists.append(allocator, "");
+    lines = std.mem.splitScalar(u8, extensions_text, '\n');
+    while (lines.next()) |raw| {
+        const line = try ucdLine(raw) orelse continue;
+        try lists.append(allocator, line.fields[0]);
+        @memset(extension_of[line.first .. line.last + 1], @intCast(lists.items.len - 1));
+    }
+
+    const count = longs.items.len;
+    const by_script = try allocator.alloc([][2]u32, count);
+    defer allocator.free(by_script);
+    const by_extension = try allocator.alloc([][2]u32, count);
+    defer allocator.free(by_extension);
+    for (longs.items, shorts.items, 0..) |long, short, at| {
+        by_script[at] = try charSet(ub, "sc", long);
+        by_extension[at] = try charSet(ub, "Script_Extensions", short);
+    }
+    defer for (by_script, by_extension) |one, other| {
+        allocator.free(one);
+        allocator.free(other);
+    };
+    const cursors = try allocator.alloc(usize, 2 * count);
+    defer allocator.free(cursors);
+    @memset(cursors, 0);
+    var script_total: u64 = 0;
+    var extension_total: u64 = 0;
+    for (by_script, by_extension) |one, other| {
+        script_total += setSize(one);
+        extension_total += setSize(other);
+    }
+    var expected_total: u64 = 0;
+    for (script_of, extension_of, 0..) |script, list, char| {
+        const code: u32 = @intCast(char);
+        try testing.expect(holdsAt(by_script[script], &cursors[script], code));
+        if (list == 0) {
+            try testing.expect(holdsAt(by_extension[script], &cursors[count + script], code));
+            expected_total += 1;
+            continue;
+        }
+        var members = std.mem.tokenizeScalar(u8, lists.items[list], ' ');
+        while (members.next()) |member| {
+            const number = try numberOf(shorts.items, member);
+            if (!holdsAt(by_extension[number], &cursors[count + number], code)) {
+                std.debug.print("U+{X}: not in scx {s}\n", .{ code, member });
+                return error.NotInExtension;
+            }
+            expected_total += 1;
+        }
+    }
+    try testing.expectEqual(@as(u64, 0x110000), script_total);
+    try testing.expectEqual(expected_total, extension_total);
+    try tearDown(ub);
+}
+
+test "sets: every emoji sequence property against emoji-sequences.txt and emoji-zwj-sequences.txt" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const names = [_][:0]const u8{ "Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence" };
+    var strings: [names.len]std.ArrayList(u8) = @splat(.empty);
+    var singles: [names.len + 1]std.ArrayList([2]u32) = @splat(.empty);
+    defer for (&strings) |*text| text.deinit(allocator);
+    defer for (&singles) |*ranges| ranges.deinit(allocator);
+    for ([_][]const u8{ "emoji-sequences.txt", "emoji-zwj-sequences.txt" }) |file| {
+        const text = try ucdFile(file) orelse return error.SkipZigTest;
+        defer allocator.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+            if (line.len == 0) continue;
+            var fields = std.mem.splitScalar(u8, line, ';');
+            const points = std.mem.trim(u8, fields.next().?, " ");
+            const kind = std.mem.trim(u8, fields.next().?, " ");
+            const number = for (names, 0..) |name, at| {
+                if (std.mem.eql(u8, name, kind)) break at;
+            } else return error.NoProperty;
+            if (std.mem.indexOf(u8, points, "..")) |dots| {
+                const range = [2]u32{ try std.fmt.parseInt(u32, points[0..dots], 16), try std.fmt.parseInt(u32, points[dots + 2 ..], 16) };
+                try singles[number].append(allocator, range);
+                try singles[names.len].append(allocator, range);
+                continue;
+            }
+            var codes: [16]u32 = undefined;
+            var length: usize = 0;
+            var words = std.mem.tokenizeScalar(u8, points, ' ');
+            while (words.next()) |word| : (length += 1) codes[length] = try std.fmt.parseInt(u32, word, 16);
+            if (length == 1) {
+                try singles[number].append(allocator, .{ codes[0], codes[0] });
+                try singles[names.len].append(allocator, .{ codes[0], codes[0] });
+                continue;
+            }
+            for (codes[0..length]) |code| {
+                var bytes: [4]u8 = undefined;
+                const size = try std.unicode.utf8Encode(@intCast(code), &bytes);
+                try strings[number].appendSlice(allocator, bytes[0..size]);
+            }
+            try strings[number].append(allocator, 0);
+        }
+    }
+    var whole: std.ArrayList(u8) = .empty;
+    defer whole.deinit(allocator);
+    for (names, 0..) |name, at| {
+        try whole.appendSlice(allocator, strings[at].items);
+        try strings[at].append(allocator, 0);
+        const size = ub.GetCharStrings(name, 0, null, 0);
+        const got = try allocator.alloc(u8, size);
+        defer allocator.free(got);
+        try testing.expectEqual(size, ub.GetCharStrings(name, 0, got.ptr, size));
+        try testing.expectEqualSlices(u8, strings[at].items, got);
+        mergedRanges(&singles[at]);
+        const set = try charSet(ub, name, null);
+        defer allocator.free(set);
+        try testing.expectEqualSlices([2]u32, singles[at].items, set);
+    }
+    try whole.append(allocator, 0);
+    const size = ub.GetCharStrings("RGI_Emoji", 0, null, 0);
+    const got = try allocator.alloc(u8, size);
+    defer allocator.free(got);
+    try testing.expectEqual(size, ub.GetCharStrings("RGI_Emoji", 0, got.ptr, size));
+    try testing.expectEqualSlices(u8, whole.items, got);
+    mergedRanges(&singles[names.len]);
+    const set = try charSet(ub, "RGI_Emoji", null);
+    defer allocator.free(set);
+    try testing.expectEqualSlices([2]u32, singles[names.len].items, set);
+    try tearDown(ub);
+}
+
+/// What `FoldCharSet` maps a character by, from the library's calls of
+/// one character.
+fn caseMapped(ub: *sdk.interface.unicode.UnicodeBase, char: u32, how: u32) u32 {
+    if (how == unicode.CHARSET_FOLD) return ub.FoldChar(char);
+    var into: [3]u32 = undefined;
+    if (ub.FullCase(char, unicode.UNICODE_UPPER, &into) != 1) return char;
+    if (char >= 0x80 and into[0] < 0x80) return char;
+    return into[0];
+}
+
+test "sets: a set's image under folding and upper case, against each member mapped by itself" {
+    const ub = try setUp();
+    defer kexec.deinit();
+    const allocator = testing.allocator;
+    const marked = try allocator.alloc(bool, 0x110000);
+    defer allocator.free(marked);
+    var sparse: [600][2]u32 = undefined;
+    for (&sparse, 0..) |*range, at| {
+        const first: u32 = @intCast(0x40 + at * 7);
+        range.* = .{ first, first + @as(u32, @intCast(at % 3)) };
+    }
+    const latin = try charSet(ub, "sc", "Latin");
+    defer allocator.free(latin);
+    const letters = try charSet(ub, "L", null);
+    defer allocator.free(letters);
+    const greek = try charSet(ub, "scx", "Greek");
+    defer allocator.free(greek);
+    const sets_asked = [_][]const [2]u32{ &.{.{ 0, 0x10FFFF }}, &.{.{ 0, 0x7F }}, latin, letters, greek, &sparse, &.{ .{ 0x10400, 0x1044F }, .{ 0x1E900, 0x1E943 } } };
+    for (sets_asked) |set| {
+        for ([_]u32{ unicode.CHARSET_FOLD, unicode.CHARSET_UPPER }) |how| {
+            @memset(marked, false);
+            for (set) |range| {
+                var char = range[0];
+                while (char <= range[1]) : (char += 1) marked[caseMapped(ub, char, how)] = true;
+            }
+            var expected: std.ArrayList([2]u32) = .empty;
+            defer expected.deinit(allocator);
+            for (marked, 0..) |in, char| {
+                if (!in) continue;
+                const code: u32 = @intCast(char);
+                if (expected.items.len > 0 and expected.items[expected.items.len - 1][1] + 1 == code) {
+                    expected.items[expected.items.len - 1][1] = code;
+                } else {
+                    try expected.append(allocator, .{ code, code });
+                }
+            }
+            const count = ub.FoldCharSet(set.ptr, @intCast(set.len), how, null, 0);
+            try testing.expectEqual(@as(u32, @intCast(expected.items.len)), count);
+            const got = try allocator.alloc([2]u32, count);
+            defer allocator.free(got);
+            try testing.expectEqual(count, ub.FoldCharSet(set.ptr, @intCast(set.len), how, got.ptr, count));
+            try testing.expectEqualSlices([2]u32, expected.items, got);
+        }
+    }
     try tearDown(ub);
 }

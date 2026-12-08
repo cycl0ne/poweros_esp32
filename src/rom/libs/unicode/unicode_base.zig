@@ -21,6 +21,12 @@ pub const UnicodeBase = extern struct {
 /// them answer as their documentation says.
 pub const layout_tables = @sizeOf(usize) == 8;
 
+/// Whether the tables of Unicode's properties are in the library: the
+/// sets `GetCharSet`, `GetCharStrings` and `FoldCharSet` hand out, which
+/// the regular expressions of the 64-bit machines ask for. Where they
+/// are not, those calls answer `CHARSET_ABSENT`.
+pub const property_tables = @sizeOf(usize) == 8;
+
 /// LibExpunge: a module in the ROM stays, and every part of the system
 /// that reads text calls it.
 pub fn expunge(_: *exec.Library) callconv(.c) ?*anyopaque {

@@ -55,4 +55,11 @@ i32 CompareFolded([*]const u8 one, usize one_length, [*]const u8 other, usize ot
 bool NextLineBreak(*unicode.LineBreaker breaker, *unicode.LineBreak place)
 /// The next place a word begins or ends at into `at`; false after the end.
 bool NextWordBreak(*unicode.WordBreaker breaker, *usize at)
+// Sets
+/// The characters a property has, or that have a property's value, as ranges into `into`: how many ranges.
+u32 GetCharSet([*:0]const u8 name, ?[*:0]const u8 value, u32 flags, ?[*][2]u32 into, u32 capacity)
+/// The strings of two characters or more a property of strings has, into `into`: the bytes they take.
+u32 GetCharStrings([*:0]const u8 name, u32 flags, ?[*]u8 into, u32 size)
+/// A set's image under the simple case folding or the upper case, as ranges into `into`: how many ranges.
+u32 FoldCharSet([*]const [2]u32 set, u32 count, u32 how, ?[*][2]u32 into, u32 capacity)
 ##end

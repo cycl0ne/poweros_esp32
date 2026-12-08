@@ -32,6 +32,9 @@ const IsPictured = @import("clusters/ispictured.zig").IsPictured;
 const CompareFolded = @import("compare/comparefolded.zig").CompareFolded;
 const NextLineBreak = @import("breaks/nextlinebreak.zig").NextLineBreak;
 const NextWordBreak = @import("breaks/nextwordbreak.zig").NextWordBreak;
+const GetCharSet = @import("sets/getcharset.zig").GetCharSet;
+const GetCharStrings = @import("sets/getcharstrings.zig").GetCharStrings;
+const FoldCharSet = @import("sets/foldcharset.zig").FoldCharSet;
 
 /// unicode.library's interface, as the SDK generates it from
 /// sdk/fd/unicode_lib.fd.
@@ -77,6 +80,9 @@ const contract_files = [_][]const u8{
     @embedFile("compare/comparefolded.zig"),
     @embedFile("breaks/nextlinebreak.zig"),
     @embedFile("breaks/nextwordbreak.zig"),
+    @embedFile("sets/getcharset.zig"),
+    @embedFile("sets/getcharstrings.zig"),
+    @embedFile("sets/foldcharset.zig"),
 };
 
 fn lvoFoldChar(ub: *UnicodeBase, char: u32) callconv(.c) u32 {
@@ -142,6 +148,15 @@ fn lvoNextLineBreak(ub: *UnicodeBase, breaker: *unicode.LineBreaker, place: *uni
 fn lvoNextWordBreak(ub: *UnicodeBase, breaker: *unicode.WordBreaker, at: *usize) callconv(.c) bool {
     return NextWordBreak(ub, breaker, at);
 }
+fn lvoGetCharSet(ub: *UnicodeBase, name: [*:0]const u8, value: ?[*:0]const u8, flags: u32, into: ?[*][2]u32, capacity: u32) callconv(.c) u32 {
+    return GetCharSet(ub, name, value, flags, into, capacity);
+}
+fn lvoGetCharStrings(ub: *UnicodeBase, name: [*:0]const u8, flags: u32, into: ?[*]u8, size: u32) callconv(.c) u32 {
+    return GetCharStrings(ub, name, flags, into, size);
+}
+fn lvoFoldCharSet(ub: *UnicodeBase, set: [*]const [2]u32, count: u32, how: u32, into: ?[*][2]u32, capacity: u32) callconv(.c) u32 {
+    return FoldCharSet(ub, set, count, how, into, capacity);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -171,6 +186,9 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCompareFolded),
     vec(lvoNextLineBreak),
     vec(lvoNextWordBreak),
+    vec(lvoGetCharSet),
+    vec(lvoGetCharStrings),
+    vec(lvoFoldCharSet),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

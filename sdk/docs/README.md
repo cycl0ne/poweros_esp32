@@ -55,8 +55,8 @@ tags and constants, each with its doc comment.
   numbers, and comparing records.
 - [unicode.library](guides/unicode.md) - what each character is: case
   and folding, classes, widths, emoji, base letters, mirrors and
-  compositions; clusters, folded compares, and the places lines and
-  words break.
+  compositions; clusters, folded compares, the places lines and words
+  break, and the sets of characters a property names.
 - [Intuition](guides/intuition.md) - screens and their pens, windows and
   their messages, window objects, BOOPSI objects and how they are
   connected, gadgets and layouts, the keyboard, gadgets in the border,

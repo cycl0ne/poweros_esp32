@@ -4,7 +4,7 @@ What each character is, by Unicode's tables: its case, its class, the
 cells of a console it takes, how it stands to the emoji, the letter
 under its marks, its mirror, what two characters compose to - and of a
 text, where its clusters, lines and words break, and how two texts
-compare once folded. Every call is in
+compare once folded; and the sets of characters a property names. Every call is in
 [`autodocs/unicode.md`](../autodocs/unicode.md).
 
 The library is in the ROM of every machine. Its tables are Unicode
@@ -18,7 +18,8 @@ the 64-bit machines. On the ESP32s, whose disk holds nothing that lays
 text out, those calls answer from what is there: `NextLineBreak` and
 `NextWordBreak` find no place, `FullCase` gives the simple case,
 `IsCased` and `IsCaseIgnorable` go by the character's class, and
-`IsFinalSigma` says no.
+`IsFinalSigma` says no. The sets are in the 64-bit ROMs only too; on
+the ESP32s their calls answer `CHARSET_ABSENT`.
 
 ```zig
 const ub: *sdk.interface.unicode.UnicodeBase = @ptrCast(sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse return error.NoUnicode);
@@ -108,5 +109,41 @@ while (ub.NextWordBreak(&words, &at)) { ... } // 5, 6, 10, 11
 `tailoring` holds CSS's `line-break` strictness, `word-break` and
 whether a soft hyphen is a place to break at. A text stays the
 caller's, unchanged until its walk is done.
+
+## Sets
+
+The characters a property names - what a regular expression's `\p{...}`
+stands for - come as a sorted list of ranges, `{ first, last }` each,
+none overlapping or touching another:
+
+| Asked | Answers |
+| --- | --- |
+| `GetCharSet("gc", "Lu", ...)`, `GetCharSet("Lu", null, ...)` | a general category, or a group of them: `L`, `LC`, `M`, `N`, `P`, `S`, `Z`, `C` |
+| `GetCharSet("sc", "Greek", ...)` | the characters of a script |
+| `GetCharSet("scx", "Greek", ...)` | the characters a script uses, those it shares with others among them |
+| `GetCharSet("Alphabetic", null, ...)` | a binary property: the 50 of Unicode's a pattern may name, and `Any`, `ASCII`, `Assigned` |
+| `GetCharSet("RGI_Emoji", null, ...)` | of a property of strings, the characters that are a member alone |
+| `GetCharStrings("RGI_Emoji", ...)` | its strings of two characters or more, each in UTF-8 ended by a NUL, an empty one after the last |
+| `FoldCharSet(set, count, how, ...)` | a set's image under the simple case folding (`CHARSET_FOLD`) or the upper case (`CHARSET_UPPER`) |
+
+Every name has its long and short forms and its aliases
+(`Uppercase_Letter`, `Lu`; `Alphabetic`, `Alpha`); `CHARSET_LOOSE`
+compares them as Unicode's loose matching does (`general category`,
+`isAlpha`). A call asked with `into` null answers how many ranges, or
+how many bytes, it takes; with a smaller array it writes as many ranges
+as fit and still answers the count, and `GetCharStrings` writes nothing.
+
+```zig
+const count = ub.GetCharSet("scx", "Greek", 0, null, 0);
+if (count >= sdk.unicode.CHARSET_NOMEMORY) return error.NoSet; // unknown, absent
+const ranges: [*][2]u32 = @ptrCast(@alignCast(sys.AllocVec(count * 8, sdk.exec.MEMF_ANY) orelse return error.NoMemory));
+defer sys.FreeVec(ranges);
+_ = ub.GetCharSet("scx", "Greek", 0, ranges, count);
+```
+
+A class matched without care for case is the set's image: what each
+member is folded to. A character of the text, folded the same way, is
+in the image when some member is. `FoldCharSet` works in a block of
+its own of up to 12 KB.
 
 Every call reads a byte that is no UTF-8 as U+FFFD.

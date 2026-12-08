@@ -22,6 +22,25 @@ pub const UNICODE_LOWER: u32 = 1;
 pub const UNICODE_LOWER_FINAL: u32 = 2;
 pub const UNICODE_TITLE: u32 = 3;
 
+/// What `GetCharSet`, `GetCharStrings` and `FoldCharSet` answer instead
+/// of a count: no property or value of that name (or a `how` that is
+/// none), no sets in this machine's ROM (the ESP32s), no memory to work
+/// in.
+pub const CHARSET_UNKNOWN: u32 = 0xFFFF_FFFF;
+pub const CHARSET_ABSENT: u32 = 0xFFFF_FFFE;
+pub const CHARSET_NOMEMORY: u32 = 0xFFFF_FFFD;
+
+/// `GetCharSet`'s and `GetCharStrings`' flag: names compared as
+/// Unicode's loose matching does - case, spaces, `_` and `-` passed
+/// over, and an `is` in front of the name.
+pub const CHARSET_LOOSE: u32 = 1 << 0;
+
+/// What `FoldCharSet` takes a set's image under: the simple case
+/// folding; the simple upper case where the full one is that one
+/// character too, never from above ASCII into it.
+pub const CHARSET_FOLD: u32 = 0;
+pub const CHARSET_UPPER: u32 = 1;
+
 /// The variation selectors behind an emoji: its text form, its picture.
 pub const TEXT_SELECTOR: u32 = 0xFE0E;
 pub const PICTURE_SELECTOR: u32 = 0xFE0F;

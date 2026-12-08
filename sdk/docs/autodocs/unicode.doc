@@ -9,8 +9,11 @@ unicode.library/ClusterStart
 unicode.library/CompareFolded
 unicode.library/ComposeChars
 unicode.library/FoldChar
+unicode.library/FoldCharSet
 unicode.library/FullCase
 unicode.library/FullWidthChar
+unicode.library/GetCharSet
+unicode.library/GetCharStrings
 unicode.library/IsCaseIgnorable
 unicode.library/IsCased
 unicode.library/IsFinalSigma
@@ -435,6 +438,70 @@ unicode.library/UpperChar
 
    EXAMPLES
 	    if (ub.FoldChar(typed) == ub.FoldChar(shortcut)) return item;
+unicode.library/FoldCharSet                        unicode.library/FoldCharSet
+
+   NAME
+	FoldCharSet -- A set's image under the simple case folding or the upper case, as ranges.
+
+   SYNOPSIS
+	    fn FoldCharSet(ub: *UnicodeBase, set: [*]const [2]u32, count: u32, how: u32, into: ?[*][2]u32, capacity: u32) u32
+
+   SINCE
+	1.2. LVO -112.
+
+   INPUTS
+	- `set`: ranges `{ first, last }`, both in, sorted, none overlapping
+	  another - as `GetCharSet` writes them.
+	- `count`: how many ranges `set` is.
+	- `how`: `CHARSET_FOLD`, the simple case folding (CaseFolding.txt's
+	  C and S lines); `CHARSET_UPPER`, the simple upper case where the
+	  full one is that one character too, and never from above ASCII
+	  into it.
+	- `into`: where the ranges go; null to count them. Not `set`, nor
+	  any part of it.
+	- `capacity`: how many ranges `into` holds.
+
+   RESULT
+	How many ranges the image is, all of them written when `capacity` is
+	that many or more, the first `capacity` of them when it is fewer;
+	`CHARSET_UNKNOWN` for a `how` that is neither, `CHARSET_NOMEMORY`
+	when there was no memory to work in, `CHARSET_ABSENT` where the ROM
+	has no sets.
+
+   BEHAVIOR
+	The image is what each member of the set is mapped to: a member the
+	mapping leaves as it is stays, one it moves is the character it
+	moves to instead. A text's character, mapped the same way, is in
+	the image when some member of the set is that character mapped - a
+	match that ignores case. The ranges are sorted, and none overlaps or
+	touches another.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no - it allocates.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	A block of up to 12 KB is allocated and freed before it returns;
+	`into` is the caller's.
+
+   NOTES
+	`CHARSET_FOLD` is the regular expressions' case without care when
+	they read Unicode, `CHARSET_UPPER` when they read code units alone.
+	The sets are in the ROM of the 64-bit machines only.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetCharSet`, `FoldChar`, `UpperChar`
+
+   EXAMPLES
+	    // [A-Z] without care for case: a-z, which `K` (U+212A) and `ſ` fold into too.
+	    const letters = [_][2]u32{.{ 'A', 'Z' }};
+	    var folded: [8][2]u32 = undefined;
+	    const count = ub.FoldCharSet(&letters, 1, sdk.unicode.CHARSET_FOLD, &folded, folded.len);
 unicode.library/FullCase                              unicode.library/FullCase
 
    NAME
@@ -530,6 +597,131 @@ unicode.library/UpperChar
 
    EXAMPLES
 	    out[at] = ub.FullWidthChar(char);
+unicode.library/GetCharSet                          unicode.library/GetCharSet
+
+   NAME
+	GetCharSet -- The characters a property has, or that have a property's value, as ranges.
+
+   SYNOPSIS
+	    fn GetCharSet(ub: *UnicodeBase, name: [*:0]const u8, value: ?[*:0]const u8, flags: u32, into: ?[*][2]u32, capacity: u32) u32
+
+   SINCE
+	1.2. LVO -104.
+
+   INPUTS
+	- `name`: with a `value`, the property: `General_Category` (`gc`),
+	  `Script` (`sc`) or `Script_Extensions` (`scx`). Without one, a
+	  general category or a group of them (`Lu`, `Uppercase_Letter`, `L`,
+	  `LC`, `P`, ...), a binary property (`Alphabetic`, `Alpha`,
+	  `White_Space`, `Emoji`, ... - the 50 a regular expression may name,
+	  and `Any`, `ASCII`, `Assigned`), or a property of strings
+	  (`RGI_Emoji`, `Basic_Emoji`, ...), whose single characters it
+	  answers.
+	- `value`: the category or the script (`Greek`, `Grek`), or null.
+	- `flags`: `CHARSET_LOOSE` to compare names as Unicode's loose
+	  matching does; 0 to take them as they are written.
+	- `into`: where the ranges go, `{ first, last }` each, both in; null
+	  to count them.
+	- `capacity`: how many ranges `into` holds.
+
+   RESULT
+	How many ranges the set is, all of them written when `capacity` is
+	that many or more, the first `capacity` of them when it is fewer;
+	`CHARSET_UNKNOWN` for a name or value there is none of,
+	`CHARSET_ABSENT` where the ROM has no sets.
+
+   BEHAVIOR
+	The ranges are sorted, and none overlaps or touches another. A
+	general category is UnicodeData.txt's, `Cn` for every code point it
+	leaves out; a script is Scripts.txt's, `Zzzz` (`Unknown`) for the
+	rest; a script's extensions hold a character whose
+	ScriptExtensions.txt list names it, and one with no list whose script
+	it is. `Assigned` is every code point but `Cn`'s. The names are
+	PropertyAliases.txt's and PropertyValueAliases.txt's, long, short and
+	alias.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes - it reads constant tables and writes `into` only.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated; `into` is the caller's.
+
+   NOTES
+	Asked once with `into` null for the count, then with an array that
+	size. The largest sets - `Assigned`, `L`, `Alphabetic` - are 700 to
+	800 ranges. The sets are in the ROM of the 64-bit machines only.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetCharStrings`, `FoldCharSet`, `CharClass`
+
+   EXAMPLES
+	    const count = ub.GetCharSet("Script_Extensions", "Greek", 0, null, 0);
+	    if (count >= sdk.unicode.CHARSET_NOMEMORY) return error.NoSet;
+	    const ranges: [*][2]u32 = @ptrCast(@alignCast(sys.AllocVec(count * 8, sdk.exec.MEMF_ANY) orelse return error.NoMemory));
+	    _ = ub.GetCharSet("Script_Extensions", "Greek", 0, ranges, count);
+unicode.library/GetCharStrings                  unicode.library/GetCharStrings
+
+   NAME
+	GetCharStrings -- The strings of two characters or more a property of strings has.
+
+   SYNOPSIS
+	    fn GetCharStrings(ub: *UnicodeBase, name: [*:0]const u8, flags: u32, into: ?[*]u8, size: u32) u32
+
+   SINCE
+	1.2. LVO -108.
+
+   INPUTS
+	- `name`: the property: `Basic_Emoji`, `Emoji_Keycap_Sequence`,
+	  `RGI_Emoji_Modifier_Sequence`, `RGI_Emoji_Flag_Sequence`,
+	  `RGI_Emoji_Tag_Sequence`, `RGI_Emoji_ZWJ_Sequence`, or
+	  `RGI_Emoji`, all six.
+	- `flags`: `CHARSET_LOOSE` to compare the name as Unicode's loose
+	  matching does; 0 to take it as it is written.
+	- `into`: where the strings go; null to measure them.
+	- `size`: the bytes `into` holds.
+
+   RESULT
+	The bytes the strings take: each in UTF-8 ended by a NUL, one after
+	another, and a NUL more after the last. They are written when `size`
+	is that many or more, and nothing is when it is fewer.
+	`CHARSET_UNKNOWN` for a name that is no property of strings,
+	`CHARSET_ABSENT` where the ROM has no sets.
+
+   BEHAVIOR
+	The strings are emoji-sequences.txt's and emoji-zwj-sequences.txt's,
+	in their order. A member of one character is no string here:
+	`GetCharSet` answers those of the same property.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes - it reads constant tables and writes `into` only.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated; `into` is the caller's.
+
+   NOTES
+	`RGI_Emoji` takes some 43 KB. The sets are in the ROM of the 64-bit
+	machines only.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetCharSet`
+
+   EXAMPLES
+	    const size = ub.GetCharStrings("RGI_Emoji_Flag_Sequence", 0, null, 0);
+	    if (size >= sdk.unicode.CHARSET_NOMEMORY) return error.NoStrings;
+	    const strings: [*]u8 = @ptrCast(sys.AllocVec(size, sdk.exec.MEMF_ANY) orelse return error.NoMemory);
+	    _ = ub.GetCharStrings("RGI_Emoji_Flag_Sequence", 0, strings, size);
 unicode.library/IsCaseIgnorable                unicode.library/IsCaseIgnorable
 
    NAME

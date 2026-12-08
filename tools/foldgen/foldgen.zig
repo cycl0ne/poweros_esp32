@@ -20,6 +20,7 @@
 //!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig>
 //!   foldgen mirror <BidiMirroring.txt> <out.zig>
 //!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
+//!   foldgen props <unicode-dir> <out.zig>
 //!
 //! `posfs` writes posfs's case fold table (sdk/libs/dos/posfs/fold1.zig):
 //! simple case folding, the file's C and S lines, one code point to one,
@@ -214,6 +215,10 @@
 //! neither an ideograph nor unlisted, a syllable out of its order. The version is
 //! LineBreak.txt's, and EastAsianWidth.txt must be of it.
 //!
+//! `props` writes the sets unicode.library hands out
+//! (src/rom/libs/unicode/sets/_set_table.zig) from the directory of the
+//! files: props.zig says what it reads.
+//!
 //! A case table is runs: code points one or two apart that all move by the same
 //! amount (A-Z by +32; Ā, Ă, Ą... by +1 every second one), each run packed
 //! into a u64 and found by a binary search - 219 runs for Unicode 18's 1533
@@ -222,16 +227,17 @@
 const std = @import("std");
 const mem = std.mem;
 const Io = std.Io;
+const props = @import("props.zig");
 
-const Mapping = struct { from: u21, to: u21 };
-const Run = struct { first: u21, count: u8, stride: u2, delta: i32 };
+pub const Mapping = struct { from: u21, to: u21 };
+pub const Run = struct { first: u21, count: u8, stride: u2, delta: i32 };
 
-fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
+pub fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.print("foldgen: " ++ fmt ++ "\n", args);
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig> | foldgen props <unicode-dir> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -241,6 +247,11 @@ pub fn main(init: std.process.Init) !void {
     const cwd = Io.Dir.cwd();
     const limit: Io.Limit = .limited(8 * 1024 * 1024);
     var out: std.ArrayList(u8) = .empty;
+
+    if (mem.eql(u8, args[1], "props")) {
+        if (args.len != 4) fatal(usage, .{});
+        return props.write(arena, io, args[2], args[3]);
+    }
 
     if (mem.eql(u8, args[1], "posfs")) {
         if (args.len != 4) fatal(usage, .{});
@@ -1642,16 +1653,16 @@ fn blockOrder(keys: []const u8, ranges: []const Range, digraphs: bool) !BlockOrd
 
 /// The lines of a property file: code points, and the fields behind
 /// them.
-const Listing = struct {
+pub const Listing = struct {
     lines: mem.SplitIterator(u8, .scalar),
 
     const Line = struct { first: u21, last: u21, fields: [2][]const u8 };
 
-    fn of(text: []const u8) Listing {
+    pub fn of(text: []const u8) Listing {
         return .{ .lines = mem.splitScalar(u8, text, '\n') };
     }
 
-    fn next(self: *Listing) !?Line {
+    pub fn next(self: *Listing) !?Line {
         while (self.lines.next()) |raw| {
             const line = mem.trim(u8, raw[0 .. mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
             if (line.len == 0) continue;
@@ -2448,7 +2459,7 @@ fn versionOf(folding: []const u8, path: []const u8) ![]const u8 {
 }
 
 /// The version a file's line starting with `prefix` names.
-fn versionNamed(text: []const u8, comptime prefix: []const u8, path: []const u8) ![]const u8 {
+pub fn versionNamed(text: []const u8, comptime prefix: []const u8, path: []const u8) ![]const u8 {
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = mem.trim(u8, raw, " \t\r");
@@ -2471,7 +2482,7 @@ fn emojiVersion(text: []const u8, path: []const u8) ![]const u8 {
 }
 
 /// CaseFolding.txt's C and S lines, sorted.
-fn foldings(arena: mem.Allocator, folding: []const u8) ![]Mapping {
+pub fn foldings(arena: mem.Allocator, folding: []const u8) ![]Mapping {
     var mappings: std.ArrayList(Mapping) = .empty;
     var lines = mem.splitScalar(u8, folding, '\n');
     while (lines.next()) |raw| {
@@ -2644,7 +2655,7 @@ fn sortMappings(mappings: []Mapping) void {
 }
 
 /// The mappings as runs.
-fn runsOf(arena: mem.Allocator, all: []const Mapping) ![]Run {
+pub fn runsOf(arena: mem.Allocator, all: []const Mapping) ![]Run {
     var runs: std.ArrayList(Run) = .empty;
     var at: usize = 0;
     while (at < all.len) {
@@ -2670,7 +2681,7 @@ fn runsOf(arena: mem.Allocator, all: []const Mapping) ![]Run {
     return runs.items;
 }
 
-fn writeRunType(arena: mem.Allocator, out: *std.ArrayList(u8)) !void {
+pub fn writeRunType(arena: mem.Allocator, out: *std.ArrayList(u8)) !void {
     try out.appendSlice(arena,
         \\pub const Run = packed struct(u64) {
         \\    first: u21,
@@ -2683,7 +2694,7 @@ fn writeRunType(arena: mem.Allocator, out: *std.ArrayList(u8)) !void {
     );
 }
 
-fn writeRuns(arena: mem.Allocator, out: *std.ArrayList(u8), name: []const u8, runs: []const Run) !void {
+pub fn writeRuns(arena: mem.Allocator, out: *std.ArrayList(u8), name: []const u8, runs: []const Run) !void {
     try out.print(arena, "pub const {s} = [_]Run{{\n", .{name});
     for (runs) |run| {
         try out.print(arena, "    .{{ .first = 0x{X:0>4}, .count = {d}, .stride = {d}, .delta = {d} }},\n", .{ run.first, run.count, run.stride, run.delta });

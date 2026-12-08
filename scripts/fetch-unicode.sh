@@ -16,8 +16,14 @@ for name in UnicodeData.txt CaseFolding.txt EastAsianWidth.txt Scripts.txt Prope
     auxiliary/GraphemeBreakProperty.txt auxiliary/GraphemeBreakTest.txt emoji/emoji-data.txt \
     emoji/emoji-variation-sequences.txt ArabicShaping.txt extracted/DerivedBidiClass.txt \
     BidiBrackets.txt BidiMirroring.txt BidiCharacterTest.txt LineBreak.txt auxiliary/LineBreakTest.txt \
-    SpecialCasing.txt auxiliary/WordBreakProperty.txt auxiliary/WordBreakTest.txt; do
+    SpecialCasing.txt auxiliary/WordBreakProperty.txt auxiliary/WordBreakTest.txt \
+    PropList.txt PropertyAliases.txt ScriptExtensions.txt DerivedNormalizationProps.txt \
+    extracted/DerivedBinaryProperties.txt; do
     curl -sSfL -o "${name##*/}" "https://www.unicode.org/Public/$version/ucd/$name"
+done
+# The emoji sequences are beside the database too.
+for name in emoji-sequences.txt emoji-zwj-sequences.txt; do
+    curl -sSfL -o "$name" "https://www.unicode.org/Public/$version/emoji/$name"
 done
 # The collation element table is beside the database, not in it.
 curl -sSfL -o allkeys.txt "https://www.unicode.org/Public/$version/uca/allkeys.txt"
@@ -45,5 +51,12 @@ fd9ff9eca411080085b41471bba79ae19d9db2e16924f9770b8509f1affd3f95  LineBreakTest.
 8dbfa17063e11084201f33c3e76d485d3b9166930c71db8e39ed1c9234171aec  WordBreakProperty.txt
 3dd70c071781276067c680d87303f60434adce7b067bd063194af374edad86a5  WordBreakTest.txt
 9b7539f54715e9b9f6686eee87fd846185e689eef7f182ac23fd5eae1eca5814  allkeys.txt
+f438f532e8737bb8a2702126cdf9c4af5e357c58c7acf9d9eb2fc7c1a1d955d6  PropList.txt
+83b8df695f9da543dba02b0be2b8bd72f0b52836ad264be113c6d285021ef025  PropertyAliases.txt
+5c9d34a922f687726f2a8bcf57d49f905987e51f1b21b58c95a00fbe255cec23  ScriptExtensions.txt
+98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd  DerivedNormalizationProps.txt
+f4336d325727d94c31f06b660488f5213a5b6f6cf8bb55b090f87bac704805a5  DerivedBinaryProperties.txt
+1823dce71f3dd9cb0ad1976797baee4ffbdc1909756f43af8ce4c57f732843a4  emoji-sequences.txt
+f61b5213bdf85a57741a9f903cb38d0f39a3d13be6ff4aca3b39857e859a9191  emoji-zwj-sequences.txt
 EOF
 echo "Unicode $version in $out"

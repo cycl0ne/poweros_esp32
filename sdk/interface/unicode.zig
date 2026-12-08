@@ -36,6 +36,9 @@ pub const LVO = struct {
     pub const CompareFolded = libraries.lvo(22);
     pub const NextLineBreak = libraries.lvo(23);
     pub const NextWordBreak = libraries.lvo(24);
+    pub const GetCharSet = libraries.lvo(25);
+    pub const GetCharStrings = libraries.lvo(26);
+    pub const FoldCharSet = libraries.lvo(27);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -62,6 +65,9 @@ pub const Fn = struct {
     pub const CompareFolded = *const fn (*UnicodeBase, [*]const u8, usize, [*]const u8, usize) callconv(.c) i32;
     pub const NextLineBreak = *const fn (*UnicodeBase, *unicode.LineBreaker, *unicode.LineBreak) callconv(.c) bool;
     pub const NextWordBreak = *const fn (*UnicodeBase, *unicode.WordBreaker, *usize) callconv(.c) bool;
+    pub const GetCharSet = *const fn (*UnicodeBase, [*:0]const u8, ?[*:0]const u8, u32, ?[*][2]u32, u32) callconv(.c) u32;
+    pub const GetCharStrings = *const fn (*UnicodeBase, [*:0]const u8, u32, ?[*]u8, u32) callconv(.c) u32;
+    pub const FoldCharSet = *const fn (*UnicodeBase, [*]const [2]u32, u32, u32, ?[*][2]u32, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -175,5 +181,20 @@ pub const UnicodeBase = opaque {
     /// The next place a word begins or ends at into `at`; false after the end.
     pub fn NextWordBreak(self: *UnicodeBase, breaker: *unicode.WordBreaker, at: *usize) bool {
         return libraries.call(self, LVO.NextWordBreak, Fn.NextWordBreak, .{ breaker, at });
+    }
+
+    /// The characters a property has, or that have a property's value, as ranges into `into`: how many ranges.
+    pub fn GetCharSet(self: *UnicodeBase, name: [*:0]const u8, value: ?[*:0]const u8, flags: u32, into: ?[*][2]u32, capacity: u32) u32 {
+        return libraries.call(self, LVO.GetCharSet, Fn.GetCharSet, .{ name, value, flags, into, capacity });
+    }
+
+    /// The strings of two characters or more a property of strings has, into `into`: the bytes they take.
+    pub fn GetCharStrings(self: *UnicodeBase, name: [*:0]const u8, flags: u32, into: ?[*]u8, size: u32) u32 {
+        return libraries.call(self, LVO.GetCharStrings, Fn.GetCharStrings, .{ name, flags, into, size });
+    }
+
+    /// A set's image under the simple case folding or the upper case, as ranges into `into`: how many ranges.
+    pub fn FoldCharSet(self: *UnicodeBase, set: [*]const [2]u32, count: u32, how: u32, into: ?[*][2]u32, capacity: u32) u32 {
+        return libraries.call(self, LVO.FoldCharSet, Fn.FoldCharSet, .{ set, count, how, into, capacity });
     }
 };
