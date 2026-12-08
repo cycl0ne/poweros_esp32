@@ -856,5 +856,11 @@ pub const font: reference.Font = .{
         .{ .script = "hebr", .language = "", .features = "dlig", .backward = false, .changed = 6, .sha256 = "ee840b37c728d78497ffdb26880bbd23d0be1e87e04af07b7ed14d84d73ba2a8" },
         .{ .script = "hebr", .language = "", .features = "kern", .backward = false, .changed = 143, .sha256 = "a882c6e02bac43fc973d425074980a8454ed677a9898ce0d9636aab276fc8192" },
         .{ .script = "hebr", .language = "", .features = "mark", .backward = false, .changed = 428, .sha256 = "adf4f4c6ed7a1d2f3f54c28c63681ef54cace0264b0e4ea69b1f012448fdade5" },
+        .{ .script = "", .language = "", .features = "", .backward = false, .down = true, .changed = 0, .sha256 = "5a26e672d5e5d38e53022799d231ac6fab1bdbf2b2429bed93fccc5a5859496f" },
+        .{ .script = "", .language = "", .features = "subssupsvert", .backward = false, .down = true, .changed = 2, .sha256 = "60a0bee1e961c39bf9877b2b3c9ed23492ea947f1d2ba83c9150290ac6bcb726" },
+        .{ .script = "cyrl", .language = "", .features = "subssupskernmarkmkmkvert", .backward = false, .down = true, .changed = 25, .sha256 = "cc65aa911e5e1fdb1b6a879bbfbe3b2cb5c554945242b24d492b5bb570aa8d69" },
+        .{ .script = "cyrl", .language = "MKD ", .features = "subssupskernvert", .backward = false, .down = true, .changed = 2, .sha256 = "60a0bee1e961c39bf9877b2b3c9ed23492ea947f1d2ba83c9150290ac6bcb726" },
+        .{ .script = "grek", .language = "", .features = "ccmpsubssupskernmarkmkmkvert", .backward = false, .down = true, .changed = 352, .sha256 = "75f2cc8276936d2e2e36e918ca32c3c37032c8048ee4b143452202adea442d94" },
+        .{ .script = "hebr", .language = "", .features = "ccmpdligsubssupskernmarkvert", .backward = false, .down = true, .changed = 513, .sha256 = "cfd6ea4f6edfaed93c9542f539bc9e6133f074acc50a436ca2d395693fde08d9" },
     },
 };

@@ -238,8 +238,10 @@ fn spaceOf(char: u32) u8 {
 }
 
 /// The advance of a space of the kind `space` that is drawn with the
-/// font's space glyph, whose advance is `advance`.
-pub fn spaceAdvance(font: *const Font, space: u8, advance: i32) i32 {
+/// font's space glyph, whose advance is `advance`: along the line, or
+/// down a column for `down`, where a digit's and a full stop's advances
+/// are theirs down the column.
+pub fn spaceAdvance(font: *const Font, space: u8, advance: i32, down: bool) i32 {
     switch (space) {
         space_none, space_plain => return advance,
         space_narrow => return @divTrunc(advance, 2),
@@ -248,7 +250,7 @@ pub fn spaceAdvance(font: *const Font, space: u8, advance: i32) i32 {
             var digit: u32 = '0';
             while (digit <= '9') : (digit += 1) {
                 const glyph = glyphFn(font.context, digit);
-                if (glyph != 0) return font.advanceFn(font.context, glyph);
+                if (glyph != 0) return font.advanceOf(glyph, down);
             }
             return advance;
         },
@@ -256,7 +258,7 @@ pub fn spaceAdvance(font: *const Font, space: u8, advance: i32) i32 {
             const glyphFn = font.glyphFn orelse return advance;
             var glyph = glyphFn(font.context, '.');
             if (glyph == 0) glyph = glyphFn(font.context, ',');
-            return if (glyph != 0) font.advanceFn(font.context, glyph) else advance;
+            return if (glyph != 0) font.advanceOf(glyph, down) else advance;
         },
         else => {},
     }

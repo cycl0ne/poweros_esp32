@@ -187,6 +187,7 @@ test {
     _ = @import("libs/truetypeshaping/tests/fuzz.zig");
     _ = @import("libs/truetypeshaping/tests/joining.zig");
     _ = @import("libs/truetypeshaping/tests/bidi.zig");
+    _ = @import("libs/truetypeshaping/tests/column.zig");
     _ = @import("libs/vector/tests/vector.zig");
     _ = @import("libs/css/tests/css.zig");
     _ = @import("libs/html/tests/html.zig");

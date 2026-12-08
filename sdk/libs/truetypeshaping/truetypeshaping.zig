@@ -28,6 +28,14 @@
 //! from right to left. The caller shapes each stretch of one level in
 //! its direction, and puts the stretches in the order they are drawn.
 //!
+//! A stretch set upright in a column of vertical text - Japanese or
+//! Chinese read from the top down - is shaped with `TTS_TOP_TO_BOTTOM`
+//! (since 1.12): its punctuation, brackets and small kana take the
+//! forms the font has for a column (`vert`), and each glyph moves the
+//! point down by its advance in the column. What is set sideways in a
+//! column - a Latin word turned with the line - is the caller's to cut
+//! out and shape across.
+//!
 //! Open it with OpenLibrary(TRUETYPESHAPINGNAME, 1); its functions are in
 //! sdk/interface/truetypeshaping.zig.
 
@@ -38,7 +46,8 @@ pub const TRUETYPESHAPINGNAME = "truetypeshaping.library";
 /// The version a caller of this SDK asks for.
 pub const TRUETYPESHAPING_VERSION = 1;
 
-/// One glyph of a shaped run. Its measures are in the font's units, y up.
+/// One glyph of a shaped run. Its measures are in the font's units, y up;
+/// in a column (`TTS_TOP_TO_BOTTOM`) as that constant says.
 pub const ShapedGlyph = extern struct {
     /// The glyph's number in the font.
     glyph: u32 = 0,
@@ -49,7 +58,7 @@ pub const ShapedGlyph = extern struct {
     /// lowest of its parts'; the glyphs one glyph was replaced by all
     /// have its own.
     cluster: u32 = 0,
-    /// How far it moves the point along the line.
+    /// How far it moves the point along the line, or down the column.
     advance: i32 = 0,
     /// Where it is drawn, from the point: to the right, and up.
     x_offset: i32 = 0,
@@ -156,13 +165,20 @@ pub const TTS_LANGUAGE_DEFAULT: u32 = 0;
 
 /// The direction a run is read in. Its glyphs are given in the order they
 /// are read, and answered in the order they are drawn, from left to
-/// right.
+/// right - in a column, from the top down.
 pub const TTS_LEFT_TO_RIGHT: u32 = 0;
 pub const TTS_RIGHT_TO_LEFT: u32 = 1;
 /// For `BidiLevels` alone (since 1.11): each paragraph is read in the
 /// direction of its first letter that has one, from left to right where
 /// none has.
 pub const TTS_FIRST_STRONG: u32 = 2;
+/// For `ShapeText` and `ShapeGlyphs` (since 1.12): a stretch set upright
+/// in a column, read from the top down. `advance` is how far a glyph moves
+/// the point down the column; `x_offset` and `y_offset` place the glyph's
+/// own origin from the point - on the column's middle line, at the top of
+/// the glyph's place - to the right and up (so `-origin_x` and `-origin_y`
+/// of `GlyphVerticalMetrics`, with GPOS's moves added).
+pub const TTS_TOP_TO_BOTTOM: u32 = 3;
 
 /// What the shaping calls answer.
 pub const TTS_OK: i32 = 0;
@@ -171,7 +187,7 @@ pub const TTS_OK: i32 = 0;
 pub const TTSERR_ROOM: i32 = -1;
 /// There was not the memory to shape it.
 pub const TTSERR_NOMEM: i32 = -2;
-/// No direction of that number.
+/// No direction of that number, or one the call does not take.
 pub const TTSERR_DIRECTION: i32 = -3;
 /// More features than a call takes: 31 that hold for a part of the run,
 /// or whose tag the list has twice.

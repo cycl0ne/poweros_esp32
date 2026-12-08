@@ -592,6 +592,52 @@ test "BidiLevels: the levels of a text's bytes, and the errors of the call" {
     levels = @splat(0xEE);
     try testing.expectEqual(tts.TTSERR_DIRECTION, rig.sb.BidiLevels(text, text.len, 7, &levels));
     try testing.expectEqual(@as(u8, 0xEE), levels[0]);
+    // A column is no direction of a paragraph's levels.
+    try testing.expectEqual(tts.TTSERR_DIRECTION, rig.sb.BidiLevels(text, text.len, tts.TTS_TOP_TO_BOTTOM, &levels));
+    try testing.expectEqual(@as(u8, 0xEE), levels[0]);
     try testing.expectEqual(tts.TTS_OK, rig.sb.BidiLevels(text, 0, tts.TTS_LEFT_TO_RIGHT, &levels));
+    try rig.down();
+}
+
+/// `run` is `expected` set in a column of the built font, which has no
+/// vertical metrics: each glyph's number, cluster and advance - the
+/// line's height, 1000 - and the way to its origin, the middle of its
+/// 600 across and, for its square 700 tall, 850 down.
+fn expectColumn(run: *const tts.ShapedRun, expected: []const [2]u32) !void {
+    try testing.expectEqual(expected.len, @as(usize, run.count));
+    for (expected, run.glyphs[0..run.count]) |want, found| {
+        try testing.expectEqual(tts.ShapedGlyph{ .glyph = want[0], .cluster = want[1], .advance = 1000, .x_offset = -300, .y_offset = -850 }, found);
+    }
+}
+
+test "ShapeGlyphs and ShapeText in a column: truetype.library's measures, and a column's features" {
+    var rig = try Rig.up();
+    var tables: Tables = .{};
+    const more = tables.build();
+    var file: builder.File = .{};
+    fontWith(&file, &more);
+    const outline = rig.tb.OpenOutline(&file.bytes, file.len, null) orelse return error.NotRead;
+    var room: [8]tts.ShapedGlyph = undefined;
+    // The ligature made, and the pair not moved: its advance is one
+    // across the line.
+    var run = runOf(&room, &.{ 1, 2, 4, 5 });
+    try testing.expectEqual(tts.TTS_OK, rig.sb.ShapeGlyphs(outline, tts.TTS_SCRIPT_DEFAULT, tts.TTS_TOP_TO_BOTTOM, tts.TTS_LANGUAGE_DEFAULT, &test_feature, &run));
+    try expectColumn(&run, &.{ .{ 3, 0 }, .{ 4, 2 }, .{ 5, 3 } });
+    rig.tb.CloseOutline(outline);
+
+    // A text in a column is shaped without `liga` and `kern`, but where
+    // the caller names one.
+    var text_tables: TextTables = .{};
+    const text_more = text_tables.build();
+    fontWith(&file, &text_more);
+    const text_outline = rig.tb.OpenOutline(&file.bytes, file.len, null) orelse return error.NotRead;
+    run = runFor(&room);
+    try testing.expectEqual(tts.TTS_OK, rig.sb.ShapeText(text_outline, "ABDE", 4, tts.TTS_TOP_TO_BOTTOM, tts.TTS_LANGUAGE_DEFAULT, null, &run));
+    try expectColumn(&run, &.{ .{ 1, 0 }, .{ 2, 1 }, .{ 4, 2 }, .{ 5, 3 } });
+    const joined = [_]tts.Feature{ .{ .tag = tts.featureTag("liga") }, .{ .tag = 0 } };
+    run = runFor(&room);
+    try testing.expectEqual(tts.TTS_OK, rig.sb.ShapeText(text_outline, "ABDE", 4, tts.TTS_TOP_TO_BOTTOM, tts.TTS_LANGUAGE_DEFAULT, &joined, &run));
+    try expectColumn(&run, &.{ .{ 3, 0 }, .{ 4, 2 }, .{ 5, 3 } });
+    rig.tb.CloseOutline(text_outline);
     try rig.down();
 }

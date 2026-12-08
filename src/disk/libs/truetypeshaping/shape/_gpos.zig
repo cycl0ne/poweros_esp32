@@ -20,13 +20,22 @@
 //! two, so that it is drawn from its own place on the line as every
 //! glyph is.
 //!
+//! A run set in a column (`Apply.down`) runs down the page: along it is
+//! down, across it to the right. A record's advance down the page is
+//! the glyph's advance there, and its advance across is stepped over; a
+//! joined glyph meets the one before it by its anchors' heights, and
+//! follows it across by their places to the right; a mark takes in how
+//! far its glyph stands to the right as the lookup finds it, and at the
+//! end its glyph's height and the advances between the two. These are
+//! HarfBuzz's rules for a vertical run.
+//!
 //! Measures are the font's units. A record's number and an anchor's may
 //! each name a device table. One kind of it names an item of the font's
 //! store of deltas: in a variable font away from its default, what the
 //! item adds at the font's place is added to the number, each delta
 //! rounded by itself (`_variation.zig`). The other kinds adjust a number
 //! for one size in pixels, and are not read. A record's advance down the
-//! page and its device are stepped over.
+//! page and its device are stepped over in a line.
 //!
 //! A place and an advance are added to without end by a font that is
 //! made to: each sum stays at the largest number it can hold.
@@ -54,6 +63,7 @@ const VALUE_Y_ADVANCE: u32 = 0x0008;
 const VALUE_X_PLACEMENT_DEVICE: u32 = 0x0010;
 const VALUE_Y_PLACEMENT_DEVICE: u32 = 0x0020;
 const VALUE_X_ADVANCE_DEVICE: u32 = 0x0040;
+const VALUE_Y_ADVANCE_DEVICE: u32 = 0x0080;
 const VALUE_DEVICES: u32 = 0x00F0;
 
 /// The subtable `table` of kind `kind` applied at `at`.
@@ -77,7 +87,10 @@ fn valueSize(format: u32) u32 {
 /// Changes `item` by the value record at `at` of `table`, which is the
 /// table its device tables are found from. The record has its numbers
 /// first and then a device table's place for each. The advance down the
-/// page is not for a line that runs across it.
+/// page is not for a line that runs across it, and the one across it
+/// not for a column. In a column the record's advance is added to the
+/// glyph's own there: a negative one makes it shorter, as a font's
+/// forms of half an em (`vhal`) are.
 fn applyValue(apply: *Apply, item: *Item, table: Table, at: u32, format: u32) void {
     var part = at;
     if (format & VALUE_X_PLACEMENT != 0) {
@@ -89,10 +102,13 @@ fn applyValue(apply: *Apply, item: *Item, table: Table, at: u32, format: u32) vo
         part += 2;
     }
     if (format & VALUE_X_ADVANCE != 0) {
-        item.advance +|= table.signed(part);
+        if (!apply.down) item.advance +|= table.signed(part);
         part += 2;
     }
-    if (format & VALUE_Y_ADVANCE != 0) part += 2;
+    if (format & VALUE_Y_ADVANCE != 0) {
+        if (apply.down) item.advance +|= table.signed(part);
+        part += 2;
+    }
     if (format & VALUE_DEVICES == 0 or !apply.place.varied) return;
     if (format & VALUE_X_PLACEMENT_DEVICE != 0) {
         item.x_offset +|= apply.deltaOf(table.partAt(part));
@@ -103,7 +119,11 @@ fn applyValue(apply: *Apply, item: *Item, table: Table, at: u32, format: u32) vo
         part += 2;
     }
     if (format & VALUE_X_ADVANCE_DEVICE != 0) {
-        item.advance +|= apply.deltaOf(table.partAt(part));
+        if (!apply.down) item.advance +|= apply.deltaOf(table.partAt(part));
+        part += 2;
+    }
+    if (format & VALUE_Y_ADVANCE_DEVICE != 0) {
+        if (apply.down) item.advance +|= apply.deltaOf(table.partAt(part));
     }
 }
 
@@ -230,17 +250,19 @@ fn attach(apply: *Apply, at: u32, to: u32, marks: Table, mark_index: u32, anchor
     const items = apply.buffer.slice();
     const item = &items[at];
     item.x_offset = on.x - own.x;
-    item.y_offset = (on.y - own.y) +| crossOffset(items, to);
+    item.y_offset = on.y - own.y;
+    across(item, apply.down).* +|= crossOffset(items, to, apply.down);
     item.attach_type = _buffer.ATTACH_MARK;
     item.attach_chain = @as(i32, @intCast(to)) - @as(i32, @intCast(at));
     return at + 1;
 }
 
 /// How far the glyph at `at` stands off the line now: its own offset,
-/// and those of the glyphs it hangs on by its exit and their entries.
-fn crossOffset(items: []const Item, at: u32) i32 {
+/// and those of the glyphs it hangs on by its exit and their entries -
+/// up, or in a column (`down`) to the right.
+fn crossOffset(items: []Item, at: u32, down: bool) i32 {
     var node = at;
-    var offset = items[node].y_offset;
+    var offset = across(&items[node], down).*;
     var steps: usize = 1;
     while (steps < items.len and items[node].attach_type == _buffer.ATTACH_CURSIVE) : (steps += 1) {
         const step = items[node].attach_chain;
@@ -248,9 +270,15 @@ fn crossOffset(items: []const Item, at: u32) i32 {
         const target = @as(i64, node) + step;
         if (target < 0 or target >= items.len) break;
         node = @intCast(target);
-        offset +|= items[node].y_offset;
+        offset +|= across(&items[node], down).*;
     }
     return offset;
+}
+
+/// An item's offset across the line: up, or in a column (`down`) to the
+/// right.
+fn across(item: *Item, down: bool) *i32 {
+    return if (down) &item.x_offset else &item.y_offset;
 }
 
 /// Whether the glyph at `at` may carry a mark: of the glyphs one glyph
@@ -349,7 +377,8 @@ fn markToMark(apply: *Apply, table: Table, at: u32) ?u32 {
 /// and this one's entry anchor come to lie on each other. Along the line
 /// that is done with the advances; across it, one of the two follows the
 /// other - the earlier the later, or with the lookup's flag for it the
-/// later the earlier.
+/// later the earlier. In a column the anchors' heights meet down it, and
+/// across it is to the right.
 fn cursive(apply: *Apply, table: Table, at: u32) ?u32 {
     if (table.word(0) != 1) return null;
     const items = apply.buffer.slice();
@@ -368,7 +397,13 @@ fn cursive(apply: *Apply, table: Table, at: u32) ?u32 {
     const earlier = &items[earlier_at];
     const current = &items[at];
 
-    if (apply.backward) {
+    if (apply.down) {
+        // The advance counts down the column, the anchors' heights up.
+        earlier.advance = 0 -| (exit.y +| earlier.y_offset);
+        const shift = entry.y +| current.y_offset;
+        current.advance +|= shift;
+        current.y_offset -|= shift;
+    } else if (apply.backward) {
         const shift = exit.x +| earlier.x_offset;
         earlier.advance -|= shift;
         earlier.x_offset -|= shift;
@@ -382,33 +417,34 @@ fn cursive(apply: *Apply, table: Table, at: u32) ?u32 {
 
     var child = earlier_at;
     var parent = at;
-    var y_offset = entry.y - exit.y;
+    var offset = if (apply.down) entry.x - exit.x else entry.y - exit.y;
     if (apply.flags & _match.LOOKUP_RIGHT_TO_LEFT == 0) {
         child = at;
         parent = earlier_at;
-        y_offset = 0 -| y_offset;
+        offset = 0 -| offset;
     }
     // A child that followed another glyph already: that chain is turned
     // around, so all of it now follows the new parent.
-    turnChain(apply.buffer, child, parent);
+    turnChain(apply.buffer, child, parent, apply.down);
     items[child].attach_type = _buffer.ATTACH_CURSIVE;
     items[child].attach_chain = @as(i32, @intCast(parent)) - @as(i32, @intCast(child));
-    items[child].y_offset = y_offset;
+    across(&items[child], apply.down).* = offset;
     // Two glyphs do not follow each other.
     if (items[parent].attach_chain == -items[child].attach_chain) {
         items[parent].attach_chain = 0;
-        items[parent].y_offset = 0;
+        across(&items[parent], apply.down).* = 0;
     }
     return at + 1;
 }
 
 /// Turns around the chain of joined glyphs that starts at `start`: each
-/// glyph on it follows the one that followed it, up to `new_parent`.
-fn turnChain(buffer: *Buffer, start: u32, new_parent: u32) void {
+/// glyph on it follows the one that followed it, up to `new_parent`. The
+/// offsets turned are across the line: up, or to the right in a column.
+fn turnChain(buffer: *Buffer, start: u32, new_parent: u32, down: bool) void {
     const items = buffer.slice();
     var chain = items[start].attach_chain;
     var kind = items[start].attach_type;
-    var y_offset = items[start].y_offset;
+    var offset = across(&items[start], down).*;
     if (chain == 0 or kind != _buffer.ATTACH_CURSIVE) return;
     items[start].attach_chain = 0;
     var node = start;
@@ -419,15 +455,15 @@ fn turnChain(buffer: *Buffer, start: u32, new_parent: u32) void {
         if (next == new_parent) return;
         const next_chain = items[next].attach_chain;
         const next_kind = items[next].attach_type;
-        const next_offset = items[next].y_offset;
-        items[next].y_offset = 0 -| y_offset;
+        const next_offset = across(&items[next], down).*;
+        across(&items[next], down).* = 0 -| offset;
         items[next].attach_chain = -chain;
         items[next].attach_type = kind;
         if (next_chain == 0 or next_kind != _buffer.ATTACH_CURSIVE) return;
         node = next;
         chain = next_chain;
         kind = next_kind;
-        y_offset = next_offset;
+        offset = next_offset;
     }
 }
 
@@ -438,8 +474,9 @@ const chain_limit = 64;
 /// far the glyph it hangs on stands off the line, a mark its glyph's
 /// offset along the line and the advances between the two. `backward`
 /// says the run is read from right to left, where a mark is drawn
-/// before its glyph.
-pub fn finish(buffer: *Buffer, backward: bool) void {
+/// before its glyph; `down` that it is set in a column, where along it
+/// is down.
+pub fn finish(buffer: *Buffer, backward: bool, down: bool) void {
     const items = buffer.slice();
     for (0..items.len) |start| {
         // The chain from this glyph to the one nothing is attached
@@ -461,7 +498,7 @@ pub fn finish(buffer: *Buffer, backward: bool) void {
         while (length > 0) {
             length -= 1;
             const child = chain[length];
-            settle(items, child, parent, backward);
+            settle(items, child, parent, backward, down);
             parent = child;
         }
     }
@@ -469,10 +506,17 @@ pub fn finish(buffer: *Buffer, backward: bool) void {
 
 /// Adds to the glyph at `child` what the glyph at `parent` it is
 /// attached to says of its place.
-fn settle(items: []Item, child: u32, parent: u32, backward: bool) void {
+fn settle(items: []Item, child: u32, parent: u32, backward: bool, down: bool) void {
     const item = &items[child];
     if (item.attach_type == _buffer.ATTACH_CURSIVE) {
+        across(item, down).* +|= across(&items[parent], down).*;
+        return;
+    }
+    if (down) {
+        // The glyphs between the two lie above the mark's place.
         item.y_offset +|= items[parent].y_offset;
+        if (parent >= child) return;
+        for (items[parent..child]) |between| item.y_offset +|= between.advance;
         return;
     }
     item.x_offset +|= items[parent].x_offset;

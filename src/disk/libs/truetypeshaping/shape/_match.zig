@@ -68,6 +68,9 @@ pub const Apply = struct {
     lookups: Table,
     /// Whether the run is read from right to left.
     backward: bool,
+    /// Whether the run is set in a column, read from the top down: an
+    /// advance is down the column, and across it is to the right.
+    down: bool = false,
     /// `nesting_limit` times `context_limit` places, for the sequences
     /// matched at each depth.
     places: [*]u32,

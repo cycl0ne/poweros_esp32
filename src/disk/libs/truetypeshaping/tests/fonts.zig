@@ -6,8 +6,9 @@
 //! There is a test for each font `reference.zig` has values for. It reads
 //! the file, opens it with truetype.library, and for each case written
 //! for the font shapes every one of the font's runs with ShapeGlyphs
-//! through the jump table: all the font's glyphs, eight at a time, and
-//! the runs the reference writes out. What comes out is hashed and
+//! through the jump table - in a column with `TTS_TOP_TO_BOTTOM`: all
+//! the font's glyphs, eight at a time, and the runs the reference writes
+//! out. What comes out is hashed and
 //! compared with the case's digest, and the runs that changed are
 //! counted. A test is skipped when its font is not fetched, and fails by
 //! the font's name when the file is not the one the values were made
@@ -87,7 +88,7 @@ fn shapeCase(rig: *Rig, outline: *truetype.Outline, expected: *const reference.F
     if (case.features.len % 4 != 0 or feature_count > most_features) return error.CaseNotRead;
     for (0..feature_count) |index| features[index] = .{ .tag = tagOf(case.features[index * 4 ..][0..4]) };
     features[feature_count] = .{ .tag = 0 };
-    const direction: u32 = if (case.backward) tts.TTS_RIGHT_TO_LEFT else tts.TTS_LEFT_TO_RIGHT;
+    const direction: u32 = if (case.down) tts.TTS_TOP_TO_BOTTOM else if (case.backward) tts.TTS_RIGHT_TO_LEFT else tts.TTS_LEFT_TO_RIGHT;
 
     var digest: reference.Digest = .{};
     var changed: u32 = 0;
@@ -109,10 +110,22 @@ fn shapeCase(rig: *Rig, outline: *truetype.Outline, expected: *const reference.F
             digest.addSigned(glyph.x_offset);
             digest.addSigned(glyph.y_offset);
             if (!same) continue;
-            var metrics: truetype.GlyphMetrics = .{};
-            _ = rig.tb.GlyphMetrics(outline, glyph.glyph, &metrics);
-            same = glyph.glyph == glyphs[index] and glyph.cluster == index and glyph.advance == metrics.advance and
-                glyph.x_offset == 0 and glyph.y_offset == 0;
+            // As it went in: its advance, and in a column the way to its
+            // origin.
+            var advance: i32 = 0;
+            var origin: [2]i32 = .{ 0, 0 };
+            if (case.down) {
+                var column: truetype.VerticalMetrics = .{};
+                _ = rig.tb.GlyphVerticalMetrics(outline, glyph.glyph, &column);
+                advance = column.advance;
+                origin = .{ column.origin_x, column.origin_y };
+            } else {
+                var metrics: truetype.GlyphMetrics = .{};
+                _ = rig.tb.GlyphMetrics(outline, glyph.glyph, &metrics);
+                advance = metrics.advance;
+            }
+            same = glyph.glyph == glyphs[index] and glyph.cluster == index and glyph.advance == advance and
+                glyph.x_offset == -origin[0] and glyph.y_offset == -origin[1];
         }
         if (!same) changed += 1;
 
@@ -141,8 +154,8 @@ fn expectFont(expected: *const reference.Font) !void {
     for (expected.cases, 0..) |*case, number| {
         const outcome = try shapeCase(&rig, outline, expected, case, false);
         if (outcome.changed == case.changed and std.mem.eql(u8, &outcome.sha256, case.sha256)) continue;
-        std.debug.print("case {d} (script \"{s}\", language \"{s}\", features \"{s}\", backward {}): {d} runs changed, hashing to {s}, not {d} to {s}\n", .{
-            number,          case.script,    case.language, case.features, case.backward,
+        std.debug.print("case {d} (script \"{s}\", language \"{s}\", features \"{s}\", backward {}, down {}): {d} runs changed, hashing to {s}, not {d} to {s}\n", .{
+            number,          case.script,    case.language, case.features, case.backward, case.down,
             outcome.changed, outcome.sha256, case.changed,  case.sha256,
         });
         _ = try shapeCase(&rig, outline, expected, case, true);
@@ -169,11 +182,16 @@ test "truetypeshaping: noto/NotoColorEmoji.ttf as its lookups are read" {
     try expectFont(reference.noto_color_emoji);
 }
 
+test "truetypeshaping: noto/NotoSansCJK-Regular.ttc, its Japanese font, as its lookups are read, and in columns" {
+    try expectFont(reference.noto_sans_cjk_jp_regular);
+}
+
 test "truetypeshaping: there is a test for every font with values" {
-    // The four above, each named with its file.
-    try testing.expectEqual(@as(usize, 4), reference.all.len);
+    // The five above, each named with its file.
+    try testing.expectEqual(@as(usize, 5), reference.all.len);
     try testing.expectEqualStrings("go/Go-Regular.ttf", reference.go_regular.file);
     try testing.expectEqualStrings("liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf", reference.liberation_sans_regular.file);
     try testing.expectEqualStrings("noto/NotoSansDevanagari-Regular.ttf", reference.noto_sans_devanagari_regular.file);
     try testing.expectEqualStrings("noto/NotoColorEmoji.ttf", reference.noto_color_emoji.file);
+    try testing.expectEqualStrings("noto/NotoSansCJK-Regular.ttc", reference.noto_sans_cjk_jp_regular.file);
 }
