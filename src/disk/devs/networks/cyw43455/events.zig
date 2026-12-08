@@ -28,6 +28,18 @@ pub const E_DEAUTH_IND: u32 = 6;
 pub const E_DISASSOC_IND: u32 = 12;
 pub const E_LINK: u32 = 16;
 pub const E_IF: u32 = 54;
+/// Events only said on the log, for what the firmware does by itself
+/// once joined: a join, an authentication, an association or a
+/// reassociation of its own, a MIC failure, a roam, the access point's
+/// beacons lost, its own supplicant.
+pub const E_JOIN: u32 = 1;
+pub const E_AUTH: u32 = 3;
+pub const E_ASSOC: u32 = 7;
+pub const E_REASSOC: u32 = 9;
+pub const E_MIC_ERROR: u32 = 17;
+pub const E_ROAM: u32 = 19;
+pub const E_BCNLOST_MSG: u32 = 31;
+pub const E_PSK_SUP: u32 = 46;
 pub const E_ESCAN_RESULT: u32 = 69;
 
 /// An event's statuses: done, failed, and - for a scan - more to come.

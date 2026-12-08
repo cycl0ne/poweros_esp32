@@ -46,10 +46,15 @@
 //! request really carried ("assoc_req_ies"), once it is over: the access
 //! point's first EAPOL frame is held until then. Its EAPOL frames go to
 //! the handshake; the frames it answers with go out first, before the
-//! unit's, and the handshake is told each has gone once it is written to
-//! the chip (Linux waits no longer before a key goes in). The keys it
+//! unit's, and the handshake is told each has gone a moment after it is
+//! written to the chip (`sent_settle_ms`), so that it has left the
+//! firmware's queue before a key goes in and message 4 goes out in the
+//! clear. The keys it
 //! hands over through its hook are given the firmware ("wsec_key"): only
-//! then has the unit its carrier.
+//! then has the unit its carrier. An access point that starts the
+//! handshake over from scratch has dropped the station's key: the
+//! handshake is made afresh, as a join's, with the firmware's key out
+//! (`restartedBy`).
 //!
 //! **The bands** a join may use (S2INFO_Bands) stay with the network
 //! asked for; changed alone, they move a station on an access point of
@@ -95,6 +100,16 @@ const scan_ms = 10_000;
 /// How long a join may take - associating and the key handshake -
 /// before it is given up.
 const join_ms = 15_000;
+/// How long after the handshake's frame is handed to the chip it is taken
+/// for sent: the frame waits in the firmware's queue for the air, and a
+/// key given the firmware meanwhile - on the control channel, which the
+/// firmware acts on at once - would have message 4 go out encrypted. The
+/// access point cannot read it, sends message 3 again, gets an encrypted
+/// answer again, and throws the station off with reason 15 (the 4-way
+/// handshake timed out). Linux's brcmfmac waits for the firmware's report
+/// that the frame is gone (its pend_8021x); this firmware reports nothing
+/// here, so the frame is given the time instead.
+const sent_settle_ms = 100;
 /// The first pause before joining again, and the longest, in seconds.
 const pause_first_s = 1;
 const pause_most_s = 60;
@@ -107,6 +122,8 @@ const REASON_LEAVING: u32 = 3;
 const C_UP: u32 = 2;
 const C_SET_INFRA: u32 = 20;
 const C_SET_PM: u32 = 86;
+/// The access point the firmware is associated with.
+const C_GET_BSSID: u32 = 23;
 const PM_OFF: u32 = 0;
 
 /// BCDC's header of a data frame: its version, no priority, interface 0,
@@ -123,6 +140,14 @@ const wanted_events = [_]u32{
     events.E_DEAUTH,
     events.E_DEAUTH_IND,
     events.E_DISASSOC_IND,
+    events.E_JOIN,
+    events.E_AUTH,
+    events.E_ASSOC,
+    events.E_REASSOC,
+    events.E_MIC_ERROR,
+    events.E_ROAM,
+    events.E_BCNLOST_MSG,
+    events.E_PSK_SUP,
 };
 
 /// The Ethernet type of EAPOL, the key handshake's frames; the longest
@@ -206,6 +231,16 @@ pub const Work = struct {
     control_number: u32 = 0,
     sent_due: bool = false,
     sent_number: u32 = 0,
+    /// When the frame is taken for sent (`sent_settle_ms`).
+    sent_at: u32 = 0,
+    /// The replay counter of the access point's last key frame; whether
+    /// the pairwise key is to come out of the firmware before the
+    /// handshake's next frame goes (`restartedBy`).
+    ap_replay: u64 = 0,
+    unkey_due: bool = false,
+    /// The RSN element the last handshake was made with.
+    used_element: [element_max]u8 = @splat(0),
+    used_len: usize = 0,
     /// The keys it handed over, and whether the port may open.
     pairwise_key: Key = .{},
     group_key: Key = .{},
@@ -392,6 +427,8 @@ pub fn frameIn(base: *CywBase, frame: sdpcm.Frame) void {
     if (packet.len > ether_header and std.mem.readInt(u16, packet[12..14], .big) == ETHER_TYPE_EAPOL) {
         if (work.state == .idle or !work.protected) return;
         const eapol = packet[ether_header..];
+        sayKeyFrame(base.sys_base, "from the access point", eapol);
+        if (restartedBy(work, eapol)) return restartHandshake(work, eapol);
         if (work.handshake) |handshake| {
             work.wpa_base.?.HandshakeFrame(handshake, eapol.ptr, @intCast(eapol.len));
         } else if (eapol.len <= work.held.len) {
@@ -429,6 +466,24 @@ fn eventIn(work: *Work, event: events.Event) void {
             if (event.flags & events.FLAG_LINK == 0) lost(work, event.reason);
         },
         events.E_DEAUTH, events.E_DEAUTH_IND, events.E_DISASSOC_IND => lost(work, event.reason),
+        events.E_JOIN, events.E_AUTH, events.E_ASSOC, events.E_REASSOC, events.E_MIC_ERROR, events.E_ROAM, events.E_BCNLOST_MSG, events.E_PSK_SUP => {
+            if (work.state == .idle) return;
+            exec.kprintf(sys, "%s: firmware event %s: status %u, reason %u\n", .{
+                @as([*:0]const u8, DEVICE_NAME),
+                @as([*:0]const u8, switch (event.kind) {
+                    events.E_JOIN => "join",
+                    events.E_AUTH => "authentication",
+                    events.E_ASSOC => "association",
+                    events.E_REASSOC => "reassociation",
+                    events.E_MIC_ERROR => "MIC failure",
+                    events.E_ROAM => "roam",
+                    events.E_BCNLOST_MSG => "beacons lost",
+                    else => "supplicant",
+                }),
+                event.status,
+                event.reason,
+            });
+        },
         else => {},
     }
 }
@@ -795,6 +850,7 @@ fn startHandshake(work: *Work) void {
     const sys = base.sys_base;
     var association: [assoc_bytes]u8 = @splat(0);
     const element = sentElement(base, &association) orelse work.own_element[0 .. @as(usize, work.own_element[1]) + 2];
+    sayElementChange(work, element);
     const tags = [_]TagItem{
         .{ .tag = wpa.WPAH_Key, .data = @intFromPtr(&work.key) },
         .{ .tag = wpa.WPAH_Authenticator, .data = @intFromPtr(&work.target.bssid) },
@@ -844,6 +900,7 @@ fn dropHandshake(work: *Work) void {
     work.held_len = 0;
     work.control_len = 0;
     work.sent_due = false;
+    work.unkey_due = false;
     work.authorized_due = false;
     wipe(&work.pairwise_key);
     wipe(&work.group_key);
@@ -896,8 +953,9 @@ fn handshakeHook(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque)
 /// What the handshake left to be done: told its frame has gone, its keys
 /// given the firmware, the port opened.
 fn handshakeDue(work: *Work) void {
+    if (work.unkey_due) unkey(work);
     if (work.held_len != 0 and work.handshake == null and work.state != .idle) startHandshake(work);
-    if (work.sent_due) {
+    if (work.sent_due and reached(work, work.sent_at)) {
         work.sent_due = false;
         if (work.handshake) |handshake| work.wpa_base.?.HandshakeSent(handshake, work.sent_number);
     }
@@ -1073,6 +1131,100 @@ pub fn startWrites(base: *CywBase) void {
     if (base.running != 0) sendWrites(work);
 }
 
+/// Whether a key frame from the access point starts the handshake over
+/// from scratch: a message 1 (pairwise, no MIC) once the keys are in,
+/// whose replay counter is not past the last frame's. A rekey goes on
+/// counting; an access point that counts from 1 again has dropped the
+/// station's state, its pairwise key with it - minutes into a join, or
+/// seconds after it. The firmware would encrypt message 2 under the key
+/// the station still has, the access point could not read it, and would
+/// send message 1 again until it gives up with reason 15. So the
+/// handshake is made afresh (`restartHandshake`).
+fn restartedBy(work: *Work, eapol: []const u8) bool {
+    if (eapol.len < 17 or eapol[1] != 3) return false;
+    const info = std.mem.readInt(u16, eapol[5..7], .big);
+    const replay = std.mem.readInt(u64, eapol[9..17], .big);
+    const last = work.ap_replay;
+    work.ap_replay = replay;
+    if (!work.keyed or info & 0x0008 == 0 or info & 0x0100 != 0) return false;
+    return replay <= last;
+}
+
+/// A handshake started over from scratch made as a join's is: the old
+/// one dropped, the old key taken out (`unkey`), and a new one made with
+/// the RSN element of the association request the firmware sent last -
+/// an access point that starts over may have had a new one, from a
+/// reassociation the firmware made by itself - to take message 1.
+fn restartHandshake(work: *Work, eapol: []const u8) void {
+    if (work.handshake) |handshake| work.wpa_base.?.DeleteHandshake(handshake);
+    work.handshake = null;
+    work.control_len = 0;
+    work.sent_due = false;
+    work.authorized_due = false;
+    wipe(&work.pairwise_key);
+    wipe(&work.group_key);
+    work.keyed = false;
+    work.unkey_due = true;
+    if (eapol.len <= work.held.len) {
+        @memcpy(work.held[0..eapol.len], eapol);
+        work.held_len = eapol.len;
+    }
+}
+
+/// The RSN element a handshake is made with, said when it differs from
+/// the last one's.
+fn sayElementChange(work: *Work, element: []const u8) void {
+    const length = @min(element.len, work.used_element.len);
+    defer {
+        @memcpy(work.used_element[0..length], element[0..length]);
+        work.used_len = length;
+    }
+    if (work.used_len == 0 or std.mem.eql(u8, work.used_element[0..work.used_len], element[0..length])) return;
+    var text: [2 * element_max + 1]u8 = @splat(0);
+    for (element[0..length], 0..) |byte, i| {
+        text[2 * i] = "0123456789abcdef"[byte >> 4];
+        text[2 * i + 1] = "0123456789abcdef"[byte & 15];
+    }
+    exec.kprintf(work.base.sys_base, "%s: the association request's RSN element has changed: %s\n", .{ @as([*:0]const u8, DEVICE_NAME), @as([*:0]const u8, @ptrCast(&text)) });
+}
+
+/// The pairwise key out of the firmware, for an access point that started
+/// the handshake over (`restartedBy`); the handshake puts the next one in.
+fn unkey(work: *Work) void {
+    const sys = work.base.sys_base;
+    work.unkey_due = false;
+    work.keyed = false;
+    say(sys, "the access point starts the key handshake over: the old pairwise key is taken out");
+    var bssid: [6]u8 = @splat(0);
+    if (bcdc.command(work.base, C_GET_BSSID, false, &bssid)) |status| {
+        if (status == 0 and !std.mem.eql(u8, &bssid, &work.target.bssid)) exec.kprintf(sys, "%s: the firmware is on another access point now: %02x:%02x:%02x:%02x:%02x:%02x\n", .{
+            @as([*:0]const u8, DEVICE_NAME),
+            @as(u32, bssid[0]),
+            @as(u32, bssid[1]),
+            @as(u32, bssid[2]),
+            @as(u32, bssid[3]),
+            @as(u32, bssid[4]),
+            @as(u32, bssid[5]),
+        });
+    } else |_| {}
+    const no_counter: [8]u8 = @splat(0);
+    var params = join_file.key(&.{}, 0, join_file.ALGO_OFF, &no_counter, &work.target.bssid);
+    const status = bcdc.setVar(work.base, "wsec_key", &params) catch |err| return sayError(sys, "the pairwise key cannot be taken out", err);
+    if (status != 0) exec.kprintf(sys, "%s: the firmware keeps the pairwise key: %d\n", .{ @as([*:0]const u8, DEVICE_NAME), status });
+}
+
+/// A key handshake frame said on the log: which way, its key information
+/// (the pairwise bit 0x0008, the MIC's 0x0100, secure 0x0200, install
+/// 0x0040, ack 0x0080) and the low word of its replay counter - what tells
+/// a message 1 sent again from a rekey when the access point gives up
+/// with reason 15.
+fn sayKeyFrame(sys: *ExecBase, way: [*:0]const u8, eapol: []const u8) void {
+    if (eapol.len < 17 or eapol[1] != 3) return;
+    const info = std.mem.readInt(u16, eapol[5..7], .big);
+    const replay = std.mem.readInt(u32, eapol[13..17], .big);
+    exec.kprintf(sys, "%s: key message %s: info %04x, replay %u\n", .{ @as([*:0]const u8, DEVICE_NAME), way, @as(u32, info), replay });
+}
+
 /// The handshake's frame, then the unit's writes, sent while the firmware
 /// gives credit: each an Ethernet frame behind BCDC's header, on the
 /// data channel.
@@ -1083,7 +1235,9 @@ fn sendWrites(work: *Work) void {
         work.control_len = 0;
         @memcpy(sdpcm.payload(base)[0..length], work.control[0..length]);
         if (sdpcm.send(base, sdpcm.CHANNEL_DATA, length)) {
+            if (length > bcdc_data_header + ether_header) sayKeyFrame(base.sys_base, "answered", work.control[bcdc_data_header + ether_header .. length]);
             work.sent_number = work.control_number;
+            work.sent_at = elapsed(work) +% sent_settle_ms;
             work.sent_due = true;
         } else |err| sayError(base.sys_base, "the handshake's frame cannot be sent", err);
     }
