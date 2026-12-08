@@ -165,6 +165,13 @@
 //! each job on one of its own, 64 KiB: a page's drawing goes deeper than
 //! a program's stack leaves room for under intuition's calls.
 //!
+//! **A page that starts at its right** (since 2.12, with html.library
+//! 1.25): one laid out `vertical-rl`, or read right to left and wider
+//! than the window, is shown from its right end the first time it is
+//! laid out - where `NodeScroll` puts the viewport -, its place down it
+//! as the superclass has it. An older html.library answers 0 across, and
+//! the view starts at the left as before.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -239,7 +246,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 11,
+    .revision = 12,
     .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -752,7 +759,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         own.painted +%= 1;
         // A page laid out the first time shows where html.library puts the
         // view across it: the right end of one that starts at its right
-        // (`vertical-rl`, read right to left; html.library 1.24), its
+        // (`vertical-rl`, read right to left; html.library 1.25), its
         // place down it as the superclass has it.
         const first = own.laid_width == 0;
         var job = LayoutJob{ .hb = htmlOf(base), .page = page, .width = @intCast(width), .height = @intCast(height) };

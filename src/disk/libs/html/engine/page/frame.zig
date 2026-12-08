@@ -49,7 +49,7 @@
 //! left - is moved right by as far as what it draws reaches left of the
 //! viewport (`lead`): its coordinates begin at the leftmost thing it
 //! draws, and the page shows its right end first (`PageSize`,
-//! `NodeScroll`, since html.library 1.24).
+//! `NodeScroll`, since html.library 1.25).
 
 const std = @import("std");
 const css = @import("sdk").css;

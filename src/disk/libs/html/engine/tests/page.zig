@@ -4283,7 +4283,7 @@ test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained
     try expectRect(&contained, "body", .{ 0, 0, 50, 0 });
 }
 
-test "vertical-rl (row 17): a page wider than the viewport is shown from its right end, and scrolls back to its left (html.library 1.24's PageSize and NodeScroll); a scroller's origin is at its right" {
+test "vertical-rl (row 17): a page wider than the viewport is shown from its right end, and scrolls back to its left (html.library 1.25's PageSize and NodeScroll); a scroller's origin is at its right" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0 } .b { width: 200px }

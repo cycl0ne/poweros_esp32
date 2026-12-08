@@ -2098,7 +2098,7 @@ it was laid out for, the page's size, and where it is scrolled to.
 
 A box, or a page, that starts at its right - in `vertical-rl`, or
 read right to left - has its scroll origin at its right end (since
-1.24): what it holds reaches left from there, and `x` 0 is its left
+1.25): what it holds reaches left from there, and `x` 0 is its left
 end. It is laid out scrolled to its origin, at `most_x`; so is the
 viewport after the page's first layout, which a program that keeps
 its own scroll position takes from here. A later layout keeps the
@@ -2262,7 +2262,7 @@ pixel: what a program scrolls through.
 
 A page that starts at its right - its writing mode `vertical-rl`,
 or read right to left - counts too what reaches left of the
-viewport (since 1.24): its coordinates begin at the leftmost thing
+viewport (since 1.25): its coordinates begin at the leftmost thing
 it draws, and `NodeScroll` of no node tells where the viewport is,
 at its right end after its first layout.
 
