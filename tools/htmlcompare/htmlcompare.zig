@@ -1302,6 +1302,7 @@ const Fonts = struct {
             .cap_height = px(face.metrics.cap_height),
             .zero_advance = px(face.metrics.zero),
             .ideograph_advance = px(face.metrics.ideograph),
+            .zero_upright = px(measureColumn(face, "0", .{}, orientationOf(.upright), false)),
         };
         return true;
     }

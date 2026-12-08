@@ -158,7 +158,7 @@ pub const LIBRARY_VERSION = 1;
 /// `-webkit-text-combine`, `-webkit-ruby-position`,
 /// `-webkit-writing-mode`, `-webkit-text-orientation`), and
 /// `text-orientation`'s old `sideways-right`.
-pub const LIBRARY_REVISION = 21;
+pub const LIBRARY_REVISION = 22;
 const BUILD_DATE = "08.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

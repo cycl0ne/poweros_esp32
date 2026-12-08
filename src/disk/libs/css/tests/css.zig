@@ -1731,3 +1731,57 @@ test "East Asian text (1.21): text-emphasis-color mixed as colours are, the othe
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+/// The measures of `Measures`, and nine eighths of a size for `0` set
+/// upright down a column.
+const UprightMeasures = struct {
+    fn measure(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+        _ = hook;
+        if (font.size != size) return false;
+        metrics.* = .{ .x_height = size / 4, .cap_height = size * 3 / 4, .zero_advance = size * 5 / 8, .ideograph_advance = size * 7 / 8, .zero_upright = size * 9 / 8 };
+        return true;
+    }
+};
+
+test "ch of an element set upright down a column: its 0 upright, an em without the font's word (1.22)" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "p { font-size: 32px; writing-mode: vertical-rl; padding-left: 2ch } .up { text-orientation: upright } .side { writing-mode: sideways-rl; text-orientation: upright } span { font-size: 1ch; padding-left: 1ch }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const hook = css.FontHook{ .function = UprightMeasures.measure };
+    const with_hook = [_]utility.TagItem{
+        .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(&hook) },
+        .{},
+    };
+    const Case = struct { class: ?[*:0]const u8, hooked: f32, plain: f32 };
+    // At 32 pixels `0` is 20 across and 36 upright; CSS's fallbacks half
+    // an em across, a whole one upright. sideways-rl sets nothing upright.
+    const cases = [_]Case{
+        .{ .class = null, .hooked = 40, .plain = 32 },
+        .{ .class = "up", .hooked = 72, .plain = 64 },
+        .{ .class = "side", .hooked = 40, .plain = 32 },
+    };
+    for ([_]bool{ true, false }) |hooked| {
+        const cascade = cb.CreateCascadeTagList(if (hooked) &with_hook else null).?;
+        try testing.expect(cb.AddSheet(cascade, sheet));
+        for (cases) |case| {
+            const classes = [_][*:0]const u8{case.class orelse ""};
+            const p = css.Element{ .name = "p", .classes = if (case.class != null) &classes else null, .class_count = if (case.class != null) 1 else 0, .flags = .{ .root = true } };
+            const style = cb.StyleElement(cascade, &p).?;
+            try testing.expectEqual(if (hooked) case.hooked else case.plain, style.edges.padding[3].px);
+            if (hooked and case.class != null and std.mem.eql(u8, std.mem.span(case.class.?), "up")) {
+                // A child's `font-size: 1ch` is its parent's `0` upright,
+                // its own `ch` its own font's at that size.
+                const span = css.Element{ .name = "span" };
+                const span_style = cb.StyleElement(cascade, &span).?;
+                try testing.expectEqual(@as(f32, 36), span_style.font.size);
+                try testing.expectEqual(@as(f32, 40.5), span_style.edges.padding[3].px);
+                cb.LeaveElement(cascade);
+            }
+            cb.LeaveElement(cascade);
+        }
+        cb.DisposeCascade(cascade);
+    }
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}

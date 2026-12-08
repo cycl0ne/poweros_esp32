@@ -54,13 +54,21 @@ pub const Metrics = struct {
     cap: f64,
     ch: f64,
     ic: f64,
+    /// `ch` where the element is set upright down a column (since 1.22).
+    ch_upright: f64,
 
     /// CSS's fallbacks when the font cannot say: half an em, seven
-    /// tenths of one, half an em, a whole one.
+    /// tenths of one, half an em, a whole one; `0` upright an em.
     pub fn fallback(size: f64) Metrics {
-        return .{ .ex = size / 2, .cap = size * 0.7, .ch = size / 2, .ic = size };
+        return .{ .ex = size / 2, .cap = size * 0.7, .ch = size / 2, .ic = size, .ch_upright = size };
     }
 };
+
+/// Whether text of `text` is set upright down a column: `ch` is then the
+/// advance of `0` along it (CSS Values 4's 6.1.1).
+fn setUpright(text: *const css.Text) bool {
+    return (text.writing_mode == .vertical_rl or text.writing_mode == .vertical_lr) and text.text_orientation == .upright;
+}
 
 /// What an element's values are worked out against.
 pub const Context = struct {
@@ -472,17 +480,22 @@ pub const Builder = struct {
 
     /// `ex`, `cap`, `ch` and `ic` of the element's font or its parent's
     /// (`font`), or of the root's - the font's own where it is the root.
+    /// `ch` is the advance of `0` across, or down the column where the
+    /// element whose font it is sets its text upright in one.
     fn measure(context: *anyopaque, font: u8, root: bool) [4]f64 {
         const b: *Builder = @ptrCast(@alignCast(context));
-        const m = if (root and b.context.root != null)
-            b.rootMetrics(b.context.root.?.font)
-        else if (font == own_font)
-            b.ownMetrics()
-        else if (b.context.parent) |p|
-            b.metricsOf(p.font)
-        else
-            Metrics.fallback(b.context.medium);
-        return .{ m.ex, m.cap, m.ch, m.ic };
+        var upright = false;
+        const m = if (root and b.context.root != null) m: {
+            upright = setUpright(b.context.root.?.text);
+            break :m b.rootMetrics(b.context.root.?.font);
+        } else if (font == own_font) m: {
+            upright = setUpright(&b.text);
+            break :m b.ownMetrics();
+        } else if (b.context.parent) |p| m: {
+            upright = setUpright(p.text);
+            break :m b.metricsOf(p.font);
+        } else Metrics.fallback(b.context.medium);
+        return .{ m.ex, m.cap, if (upright) m.ch_upright else m.ch, m.ic };
     }
 
     fn ownMetrics(b: *Builder) Metrics {
@@ -514,6 +527,7 @@ pub const Builder = struct {
         if (got.cap_height > 0) m.cap = got.cap_height;
         if (got.zero_advance > 0) m.ch = got.zero_advance;
         if (got.ideograph_advance > 0) m.ic = got.ideograph_advance;
+        if (got.zero_upright > 0) m.ch_upright = got.zero_upright;
         return m;
     }
 

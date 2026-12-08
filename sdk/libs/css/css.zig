@@ -140,10 +140,21 @@ pub const FontMetrics = extern struct {
     zero_advance: f32 = 0,
     /// The advance of `水` (`ic`).
     ideograph_advance: f32 = 0,
+    /// The advance of `0` set upright down a column of vertical text
+    /// (since 1.22): `ch` of an element set upright - `vertical-rl` or
+    /// `vertical-lr` with `text-orientation: upright` -, as CSS Values 4
+    /// has it. Zero where the font cannot say: `ch` is an em there.
+    zero_upright: f32 = 0,
 };
 
 /// What the cascade calls for a font's measures: the element's computed
 /// font, and its size in pixels. True when `metrics` was filled.
+///
+/// `metrics` is css.library's, as large as its own `FontMetrics`: a hook
+/// fills the fields of the revision it was written for, and the ones
+/// added since stay zero. Before 1.22 it ends after `ideograph_advance`,
+/// so a hook that fills `zero_upright` asks for css.library 1.22 or
+/// later.
 pub const FontHook = extern struct {
     function: *const fn (hook: *const FontHook, font: *const Font, size: f32, metrics: *FontMetrics) callconv(.c) bool,
     data: ?*anyopaque = null,
