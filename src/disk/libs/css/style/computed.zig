@@ -232,9 +232,13 @@ pub const Builder = struct {
     containment: css.Containment,
     columns: css.Columns,
     animations: css.Animations,
-    /// The element's font's measures, asked of the hook when first
-    /// needed.
+    /// The element's font's measures, asked of the hook when a value
+    /// first needs them: of the font as it was when a value first could
+    /// (`metrics_font`, `environment`), since the font last changed.
     metrics: ?Metrics = null,
+    metrics_font: ?css.Font = null,
+    /// The root's font's, the same.
+    root_metrics: ?Metrics = null,
 
     /// The inherited groups as the parent's, the others initial.
     pub fn init(context: *const Context) Builder {
@@ -316,7 +320,7 @@ pub const Builder = struct {
             b.font.size_keyword = 4;
             b.font.size_absolute = false;
             b.font.size = @floatCast(b.keywordSize(4));
-            b.metrics = null;
+            b.fontChanged();
         }
     }
 
@@ -353,7 +357,7 @@ pub const Builder = struct {
             const size: f64 = b.font.size;
             b.font.size = @floatCast(if (now) size * ratio else size / ratio);
         }
-        b.metrics = null;
+        b.fontChanged();
     }
 
     pub fn bytes(b: *Builder, group: Group) []u8 {
@@ -424,36 +428,34 @@ pub const Builder = struct {
 
     // --- what the units need -----------------------------------------------------
 
-    /// The units of the element's own values, in pixels.
+    /// The units of the element's own values, in pixels; those of its
+    /// font's measures of the font as it is now, asked of the hook where
+    /// a value needs them.
     pub fn environment(b: *Builder) calc.Environment {
-        return b.environmentAt(b.font.size, b.ownMetrics(), b.lineHeight());
+        if (b.metrics == null and b.metrics_font == null) b.metrics_font = b.font;
+        return b.environmentAt(b.font.size, own_font, b.lineHeight());
     }
 
     /// The units of `font-size` itself: the parent's font.
     fn parentEnvironment(b: *Builder) calc.Environment {
         const size: f64 = if (b.context.parent) |p| p.font.size else b.context.medium;
-        const metrics = if (b.context.parent) |p| b.metricsOf(p.font) else Metrics.fallback(size);
         const lh: f64 = if (b.context.parent) |p| lineHeightOf(p.font) else size * 1.2;
-        return b.environmentAt(@floatCast(size), metrics, lh);
+        return b.environmentAt(@floatCast(size), parent_font, lh);
     }
 
-    fn environmentAt(b: *Builder, size: f32, metrics: Metrics, line_height: f64) calc.Environment {
+    /// The fonts the units of a font's measures may be of (`measure`).
+    const own_font: u8 = 0;
+    const parent_font: u8 = 1;
+
+    fn environmentAt(b: *Builder, size: f32, font: u8, line_height: f64) calc.Environment {
         const root_font: ?*const css.Font = if (b.context.root) |r| r.font else null;
         const rem: f64 = if (root_font) |f| f.size else size;
-        const root_metrics = if (root_font) |f| b.metricsOf(f) else metrics;
         const rlh: f64 = if (root_font) |f| lineHeightOf(f) else line_height;
         const view = b.context.viewport;
         return .{
             .em = size,
             .rem = rem,
-            .ex = metrics.ex,
-            .rex = root_metrics.ex,
-            .cap = metrics.cap,
-            .rcap = root_metrics.cap,
-            .ch = metrics.ch,
-            .rch = root_metrics.ch,
-            .ic = metrics.ic,
-            .ric = root_metrics.ic,
+            .measures = .{ .context = b, .font = font, .measure = measure },
             .lh = line_height,
             .rlh = rlh,
             .small = view,
@@ -468,10 +470,38 @@ pub const Builder = struct {
         };
     }
 
+    /// `ex`, `cap`, `ch` and `ic` of the element's font or its parent's
+    /// (`font`), or of the root's - the font's own where it is the root.
+    fn measure(context: *anyopaque, font: u8, root: bool) [4]f64 {
+        const b: *Builder = @ptrCast(@alignCast(context));
+        const m = if (root and b.context.root != null)
+            b.rootMetrics(b.context.root.?.font)
+        else if (font == own_font)
+            b.ownMetrics()
+        else if (b.context.parent) |p|
+            b.metricsOf(p.font)
+        else
+            Metrics.fallback(b.context.medium);
+        return .{ m.ex, m.cap, m.ch, m.ic };
+    }
+
     fn ownMetrics(b: *Builder) Metrics {
         if (b.metrics) |m| return m;
-        const m = b.metricsOf(&b.font);
+        const m = b.metricsOf(if (b.metrics_font) |*f| f else &b.font);
         b.metrics = m;
+        return m;
+    }
+
+    /// The font changed: its measures are asked again.
+    fn fontChanged(b: *Builder) void {
+        b.metrics = null;
+        b.metrics_font = null;
+    }
+
+    fn rootMetrics(b: *Builder, font: *const css.Font) Metrics {
+        if (b.root_metrics) |m| return m;
+        const m = b.metricsOf(font);
+        b.root_metrics = m;
         return m;
     }
 
@@ -1632,7 +1662,7 @@ fn fontFamily(b: *Builder, s: Source) Error!void {
     if (n == 0) return;
     b.font.families = try keepSlice(b, css.Family, list[0..n]);
     b.font.family_count = @intCast(n);
-    b.metrics = null;
+    b.fontChanged();
 }
 
 /// `xx-small` to `xxx-large`, 1 to 8.
@@ -1717,7 +1747,7 @@ fn fontSize(b: *Builder, s: Source) Error!void {
     b.font.size = @floatCast(@max(px, 0));
     b.font.size_keyword = keyword;
     b.font.size_absolute = absolute;
-    b.metrics = null;
+    b.fontChanged();
 }
 
 fn fontWeight(b: *Builder, s: Source) Error!void {
@@ -1768,7 +1798,7 @@ fn fontStyle(b: *Builder, s: Source) Error!void {
         };
         b.font.style = if (angle == 0) .{} else .{ .kind = .oblique, .angle = @floatCast(angle), .angle_given = given };
     }
-    b.metrics = null;
+    b.fontChanged();
 }
 
 /// `dominant-baseline`, SVG 1.1's words too (E25): `use-script` and
