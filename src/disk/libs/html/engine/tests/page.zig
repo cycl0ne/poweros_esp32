@@ -3373,6 +3373,27 @@ test "columns (1.11): a flow balanced in three columns, a spanner parting it, a 
     try testing.expectEqual(a6, laid.page.hit(230 * 64, 25 * 64).?.place.node);
 }
 
+test "columns (1.21): a spanner after a set whose struts pushed the flow down shown right below the set; what the struts pushed drawn once, in its column" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } .m { columns: 2; column-gap: 0; width: 200px }</style>
+        \\<div id=m class=m>a1<div style="break-inside: avoid">f1<br>f2</div><h2 id=s style="column-span: all; margin: 0; height: 30px">S</h2></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Balanced at 40: a1 alone in the first column, the block that may
+    // not break pushed 20 down to the top of the second; the spanner
+    // pushed with it, shown at the set's end - not 20 lower, with f2
+    // drawn again above it.
+    try expectRect(&laid, "m", .{ 0, 0, 200, 70 });
+    try expectRect(&laid, "s", .{ 0, 40, 200, 30 });
+    var drawn: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.eql(u8, item.text, "f2")) drawn += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), drawn);
+    try testing.expectEqual(@as(i32, 100 * 64), drawnItem(&laid, "f2").?.x);
+}
+
 /// A page's clock a test sets.
 const TestClock = struct {
     t: f64 = 0,
