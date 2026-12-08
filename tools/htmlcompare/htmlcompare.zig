@@ -4308,6 +4308,30 @@ fn reach(b: *const Box, x: i32, y: i32, far: *[2]i32) void {
     }
 }
 
+/// How far what `b` holds reaches on the page leftwards: a `vertical-rl`
+/// box's scrollable overflow, whose blocks follow one another that way.
+fn reachLeft(b: *const Box, x: i32, near: *i32) void {
+    near.* = @min(near.*, x);
+    if (b.scroll != null or b.flags.clips) return;
+    if (b.lines) |ls| {
+        const cx = x + b.border[side_left] + b.padding[side_left];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |frag| {
+                const k = ls.items[frag.item].box;
+                switch (frag.kind) {
+                    .atomic, .out => reachLeft(k, x + k.x, near),
+                    .box, .text => near.* = @min(near.*, cx + frag.x),
+                }
+            }
+        }
+        return;
+    }
+    var child = b.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .block) reachLeft(c, x + c.x, near);
+    }
+}
+
 /// `display` as `getComputedStyle` writes it.
 fn displayText(d: css.Display) []const u8 {
     if (d.box == .none) return "none";
@@ -4653,6 +4677,13 @@ const Check = struct {
             reach(b, bx, by, &far);
             w = @max(w, far[0] - (bx + b.border[side_left]));
             h = @max(h, far[1] - (by + b.border[side_top]));
+            // A `vertical-rl` box's overflow is scrolled to leftwards,
+            // from its padding box's right.
+            if (b.frame == .rl) {
+                var near = bx;
+                reachLeft(b, bx, &near);
+                w = @max(size[0], bx + b.width - b.border[side_right] - near);
+            }
         }
         return .{ snapSize(w, size[2]), snapSize(h, size[3]) };
     }
