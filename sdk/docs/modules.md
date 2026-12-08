@@ -69,6 +69,7 @@ flowchart TB
     m_thermal_resource["thermal.resource"]
     m_timer_device["timer.device"]
     m_touch_device["touch.device"]
+    m_unicode_library["unicode.library"]
     m_usbport_resource["usbport.resource"]
     m_usbserial_device["usbserial.device"]
     m_vchiq_resource["vchiq.resource"]
@@ -90,12 +91,14 @@ flowchart TB
     m_con_handler --> m_intuition_library
     m_con_handler --> m_serial_device
     m_con_handler --> m_timer_device
+    m_con_handler --> m_unicode_library
     m_con_handler --> m_usbserial_device
     m_console_device --> m_graphics_library
     m_console_device --> m_input_device
     m_console_device --> m_intuition_library
     m_console_device --> m_keymap_library
     m_console_device --> m_layers_library
+    m_console_device --> m_unicode_library
     m_display_drivers --> m_amdgpu_resource
     m_display_drivers --> m_dma_resource
     m_display_drivers --> m_dos_library
@@ -109,7 +112,9 @@ flowchart TB
     m_flashfs_handler --> m_dos_library
     m_flashfs_handler -.-> m_flash_device
     m_flashfs_handler -.-> m_timer_device
+    m_flashfs_handler --> m_unicode_library
     m_graphics_library --> m_rtg_library
+    m_graphics_library --> m_unicode_library
     m_i2c_device --> m_gpio_resource
     m_input_device --> m_keyboard_device
     m_input_device --> m_mouse_device
@@ -124,6 +129,7 @@ flowchart TB
     m_intuition_library --> m_motion_library
     m_intuition_library --> m_rtg_library
     m_intuition_library --> m_timer_device
+    m_intuition_library --> m_unicode_library
     m_jpeg_resource --> m_amdgpu_resource
     m_jpeg_resource --> m_dma_resource
     m_jpeg_resource --> m_timer_device
@@ -131,6 +137,7 @@ flowchart TB
     m_jpeg_resource --> m_watchdog_resource
     m_keyboard_device --> m_timer_device
     m_keymap_library --> m_dos_library
+    m_keymap_library --> m_unicode_library
     m_layers_library --> m_graphics_library
     m_layers_library --> m_rtg_library
     m_motion_library --> m_timer_device
@@ -171,7 +178,7 @@ flowchart TB
     m_videodec_resource --> m_vchiq_resource
 
     classDef lib fill:#dbeafe,stroke:#2563eb,color:#111827
-    class m_display_drivers,m_dos_library,m_graphics_library,m_intuition_library,m_keymap_library,m_layers_library,m_motion_library,m_ramlib_library,m_rta_library,m_rtg_library,m_sound_drivers lib
+    class m_display_drivers,m_dos_library,m_graphics_library,m_intuition_library,m_keymap_library,m_layers_library,m_motion_library,m_ramlib_library,m_rta_library,m_rtg_library,m_sound_drivers,m_unicode_library lib
     classDef dev fill:#dcfce7,stroke:#16a34a,color:#111827
     class m_audio_device,m_console_device,m_flash_device,m_i2c_device,m_input_device,m_keyboard_device,m_mouse_device,m_serial_device,m_timer_device,m_touch_device,m_usbserial_device dev
     classDef res fill:#fef3c7,stroke:#d97706,color:#111827

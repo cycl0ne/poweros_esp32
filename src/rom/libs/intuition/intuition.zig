@@ -72,6 +72,7 @@ const krtg = @import("../rtg/rtg.zig");
 const kgraphics = @import("../graphics/graphics.zig");
 const klayers = @import("../layers/layers.zig");
 const kkeymap = @import("../keymap/keymap.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const fake = @import("../rtg_driver/fakeboard/fakeboard.zig");
 const classusr = intuition.classusr;
 const ic = intuition.imageclass;
@@ -197,6 +198,7 @@ test {
 pub fn setUp() !*IntuitionBase {
     try kexec.setUp();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     _ = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     _ = kexec.InitResident(kexec.SysBase, &klayers.layers_library_tag, null) orelse return error.NoLayers;
@@ -241,6 +243,7 @@ pub fn tearDown(ib: *IntuitionBase) !void {
     kexec.Remove(kexec.SysBase, &kb.lib.node);
     kexec.freeLibraryMemory(kexec.SysBase, &kb.lib);
 
+    kexec.CloseLibrary(kexec.SysBase, @ptrCast(@alignCast(ib.unicode_base)));
     kexec.CloseLibrary(kexec.SysBase, &lb.lib);
     kexec.CloseLibrary(kexec.SysBase, &gb.lib);
     kexec.CloseLibrary(kexec.SysBase, &ub.lib);
@@ -264,6 +267,7 @@ pub fn tearDown(ib: *IntuitionBase) !void {
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
 
     kutility.freeForTests(ub);
+    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 

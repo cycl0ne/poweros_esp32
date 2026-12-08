@@ -18,14 +18,15 @@
 //! no UTF-8 read as `utf8.read` reads them. U+0080 to U+009F are
 //! characters with no glyph.
 //!
-//! **A character takes the cells Unicode says** (`unicode.width`): a wide
+//! **A character takes the cells Unicode says** (unicode.library's
+//! `CharWidth`): a wide
 //! one - CJK, kana, an emoji - takes two, the second holding `WIDE_TAIL`.
 //! Writing over half of a wide character blanks its other half. A wide
 //! character that would start in the last column goes on the next row.
 //!
 //! **A character of no width takes no cell**: it goes with the character
 //! in the cell before the cursor, when the two are one cluster by
-//! Unicode's rules (`unicode.clusterEnd`) - an accent, a vowel sign
+//! Unicode's rules (`ClusterEnd`) - an accent, a vowel sign
 //! written above or below, a virama, a joiner, the selector that asks
 //! for an emoji as a picture or as text, a keycap's mark. So an emoji
 //! made of several characters is each of them in its own cells, with
@@ -46,9 +47,9 @@
 //! draws the lines and corners itself.
 
 const std = @import("std");
-const utility = @import("sdk").utility;
-const utf8 = utility.utf8;
-const unicode = utility.unicode;
+const sdk = @import("sdk");
+const utf8 = sdk.utility.utf8;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// A colour is an index: 0-7 the basic ones, 8-15 the bright ones, 16-255
 /// the rest of the 256-colour cube. `COLOR_DEFAULT` is the console's own.
@@ -357,6 +358,9 @@ pub const History = struct {
 };
 
 pub const Term = struct {
+    /// unicode.library: the cells a character takes, and whether a mark
+    /// is one cluster with the character before it.
+    unicode_base: *UnicodeBase,
     /// `rows * cols` cells, the caller's memory.
     cells: [*]Cell,
     cols: u32,
@@ -438,9 +442,10 @@ pub const Term = struct {
     /// scrolls - a region's rows are a program's own display.
     history: ?*History = null,
 
-    /// A terminal over `cells`, which must hold `cols * rows` of them.
-    pub fn init(cells: []Cell, cols: u32, rows: u32) Term {
-        var t = Term{ .cells = cells.ptr, .cols = cols, .rows = @min(rows, max_rows) };
+    /// A terminal over `cells`, which must hold `cols * rows` of them,
+    /// that asks `unicode_base` what its characters are.
+    pub fn init(unicode_base: *UnicodeBase, cells: []Cell, cols: u32, rows: u32) Term {
+        var t = Term{ .unicode_base = unicode_base, .cells = cells.ptr, .cols = cols, .rows = @min(rows, max_rows) };
         t.reset();
         return t;
     }
@@ -1078,7 +1083,7 @@ pub const Term = struct {
 
     /// A character into the cells it takes, at the cursor.
     fn put(t: *Term, char: u32) void {
-        const takes: u32 = unicode.width(char);
+        const takes: u32 = t.unicode_base.CharWidth(char);
         if (takes == 0) return t.putMark(char);
         if (t.wrap_pending and t.autowrap) t.wrapRow();
         if (t.x >= t.cols or t.y >= t.rows) return;
@@ -1144,7 +1149,7 @@ pub const Term = struct {
         var bytes: [cell_text + 4]u8 = undefined;
         var length = cell.text(bytes[0..cell_text]);
         length += utf8.encode(char, bytes[length..][0..4]);
-        if (unicode.clusterEnd(bytes[0..length], 0) != length) return;
+        if (t.unicode_base.ClusterEnd(&bytes, length, 0) != length) return;
         // What is selected is the text that was there.
         const here = t.y * t.cols + x;
         if (here >= t.sel_start and here < t.sel_end) t.clearSelection();
@@ -1682,10 +1687,13 @@ pub const Term = struct {
 // --- tests --------------------------------------------------------------------------
 
 const testing = std.testing;
+const kexec = @import("../../libs/exec/exec.zig");
+const kunicode = @import("../../libs/unicode/unicode.zig");
 
-fn scratch(cols: u32, rows: u32) struct { Term, []Cell } {
+/// A terminal of `cols` by `rows` on cells from the test allocator.
+fn scratch(ub: *UnicodeBase, cols: u32, rows: u32) struct { Term, []Cell } {
     const cells = testing.allocator.alloc(Cell, cols * rows) catch unreachable;
-    return .{ Term.init(cells, cols, rows), cells };
+    return .{ Term.init(ub, cells, cols, rows), cells };
 }
 
 /// A row as text, spaces and all, in UTF-8; a wide character once, a
@@ -1704,7 +1712,9 @@ fn rowText(t: *const Term, y: u32, buf: []u8) []const u8 {
 }
 
 test "writing, wrapping, and the newline a wrapped line swallows" {
-    var t, const cells = scratch(8, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 4);
     defer testing.allocator.free(cells);
     var buf: [8]u8 = undefined;
 
@@ -1730,7 +1740,9 @@ test "writing, wrapping, and the newline a wrapped line swallows" {
 }
 
 test "moving and erasing" {
-    var t, const cells = scratch(10, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 10, 4);
     defer testing.allocator.free(cells);
     var buf: [10]u8 = undefined;
 
@@ -1762,7 +1774,9 @@ test "moving and erasing" {
 }
 
 test "the scrolling region, insert and delete" {
-    var t, const cells = scratch(5, 6);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 5, 6);
     defer testing.allocator.free(cells);
     var buf: [5]u8 = undefined;
 
@@ -1803,7 +1817,9 @@ test "the scrolling region, insert and delete" {
 }
 
 test "tabs, repeat, insert mode, save and restore" {
-    var t, const cells = scratch(24, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 24, 2);
     defer testing.allocator.free(cells);
     var buf: [24]u8 = undefined;
 
@@ -1833,7 +1849,9 @@ test "tabs, repeat, insert mode, save and restore" {
 }
 
 test "colours, attributes and the line-drawing set" {
-    var t, const cells = scratch(8, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 2);
     defer testing.allocator.free(cells);
 
     t.write("\x1b[31;44mA\x1b[1;4mB\x1b[m C");
@@ -1857,7 +1875,9 @@ test "colours, attributes and the line-drawing set" {
 }
 
 test "a string is swallowed, and a reset puts everything back" {
-    var t, const cells = scratch(8, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 2);
     defer testing.allocator.free(cells);
     var buf: [8]u8 = undefined;
 
@@ -1876,7 +1896,9 @@ test "a string is swallowed, and a reset puts everything back" {
 }
 
 test "dirty rows: only what changed, and a scroll the renderer can blit" {
-    var t, const cells = scratch(8, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 4);
     defer testing.allocator.free(cells);
 
     t.clearDirty();
@@ -1900,7 +1922,9 @@ test "dirty rows: only what changed, and a scroll the renderer can blit" {
 }
 
 test "a line feed is a new line, unless the program says otherwise" {
-    var t, const cells = scratch(8, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 3);
     defer testing.allocator.free(cells);
     var buf: [8]u8 = undefined;
 
@@ -1918,7 +1942,9 @@ test "a line feed is a new line, unless the program says otherwise" {
 }
 
 test "the other screen, and a window of a size the program asks for" {
-    var t, const cells = scratch(8, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 3);
     defer testing.allocator.free(cells);
     var alt = [_]Cell{.{}} ** 24;
     var buf: [8]u8 = undefined;
@@ -1960,7 +1986,9 @@ test "the other screen, and a window of a size the program asks for" {
 }
 
 test "a resize lays the lines out again at the new width" {
-    var t, const cells = scratch(10, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 10, 4);
     defer testing.allocator.free(cells);
     var buf: [24]u8 = undefined;
 
@@ -1992,7 +2020,7 @@ test "a resize lays the lines out again at the new width" {
 
     // Lines of their own stay lines of their own, and what does not fit is
     // the top: the last line written is the one worth keeping.
-    var tall, const tall_cells = scratch(8, 6);
+    var tall, const tall_cells = scratch(ub, 8, 6);
     defer testing.allocator.free(tall_cells);
     tall.write("one\r\ntwo\r\nthree\r\nfour\r\nfive");
     const short = testing.allocator.alloc(Cell, 8 * 3) catch unreachable;
@@ -2004,7 +2032,7 @@ test "a resize lays the lines out again at the new width" {
 
     // A cursor beyond blanks - a prompt's closing space - stays beyond
     // them, so the next character does not land against the prompt.
-    var prompt, const prompt_cells = scratch(10, 2);
+    var prompt, const prompt_cells = scratch(ub, 10, 2);
     defer testing.allocator.free(prompt_cells);
     prompt.write("1.Sys:> ");
     const wider = testing.allocator.alloc(Cell, 12 * 2) catch unreachable;
@@ -2016,7 +2044,9 @@ test "a resize lays the lines out again at the new width" {
 }
 
 test "selecting cells, and the text that comes of it" {
-    var t, const cells = scratch(8, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 3);
     defer testing.allocator.free(cells);
 
     t.write("hello\r\nworld");
@@ -2039,7 +2069,9 @@ test "selecting cells, and the text that comes of it" {
 }
 
 test "a selection is the written cells: a row's end by half, the room after it not at all" {
-    var t, const cells = scratch(8, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 4);
     defer testing.allocator.free(cells);
 
     // Row 0 "ab", row 1 empty, row 2 "cd  " with two written spaces, and
@@ -2085,7 +2117,9 @@ test "a selection is the written cells: a row's end by half, the room after it n
 }
 
 test "blanks a line is opened up with are written; a wrapped row copies without a break" {
-    var t, const cells = scratch(4, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 4, 3);
     defer testing.allocator.free(cells);
 
     t.write("abcdef");
@@ -2100,7 +2134,9 @@ test "blanks a line is opened up with are written; a wrapped row copies without 
 }
 
 test "a private prefix the terminal does not know makes the sequence nothing" {
-    var t, const cells = scratch(8, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 2);
     defer testing.allocator.free(cells);
 
     // The older console's global background is `CSI >0m`. Run as though it
@@ -2124,7 +2160,9 @@ test "a private prefix the terminal does not know makes the sequence nothing" {
 test "the controls are 7-bit, and CTC" {
     // Wide enough to have default tab stops: they go in every 8 columns
     // up to the width, so an 8-column terminal has none at all.
-    var t, const cells = scratch(40, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 40, 4);
     defer testing.allocator.free(cells);
 
     // ESC D, ESC E and ESC M; a C1 character is a character of no glyph,
@@ -2161,7 +2199,9 @@ test "the controls are 7-bit, and CTC" {
 }
 
 test "SGR 2 is bold's mirror: each clears the other, and 22 clears both" {
-    var t, const cells = scratch(8, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 2);
     defer testing.allocator.free(cells);
 
     t.write("\x1b[2mA");
@@ -2176,7 +2216,9 @@ test "SGR 2 is bold's mirror: each clears the other, and 22 clears both" {
 
 test "mouse reporting: which events are wanted, and what is said" {
     // Wider than 223 columns, so that the older form's limit is reachable.
-    var t, const cells = scratch(240, 24);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 240, 24);
     defer testing.allocator.free(cells);
     var buf: [reply_size]u8 = undefined;
 
@@ -2227,7 +2269,9 @@ test "mouse reporting: which events are wanted, and what is said" {
 }
 
 test "UTF-8: characters whole across writes, bytes that are no UTF-8 as U+FFFD" {
-    var t, const cells = scratch(10, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 10, 2);
     defer testing.allocator.free(cells);
     var buf: [40]u8 = undefined;
 
@@ -2252,7 +2296,9 @@ test "UTF-8: characters whole across writes, bytes that are no UTF-8 as U+FFFD" 
 }
 
 test "UTF-8: wide characters take two cells, marks none: they stay with their character" {
-    var t, const cells = scratch(6, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 6, 3);
     defer testing.allocator.free(cells);
     var buf: [40]u8 = undefined;
 
@@ -2290,7 +2336,9 @@ test "UTF-8: wide characters take two cells, marks none: they stay with their ch
 }
 
 test "UTF-8: a cell keeps two marks, of its character's cluster, and gives them back" {
-    var t, const cells = scratch(6, 4);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 6, 4);
     defer testing.allocator.free(cells);
     var buf: [80]u8 = undefined;
 
@@ -2366,7 +2414,9 @@ test "UTF-8: a cell keeps two marks, of its character's cluster, and gives them 
 }
 
 test "UTF-8: an emoji of several characters keeps its cells, and what joins them comes back" {
-    var t, const cells = scratch(12, 1);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 12, 1);
     defer testing.allocator.free(cells);
     var buf: [80]u8 = undefined;
 
@@ -2403,7 +2453,9 @@ test "UTF-8: an emoji of several characters keeps its cells, and what joins them
 }
 
 test "UTF-8: a resize keeps a wide character on one row" {
-    var t, const cells = scratch(8, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 2);
     defer testing.allocator.free(cells);
     var buf: [40]u8 = undefined;
     t.write("abcd\xE6\x97\xA5\xE6\x97\xA5");
@@ -2415,7 +2467,9 @@ test "UTF-8: a resize keeps a wide character on one row" {
 }
 
 test "history: rows that scroll off are kept, and read back with their colours and marks" {
-    var t, const cells = scratch(10, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 10, 3);
     defer testing.allocator.free(cells);
     var memory: [256]u8 = undefined;
     var history = History.init(&memory);
@@ -2456,7 +2510,9 @@ test "history: rows that scroll off are kept, and read back with their colours a
 }
 
 test "history: the oldest rows go when the ring is full" {
-    var t, const cells = scratch(8, 2);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 8, 2);
     defer testing.allocator.free(cells);
     var memory: [40]u8 = undefined; // a row of five letters takes nine bytes
     var history = History.init(&memory);
@@ -2476,7 +2532,9 @@ test "history: the oldest rows go when the ring is full" {
 }
 
 test "history: a view some rows back, and a resize sheds its rows into it" {
-    var t, const cells = scratch(6, 3);
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var t, const cells = scratch(ub, 6, 3);
     defer testing.allocator.free(cells);
     var memory: [256]u8 = undefined;
     var history = History.init(&memory);
@@ -2486,7 +2544,7 @@ test "history: a view some rows back, and a resize sheds its rows into it" {
 
     const view_cells = testing.allocator.alloc(Cell, 6 * 3) catch unreachable;
     defer testing.allocator.free(view_cells);
-    var view = Term.init(view_cells, 6, 3);
+    var view = Term.init(ub, view_cells, 6, 3);
     t.compose(&view, 1);
     try testing.expectEqualStrings("b     ", rowText(&view, 0, &buf));
     try testing.expectEqualStrings("d     ", rowText(&view, 2, &buf));

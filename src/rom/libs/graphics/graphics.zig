@@ -66,14 +66,17 @@ const LIBRARY_REVISION = graphics_init.LIBRARY_REVISION;
 /// whole stack up around it.
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const krtg = @import("../rtg/rtg.zig");
 const fake = @import("../rtg_driver/fakeboard/fakeboard.zig");
 
-/// exec on its test RAM, then utility, rtg and graphics from their tags -
-/// the cold-start order, which is the order the init needs them in.
+/// exec on its test RAM, then utility, unicode, rtg and graphics from
+/// their tags - the cold-start order, which is the order the init needs
+/// them in.
 fn setUp() !*GraphicsBase {
     try kexec.setUp();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &graphics_library_tag, null) orelse return error.NoGraphics;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
@@ -107,15 +110,18 @@ fn tearDown(gb: *GraphicsBase) !void {
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
 
     kutility.freeForTests(ub);
+    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 
 /// What the library owns and never gives back, since it never expunges -
-/// its region pool and its copy of the ROM fonts - freed for a host test
-/// that takes it down, this one's and those of the libraries built on it.
+/// its region pool, its copy of the ROM fonts and its open of
+/// unicode.library - given back for a host test that takes it down, this
+/// one's and those of the libraries built on it.
 pub fn freeOwnedForTests(gb: *GraphicsBase) void {
     gb.sys_base.DeletePool(gb.region_pool);
     gb.sys_base.FreeVec(gb.rom_fonts);
+    gb.sys_base.CloseLibrary(@ptrCast(@alignCast(gb.unicode_base)));
 }
 
 /// A surface over memory of the test's own, which no board is behind.

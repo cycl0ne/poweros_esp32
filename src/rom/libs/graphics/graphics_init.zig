@@ -3,7 +3,8 @@
 //!
 //! The tag is a cold-start, auto-init resident; exec builds the library
 //! from the InitTable - the jump table is graphics_lvo.zig's - and calls
-//! `init`, which opens utility.library and rtg.library, makes the region
+//! `init`, which opens utility.library, rtg.library and unicode.library,
+//! makes the region
 //! pool, puts the ROM fonts on the list and brings the display up.
 
 const std = @import("std");
@@ -19,6 +20,10 @@ const GraphicsBase = @import("graphics_base.zig").GraphicsBase;
 
 /// The version of utility.library the tag calls are taken from.
 const UTILITY_VERSION = 1;
+
+/// The version of unicode.library the calls on characters and clusters
+/// are taken from.
+const UNICODE_VERSION = 1;
 
 /// The name it is opened by, and the name in its ROM tag and on exec's
 /// library list. The SDK's, so that a caller and the library cannot
@@ -144,9 +149,11 @@ pub const LIBRARY_VERSION = 0;
 /// (`TextGlyphs`, LVO -376) - each with the font of the chain it is of,
 /// what it is in that font and where its origin is from the point -, so
 /// a program draws them itself where `Text` puts them: their outlines
-/// stroked. The version stays 0 until there is something to demand of
-/// it.
-pub const LIBRARY_REVISION = 64;
+/// stroked. 65: what a character is, a text's clusters, a letter put
+/// together with its mark and the mirror of a bracket asked of
+/// unicode.library. The version stays 0 until there is something to
+/// demand of it.
+pub const LIBRARY_REVISION = 65;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
@@ -249,15 +256,23 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
+    const unicode_lib = sys_base.OpenLibrary(sdk.interface.unicode.NAME, UNICODE_VERSION) orelse {
+        sys_base.CloseLibrary(rtg_lib);
+        sys_base.CloseLibrary(utility_lib);
+        return null;
+    };
     gb.region_pool = sys_base.CreatePool(exec.MEMF_ANY, region_puddle, 0) orelse {
+        sys_base.CloseLibrary(unicode_lib);
         sys_base.CloseLibrary(rtg_lib);
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
     gb.utility_base = @ptrCast(utility_lib);
     gb.rtg_base = @ptrCast(rtg_lib);
+    gb.unicode_base = @ptrCast(unicode_lib);
     if (!_text.initFonts(gb)) {
         sys_base.DeletePool(gb.region_pool);
+        sys_base.CloseLibrary(unicode_lib);
         sys_base.CloseLibrary(rtg_lib);
         sys_base.CloseLibrary(utility_lib);
         return null;

@@ -13,6 +13,16 @@ The library is in the ROM of every machine. Its tables are Unicode
 `scripts/fetch-unicode.sh` fetches. The calls keep no state: any task
 may call them at once, and an interrupt may too.
 
+graphics.library, intuition.library's string gadgets, keymap.library,
+console.device, con-handler and flashfs-handler ask it what a character
+is: each opens it at its start and keeps it. A call goes through the
+jump table; `C:test/UniBench` times it against the same look-up compiled
+into a program - the width, class and folding of each character of a
+text, the text's clusters, and two names compared once folded - and
+says what the call costs on the machine it runs on; `UniBench CONSOLE`
+writes the text into a console window instead and gives the time the
+console's handler, console.device and graphics.library take for it.
+
 What only text layout asks for - the places lines and words break, the
 full case, Cased, Case_Ignorable and the final sigma - is in the ROM of
 the 64-bit machines. On the ESP32s, whose disk holds nothing that lays

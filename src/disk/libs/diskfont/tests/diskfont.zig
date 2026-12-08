@@ -106,6 +106,7 @@ const Rig = struct {
 
     fn init(rig: *Rig) !void {
         rig.* = .{ .db = try host.dos.testSetUp(), .gb = undefined };
+        _ = try host.unicode.makeForTests();
         _ = kexec.InitResident(kexec.SysBase, &host.rtg.rtg_library_tag, null) orelse return error.NoRtg;
         const made = kexec.InitResident(kexec.SysBase, &host.graphics.graphics_library_tag, null) orelse return error.NoGraphics;
         rig.gb = @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
@@ -162,6 +163,7 @@ const Rig = struct {
         kexec.CloseLibrary(kexec.SysBase, ub);
         kexec.Remove(kexec.SysBase, &rb.lib.node);
         kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
+        host.unicode.freeForTests();
         try host.dos.testTearDown(rig.db);
         if (rig.region) |region| {
             try testing.expectEqual(@intFromPtr(region.upper) - @intFromPtr(region.lower), region.free);

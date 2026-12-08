@@ -110,7 +110,7 @@ pub fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
             shaped.spaceOut(line.placed, bytes, spacing);
             // Counted in the order the text is read.
             if (rtl) shaped.reverseClusters(line.placed);
-            return shaped.xOf(font, rp.text_style, line.placed, bytes, offset);
+            return shaped.xOf(gb, font, rp.text_style, line.placed, bytes, offset);
         }
     }
     // Each character by itself: the advances of the ones that start

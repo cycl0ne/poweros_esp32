@@ -123,6 +123,7 @@ const wn = intuition.windows;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const DosPacket = dos.DosPacket;
 const Process = dos.Process;
 const MsgPort = exec.MsgPort;
@@ -135,8 +136,8 @@ const HANDLER_VERSION = 1;
 /// 1: Tab completes names. 9: shift with the cursor keys left, right
 /// and down; its window's console keeps the output that scrolled off.
 /// 11: a window with no top of its own opens right under the bar.
-const HANDLER_REVISION = 11;
-const BUILD_DATE = "02.12.2026";
+const HANDLER_REVISION = 12;
+const BUILD_DATE = "08.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++
@@ -213,8 +214,8 @@ pub fn Handler(comptime Io: type) type {
         /// when it is gone.
         dying: ?*DosPacket = null,
 
-        pub fn init(io: *Io, raw: bool) Self {
-            return .{ .io = io, .ed = .{ .sink = .{ .ctx = io, .write = &Io.sinkWrite }, .raw = raw }, .raw_default = raw };
+        pub fn init(unicode_base: *UnicodeBase, io: *Io, raw: bool) Self {
+            return .{ .io = io, .ed = .{ .unicode_base = unicode_base, .sink = .{ .ctx = io, .write = &Io.sinkWrite }, .raw = raw }, .raw_default = raw };
         }
 
         pub fn packet(h: *Self, pkt: *DosPacket) void {
@@ -974,15 +975,22 @@ pub fn conHandler(sb: *ExecBase) callconv(.c) void {
     const on_device: ?*const dos.FileSysStartupMsg = if (what == 0 or what == 1) null else @ptrFromInt(@as(usize, @bitCast(what)));
     const raw = what == 1;
     const name: ?[*:0]const u8 = @ptrFromInt(@as(usize, @bitCast(startup.args.raw[0])));
-    const port = sb.CreateMsgPort() orelse return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
+    // The cells a character takes and the folding names are matched by.
+    const unicode_lib = sb.OpenLibrary(sdk.interface.unicode.NAME, 1) orelse
+        return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_INVALID_RESIDENT_LIBRARY);
+    const port = sb.CreateMsgPort() orelse {
+        sb.CloseLibrary(unicode_lib);
+        return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
+    };
     const block = sb.AllocVec(@sizeOf(State), exec.MEMF_CLEAR) orelse {
         sb.DeleteMsgPort(port);
+        sb.CloseLibrary(unicode_lib);
         return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
     };
     const st: *State = @ptrCast(@alignCast(block));
     st.io = .{ .sys = sb, .dl = dl, .port = port, .startup = on_device };
     if (on_device == null) st.io.spec = window.parse(name orelse "CON:");
-    st.handler = Handler(DeviceIo).init(&st.io, raw);
+    st.handler = Handler(DeviceIo).init(@ptrCast(unicode_lib), &st.io, raw);
     st.handler.auto_open = st.io.inWindow() and st.io.spec.auto;
     // A console on a port is the node's from now on, so every later Open
     // of that name comes here; a window's console claims nothing, and dos
@@ -1092,6 +1100,7 @@ pub fn conHandler(sb: *ExecBase) callconv(.c) void {
     sb.FreeVec(block);
     sb.DeleteMsgPort(port);
     if (die) |pkt| dl.ReplyPkt(pkt, dos.DOSTRUE, 0);
+    sb.CloseLibrary(unicode_lib);
     sb.CloseLibrary(lib);
 }
 
@@ -1194,9 +1203,11 @@ pub const TestIo = struct {
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = std.testing;
+const kexec = @import("../../libs/exec/exec.zig");
+const kunicode = @import("../../libs/unicode/unicode.zig");
 
-fn newEditor(io: *TestIo) Editor {
-    return .{ .sink = .{ .ctx = io, .write = &TestIo.sinkWrite } };
+fn newEditor(unicode_base: *UnicodeBase, io: *TestIo) Editor {
+    return .{ .unicode_base = unicode_base, .sink = .{ .ctx = io, .write = &TestIo.sinkWrite } };
 }
 
 fn keys(ed: *Editor, text: []const u8) void {
@@ -1219,8 +1230,10 @@ test "the ROM tag: a handler's, which InitCode and InitResident leave alone" {
 }
 
 test "typing, cursor keys and Enter: the echo and the line" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     keys(&ed, "ab\x1b[DX\r");
     try testing.expectEqualStrings("ab\x1b[1DXb\x1b[1D\x1b[1C\r\n", io.text());
     var buffer: [16]u8 = undefined;
@@ -1238,8 +1251,10 @@ test "typing, cursor keys and Enter: the echo and the line" {
 }
 
 test "editing keys: ^W ^A ^K ^Y, Delete, ^Z BS, ^U, ^X, Home/End, 1~" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     var buffer: [64]u8 = undefined;
     keys(&ed, "hello world\x17"); // ^W: "hello "
     keys(&ed, "\x01\x0b"); // ^A ^K: all into the kill buffer
@@ -1260,8 +1275,10 @@ test "editing keys: ^W ^A ^K ^Y, Delete, ^Z BS, ^U, ^X, Home/End, 1~" {
 }
 
 test "UTF-8: a character goes in whole, the cursor steps by character and moves by cells" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     var buffer: [64]u8 = undefined;
     // ä, €, Ω and an emoji, echoed as they came.
     keys(&ed, "\xC3\xA4\xE2\x82\xAC\xCE\xA9\xF0\x9F\x98\x80");
@@ -1291,8 +1308,10 @@ test "UTF-8: a character goes in whole, the cursor steps by character and moves 
 }
 
 test "history: up and down, no duplicates, ^R search by prefix" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     var buffer: [64]u8 = undefined;
     keys(&ed, "one\rtwo\rtwo\r");
     for (0..3) |_| _ = nextLine(&ed, &buffer);
@@ -1325,8 +1344,10 @@ test "history: up and down, no duplicates, ^R search by prefix" {
 }
 
 test "Ctrl-\\ ends the input; breaks; raw mode" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     var buffer: [64]u8 = undefined;
     keys(&ed, "abc\x1c");
     try testing.expect(ed.readable());
@@ -1350,8 +1371,10 @@ test "Ctrl-\\ ends the input; breaks; raw mode" {
 }
 
 test "output: LF as CR LF; the prompt and a typed line set aside and redrawn" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     ed.write("x\ny");
     ed.flush();
     try testing.expectEqualStrings("x\r\ny", io.text());
@@ -1375,8 +1398,10 @@ test "output: LF as CR LF; the prompt and a typed line set aside and redrawn" {
 }
 
 test "output: a prompt nobody has typed into comes back when a READ waits" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var ed = newEditor(&io);
+    var ed = newEditor(ub, &io);
     ed.write("1.System:> ");
     ed.flush();
     io.clear();
@@ -1401,8 +1426,10 @@ test "output: a prompt nobody has typed into comes back when a READ waits" {
 }
 
 test "Tab: names from the reader's directory, completed, and listed on a second Tab" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var reader_port: MsgPort = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
@@ -1453,8 +1480,10 @@ test "Tab: names from the reader's directory, completed, and listed on a second 
 }
 
 test "the handler: opens, pending READs, partial lines, END" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var other: dos.FileHandle = .{};
     var reader_port: MsgPort = .{};
@@ -1503,8 +1532,10 @@ test "the handler: opens, pending READs, partial lines, END" {
 }
 
 test "the handler listens to its terminal only while something could read it" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var shell_in: dos.FileHandle = .{};
     var shell_out: dos.FileHandle = .{};
     var background: dos.FileHandle = .{};
@@ -1555,8 +1586,10 @@ test "the handler listens to its terminal only while something could read it" {
 }
 
 test "a console only written to gets no banner: a program's output, not a terminal" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findoutput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
     h.packet(&find);
@@ -1567,8 +1600,10 @@ test "a console only written to gets no banner: a program's output, not a termin
 }
 
 test "an AUTO console nothing was written to ends with its last handle" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     h.auto_open = true;
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findoutput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:40/60/560/240/Tool/AUTO/CLOSE/WAIT" } });
@@ -1583,8 +1618,10 @@ test "an AUTO console nothing was written to ends with its last handle" {
 }
 
 test "a console set raw before its first write gets no banner" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findoutput, .{ .find = .{ .fh = &fh, .lock = null, .name = "*" } });
     h.packet(&find);
@@ -1614,8 +1651,10 @@ test "a console set raw before its first write gets no banner" {
 }
 
 test "the handler: DIE waits for the last handle, then ends it unanswered until it is gone" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "TELNET0:" } });
     h.packet(&find);
@@ -1633,8 +1672,10 @@ test "the handler: DIE waits for the last handle, then ends it unanswered until 
 }
 
 test "the handler: WAIT_CHAR, SCREEN_MODE, breaks, CHANGE_SIGNAL, DISK_INFO, the rest" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, true); // RAW:
+    var h = Handler(TestIo).init(ub, &io, true); // RAW:
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "RAW:" } });
     h.packet(&find);
@@ -1690,8 +1731,10 @@ test "the handler: WAIT_CHAR, SCREEN_MODE, breaks, CHANGE_SIGNAL, DISK_INFO, the
 const Answer = struct { res1: isize, res2: i32 };
 
 test "what goes in together reaches a waiting raw READ whole" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, true); // RAW:
+    var h = Handler(TestIo).init(ub, &io, true); // RAW:
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "RAW:" } });
     h.packet(&find);
@@ -1724,8 +1767,10 @@ test {
 }
 
 test "Ctrl-S holds what is written; the next character lets it go" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
     h.packet(&find);
@@ -1772,8 +1817,10 @@ test "Ctrl-S holds what is written; the next character lets it go" {
 }
 
 test "the hold: a full queue lets the oldest out, and END answers what waits" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
     h.packet(&find);
@@ -1802,8 +1849,10 @@ test "the hold: a full queue lets the oldest out, and END answers what waits" {
 }
 
 test "text handed to a console is typed into it: QUEUE, STACK, FORCE, DROP" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
     h.packet(&find);
@@ -1845,8 +1894,10 @@ test "text handed to a console is typed into it: QUEUE, STACK, FORCE, DROP" {
 }
 
 test "pushed text: it waits behind a full line, a break ends it, WAIT_CHAR counts it" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
     var io: TestIo = .{};
-    var h = Handler(TestIo).init(&io, false);
+    var h = Handler(TestIo).init(ub, &io, false);
     var fh: dos.FileHandle = .{};
     var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
     h.packet(&find);

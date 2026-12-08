@@ -58,6 +58,33 @@ fn setUp() !*sdk.interface.unicode.UnicodeBase {
     return @ptrCast(opened);
 }
 
+/// For the tests of what calls unicode.library: the library made from
+/// its tag on the exec a test has set up - for what the test makes next
+/// to open - and opened for the test itself. `freeForTests` takes it
+/// down, opens and all.
+pub fn makeForTests() !*sdk.interface.unicode.UnicodeBase {
+    _ = kexec.InitResident(kexec.SysBase, &unicode_library_tag, null) orelse return error.NoUnicode;
+    return @ptrCast(kexec.SysBase.iface().OpenLibrary(unicode.UNICODENAME, 1) orelse return error.NoUnicode);
+}
+
+/// For a test of code that calls unicode.library and nothing else of
+/// the system: exec set up, the library made and opened. `kexec.deinit`
+/// ends both.
+pub fn setUpForTests() !*sdk.interface.unicode.UnicodeBase {
+    try kexec.setUp();
+    return makeForTests();
+}
+
+/// The library taken off exec's list and freed, whoever still has it
+/// open: the end of a test that made it, before its check for leaks.
+pub fn freeForTests() void {
+    const sys = kexec.SysBase;
+    const node = kexec.FindName(sys, &sys.lib_list, unicode.UNICODENAME) orelse return;
+    const lib: *exec.Library = @fieldParentPtr("node", node);
+    kexec.Remove(sys, &lib.node);
+    kexec.freeLibraryMemory(sys, lib);
+}
+
 /// Closed, taken off exec's list and freed; then nothing may be left.
 fn tearDown(ub: *sdk.interface.unicode.UnicodeBase) !void {
     const sys = kexec.SysBase.iface();

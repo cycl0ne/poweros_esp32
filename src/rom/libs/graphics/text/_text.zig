@@ -12,9 +12,9 @@
 //! base letter, when it is a letter with marks the font has the letter
 //! of, and otherwise as its default character. A letter and a mark
 //! written as two characters are drawn as the one character they make
-//! (`nextChar`, `unicode.compose`), where the font has that one or lacks
-//! the mark: `e` and U+0301 as `é`, and as `e` in a font without `é`. Text arrives as UTF-8,
-//! read with the SDK's `utf8`, so a byte that is no UTF-8 is drawn as
+//! (`nextChar`, unicode.library's `ComposeChars`), where the font has
+//! that one or lacks the mark: `e` and U+0301 as `é`, and as `e` in a
+//! font without `é`. Text arrives as UTF-8, read with the SDK's `utf8`, so a byte that is no UTF-8 is drawn as
 //! the character it reads as; counts are bytes.
 //!
 //! **A font may name a fallback** (`TextFont.fallback`), and that one the
@@ -87,7 +87,6 @@ pub const RastPort = rastport.RastPort;
 const drawing = @import("../draw/_draw.zig");
 const blits = @import("../blit/_blit.zig");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 
 const fontimage = graphics.fontimage;
 pub const FontImage = fontimage.FontImage;
@@ -208,16 +207,16 @@ pub const Found = struct {
 /// - `code` - the character, a code point.
 pub fn glyphOf(gb: *GraphicsBase, font: *const TextFont, code: u32) Found {
     if (ownGlyph(gb, font, code)) |found| return found;
-    var letter = code;
-    while (unicode.base(letter)) |under| : (letter = under) {
-        if (ownGlyph(gb, font, under)) |found| return found;
+    var letter = gb.unicode_base.BaseLetter(code);
+    while (letter != 0) : (letter = gb.unicode_base.BaseLetter(letter)) {
+        if (ownGlyph(gb, font, letter)) |found| return found;
     }
     return .{ .glyph = fontimage.find(font.image, font.image.default_char).?, .font = font, .which = font.image.default_char };
 }
 
 /// The character at `at` in `bytes`, `at` moved past it - and past each
 /// character behind it that the two are put together with into one
-/// (`unicode.compose`): a letter and its mark as the letter with the
+/// (`ComposeChars`): a letter and its mark as the letter with the
 /// mark. They are put together where the font or a fallback has a glyph
 /// for the one they make, or has none for the second - it is then drawn
 /// by its base letter instead of with the default character; a font
@@ -233,7 +232,8 @@ pub fn nextChar(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8, at:
     while (at.* < bytes.len) {
         var after = at.*;
         const second = utf8.next(bytes, &after);
-        const whole = unicode.compose(char, second) orelse break;
+        const whole = gb.unicode_base.ComposeChars(char, second);
+        if (whole == 0) break;
         if (ownGlyph(gb, font, whole) == null and ownGlyph(gb, font, second) != null) break;
         char = whole;
         at.* = after;
@@ -253,7 +253,8 @@ pub fn nextIn(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8, at: *
     var char = utf8.next(bytes, at);
     while (at.* < bytes.len) {
         var after = at.*;
-        const whole = unicode.compose(char, utf8.next(bytes, &after)) orelse break;
+        const whole = gb.unicode_base.ComposeChars(char, utf8.next(bytes, &after));
+        if (whole == 0) break;
         if (glyphIn(gb, font, whole) == null) break;
         char = whole;
         at.* = after;
@@ -278,7 +279,7 @@ pub fn lastChar(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8) utf
     while (start > 0 and marks < 4) : (marks += 1) {
         const before = utf8.readLast(bytes[0..start]);
         start -= before.length;
-        if (unicode.width(before.char) != 0) break;
+        if (gb.unicode_base.CharWidth(before.char) != 0) break;
     }
     var at = start;
     const char = nextChar(gb, font, bytes, &at);

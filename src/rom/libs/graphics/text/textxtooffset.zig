@@ -100,7 +100,7 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
             shaped.spaceOut(line.placed, bytes, spacing);
             // Counted in the order the text is read.
             if (rtl) shaped.reverseClusters(line.placed);
-            return shaped.offsetAt(font, rp.text_style, line.placed, bytes, x);
+            return shaped.offsetAt(gb, font, rp.text_style, line.placed, bytes, x);
         }
     }
     // Each character by itself: the first whose middle is right of the

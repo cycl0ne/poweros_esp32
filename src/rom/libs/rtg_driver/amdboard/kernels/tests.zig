@@ -25,6 +25,7 @@ const GraphicsLibrary = sdk.interface.graphics.GraphicsBase;
 
 const kexec = @import("../../../exec/exec.zig");
 const kutility = @import("../../../utility/utility.zig");
+const kunicode = @import("../../../unicode/unicode.zig");
 const krtg = @import("../../../rtg/rtg.zig");
 const kgraphics = @import("../../../graphics/graphics.zig");
 const krastport = @import("../../../graphics/rastport/_rastport.zig");
@@ -42,6 +43,7 @@ const compute = @import("../../../../resources/amdgpu/compute/_compute.zig");
 fn setUp() !*kgraphics.GraphicsBase {
     try kexec.setUp();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
@@ -66,6 +68,7 @@ fn tearDown(gb: *kgraphics.GraphicsBase) !void {
     kexec.Remove(kexec.SysBase, &rb.lib.node);
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
     kutility.freeForTests(ub);
+    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 

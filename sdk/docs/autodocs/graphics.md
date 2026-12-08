@@ -5230,7 +5230,7 @@ in any font: a font with a shape hook shapes it right to left
 (`ShapeRequest.direction`) and mirrors what Unicode mirrors; in one
 without, each character has its glyph, a bracket or another character
 Unicode mirrors drawn as the one it mirrors to where the font has it
-(`utility.unicode.mirrorOf`) - `(` as `)`. The characters are not
+(unicode.library's `MirrorChar`) - `(` as `)`. The characters are not
 put in order by their own directions: that is the caller's, which
 hands each run of one direction over by itself (truetypeshaping's
 `BidiLevels`). The underline runs under the whole text, and the
@@ -5292,7 +5292,7 @@ the text a character's place is.
 The text is taken a cluster at a time - what a reader takes for one
 character: a letter with its marks, consonants a virama joins and
 their vowel sign, the two characters of a flag, pictographs a joiner
-makes one (`utility.unicode.clusterEnd`) - and each cluster is drawn
+makes one (unicode.library's `ClusterEnd`) - and each cluster is drawn
 whole by one font: the first of the RastPort's font and its
 fallbacks that has every character of it, or else the first whose
 hook has another form of it. Neighbouring clusters of one font are

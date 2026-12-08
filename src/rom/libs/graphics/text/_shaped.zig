@@ -10,7 +10,7 @@
 //! glyph for each character otherwise.
 //!
 //! **Clusters.** The text is cut into its clusters, what a reader takes
-//! for one character each (`unicode.clusterEnd`): a letter with its
+//! for one character each (unicode.library's `ClusterEnd`): a letter with its
 //! marks, consonants a virama joins with their vowel sign, the two
 //! characters of a flag, pictographs a joiner makes one. One font draws
 //! a cluster, a glyph is of the cluster its first character is in, and
@@ -84,7 +84,7 @@
 //! each stretch shaped by its font's hook in that direction
 //! (`ShapeRequest.direction`), or a glyph placed for each character of
 //! it - a character Unicode mirrors as the one it mirrors to, where the
-//! font has that (`unicode.mirrorOf`): `(` drawn as `)`. The glyphs are
+//! font has that (`MirrorChar`): `(` drawn as `)`. The glyphs are
 //! put down first in the order the text is read, cluster by cluster,
 //! then the clusters turned round (`reverseClusters`), so that the
 //! line's glyphs are in the order they are drawn from the left, as a
@@ -97,7 +97,6 @@ const sdk = @import("sdk");
 const graphics = sdk.graphics;
 const exec = sdk.exec;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 const GraphicsBase = @import("../graphics.zig").GraphicsBase;
 const _text = @import("_text.zig");
 const kept = @import("_kept.zig");
@@ -306,7 +305,7 @@ const Filled = union(enum) {
 fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []Placed, scratch: []PlacedGlyph, rtl: bool) Filled {
     var made: u32 = 0;
     var start: usize = 0;
-    var end = unicode.clusterEnd(bytes, 0);
+    var end = gb.unicode_base.ClusterEnd(bytes.ptr, bytes.len, 0);
     var font = fontFor(gb, line, bytes[0..end], scratch);
     while (start < bytes.len) {
         // The stretch grows for as long as the next cluster is the same
@@ -314,7 +313,7 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
         var next_end = end;
         var next_font: ?*const TextFont = null;
         while (end < bytes.len) {
-            next_end = unicode.clusterEnd(bytes, end);
+            next_end = gb.unicode_base.ClusterEnd(bytes.ptr, bytes.len, end);
             next_font = fontFor(gb, line, bytes[end..next_end], scratch);
             if (next_font != font) break;
             end = next_end;
@@ -356,7 +355,7 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                 // does - a mark named by its own byte is its letter's -
                 // and never goes back.
                 const named = @min(from.cluster, @as(u32, @intCast(stretch.len - 1)));
-                cluster = @max(cluster, @as(u32, @intCast(boundaryUpTo(stretch, named))));
+                cluster = @max(cluster, @as(u32, @intCast(boundaryUpTo(gb, stretch, named))));
                 placed[made] = .{
                     .glyph = if (from.flags & graphics.GLYPHREQ_SPACE != 0)
                         null
@@ -398,7 +397,7 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                 const code = if (rtl) mirroredIn(gb, font, line, read) else read;
                 if (here >= cluster_end) {
                     cluster = here;
-                    cluster_end = unicode.clusterEnd(stretch, here);
+                    cluster_end = gb.unicode_base.ClusterEnd(stretch.ptr, stretch.len, here);
                 }
                 if (made == placed.len) return .{ .room = made + @as(u32, @intCast(stretch.len - here)) + rest + 8 };
                 var entry = Placed{ .glyph = null, .font = line, .cluster = @intCast(start + cluster), .advance = 0, .x = 0, .y = 0, .which = code };
@@ -429,7 +428,8 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
 /// that - or, for a stretch no font draws whole, a font of the chain of
 /// `line` -; else itself.
 fn mirroredIn(gb: *GraphicsBase, font: ?*const TextFont, line: *const TextFont, char: u32) u32 {
-    const mirror = unicode.mirrorOf(char) orelse return char;
+    const mirror = gb.unicode_base.MirrorChar(char);
+    if (mirror == 0) return char;
     if (font) |one| return if (_text.glyphIn(gb, one, mirror) != null) mirror else char;
     var at: ?*const TextFont = line;
     var left: u32 = graphics.FONT_FALLBACKS + 1;
@@ -442,19 +442,19 @@ fn mirroredIn(gb: *GraphicsBase, font: ?*const TextFont, line: *const TextFont, 
 }
 
 /// Where the last cluster of `bytes`, which is not empty, starts.
-fn lastCluster(bytes: []const u8) usize {
-    return unicode.clusterStart(bytes, bytes.len - 1);
+fn lastCluster(gb: *GraphicsBase, bytes: []const u8) usize {
+    return gb.unicode_base.ClusterStart(bytes.ptr, bytes.len, bytes.len - 1);
 }
 
 /// The first place at or behind `at` where a cluster starts.
-fn boundaryFrom(bytes: []const u8, at: usize) usize {
-    const start = unicode.clusterStart(bytes, at);
-    return if (start == at) at else unicode.clusterEnd(bytes, start);
+fn boundaryFrom(gb: *GraphicsBase, bytes: []const u8, at: usize) usize {
+    const start = gb.unicode_base.ClusterStart(bytes.ptr, bytes.len, at);
+    return if (start == at) at else gb.unicode_base.ClusterEnd(bytes.ptr, bytes.len, start);
 }
 
 /// The last place at or before `at` where a cluster starts.
-fn boundaryUpTo(bytes: []const u8, at: usize) usize {
-    return unicode.clusterStart(bytes, at);
+fn boundaryUpTo(gb: *GraphicsBase, bytes: []const u8, at: usize) usize {
+    return gb.unicode_base.ClusterStart(bytes.ptr, bytes.len, at);
 }
 
 /// What a cluster asks of the glyphs it is drawn with.
@@ -469,10 +469,10 @@ const Form = enum {
 
 /// The form `cluster` asks for. A cluster of one byte asks for none: a
 /// digit or `#` by itself is text in any font.
-fn formOf(cluster: []const u8) Form {
+fn formOf(gb: *GraphicsBase, cluster: []const u8) Form {
     if (cluster.len < 2) return .any;
-    if (unicode.pictured(cluster)) return .picture;
-    return if (unicode.emoji(utf8.read(cluster).char) == .none) .any else .text;
+    if (gb.unicode_base.IsPictured(cluster.ptr, cluster.len)) return .picture;
+    return if (gb.unicode_base.CharEmoji(utf8.read(cluster).char) == .none) .any else .text;
 }
 
 /// How one font draws a cluster by itself.
@@ -532,7 +532,7 @@ fn fontFor(gb: *GraphicsBase, line: *const TextFont, cluster: []const u8, scratc
     var at: ?*const TextFont = line;
     var left: u32 = graphics.FONT_FALLBACKS + 1;
     // An emoji: the first font that draws it in the form it asks for.
-    const form = formOf(cluster);
+    const form = formOf(gb, cluster);
     if (form != .any) {
         const wanted_way: Drawn = if (form == .picture) .coloured else .plain;
         while (at) |one| : (at = one.fallback) {
@@ -548,7 +548,7 @@ fn fontFor(gb: *GraphicsBase, line: *const TextFont, cluster: []const u8, scratc
         left -= 1;
         if (hasEach(gb, one, cluster)) return one;
     }
-    if (!otherForms(cluster)) return null;
+    if (!otherForms(gb, cluster)) return null;
     at = line;
     left = graphics.FONT_FALLBACKS + 1;
     while (at) |one| : (at = one.fallback) {
@@ -575,11 +575,11 @@ fn hasEach(gb: *GraphicsBase, font: *const TextFont, cluster: []const u8) bool {
 /// it all the same: a letter and its marks can be one character or
 /// several, a space of a set width is the space moved, and a character
 /// that is not shown needs no glyph.
-fn otherForms(cluster: []const u8) bool {
+fn otherForms(gb: *GraphicsBase, cluster: []const u8) bool {
     const first = utf8.read(cluster);
     if (first.length < cluster.len) return true;
-    if (unicode.base(first.char) != null) return true;
-    return switch (unicode.class(first.char)) {
+    if (gb.unicode_base.BaseLetter(first.char) != 0) return true;
+    return switch (gb.unicode_base.CharClass(first.char)) {
         .space, .format => true,
         // The non-breaking hyphen is drawn with the hyphen.
         else => first.char == 0x2011,
@@ -685,18 +685,18 @@ const Clusters = struct {
 
 /// How many of the clusters in `text` - what some glyphs are drawn
 /// for together - start before byte `limit`.
-fn partsBefore(text: []const u8, limit: usize) u32 {
+fn partsBefore(gb: *GraphicsBase, text: []const u8, limit: usize) u32 {
     var parts: u32 = 0;
     var at: usize = 0;
-    while (at < text.len and at < limit) : (at = unicode.clusterEnd(text, at)) parts += 1;
+    while (at < text.len and at < limit) : (at = gb.unicode_base.ClusterEnd(text.ptr, text.len, at)) parts += 1;
     return parts;
 }
 
 /// The byte in `text` at which its cluster `which` starts.
-fn partStart(text: []const u8, which: u32) u32 {
+fn partStart(gb: *GraphicsBase, text: []const u8, which: u32) u32 {
     var parts: u32 = 0;
     var at: usize = 0;
-    while (at < text.len) : (at = unicode.clusterEnd(text, at)) {
+    while (at < text.len) : (at = gb.unicode_base.ClusterEnd(text.ptr, text.len, at)) {
         if (parts == which) return @intCast(at);
         parts += 1;
     }
@@ -707,20 +707,21 @@ fn partStart(text: []const u8, which: u32) u32 {
 /// columns: the width of the whole for an offset at or past its end.
 ///
 /// INPUTS:
+/// - `gb` - the library.
 /// - `line` - the font the text is in.
 /// - `style` - the RastPort's style.
 /// - `placed` - the text laid out.
 /// - `bytes` - the text.
 /// - `offset` - the byte.
-pub fn xOf(line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, offset: u32) i32 {
+pub fn xOf(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, offset: u32) i32 {
     var clusters = Clusters.of(line, style, placed, @intCast(bytes.len));
     var pen: i32 = 0;
     while (clusters.next()) |cluster| {
         if (offset <= cluster.from) return pen;
         if (offset < cluster.to) {
             const text = bytes[cluster.from..cluster.to];
-            const parts: i32 = @intCast(partsBefore(text, text.len));
-            const before: i32 = @intCast(partsBefore(text, offset - cluster.from));
+            const parts: i32 = @intCast(partsBefore(gb, text, text.len));
+            const before: i32 = @intCast(partsBefore(gb, text, offset - cluster.from));
             return pen + @divTrunc(cluster.width * before, @max(parts, 1));
         }
         pen += cluster.width;
@@ -733,18 +734,18 @@ pub fn xOf(line: *const TextFont, style: graphics.FontStyle, placed: []const Pla
 ///
 /// INPUTS:
 /// - as `xOf`, with `x` for the offset.
-pub fn offsetAt(line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, x: i32) u32 {
+pub fn offsetAt(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, x: i32) u32 {
     var clusters = Clusters.of(line, style, placed, @intCast(bytes.len));
     var pen: i32 = 0;
     while (clusters.next()) |cluster| {
         const text = bytes[cluster.from..cluster.to];
-        const parts: i32 = @intCast(partsBefore(text, text.len));
+        const parts: i32 = @intCast(partsBefore(gb, text, text.len));
         var part: i32 = 0;
         while (part < parts) : (part += 1) {
             const left = pen + @divTrunc(cluster.width * part, parts);
             const right = pen + @divTrunc(cluster.width * (part + 1), parts);
             // Nearer the part's left edge than its right one.
-            if (2 * x < left + right) return cluster.from + partStart(text, @intCast(part));
+            if (2 * x < left + right) return cluster.from + partStart(gb, text, @intCast(part));
         }
         pen += cluster.width;
     }
@@ -770,7 +771,7 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
     var take: usize = if (room_w < 0) bytes.len else @min(bytes.len, first_take);
     while (true) {
         // A piece of the text that is more than fits, or all of it.
-        take = if (backward) bytes.len - boundaryUpTo(bytes, bytes.len - take) else boundaryFrom(bytes, take);
+        take = if (backward) bytes.len - boundaryUpTo(gb, bytes, bytes.len - take) else boundaryFrom(gb, bytes, take);
         const piece = if (backward) bytes[bytes.len - take ..] else bytes[0..take];
         const laid = layOut(gb, line, piece.ptr, @intCast(piece.len), rtl) orelse return null;
         spaceOut(laid.placed, piece, spacing);
@@ -799,7 +800,7 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
                 room.* = taken;
                 break;
             }
-            fits = if (backward) fits - @as(u32, @intCast(unicode.clusterEnd(part, 0))) else @intCast(lastCluster(part));
+            fits = if (backward) fits - @as(u32, @intCast(gb.unicode_base.ClusterEnd(part.ptr, part.len, 0))) else @intCast(lastCluster(gb, part));
         }
         return fits;
     }

@@ -171,6 +171,12 @@ const ImageMedia = struct {
         std.sort.heap(T, items, context, before);
     }
 
+    /// Whether two names are one name, by Unicode's simple folding, as
+    /// the handler's - unicode.library's CompareFolded - is.
+    pub fn sameName(_: *ImageMedia, a: []const u8, b: []const u8) bool {
+        return sdk.utility.unicode.equalFolded(a, b);
+    }
+
     /// Every file gets the same date: an image has no clock, and a
     /// reproducible build wants none.
     pub fn now(_: *ImageMedia) dos.DateStamp {

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const dos = @import("sdk").dos;
+const unicode = @import("sdk").utility.unicode;
 
 pub const MemMedia = struct {
     bytes_: []u8,
@@ -46,6 +47,11 @@ pub const MemMedia = struct {
     /// does not keep alike items in their order either.
     pub fn sort(_: *MemMedia, comptime T: type, items: []T, context: anytype, comptime before: fn (@TypeOf(context), T, T) bool) void {
         std.sort.heap(T, items, context, before);
+    }
+
+    /// Whether two names are one name, by Unicode's simple folding.
+    pub fn sameName(_: *MemMedia, a: []const u8, b: []const u8) bool {
+        return unicode.equalFolded(a, b);
     }
 
     /// The clock a new file is dated with: it ticks once per call, so a
