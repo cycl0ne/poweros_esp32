@@ -4339,3 +4339,17 @@ test "the canvas reaches as far as the page does, past a root as high as the vie
     try testing.expectEqual(laid.page.width, items[1].width);
     try testing.expectEqual(laid.page.height, items[1].height);
 }
+
+test "a line breaks between two boxes that do not wrap in one that does, as the box both are in says" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } span { white-space: nowrap }</style>
+        \\<div style="width: 28px"><span id=a>一二</span><span id=b>三四</span></div>
+        \\<div style="width: 28px; white-space: nowrap"><span>一二</span><span id=c>三四</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 0, 0, 16, 16 });
+    try expectRect(&laid, "b", .{ 0, 16, 16, 16 });
+    // In a block that does not wrap, the two on one line.
+    try expectRect(&laid, "c", .{ 16, 32, 16, 16 });
+}

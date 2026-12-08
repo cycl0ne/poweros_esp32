@@ -421,6 +421,27 @@ const Content = struct {
         return c.levels.items()[at];
     }
 
+    /// Whether a line may break between the characters of items `a` and
+    /// `b`: as the nearest box both are in wraps (CSS Text 3's 5.1).
+    fn wrapsBetween(c: *const Content, a: u32, b: u32) bool {
+        const vs = c.vertical.items();
+        var x = vs[a].parent;
+        var y = vs[b].parent;
+        var dx: u32 = 0;
+        var dy: u32 = 0;
+        var at = x;
+        while (at != none) : (at = vs[at].parent) dx += 1;
+        at = y;
+        while (at != none) : (at = vs[at].parent) dy += 1;
+        while (dx > dy) : (dx -= 1) x = vs[x].parent;
+        while (dy > dx) : (dy -= 1) y = vs[y].parent;
+        while (x != y) {
+            x = vs[x].parent;
+            y = vs[y].parent;
+        }
+        return wraps(if (x == none) c.block.style else c.items.items()[x].style);
+    }
+
     /// Where the level that the byte at `at` has ends, before `end`.
     fn levelEnd(c: *const Content, at: u32, end: u32) u32 {
         if (!c.bidi) return end;
@@ -1282,11 +1303,23 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     }
     // A wrap opportunity after a space is the space's box's to give
     // (CSS Text 3's 5.1): before a box that does not wrap too. One between
-    // two letters is theirs both.
+    // two letters is the nearest box's they are both in: a line breaks
+    // between two boxes that do not wrap in one that does.
+    const owner = m.alloc(u32, text.len) orelse return error.OutOfMemory;
+    defer m.free(u32, owner);
+    @memset(owner, none);
+    for (items, 0..) |item, index| switch (item.kind) {
+        .text, .atomic => @memset(owner[item.start..item.end], @intCast(index)),
+        else => {},
+    };
     var kept: usize = 0;
     for (breaks.items()) |at| {
-        if (at == 0 or !may_wrap[at - 1]) continue;
-        if (!may_wrap[at] and !vanishes(text[at - 1])) continue;
+        if (at == 0) continue;
+        if (vanishes(text[at - 1])) {
+            if (!may_wrap[at - 1]) continue;
+        } else if (owner[at - 1] == owner[at] or owner[at - 1] == none or owner[at] == none) {
+            if (!may_wrap[at - 1] or !may_wrap[at]) continue;
+        } else if (!c.wrapsBetween(owner[at - 1], owner[at])) continue;
         breaks.items()[kept] = at;
         kept += 1;
     }
