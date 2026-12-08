@@ -29,6 +29,7 @@ Generated from the source by `./zig build autodoc`.
 - [InsertHTMLNode](#inserthtmlnode) - A node put into a parent before another of its children, or last, as `insertBefore()` puts it.
 - [LayoutPage](#layoutpage) - A page styled and laid out for a viewport of `width` by `height` pixels.
 - [MarkPage](#markpage) - The text from one place to another marked, or nothing marked.
+- [MovedPart](#movedpart) - Whether the last change to a page moved or faded only its boxes that move, drawn apart from the rest (`DrawPageTagList`'s `HDPL_MOVING`): the pieces of the page a program keeps stay as they are.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
 - [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
@@ -891,10 +892,13 @@ fn DrawPageTagList(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i
     scrolls with the page: all of it but what is bound to the
     viewport - a box `fixed` to it, a box `sticky` in it rather than
     in a box that scrolls, a background fixed to it -, and what
-    those hold, and what is drawn over them. `HDPL_VIEWPORT` is what
-    is bound, where the viewport is now (`ScrollNode` with a null
-    node), and since 1.18 what scrolls with the page but is drawn
-    over it where it may be, drawn over what is in the RastPort.
+    those hold, and what is drawn over them; since 1.20 without the
+    boxes that move (`HDPL_MOVING`). `HDPL_VIEWPORT` is what is
+    bound, where the viewport is now (`ScrollNode` with a null node),
+    and since 1.18 what scrolls with the page but is drawn over it
+    where it may be, drawn over what is in the RastPort. `HDPL_MOVING`
+    (since 1.20) is the boxes that move, as they are now, over what
+    is in the RastPort.
 
 **RESULT**
 
@@ -903,8 +907,9 @@ not be drawn in parts. `HDPL_ALL` is always drawn.
 
 **BEHAVIOR**
 
-The two parts together are the page: `HDPL_PAGE` drawn and
-`HDPL_VIEWPORT` over it make the pixels `HDPL_ALL` makes. What
+The parts together are the page: `HDPL_PAGE` drawn, `HDPL_MOVING`
+over it and `HDPL_VIEWPORT` over that make the pixels `HDPL_ALL`
+makes. What
 `HDPL_PAGE` draws does not depend on where the viewport is, and may
 be drawn in pieces of any size, each on its own - a program keeps the
 pieces as pixels, lays them down again as the viewport is scrolled
@@ -925,16 +930,30 @@ sticky` beside the text and a box moved over that column are each
 drawn in parts so. Before 1.18 a page with anything drawn over what
 is bound was drawn whole.
 
+Since 1.20 a box whose animations or transitions run is drawn apart,
+in `HDPL_MOVING`, where it may be (`MovedPart` says where): from
+pixels the page keeps of all it holds, unturned, drawn the first time
+it is asked for, moved and faded as it is now. A frame that only
+turns, moves or fades it changes nothing `HDPL_PAGE` draws - a
+spinner, a box that slides in, a card that grows as the pointer is
+over it draw no piece of the page again. Before 1.20 such a frame
+drew the pieces it touched again, and a program that draws
+`HDPL_PAGE` and `HDPL_VIEWPORT` alone now leaves those boxes out.
+
 A page may not be drawn in parts where what is bound is in a group of
 the page's that does something to what it holds (an opacity, a
 filter, a transform, a clip path or a mask of a box it is in): that
-is of the whole group; and where anything on the page reads what is
-drawn under it (`backdrop-filter`, `mix-blend-mode`, as GitHub's
-pages do): near a piece's edge it would read past it, and in the
-viewport's part it would read that part, not what the RastPort holds
-under it. A page with nothing bound to the viewport may be drawn in
-parts where nothing reads what is under it; its viewport part is
-nothing. More than 64 stretches drawn over what is bound, or groups
+is of the whole group; and where what reads what is drawn under it
+(`backdrop-filter`, `mix-blend-mode`) is bound or drawn over what is:
+in the viewport's part it would read that part, not what the RastPort
+holds under it. Since 1.20 a page that reads what is under a box in
+what scrolls with it - GitHub's pages, three buttons in their header
+with a frosted glass - is drawn in parts: `HDPL_PAGE` draws a piece
+as far round as such a box reads, so that near the piece's edge it
+reads what the page drawn whole has, and on such a page what is bound
+is in no group of the page's at all. Before 1.20 such a page was
+drawn whole. A page with nothing bound to the viewport, drawn over
+what is, or moving, has a viewport part of nothing. More than 64 stretches drawn over what is bound, or groups
 more than 64 deep, and the page is drawn whole.
 
 **CONTEXT**
@@ -946,7 +965,8 @@ more than 64 deep, and the page is drawn whole.
 
 **OWNERSHIP**
 
-None; the RastPort is the caller's.
+None; the RastPort is the caller's. The pixels `HDPL_MOVING` keeps
+are the page's: given back as it is painted again, or given back.
 
 **NOTES**
 
@@ -962,7 +982,7 @@ None known.
 
 **SEE ALSO**
 
-`DrawPage`, `ScrollNode`, `LayoutPage`
+`DrawPage`, `ScrollNode`, `LayoutPage`, `MovedPart`
 
 **EXAMPLES**
 
@@ -972,6 +992,8 @@ const piece = graphics.Rect{ .min_x = 0, .min_y = 512, .max_x = 256, .max_y = 76
 const page_part = [_]utility.TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
 if (hb.DrawPageTagList(page, tile_rp, 0, -512, &piece, &page_part)) {
     // ... the pieces laid into the view's picture, then:
+    const moving = [_]utility.TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
+    _ = hb.DrawPageTagList(page, view_rp, -view_x, -view_y, &view, &moving);
     const over = [_]utility.TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
     _ = hb.DrawPageTagList(page, view_rp, -view_x, -view_y, &view, &over);
 } else hb.DrawPage(page, view_rp, -view_x, -view_y, &view);
@@ -1845,6 +1867,95 @@ None known.
 ```zig
 var damage: graphics.Rect = .{};
 if (hb.MarkPage(page, &pressed.place, &now.place, &damage)) redraw(damage);
+```
+
+## MovedPart
+
+Whether the last change to a page moved or faded only its boxes that move, drawn apart from the rest (`DrawPageTagList`'s `HDPL_MOVING`): the pieces of the page a program keeps stay as they are.
+
+**SYNOPSIS**
+
+```zig
+fn MovedPart(hb: *HTMLBase, page: *html.Page, part: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.20. LVO -172.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `part`: where those boxes were and are now, in the page's pixels -
+  the damage the call gave, empty where it answers false.
+
+**RESULT**
+
+True where the last `SetNodeState`, `ActivateNode`, `PageKey` or
+`AnimatePage` changed only how the page's groups that move are moved
+and faded, and nothing `HDPL_PAGE` or `HDPL_VIEWPORT` draws; false
+where anything else changed, or nothing did.
+
+**BEHAVIOR**
+
+A box whose animations or transitions run, that is in no box that
+scrolls, is fixed or sticky, and holds none, and that no group of
+the page's around it fades, turns or filters, is drawn apart where
+nothing bound to the viewport, or drawn over that, may be where it
+lands: `HDPL_PAGE` leaves it out, and `HDPL_MOVING` draws it, from
+pixels the page keeps of all it holds, moved and faded as it is now.
+What is drawn after it where it may be is drawn over it, with what is
+bound (`HDPL_VIEWPORT`). Where a box swept before, as it goes round,
+is where it is taken to be: what is drawn over it changes no more.
+
+A frame of an animation of `transform`, `translate`, `rotate`, `scale`
+or `opacity` - a spinner, a box that fades in - and a `:hover` that
+changes only those then change only where those boxes are: the
+program lays down its pieces of the page as they are, draws
+`HDPL_MOVING` and `HDPL_VIEWPORT` over them within `part`, and draws
+no piece again.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands.
+
+**NOTES**
+
+The answer is the last call's: a program that makes several - a
+`:hover` moved, then `:active` - asks after each. `HDPL_MOVING` keeps
+the pixels of each box that moves, 4 MiB of them for the page at
+most, until the page is painted again or given back.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`DrawPageTagList`, `AnimatePage`, `SetNodeState`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+const next = hb.AnimatePage(page, &damage);
+var part: graphics.Rect = .{};
+if (hb.MovedPart(page, &part)) {
+    // The pieces kept laid down within `part`, then:
+    const moving = [_]utility.TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
+    _ = hb.DrawPageTagList(page, view_rp, -view_x, -view_y, &part, &moving);
+    // ... and HDPL_VIEWPORT over it.
+} else {
+    // The pieces in `damage` drawn again.
+}
+_ = next;
 ```
 
 ## NodeBox

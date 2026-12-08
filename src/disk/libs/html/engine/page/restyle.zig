@@ -422,8 +422,11 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     var hides: List(*Box) = .{};
     defer hides.deinit(m);
     // Those given new styles or pictures kept for the page painted
-    // again: what alone may be drawn otherwise (`damage.ofBoxes`).
+    // again: what alone may be drawn otherwise (`damage.ofBoxes`); and
+    // whether each changed in its opacity and its transform alone.
     page.restyled.clear();
+    page.restyled_own.clear();
+    page.restyled_moves = true;
     for (changes.items()) |*c| {
         const heads = owned.headsOf(page.records.get(c.node) orelse continue);
         var link = heads.box;
@@ -434,6 +437,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             if (to != box.style) {
                 try slots.append(m, .{ .at = &box.style, .to = to });
                 try page.restyled.append(page.memory, box);
+                try page.restyled_own.append(page.memory, box);
+                if (!movesOnly(box.style, to)) page.restyled_moves = false;
                 if (hiddenByStyle(box)) try hides.append(m, box);
             }
             if (c.picture) |picture| {
@@ -442,6 +447,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                         if (had.width != picture.width or had.height != picture.height or !std.meta.eql(had.ratio, picture.ratio)) return .whole;
                         try pictures.append(m, .{ .box = box, .to = picture });
                         try page.restyled.append(page.memory, box);
+                        page.restyled_moves = false;
                     }
                 }
             }
@@ -454,6 +460,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 if (to != item.style) {
                     try slots.append(m, .{ .at = &item.style, .to = to });
                     try page.restyled.append(page.memory, item.box);
+                    if (!movesOnly(item.style, to)) page.restyled_moves = false;
                 }
             }
         }
@@ -666,6 +673,30 @@ pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
     })) return false;
     // `background`, `painting` and `custom` are drawn alone.
     return true;
+}
+
+/// Whether an element styled `old` and now `new` differs in its
+/// opacity and its transform alone - `transform`, `translate`, `rotate`,
+/// `scale` and their origin -, and in what is not drawn: its custom
+/// properties, its animations, the pointer. What its box's own group
+/// does then is all that changes (`fx.Group.own`). Within `paintOnly`:
+/// an opacity below 1 or not, a transform or none, as it was.
+pub fn movesOnly(old: *const css.Style, new: *const css.Style) bool {
+    if (!sameGroup(css.Font, old.font, new.font) or !sameGroup(css.Text, old.text, new.text) or
+        !sameGroup(css.List, old.list, new.list) or !sameGroup(css.Painting, old.painting, new.painting) or
+        !sameGroup(css.Edges, old.edges, new.edges) or !sameGroup(css.Position, old.position, new.position) or
+        !sameGroup(css.Background, old.background, new.background) or !sameGroup(css.Shape, old.shape, new.shape) or
+        !sameGroup(css.Generated, old.generated, new.generated) or !sameGroup(css.Layout, old.layout, new.layout) or
+        !sameGroup(css.Grid, old.grid, new.grid) or !sameGroup(css.Containment, old.containment, new.containment) or
+        !sameGroup(css.Columns, old.columns, new.columns)) return false;
+    if (old.box != new.box and !sameBut(css.Box, old.box, new.box, &.{ "opacity", "transform_origin", "transform_count", "transforms" })) return false;
+    if (old.effects != new.effects and !sameBut(css.Effects, old.effects, new.effects, &.{ "translate", "rotate", "scale" })) return false;
+    if (old.ui != new.ui and !sameBut(css.UI, old.ui, new.ui, &.{ "cursor", "cursor_image_count", "cursor_images" })) return false;
+    return true;
+}
+
+fn sameGroup(comptime T: type, a: *const T, z: *const T) bool {
+    return a == z or sameBut(T, a, z, &.{});
 }
 
 /// Whether two groups of a style are the same but in the fields

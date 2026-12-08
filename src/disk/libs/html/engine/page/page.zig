@@ -240,6 +240,28 @@ pub const Page = struct {
     /// (`restyle.zig`): what alone may draw otherwise when the page is
     /// painted again.
     restyled: List(*const Box) = .{},
+    /// Of those, the boxes whose own style changed, not their lines'
+    /// items' alone.
+    restyled_own: List(*const Box) = .{},
+    /// Whether each of those changed in its opacity and its transform
+    /// alone (`restyle.movesOnly`): what their own groups do is set in
+    /// the display list as it is, the page not painted again.
+    restyled_moves: bool = false,
+    /// The groups the last repaint set as they are (`moved`), each with
+    /// what it did before; none where the page was painted again.
+    moves: Moves = .{},
+    /// The last repaint set the groups that move alone, each as it is
+    /// (`moved`), and drew nothing else otherwise: what scrolls with the
+    /// page and what is bound to the viewport draw as they did.
+    moved_apart: bool = false,
+    /// Of the groups that move, as far as each swept (`fx.Group.swept`),
+    /// by its box: kept as the page is painted again.
+    swept: [paint.Layers.most_moving]Swept = undefined,
+    swept_count: usize = 0,
+    /// Counts the changes to what the page draws but for its groups that
+    /// move as they move: painted, marked. What is kept of a drawing is
+    /// of the count it was made at.
+    drawing: u32 = 0,
     /// The boxes and the items of lines of each element, as the first
     /// restyle after a layout found them (`restyle.Owned`); given back
     /// as the page is laid out.
@@ -300,6 +322,7 @@ pub const Page = struct {
         page.spare.deinit(page.memory);
         page.spare_fx.deinit(page.memory);
         page.restyled.deinit(page.memory);
+        page.restyled_own.deinit(page.memory);
         page.owned.deinit(page.memory);
         page.marks.deinit(page.memory);
         page.targets.deinit(page.memory);
@@ -509,6 +532,7 @@ pub const Page = struct {
     fn layOutAs(page: *Page, width: u32, height: u32, styled_again: bool) Error!void {
         page.stale = false;
         page.laid = false;
+        page.swept_count = 0;
         page.display.clear();
         page.fx.clear();
         page.spare.deinit(page.memory);
@@ -749,6 +773,12 @@ pub const Page = struct {
         const root = page.root orelse return;
         const v = page.viewport orelse return;
         page.changed = .all;
+        page.moves = .{};
+        page.moved_apart = false;
+        // Set in place where boxes were given new styles - with none, the
+        // list is painted again as it is, and kept to compare with.
+        if (page.restyled_moves and page.restyled_own.len > 0 and page.moved(root, v)) return;
+        const was = page.layers;
         // What was drawn, kept to be compared with what is drawn now,
         // and painted into next time; the list kept from the last time
         // painted into now.
@@ -789,6 +819,9 @@ pub const Page = struct {
         // Where the caret went, or what the canvas draws may have
         // changed, the lists compared whole.
         const boxes = page.restyled.items();
+        // And where what is drawn over what is bound or moves changed -
+        // in the other part now, where it is -, all of it.
+        if (!page.layers.sameAbove(&was)) return;
         const whole = !std.meta.eql(caret, page.painted_caret) or canvas != page.canvas_from or
             for (boxes) |b| {
                 if (b == root or b == canvas) break true;
@@ -797,6 +830,177 @@ pub const Page = struct {
             damage_mod.between(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect())
         else
             damage_mod.ofBoxes(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect(), boxes);
+    }
+
+    /// Painted again where the boxes a restyle gave new styles changed in
+    /// their opacity and their transform alone (`restyled_moves`): what
+    /// each one's own group does set in the display list as it is, the
+    /// page not painted; what changed is where those land, before and
+    /// after - all of it where what is drawn over what is bound or moves
+    /// changed. False where it cannot be, nothing changed: a stacking
+    /// context that wants a group of its own and is drawn in none (a
+    /// turn from none), an inline box, the root, the box whose background
+    /// the canvas took, a caret that moved, more groups than are kept.
+    fn moved(page: *Page, root: *const Box, v: [2]u32) bool {
+        const boxes = page.restyled_own.items();
+        for (boxes) |b| {
+            if (b == root or b == page.canvas_from or b.kind == .@"inline") return false;
+        }
+        if (!std.meta.eql(page.caretOf(), page.painted_caret)) return false;
+        const viewport = page.viewportRect();
+        var before: damage_mod.Owned = .{};
+        if (!damage_mod.ownGroups(page.display.items(), &page.fx, viewport, boxes, &before)) return false;
+        var p = paint.Painter{
+            .memory = page.memory,
+            .layout = &page.layout,
+            .list = &page.display,
+            .viewport_width = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit,
+            .viewport_height = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit,
+            .paths = page.options.paths,
+            .fx = &page.fx,
+        };
+        const items = page.display.items();
+        for (boxes) |b| {
+            const now = p.ownEffect(b);
+            const drawn = for (before.at[0..before.count]) |g| {
+                if (items[g.index].box == b) break true;
+            } else false;
+            // A group of its own is a stacking context's: not a text's,
+            // which may have the element's style.
+            if (!drawn and b.flags.stacking and (now.opacity < 1 or now.matrix != null)) return false;
+        }
+        const effects = page.fx.effects.items();
+        for (before.at[0..before.count], 0..) |g, i| {
+            const group = &effects[items[g.index].effect].group;
+            page.moves.at[i] = .{ .index = g.index, .opacity = group.opacity, .matrix = group.matrix };
+            // Whether it moves now; where it moves, as far as it landed.
+            group.moving = page.movingAt(items, g.index);
+            group.swept = if (group.moving) joined(group.swept, fx_mod.landed(group.*)) else null;
+            if (group.swept) |s| page.keepSwept(items[g.index].box, s);
+            const now = p.ownEffect(items[g.index].box);
+            group.opacity = now.opacity;
+            group.matrix = now.matrix;
+        }
+        page.moves.count = before.count;
+        // What holds them reaches as far as they land now; a group made
+        // to do something keeps what filters in it to itself.
+        page.inkOfGroups();
+        if (page.fx.backdrops) page.markIsolating();
+        const was = page.layers;
+        page.layers = paint.layersOf(items, &page.fx, .{ page.width, page.height }, .{ viewport[2], viewport[3] });
+        var after: damage_mod.Owned = .{};
+        const known = damage_mod.ownGroups(items, &page.fx, viewport, boxes, &after);
+        // What is drawn over what is bound or moves changed: in the other
+        // part now, where it is - all of it taken.
+        const same = page.layers.sameAbove(&was);
+        page.changed = if (known and same) damage_mod.readersOver(damage_mod.landed(&before, &after), &.{.{ .items = items, .store = &page.fx }}, viewport) else .all;
+        page.moved_apart = same and page.layers.sameParts(&was) and for (before.at[0..before.count]) |g| {
+            if (!page.layers.movesAt(g.index)) break false;
+        } else true;
+        return true;
+    }
+
+    /// Whether the group at `index` of the display list moves
+    /// (`fx.Group.moving`): a box's own, its element's animations or
+    /// transitions running at the last frame, nothing in it that shifts -
+    /// a box that scrolls, or one fixed or sticky, which a layer kept as
+    /// it moves would hold as it was.
+    fn movingAt(page: *const Page, items: []const paint.Item, index: usize) bool {
+        const item = &items[index];
+        const g = switch (page.fx.effects.items()[item.effect]) {
+            .group => |it| it,
+            else => return false,
+        };
+        if (!g.own) return false;
+        const node = item.box.node orelse return false;
+        const motion = page.motions.of(node) orelse return false;
+        if (!motion.live) return false;
+        var depth: usize = 0;
+        for (items[index + 1 ..]) |it| switch (it.kind) {
+            .scroll, .fixed, .sticky => return false,
+            .group => depth += 1,
+            .ungroup => {
+                if (depth == 0) return true;
+                depth -= 1;
+            },
+            else => {},
+        };
+        return false;
+    }
+
+    /// The groups that keep to themselves what blends with what is under
+    /// it, or filters that, marked (`fx.Group.isolates`): what blends,
+    /// the group it is in (CSS Compositing 1's isolated group); what
+    /// filters, its backdrop's root (Filter Effects 2), past the groups
+    /// that are none - a box's `isolation: isolate` is none to it.
+    fn markIsolating(page: *Page) void {
+        const effects = page.fx.effects.items();
+        // The groups open, each with whether what it holds blends, or
+        // filters what is under it and reads past it.
+        const Open = struct { effect: u32, blends: bool, filters: bool };
+        var stack: [64]Open = undefined;
+        var depth: usize = 0;
+        var beyond: usize = 0;
+        for (page.display.items()) |*item| switch (item.kind) {
+            .group => {
+                if (depth == stack.len) {
+                    beyond += 1;
+                    // Too deep to follow: as if each keeps it.
+                    for (stack[0..depth]) |*o| o.* = .{ .effect = o.effect, .blends = true, .filters = true };
+                    continue;
+                }
+                stack[depth] = .{ .effect = item.effect, .blends = false, .filters = false };
+                depth += 1;
+            },
+            .ungroup => {
+                if (beyond > 0) {
+                    beyond -= 1;
+                    continue;
+                }
+                if (depth == 0) continue;
+                depth -= 1;
+                const o = stack[depth];
+                const g = &effects[o.effect].group;
+                g.isolates = o.blends or (g.backdrop_root and o.filters);
+                if (depth == 0) continue;
+                const up = &stack[depth - 1];
+                if (g.blend != vector.BLEND_NORMAL) up.blends = true;
+                // A backdrop's root, and one that does something - a
+                // layer of its own -, keeps what filters in it.
+                const keeps = g.backdrop_root or !fx_mod.isBare(g.*);
+                if (g.backdrop[1] > 0 or (o.filters and !keeps)) up.filters = true;
+            },
+            else => {},
+        };
+    }
+
+    /// The groups that move marked (`movingAt`), each with as far as its
+    /// box's swept before.
+    fn markMoving(page: *Page) void {
+        if (page.motions.list.len == 0) return;
+        const items = page.display.items();
+        const effects = page.fx.effects.items();
+        for (items, 0..) |*item, index| {
+            if (item.kind != .group or !page.movingAt(items, index)) continue;
+            const g = &effects[item.effect].group;
+            g.moving = true;
+            for (page.swept[0..page.swept_count]) |s| {
+                if (s.box == item.box) g.swept = s.span;
+            }
+        }
+    }
+
+    /// As far as the group of `box` that moves swept, kept by its box.
+    fn keepSwept(page: *Page, box: *const Box, span: fx_mod.Span) void {
+        for (page.swept[0..page.swept_count]) |*s| {
+            if (s.box == box) {
+                s.span = span;
+                return;
+            }
+        }
+        if (page.swept_count == page.swept.len) return;
+        page.swept[page.swept_count] = .{ .box = box, .span = span };
+        page.swept_count += 1;
     }
 
     /// The boxes laid out painted into the display list, for a viewport
@@ -826,8 +1030,12 @@ pub const Page = struct {
         try p.page(root, page.width, page.height, ground);
         page.painted_caret = p.caret;
         page.canvas_from = p.canvas_from;
+        page.drawing +%= 1;
+        page.moved_apart = false;
         page.reachOfDisplay();
         page.inkOfGroups();
+        if (page.fx.backdrops) page.markIsolating();
+        page.markMoving();
         const v = page.viewportRect();
         page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] });
     }
@@ -908,7 +1116,7 @@ pub const Page = struct {
     /// is not known. Nor is it for one laid down so that what is under
     /// it goes where it draws nothing (`source-in` and the like): its
     /// layer is as large as it may show.
-    fn inkOfGroups(page: *Page) void {
+    pub fn inkOfGroups(page: *Page) void {
         const Frame = struct {
             /// The page's pixels drawn in it so far.
             ink: fx_mod.Span = nothing,
@@ -1065,6 +1273,7 @@ pub const Page = struct {
     /// the viewport; null where nothing moved, or `node` makes no box
     /// that scrolls.
     pub fn scrollNode(page: *Page, node: ?*const Node, x: i32, y: i32) Error!?Rect {
+        page.moved_apart = false;
         if (!page.laid) return null;
         const n = node orelse {
             const v = page.viewportRect();
@@ -1279,6 +1488,8 @@ pub const Page = struct {
         var damage = page.marksArea(page.marks.items());
         page.marks.clear();
         page.mark = null;
+        page.drawing +%= 1;
+        page.moved_apart = false;
         const start = from orelse return damage;
         const end = to orelse return damage;
         page.mark = if (placeBefore(end, start)) .{ end, start } else .{ start, end };
@@ -1303,6 +1514,8 @@ pub const Page = struct {
         var out = TargetFound{ .damage = page.marksArea(page.target_marks.items()) };
         page.target_marks.clear();
         page.targets.clear();
+        page.drawing +%= 1;
+        page.moved_apart = false;
         const d = directives orelse return out;
         if (!page.laid) return out;
         const root = page.root orelse return out;
@@ -1533,6 +1746,25 @@ pub const Page = struct {
 
 /// A rectangle on the page, in 64ths.
 pub const Rect = struct { x: i32, y: i32, width: i32, height: i32 };
+
+/// As far as a group that moves swept, kept by its box (`Page.swept`).
+pub const Swept = struct { box: *const Box, span: fx_mod.Span };
+
+/// Two spans joined; one alone where the other is null.
+fn joined(a: ?fx_mod.Span, b: ?fx_mod.Span) ?fx_mod.Span {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    return .{ @min(x[0], y[0]), @min(x[1], y[1]), @max(x[2], y[2]), @max(x[3], y[3]) };
+}
+
+/// The groups a page painted again set as they are (`Page.moved`): where
+/// each is in the display list, and what it did before.
+pub const Moves = struct {
+    at: [damage_mod.Owned.most_owned]Was = undefined,
+    count: usize = 0,
+
+    pub const Was = struct { index: usize, opacity: f32, matrix: ?vector.Matrix };
+};
 
 /// Where an element's box that scrolls was scrolled to, in 64ths.
 pub const Kept = struct { node: *const Node, x: i32, y: i32 };

@@ -276,6 +276,30 @@ pub const Group = struct {
     /// is not known: something in it moves with a scroll and no clip in
     /// it holds it. Its layer is no larger (`groupSource`).
     ink: ?Span = null,
+    /// A box's own (`Painter.openGroup`): its `opacity` and its
+    /// transform, which a frame or a state that changes those alone sets
+    /// in it as it is, the page not painted again (`Page.repaint`).
+    own: bool = false,
+    /// Drawn apart from the page as a layer that moves (`paint.Layers.
+    /// moving`), where it may be: a box's own group whose element's
+    /// animations or transitions run, holding nothing that shifts
+    /// (`Page.movingAt`).
+    moving: bool = false,
+    /// Of a group that moves, as far as what it holds landed in the
+    /// frames since the page was painted, from its corner, in pixels:
+    /// with where it lands now, where it is taken to be - what is drawn
+    /// after it and there is drawn over it (`paint.layersOf`), which
+    /// then changes no more as it goes round and round.
+    swept: ?Span = null,
+    /// A backdrop's root (`will-change` naming what makes one): what in
+    /// it filters what is under it reads no further (Filter Effects 2's
+    /// Backdrop Root).
+    backdrop_root: bool = false,
+    /// It keeps to itself what it holds that blends with what is under
+    /// it (`blend`), or as a backdrop's root what filters that
+    /// (`backdrop`): on a page that does either (`Store.backdrops`), a
+    /// layer of its own (`drawnBare`).
+    isolates: bool = false,
 };
 
 /// A `clip-path`'s basic shape, in pixels from its group's corner: a
@@ -1370,10 +1394,18 @@ pub fn drawBlurred(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, sour
 
 // --- groups -------------------------------------------------------------------------------
 
+/// Whether a group is drawn as if it were none: it has nothing of its
+/// own to do (`isBare`), and on a page that blends or filters what is
+/// under a box (`backdrops`) holds nothing that does (`Group.isolates`)
+/// - what it would keep to itself.
+pub fn drawnBare(g: Group, backdrops: bool) bool {
+    return isBare(g) and (!backdrops or !g.isolates);
+}
+
 /// Whether a group has nothing of its own to do to what it holds: one
 /// isolated (`isolation: isolate`), or a backdrop's root (`will-change`),
-/// that is all. Where nothing on the page blends or filters what is
-/// under it (`Store.backdrops`), it is drawn as if it were none.
+/// that is all. Where nothing in it blends or filters what is under it
+/// (`drawnBare`), it is drawn as if it were none.
 pub fn isBare(g: Group) bool {
     return g.opacity >= 1 and g.matrix == null and g.clip == null and g.filters[1] == 0 and
         g.blend == vector.BLEND_NORMAL and g.backdrop[1] == 0 and g.shape == null and
@@ -1813,6 +1845,14 @@ pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
     }
     if (out[2] <= out[0] or out[3] <= out[1]) return null;
     return out;
+}
+
+/// Where what a group holds lands, from its corner, in pixels: its ink
+/// (`Group.ink`), transformed; null where that is not known.
+pub fn landed(g: Group) ?Span {
+    const ink = g.ink orelse return null;
+    const m = g.matrix orelse return ink;
+    return outward(transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
 }
 
 /// Where a group's pixels `source` land, from its corner, within `clip`;

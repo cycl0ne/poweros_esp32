@@ -4692,6 +4692,10 @@ fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Do
     var held = [4]usize{ 0, 0, 0, 0 };
     var whole_ns: u64 = 0;
     var drawn = [2]usize{ 0, 0 };
+    // Of those painted again, how many had their groups set as they are,
+    // and of those, how many drew otherwise than laid out again.
+    var set_count: usize = 0;
+    var set_unlike: usize = 0;
     const v = page.viewport orelse return;
     var rasters = [2]Raster{ try Raster.init(v[0], v[1]), try Raster.init(v[0], v[1]) };
     defer for (&rasters) |*r| r.deinit();
@@ -4711,7 +4715,25 @@ fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Do
         const i = @intFromEnum(page.redrawn);
         counts[i] += 1;
         took[i] += hostClock() - t;
-        if (page.redrawn == .painted) {
+        if (page.redrawn == .painted and page.moves.count > 0) {
+            // Its groups set as they are: drawn as they were and as they
+            // are, and held against the page laid out again whole.
+            set_count += 1;
+            const outside = changedOutside(ctx, page, &rasters);
+            drawn[@intFromBool(outside != null)] += 1;
+            if (outside) |o| std.debug.print("      MISSED hovering <{s} id={s} class={s}> {d}: groups set, {any}; a pixel changed at {d},{d}, {d} in all\n", .{
+                tree.nameOf(n), tree.attributeValue(n, "id") orelse "", tree.attributeValue(n, "class") orelse "", hovered, page.changed, o[0], o[1], o[2],
+            });
+            try page.layOut(v[0], v[1]);
+            @memset(rasters[0].pens, 0xFFFFFFFF);
+            drawList(&rasters[0], &ctx.fonts, page.display.items(), &page.fx, page.view, .{ &.{}, &.{} });
+            if (!mem.eql(u32, rasters[0].pens, rasters[1].pens)) {
+                set_unlike += 1;
+                std.debug.print("      MISSED hovering <{s} id={s} class={s}> {d}: groups set otherwise than the page laid out again draws them\n", .{
+                    tree.nameOf(n), tree.attributeValue(n, "id") orelse "", tree.attributeValue(n, "class") orelse "", hovered,
+                });
+            }
+        } else if (page.redrawn == .painted) {
             switch (page.changed) {
                 .part => |p| {
                     parts += 1;
@@ -4752,18 +4774,29 @@ fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Do
     if (counts[1] > 0) std.debug.print("      held against the lists compared whole ({d:.2} ms each): {d} as large, {d} larger, {d} where they cannot say, {d} less; of those two, drawn: {d} as they were outside, {d} MISSED\n", .{
         ms(whole_ns) / @as(f64, @floatFromInt(counts[1])), held[0], held[1], held[2], held[3], drawn[0], drawn[1],
     });
+    if (set_count > 0) std.debug.print("      of those, {d} set their groups as they are, not painted again; {d} drew otherwise than laid out again\n", .{ set_count, set_unlike });
 }
 
 /// The viewport drawn as the page's display list before its last
-/// `repaint` drew it (`Page.spare`) and as it draws it now: the first
-/// pixel that changed outside the part it damaged, in the page's
+/// `repaint` drew it (`Page.spare`, or its groups as they were where it
+/// set them as they are: `Page.moves`) and as it draws it now: the
+/// first pixel that changed outside the part it damaged, in the page's
 /// pixels, and how many did; null where none.
-fn changedOutside(ctx: *Context, page: *const page_mod.Page, rasters: *[2]Raster) ?[3]i32 {
-    const lists = [2][]const paint.Item{ page.spare.items(), page.display.items() };
-    const stores = [2]*const effects.Store{ &page.spare_fx, &page.fx };
-    for (rasters, lists, stores) |*r, list, store| {
-        @memset(r.pens, 0xFFFFFFFF);
-        drawList(r, &ctx.fonts, list, store, page.view, .{ &.{}, &.{} });
+fn changedOutside(ctx: *Context, page: *page_mod.Page, rasters: *[2]Raster) ?[3]i32 {
+    if (page.moves.count > 0) {
+        // The groups as they were first, then as they are again.
+        for (rasters) |*r| {
+            swapMoves(page);
+            @memset(r.pens, 0xFFFFFFFF);
+            drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ &.{}, &.{} });
+        }
+    } else {
+        const lists = [2][]const paint.Item{ page.spare.items(), page.display.items() };
+        const stores = [2]*const effects.Store{ &page.spare_fx, &page.fx };
+        for (rasters, lists, stores) |*r, list, store| {
+            @memset(r.pens, 0xFFFFFFFF);
+            drawList(r, &ctx.fonts, list, store, page.view, .{ &.{}, &.{} });
+        }
     }
     const part: [4]i32 = switch (page.changed) {
         .all => return null,
@@ -4788,6 +4821,19 @@ fn changedOutside(ctx: *Context, page: *const page_mod.Page, rasters: *[2]Raster
     }
     if (first) |*f| f[2] = count;
     return first;
+}
+
+/// The groups a page set as they are (`Page.moves`) swapped with what
+/// they did before, and what holds them measured again.
+fn swapMoves(page: *page_mod.Page) void {
+    const items = page.display.items();
+    const all = page.fx.effects.items();
+    for (page.moves.at[0..page.moves.count]) |*m| {
+        const g = &all[items[m.index].effect].group;
+        std.mem.swap(f32, &g.opacity, &m.opacity);
+        std.mem.swap(?vector.Matrix, &g.matrix, &m.matrix);
+    }
+    page.inkOfGroups();
 }
 
 /// What a page painted again damaged (`Page.changed`) held against what

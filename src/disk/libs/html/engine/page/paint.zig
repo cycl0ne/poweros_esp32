@@ -270,11 +270,18 @@ pub const Layers = struct {
     /// over it (`above`), in the list's order. What is drawn after what
     /// is bound is either nowhere it may be, at any scroll, or drawn with
     /// it; what is bound is in no group of the page's part but a bare one
-    /// (`fx.isBare`); and nothing on the page blends or reads what is
-    /// under it (`fx.Store.backdrops`) - in the viewport's part it would
-    /// read a layer of its own, not the pieces under it, and near a
-    /// piece's edge it would read past it.
+    /// (`fx.drawnBare`) - on a page that blends or reads what is under a
+    /// box (`fx.Store.backdrops`), not one that holds what does, a layer
+    /// of its own there -;
+    /// and what blends or reads what is under it is in the page's part:
+    /// in the viewport's it would read a layer of its own, not the pieces
+    /// under it.
     apart: bool = true,
+    /// How far round itself what reads what is under it reads, in pixels,
+    /// at most (`fx.backdropReach`): the page's part is drawn as far round
+    /// each piece, so that near the piece's edge it reads what the page
+    /// drawn whole has there.
+    reach: i32 = 0,
     /// Where the viewport's part may start in the list: its first bound
     /// shift, where nothing is open before it - no shift, clip or group;
     /// 0 else.
@@ -285,8 +292,46 @@ pub const Layers = struct {
     /// a group is in one whole.
     above: [most_above][2]u32 = undefined,
     above_count: u32 = 0,
+    /// The stretches of the list - from, to - that are groups that move
+    /// (`fx.Group.moving`), each whole: drawn apart from both parts, in
+    /// the moving part (`DrawPageTagList`'s `HDPL_MOVING`), over the
+    /// page's and under the viewport's. In order. Each is in no shift
+    /// and no group that does something, where nothing bound, or drawn
+    /// over it, may be; what is drawn after it where it may be is drawn
+    /// over it, in the viewport's part (`above`).
+    moving: [most_moving][2]u32 = undefined,
+    moving_count: u32 = 0,
 
     pub const most_above = 64;
+    pub const most_moving = 16;
+    /// The most pixels the groups that move hold in all.
+    pub const most_moving_pixels: u64 = 4 << 20;
+
+    /// Whether `l` draws the same in each of its parts as `other`: the
+    /// same stretches above what is bound and moving, from the same
+    /// place.
+    pub fn sameParts(l: *const Layers, other: *const Layers) bool {
+        return l.bound == other.bound and l.apart == other.apart and l.from == other.from and
+            l.above_count == other.above_count and l.moving_count == other.moving_count and
+            std.mem.eql([2]u32, l.above[0..l.above_count], other.above[0..other.above_count]) and
+            std.mem.eql([2]u32, l.moving[0..l.moving_count], other.moving[0..other.moving_count]);
+    }
+
+    /// Whether `l` draws what scrolls with the page as `other` does: the
+    /// same stretches above what is bound, in a page drawn in parts the
+    /// same way.
+    pub fn sameAbove(l: *const Layers, other: *const Layers) bool {
+        return l.bound == other.bound and l.apart == other.apart and l.above_count == other.above_count and
+            std.mem.eql([2]u32, l.above[0..l.above_count], other.above[0..other.above_count]);
+    }
+
+    /// Whether a group that moves starts at `index`.
+    pub fn movesAt(l: *const Layers, index: usize) bool {
+        for (l.moving[0..l.moving_count]) |s| {
+            if (s[0] == index) return true;
+        }
+        return false;
+    }
 
     /// Whether a stretch from `from` goes on from the last.
     fn joins(l: *const Layers, from: usize) bool {
@@ -314,6 +359,18 @@ pub const AboveWalk = struct {
     pub fn holds(w: *AboveWalk, index: usize) bool {
         while (w.at < w.layers.above_count and w.layers.above[w.at][1] <= index) w.at += 1;
         return w.at < w.layers.above_count and w.layers.above[w.at][0] <= index;
+    }
+};
+
+/// The groups that move, `Layers.moving`, taken in order of the list:
+/// whether each item is in one.
+pub const MovingWalk = struct {
+    layers: *const Layers,
+    at: u32 = 0,
+
+    pub fn holds(w: *MovingWalk, index: usize) bool {
+        while (w.at < w.layers.moving_count and w.layers.moving[w.at][1] <= index) w.at += 1;
+        return w.at < w.layers.moving_count and w.layers.moving[w.at][0] <= index;
     }
 };
 
@@ -424,12 +481,12 @@ const Rects = struct {
 };
 
 /// Where a group lands, at `item`, moved within `range` and within
-/// `clip`: what it holds from its corner (`fx.Group.ink`), transformed;
+/// `clip`: what it holds from its corner (`fx.Group.ink`), transformed -
+/// and as far as it landed before, where it moves (`fx.Group.swept`);
 /// null where not known.
 fn landingOf(g: fx_mod.Group, item: *const Item, range: ?[4]i32, clip: Reach) Reach {
-    const ink = g.ink orelse return null;
-    var at = ink;
-    if (g.matrix) |m| at = fx_mod.outward(fx_mod.transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
+    var at = fx_mod.landed(g) orelse return null;
+    if (g.swept) |s| at = .{ @min(at[0], s[0]), @min(at[1], s[1]), @max(at[2], s[2]), @max(at[3], s[3]) };
     const cx = fx_mod.pixels(item.x);
     const cy = fx_mod.pixels(item.y);
     const r = [4]i32{ (cx +| at[0]) *| seam.unit, (cy +| at[1]) *| seam.unit, (cx +| at[2]) *| seam.unit, (cy +| at[3]) *| seam.unit };
@@ -471,6 +528,13 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
     var bound = Rects{};
     var above = Rects{};
     var first_bound = true;
+    // The groups that move: where each may be, and how deep in one the
+    // list is - what it holds goes with it, whole -, where it began.
+    var moving = Rects{};
+    var moving_depth: usize = 0;
+    var moving_from: usize = 0;
+    var moving_lands: Reach = null;
+    var moving_pixels: u64 = 0;
     for (items, 0..) |*item, index| {
         const level = levels[depth];
         switch (item.kind) {
@@ -484,7 +548,9 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     bound.begin();
                     if (first_bound) {
                         first_bound = false;
-                        if (depth == 0 and beyond == 0 and clip_depth == 0 and clip_beyond == 0 and group_depth == 0 and group_beyond == 0)
+                        // What is drawn over a group that moves before it
+                        // is in the viewport's part too: from the start.
+                        if (depth == 0 and beyond == 0 and clip_depth == 0 and clip_beyond == 0 and group_depth == 0 and group_beyond == 0 and layers.moving_count == 0)
                             layers.from = @intCast(index);
                     }
                 }
@@ -530,12 +596,17 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     else => .{ .ink = null, .opacity = 0 },
                 };
                 const spreading = g.matrix != null or g.filters[1] > 0;
+                // One that blends with what is under it, or filters that:
+                // in the page's part alone, as far round as it reads.
+                const reads = g.blend != vector.BLEND_NORMAL or g.backdrop[1] > 0;
+                if (reads) layers.reach = @max(layers.reach, fx_mod.backdropReach(fx, g));
                 // In what is bound, a group that moves or filters what it
                 // holds - the bound box's own transform, a blurred
                 // shadow - draws past the items in it: what is bound may
                 // then be anywhere.
                 if (level.bound) {
                     if (spreading) bound.anywhere = true;
+                    if (reads) layers.apart = false;
                     continue;
                 }
                 if (group_depth == most_shifts) {
@@ -544,14 +615,43 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     group_beyond += 1;
                     continue;
                 }
-                const doing = !fx_mod.isBare(g);
+                // On a page that blends, a group that holds what blends
+                // is a layer of its own: that blends with what it holds
+                // alone.
+                const doing = !fx_mod.drawnBare(g, fx.backdrops);
                 var open = Open{ .doing = doing, .above = false, .lands = null };
-                // After what is bound, one that does something is above
-                // it whole where it lands where that, or what is above
-                // it, may be.
-                if (above_depth == 0 and held == 0 and doing and !first_bound) {
+                // In one that moves: with it.
+                if (moving_depth > 0) {
+                    group_stack[group_depth] = open;
+                    group_depth += 1;
+                    moving_depth += 1;
+                    continue;
+                }
+                // After what is bound, or what moves, one that does
+                // something is above it whole where it lands where that,
+                // or what is above it, may be.
+                if (above_depth == 0 and held == 0 and doing and (!first_bound or layers.moving_count > 0)) {
                     open.lands = landingOf(g, item, level.range, clips[clip_depth]);
-                    open.above = bound.meets(open.lands) or above.meets(open.lands);
+                    open.above = bound.meets(open.lands) or above.meets(open.lands) or moving.meets(open.lands);
+                }
+                // One that reads what is under it, drawn over what is
+                // bound: in the viewport's part, it would read that alone.
+                if (reads and (open.above or above_depth > 0)) layers.apart = false;
+                // One that moves, where nothing it would be drawn under
+                // is in another part: drawn apart, whole.
+                if (g.moving and !reads and !open.above and above_depth == 0 and held == 0 and depth == 0 and beyond == 0 and layers.moving_count < Layers.most_moving) moves: {
+                    const lands = landingOf(g, item, level.range, clips[clip_depth]) orelse break :moves;
+                    if (bound.meets(lands) or above.meets(lands)) break :moves;
+                    const ink = g.ink orelse break :moves;
+                    const area = @as(u64, @intCast(ink[2] - ink[0])) * @as(u64, @intCast(ink[3] - ink[1]));
+                    if (moving_pixels + area > Layers.most_moving_pixels) break :moves;
+                    moving_pixels += area;
+                    group_stack[group_depth] = open;
+                    group_depth += 1;
+                    moving_depth = 1;
+                    moving_from = index;
+                    moving_lands = lands;
+                    continue;
                 }
                 group_stack[group_depth] = open;
                 group_depth += 1;
@@ -570,7 +670,15 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                 if (group_depth == 0) continue;
                 group_depth -= 1;
                 const open = group_stack[group_depth];
-                if (above_depth > 0) {
+                if (moving_depth > 0) {
+                    moving_depth -= 1;
+                    if (moving_depth == 0) {
+                        moving.begin();
+                        moving.add(moving_lands);
+                        layers.moving[layers.moving_count] = .{ @intCast(moving_from), @intCast(index + 1) };
+                        layers.moving_count += 1;
+                    }
+                } else if (above_depth > 0) {
                     above_depth -= 1;
                     if (above_depth == 0) {
                         if (!layers.joins(above_from)) above.begin();
@@ -581,17 +689,18 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
             },
             else => {
                 if (!draws(item.kind)) continue;
-                // Before what is bound, in a group above it, or in one of
-                // the page's part that lands nowhere it may be.
-                if (!level.bound and (first_bound or above_depth > 0 or held > 0)) continue;
+                // Before what is bound or moves, in a group above it, in
+                // one of the page's part that lands nowhere it may be, or
+                // in one that moves.
+                if (!level.bound and ((first_bound and layers.moving_count == 0) or above_depth > 0 or held > 0 or moving_depth > 0)) continue;
                 const reach = meet(movedBy(inkOf(item), level.range), clips[clip_depth]);
                 if (level.bound) {
                     bound.add(reach);
                     continue;
                 }
-                // Drawn after what is bound and where it, or what is
-                // drawn over it, may be: over it too.
-                if (bound.meets(reach) or above.meets(reach)) {
+                // Drawn after what is bound or moves and where it, or
+                // what is drawn over it, may be: over it too.
+                if (bound.meets(reach) or above.meets(reach) or moving.meets(reach)) {
                     if (!layers.joins(index)) above.begin();
                     above.add(reach);
                     if (!layers.addAbove(index, index + 1)) layers.apart = false;
@@ -599,13 +708,10 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
             },
         }
     }
-    // A page that blends, or reads what is under a box (GitHub's): drawn
-    // on a layer of its own (`drawpage.Whole`), a part of it would read
-    // that, not the pieces under it.
-    if (fx.backdrops) layers.apart = false;
     if (!layers.apart) {
         layers.from = 0;
         layers.above_count = 0;
+        layers.moving_count = 0;
     }
     return layers;
 }
@@ -1561,7 +1667,7 @@ pub const Painter = struct {
         }
         if (backdrop[1] > 0 or blend != vector.BLEND_NORMAL) store.backdrops = true;
         if (blend != vector.BLEND_NORMAL) store.blending += 1;
-        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks } });
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks, .own = !@"inline", .backdrop_root = backdropRoot(st) } });
         try p.add(.{
             .kind = .group,
             .box = box,
@@ -1572,6 +1678,12 @@ pub const Painter = struct {
             .effect = index,
         });
         return true;
+    }
+
+    /// What a block's own group does as its style is now (`fx.Group.own`):
+    /// its opacity and its transform.
+    pub fn ownEffect(p: *Painter, box: *const Box) struct { opacity: f32, matrix: ?vector.Matrix } {
+        return .{ .opacity = std.math.clamp(box.style.box.opacity, 0, 1), .matrix = p.transformOf(box) };
     }
 
     /// A block put out of inline boxes (CSS 2's 9.2.1.1) seen through

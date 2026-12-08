@@ -29,10 +29,13 @@ pub const Changed = union(enum) {
     /// What differs is drawn within this, as the viewport is now.
     part: Span,
     /// Not known where: what moves with a scroll changed, or something
-    /// reads what is drawn under it, or the lists are deeper than is
-    /// followed.
+    /// reads what is drawn under it where it is not known, or the lists
+    /// are deeper than is followed.
     all,
 };
+
+/// A display list and its effects.
+pub const Drawn = struct { items: []const Item, store: *const fx.Store };
 
 /// Where what `after` draws, its effects in `after_fx`, differs from
 /// what `before` drew, its effects in `before_fx`, both of a page laid
@@ -45,8 +48,6 @@ pub const Changed = union(enum) {
 /// left are as many in both, only those that differ. Lists whose clips
 /// and shifts are not alike are compared as one stretch.
 pub fn between(before: []const Item, before_fx: *const fx.Store, after: []const Item, after_fx: *const fx.Store, viewport: [4]i32) Changed {
-    // A backdrop filter reads past where what is under it changed.
-    if (before_fx.backdrops or after_fx.backdrops) return .all;
     const lists = Lists{ .before = before, .before_fx = before_fx, .after = after, .after_fx = after_fx };
     var marks = [2]Marks{ .{}, .{} };
     if (!lists.lined(&marks)) {
@@ -58,7 +59,7 @@ pub fn between(before: []const Item, before_fx: *const fx.Store, after: []const 
     if (!reachOf(before, before_fx, viewport, &marks[0], &out)) return .all;
     if (!reachOf(after, after_fx, viewport, &marks[1], &out)) return .all;
     const s = out.span orelse return .nothing;
-    return .{ .part = s };
+    return readersOver(.{ .part = s }, &.{ .{ .items = before, .store = before_fx }, .{ .items = after, .store = after_fx } }, viewport);
 }
 
 /// Where `after` draws otherwise than `before` drew, where only the
@@ -74,7 +75,6 @@ pub fn between(before: []const Item, before_fx: *const fx.Store, after: []const 
 /// other list may draw that without it. Where more are found than are
 /// kept, the lists are compared whole (`between`).
 pub fn ofBoxes(before: []const Item, before_fx: *const fx.Store, after: []const Item, after_fx: *const fx.Store, viewport: [4]i32, boxes: []*const Box) Changed {
-    if (before_fx.backdrops or after_fx.backdrops) return .all;
     std.mem.sort(*const Box, boxes, {}, lower);
     const set = Boxes{ .sorted = boxes };
     var found = [2]Found{ .{}, .{} };
@@ -98,7 +98,56 @@ pub fn ofBoxes(before: []const Item, before_fx: *const fx.Store, after: []const 
         j = j_end;
     }
     const s = out.span orelse return .nothing;
-    return .{ .part = s };
+    return readersOver(.{ .part = s }, &.{ .{ .items = before, .store = before_fx }, .{ .items = after, .store = after_fx } }, viewport);
+}
+
+/// On a page that blends a box with what is drawn under it, or filters
+/// that (`fx.Store.backdrops`): what changed, grown by where each such
+/// box in `lists` lands whose landing, as far round as it reads
+/// (`fx.backdropReach`), meets it - it draws otherwise there too -, and
+/// again as long as that grows it, a few times at most (since html.library
+/// 1.20; before, a change on such a page was all of it). All where that
+/// is not known.
+pub fn readersOver(changed: Changed, lists: []const Drawn, viewport: [4]i32) Changed {
+    var span = switch (changed) {
+        .part => |s| s,
+        .nothing, .all => return changed,
+    };
+    var round: usize = 0;
+    while (round < most_rounds) : (round += 1) {
+        var out = Union{ .span = span };
+        for (lists) |l| {
+            if (l.store.backdrops and !readersOf(l, viewport, span, &out)) return .all;
+        }
+        const grown = out.span.?;
+        if (std.meta.eql(grown, span)) return .{ .part = span };
+        span = grown;
+    }
+    return .all;
+}
+
+/// How often what readers drew otherwise is grown by those it reaches.
+const most_rounds = 4;
+
+/// Where each box of `l` that blends or filters what is under it lands,
+/// added to `out` where that, as far round as it reads, meets `span`.
+/// False where it is not known.
+fn readersOf(l: Drawn, viewport: [4]i32, span: Span, out: *Union) bool {
+    var w = Walk{ .shifts = .{ .viewport = viewport }, .effects = l.store.effects.items() };
+    for (l.items) |*item| {
+        if (item.kind == .group) {
+            const g = w.effects[item.effect].group;
+            if (g.blend != vector.BLEND_NORMAL or g.backdrop[1] > 0) {
+                const lands = w.reach(item) orelse return false;
+                const r = if (g.backdrop[1] > 0) fx.backdropReach(l.store, g) else 0;
+                const read = Span{ lands[0] -| r, lands[1] -| r, lands[2] +| r, lands[3] +| r };
+                if (read[0] < span[2] and span[0] < read[2] and read[1] < span[3] and span[1] < read[3]) out.add(lands);
+            }
+        }
+        w.take(item);
+        if (w.lost) return false;
+    }
+    return true;
 }
 
 fn lower(_: void, a: *const Box, b: *const Box) bool {
@@ -195,6 +244,46 @@ const Found = struct {
         return all;
     }
 };
+
+/// The groups of their own (`fx.Group.own`) the boxes in `boxes` (sorted
+/// here) are drawn in, in a list: where each is, and as far as it lands
+/// as its effects are now.
+pub const Owned = struct {
+    at: [most_owned]Group = undefined,
+    count: usize = 0,
+
+    pub const most_owned = 64;
+    pub const Group = struct { index: usize, reach: ?Span };
+};
+
+/// The groups of their own `list` draws `boxes` in, into `out`; false
+/// where there are more than are kept.
+pub fn ownGroups(list: []const Item, store: *const fx.Store, viewport: [4]i32, boxes: []*const Box, out: *Owned) bool {
+    std.mem.sort(*const Box, boxes, {}, lower);
+    const set = Boxes{ .sorted = boxes };
+    var w = Walk{ .shifts = .{ .viewport = viewport }, .effects = store.effects.items() };
+    out.count = 0;
+    for (list, 0..) |*item, index| {
+        if (item.kind == .group and set.holds(item.box) and w.effects[item.effect].group.own) {
+            if (out.count == Owned.most_owned) return false;
+            out.at[out.count] = .{ .index = index, .reach = w.reach(item) };
+            out.count += 1;
+        }
+        w.take(item);
+    }
+    return true;
+}
+
+/// What changed where groups were set as they are: as far as each
+/// landed `before` and lands `after`; all of it where that is not known.
+pub fn landed(before: *const Owned, after: *const Owned) Changed {
+    var out = Union{};
+    for ([2]*const Owned{ before, after }) |o| {
+        for (o.at[0..o.count]) |g| out.add(g.reach orelse return .all);
+    }
+    const s = out.span orelse return .nothing;
+    return .{ .part = s };
+}
 
 /// The two lists compared.
 const Lists = struct {

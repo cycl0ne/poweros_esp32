@@ -7,6 +7,7 @@ const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
 const Held = _page.Held;
+const drawpage = @import("drawpage.zig");
 
 /// A page given back, its document left as it is.
 ///
@@ -57,6 +58,7 @@ pub fn DisposePage(hb: *HTMLBase, page: ?*html.Page) void {
     const p = page orelse return;
     const h = _page.heldOf(p);
     const memory = _base.memoryOf(hb);
+    drawpage.forgetKept(h, true);
     h.page.destroy();
     _page.closeFaces(h);
     _page.freeWebFonts(h);

@@ -144,6 +144,8 @@ pub const Held = struct {
     /// where it cannot be.
     vb: ?*VectorBase = null,
     vb_tried: bool = false,
+    /// The layers of the groups that move, kept as drawn (`HDPL_MOVING`).
+    kept: [engine.page_paint.Layers.most_moving]Kept = @splat(.{}),
     /// What its texts measured in the faces it keeps (`measure`).
     measures: _measures.Measures = .{},
     /// The memory of its page in the engine: all it holds, given back
@@ -1072,6 +1074,18 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
 }
 
 // --- fetching ---------------------------------------------------------------------
+
+/// A layer of a group that moves, kept as it was drawn (`HDPL_MOVING`):
+/// of the group at `index` of the display list as the page drew at
+/// `drawing` (`Page.drawing`), its pixels `source` from its corner;
+/// none where `surface` is null.
+pub const Kept = struct {
+    index: u32 = 0,
+    drawing: u32 = 0,
+    surface: ?*rtg.Surface = null,
+    canvas: ?*vector.Canvas = null,
+    source: [4]i32 = .{ 0, 0, 0, 0 },
+};
 
 /// The whole page laid out, in pixels: what must be drawn again where
 /// it was laid out again.
