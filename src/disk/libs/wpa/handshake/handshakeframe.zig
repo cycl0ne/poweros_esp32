@@ -38,7 +38,8 @@ const _handshake = @import("_handshake.zig");
 /// **A group message** (a rekey) is checked the same way, its group key
 /// handed over at once (WPAHM_GROUPKEY) and the reply sent.
 ///
-/// Anything else, and any frame that does not check, is dropped.
+/// Anything else, and any frame that does not check, is dropped - with
+/// OWE, every frame before AssociationResponse has made the key.
 ///
 /// CONTEXT:
 /// - Waits: no, but the hook runs inside, and may.
@@ -67,5 +68,7 @@ const _handshake = @import("_handshake.zig");
 /// if (ethertype == 0x888E) wb.HandshakeFrame(handshake, frame[14..].ptr, @intCast(frame.len - 14));
 /// ```
 pub fn HandshakeFrame(_: *WPABase, handshake: *wpa.Handshake, frame: [*]const u8, length: u32) void {
-    _handshake.sessionOf(handshake).machine.rx(frame[0..length]);
+    const session = _handshake.sessionOf(handshake);
+    if (session.key_management == wpa.WPA_AKM_OWE and !session.diffie_hellman.through) return;
+    session.machine.rx(frame[0..length]);
 }

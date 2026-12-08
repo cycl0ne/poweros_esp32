@@ -79,12 +79,15 @@ test {
     _ = @import("libs/http/tests/icy.zig");
     _ = @import("libs/http/tests/address.zig");
     _ = @import("libs/crypto/tests/keys.zig");
+    _ = @import("libs/crypto/tests/points.zig");
     _ = @import("libs/tls/tests/x509.zig");
     _ = @import("libs/tls/tests/tls13.zig");
     _ = @import("libs/tls/tls_lvo.zig");
     _ = @import("libs/wpa/tests/keys.zig");
     _ = @import("libs/wpa/tests/element.zig");
     _ = @import("libs/wpa/tests/eapol.zig");
+    _ = @import("libs/wpa/tests/sae.zig");
+    _ = @import("libs/wpa/tests/owe.zig");
     _ = @import("libs/wpa/tests/library.zig");
     _ = @import("libs/wpa/wpa_lvo.zig");
     _ = @import("libs/rdb/tests/rdb.zig");
@@ -139,6 +142,9 @@ test {
     _ = @import("devs/networks/mt7922/frames.zig");
     _ = @import("devs/networks/mt7922/scan.zig");
     _ = @import("devs/networks/mt7922/peer.zig");
+    _ = @import("devs/networks/mt7922/rxd.zig");
+    _ = @import("devs/networks/mt7922/country.zig");
+    _ = @import("devs/networks/mt7922/firmware.zig");
     _ = @import("libs/modbus/tests/modbus.zig");
     _ = @import("libs/filter/tests/filter.zig");
     _ = @import("libs/update/update_lvo.zig");

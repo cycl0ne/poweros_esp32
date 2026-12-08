@@ -25,11 +25,12 @@ no radio yet. With one radio the chooser only says which it is; with
 more, it picks the one the window works on.
 
 **Band.** Beside the radio, the bands a network is joined on: **All
-bands**, **2.4 GHz** or **5 GHz**. A network with access points on both
-is joined on the band picked - the radio takes its strongest access point
-there - and so is the one joined at start; with all bands, one on 5 GHz
-counts 10 dB stronger while it is heard at -70 dBm or better, so the
-faster band is taken while it is heard well. The choice is written into the
+bands**, **2.4 GHz** or **5 GHz**, and on a radio with 6 GHz also **6
+GHz** and **5 and 6 GHz**, the two fast ones. A network with access
+points on several is joined on the band picked - the radio takes its
+strongest access point there - and so is the one joined at start; with
+all bands, one on 5 or 6 GHz counts 10 dB stronger while it is heard at
+-70 dBm or better, so a faster band is taken while it is heard well. The choice is written into the
 radio's interface file as it is picked (a radio without one has it
 written with the file its first join makes). Picking a band while the
 station is on the other moves it: the radio joins the same network again,
@@ -37,7 +38,8 @@ on the band picked, and the line under the chooser follows the move -
 once it has not come off after twenty seconds, it says so and the radio
 goes on trying. A network not heard on the band picked is not joined;
 the list's **Band** column says where each one is heard. A radio with one
-band - the ESP32-S3's has 2.4 GHz alone - has the chooser dimmed.
+band - the ESP32-S3's has 2.4 GHz alone - has the chooser dimmed. A
+radio has 6 GHz when its device says so: the MT7922 has it.
 
 The line under it says where the station is: the network it is on, the
 channel, the band and the signal, and the address the interface has - or
@@ -52,9 +54,13 @@ A network that sends no name is left out, since a station joins by name.
 
 - **Signal** - in dBm, and in a word: excellent from -55 up, good from
   -67, fair from -75, weak below.
-- **Band** - 2.4 GHz for channels 1 to 14, 5 GHz above.
+- **Band** - the bands its access points are on, as the device says
+  each one's (a channel's number alone does not tell 5 GHz from 6 GHz;
+  from a device that does not say, 2.4 GHz for channels 1 to 14 and 5
+  GHz above).
 - **Security** - open, WEP, WPA, WPA2, WPA3, the mixed modes as WPA/WPA2
-  and WPA2/WPA3, or enterprise.
+  and WPA2/WPA3, enterprise, or OWE: open, its traffic encrypted with a
+  key the radio and the access point make between them.
 - **State** - on it (the line is drawn bold as well), joining, known when
   a passphrase is kept for it, and at start for the one the radio joins as
   the machine starts.
@@ -64,7 +70,7 @@ asks again. A scan takes a few seconds and the window goes on working
 while it runs.
 
 **Join**, or a double-click on a line, joins the network picked. An open
-network is joined at once, a protected one with the passphrase kept for
+network, OWE's too, is joined at once, a protected one with the passphrase kept for
 it; without one, a window asks for it. The passphrase is 8 to 63
 characters, or the key itself as 64 hex digits. **Keep the passphrase**
 keeps it for the next time - it is written only once the station is on
@@ -116,6 +122,8 @@ Configure = DHCP
 Network   = "Home"
 Band      = 5
 ```
+
+`Band` takes `2.4`, `5`, `6`, or a list of them such as `5,6`.
 
 The window changes those two lines only - written over, added at the end,
 or taken out - and leaves the rest of the file as it is, comments and all.

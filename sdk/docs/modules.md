@@ -452,6 +452,7 @@ flowchart TB
     m_modbus_library --> m_rs485_device
     m_mp3_acodec --> m_media_library
     m_mt7922_device --> m_dos_library
+    m_mt7922_device --> m_locale_library
     m_mt7922_device --> m_pci_library
     m_mt7922_device --> m_timer_device
     m_mt7922_device --> m_wpa_library

@@ -40,14 +40,16 @@
 //!
 //! In a network's tag list: S2INFO_SSID (a C string), S2INFO_BSSID (6
 //! bytes), S2INFO_Channel, S2INFO_Signal (dBm, a signed value in ti_Data),
-//! S2INFO_Encryption (S2ENC_*, the cipher for its traffic) and
-//! S2INFO_AuthMode (S2AUTH_*, how a station proves it may join).
+//! S2INFO_Encryption (S2ENC_*, the cipher for its traffic),
+//! S2INFO_AuthMode (S2AUTH_*, how a station proves it may join) and
+//! S2INFO_Bands (the one band its access point is on, an S2BANDF_* bit:
+//! a channel's number alone does not tell 5 GHz from 6 GHz).
 //! S2INFO_AuthMode is this system's: the extension has no tag for the key
 //! management a network asks for, and a list of networks is little use
 //! without it. S2INFO_Bands is this system's too: S2INFO_Band names a
 //! radio mode (S2BAND_*), not the part of the spectrum a station may join
-//! on, which is what a choice between a network's 2.4 and 5 GHz access
-//! points needs.
+//! on, which is what a choice between a network's 2.4, 5 and 6 GHz
+//! access points needs.
 
 const tagitem = @import("../libs/utility/tagitem.zig");
 const TAG_USER = tagitem.TAG_USER;
@@ -153,7 +155,8 @@ pub const S2INFO_Disassociate: u32 = TAG_USER + 16;
 /// How a station proves it may join (S2AUTH_*).
 pub const S2INFO_AuthMode: u32 = TAG_USER + 32;
 /// Bands of the spectrum (S2BANDF_*): those a join's access point may be
-/// on, or those a radio has.
+/// on, those a radio has, or - in a network's tag list - the one band its
+/// access point is on.
 pub const S2INFO_Bands: u32 = TAG_USER + 33;
 
 // The commands.
@@ -179,10 +182,11 @@ pub const S2BAND_B: u32 = 1;
 pub const S2BAND_G: u32 = 2;
 pub const S2BAND_N: u32 = 3;
 
-// Bands of the spectrum, for S2INFO_Bands: 2.4 GHz (channels 1 to 14)
-// and 5 GHz.
+// Bands of the spectrum, for S2INFO_Bands: 2.4 GHz (channels 1 to 14),
+// 5 GHz and 6 GHz.
 pub const S2BANDF_2GHZ: u32 = 1 << 0;
 pub const S2BANDF_5GHZ: u32 = 1 << 1;
+pub const S2BANDF_6GHZ: u32 = 1 << 2;
 
 // Network topologies.
 pub const S2PORT_MANAGED: u32 = 7;
@@ -200,6 +204,9 @@ pub const S2AUTH_WPA2_WPA3_PSK: u32 = 6;
 pub const S2AUTH_ENTERPRISE: u32 = 7;
 /// Anything else.
 pub const S2AUTH_OTHER: u32 = 8;
+/// Open, but with a key the station and the access point make between
+/// them, which encrypts the traffic (OWE, Enhanced Open): no passphrase.
+pub const S2AUTH_OWE: u32 = 9;
 
 /// struct Sana2SignalQuality: in dBm.
 pub const Sana2SignalQuality = extern struct {

@@ -9,9 +9,10 @@
 //! scan.zig's `Heard`), one that
 //! refused or did not answer the last try passed over if the network has
 //! another, its entry made in the chip's table (peer.zig); then its
-//! channel asked for, the station authenticated with the open system, the
-//! channel given back and asked for again, and the station associated -
-//! each frame sent up to three times, an answer waited for after each.
+//! channel asked for, the station authenticated - with the open system,
+//! or with SAE - the channel given back and asked for again, and the
+//! station associated - each frame sent up to three times, an answer
+//! waited for after each.
 //! Once the access point has the station, the firmware is told the
 //! network, and the access point's entry made again with what the
 //! association settled.
@@ -33,6 +34,42 @@
 //! is given back and the unit has its carrier. A new group key the access
 //! point hands over later goes in the same way.
 //!
+//! **A WPA3-Personal network** - one whose RSN element offers SAE, alone
+//! or beside the pre-shared key - is joined with SAE, wpa.library making
+//! the station's elements (with H2E's RSN extension element where the
+//! access point has H2E) and the handshake from the passphrase itself;
+//! a passphrase given as the key's 64 hex digits can only make the
+//! pre-shared key, and joins such a network with that where it offers
+//! it. The station authenticates with SAE instead of the open system: the
+//! handshake's commit goes out, its frames from the access point go back
+//! into it, and its confirm goes out the same way; each is sent again
+//! after a wait with no answer, up to three times, and the exchange is
+//! through when the access point's confirm checks. The key handshake then
+//! runs as above, from the PMK the exchange made.
+//!
+//! **An OWE network** (Enhanced Open) - one whose RSN element offers OWE,
+//! as an open network on 6 GHz does - needs no passphrase: the station
+//! authenticates with the open system, its association request carries
+//! the public key wpa.library made, and the access point's answer carries
+//! its own, from which wpa.library makes the network's key; the key
+//! handshake then runs as above, with protected management frames as the
+//! access point offers or requires them. An answer without a key the
+//! station can take ends the join as a refusal.
+//!
+//! **On 6 GHz** the firmware is told the access point's power type before
+//! the station authenticates (country.zig), and the channel is asked for
+//! on 6 GHz's band; the access point's entry and the network go by its
+//! HE 6 GHz band capabilities where the other bands have HT (peer.zig).
+//!
+//! **Protected management frames**, which SAE brings: the integrity group
+//! key goes into the chip beside the group key, and is wanted before the
+//! port opens. Once the pairwise key is in, the station's leave and its
+//! answers to action frames go out protected, the access point's
+//! security association query is answered, and a leave or an action
+//! frame from the access point counts only as the chip decrypted it - a
+//! leave to every station not at all, its integrity check not being
+//! made: the beacons' loss ends such a join instead.
+//!
 //! **What the frames' handlers find** - an answer, a key, a leave - is
 //! noted and done by `due` once the worker is back in its loop, as the
 //! handlers run inside the worker's waits for the firmware.
@@ -51,7 +88,10 @@
 //!
 //! **While joined**, the signal is the access point's frames' as they
 //! come, each a quarter of it, and the link's speed what the two share:
-//! HT's streams on 20 MHz, or the network's fastest rate without.
+//! HE's or HT's streams on 20 MHz, or the network's fastest rate
+//! without. The access point's data frames are counted by how they were
+//! sent - without HT, HT, VHT, HE, and HE's best MCS - and the count is
+//! said when the station leaves.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -69,6 +109,7 @@ const frames = @import("frames.zig");
 const peer = @import("peer.zig");
 const tx = @import("tx.zig");
 const radio = @import("radio.zig");
+const country = @import("country.zig");
 const Work = _mt.Work;
 const say = _mt.say;
 
@@ -92,6 +133,8 @@ const REASON_LEAVING = 3;
 const REASON_UNSPECIFIED = 1;
 
 const ETHERTYPE_EAPOL: u16 = 0x888E;
+/// The RSN capabilities' bit for protected management frames offered.
+const CAPABILITY_MFPC: u32 = 0x0080;
 const eapol_max = 512;
 
 /// Where the station stands with a network: being joined; associated,
@@ -150,10 +193,27 @@ pub const Join = struct {
     /// The signals of its answers, summed, for the firmware's rates.
     signal_sum: i32 = 0,
     signal_count: u8 = 0,
+    /// The access point's data frames since the join by how they were
+    /// sent - without HT, HT, VHT, HE - and the best HE rate among them.
+    sent_as: [4]u32 = @splat(0),
+    he_best_mcs: u8 = 0,
+    he_best_streams: u8 = 0,
 
     /// A protected network: its key, and the name and passphrase it was
     /// made from; the station's RSN element; the handshake and its hook.
     protected: bool = false,
+    /// It is joined with SAE, or with OWE; its management frames are
+    /// protected.
+    sae: bool = false,
+    owe: bool = false,
+    pmf: bool = false,
+    /// OWE's key was made from the access point's association answer.
+    owe_keyed: bool = false,
+    /// What SAE's exchange told through the hook: a frame of it went out,
+    /// it is through, the access point refused it with a status.
+    sae_moved: bool = false,
+    sae_done: bool = false,
+    sae_refused: ?u16 = null,
     key: [wpa.WPA_KEY_BYTES]u8 = @splat(0),
     key_ssid: [scan.ssid_max]u8 = @splat(0),
     key_ssid_len: usize = 0,
@@ -166,9 +226,14 @@ pub const Join = struct {
     /// An EAPOL frame that came before the handshake could take it.
     eapol: [eapol_max]u8 = @splat(0),
     eapol_len: usize = 0,
-    /// Whether the pairwise key and a group key are in the chip.
+    /// Whether the pairwise key, a group key and the integrity group key
+    /// are in the chip.
     pairwise_in: bool = false,
     group_in: bool = false,
+    integrity_in: bool = false,
+    /// The last group key put in, which the integrity key's record
+    /// carries again.
+    group_kept: Key = .{},
 
     /// What the handlers noted for `due`: a frame of the handshake's
     /// gone, keys handed over, the handshake done, a leave of the
@@ -178,6 +243,7 @@ pub const Join = struct {
     sent_number: u32 = 0,
     pairwise_key: Key = .{},
     group_key: Key = .{},
+    integrity_key: Key = .{},
     authorized_due: bool = false,
     leave_due: ?u16 = null,
     thrown_due: ?u16 = null,
@@ -198,16 +264,32 @@ pub fn carrying(work: *const Work) bool {
     return work.join.state == .joined and work.running;
 }
 
-/// The fastest the link carries, in bit/s: on HT, 20 MHz with every
-/// stream the station and the access point share, the short guard
-/// interval where it has it; without, the network's fastest rate. Before
-/// a network is joined, what the card does on 20 MHz.
+/// A stream of HE on 20 MHz with the 0.8 us guard interval, in bit/s:
+/// 234 data tones a 13.6 us symbol, at MCS 7, 9 or 11 - the highest of
+/// each of the MCS map's sets.
+const he_per_stream = [3]u64{ 86_029_411, 114_705_882, 143_382_352 };
+
+/// The fastest the link carries, in bit/s: on HE, 20 MHz with each
+/// stream the access point takes at the highest MCS it takes there, the
+/// 0.8 us guard interval; on HT, 20 MHz with every stream the station
+/// and the access point share, the short guard interval where it has it;
+/// without, the network's fastest rate. Before a network is joined, what
+/// the card does on 20 MHz: HE's MCS 11 on each stream.
 pub fn linkBps(work: *const Work) u64 {
     const join = &work.join;
     const short_guard: u64 = 72_200_000;
     const long_guard: u64 = 65_000_000;
-    if (join.state != .joined) return short_guard * @max(work.streams, 1);
+    if (join.state != .joined) return he_per_stream[2] * @max(work.streams, 1);
     const facts = &join.facts;
+    if (facts.he) {
+        var total: u64 = 0;
+        for (0..@min(work.streams, 8)) |stream| {
+            const highest = (facts.he_mcs >> @intCast(2 * stream)) & 0x3;
+            if (highest == 3) continue;
+            total += he_per_stream[highest];
+        }
+        if (total != 0) return total;
+    }
     if (facts.ht) {
         var streams: u64 = 0;
         for (facts.mcs[0..@min(work.streams, 4)]) |bits| {
@@ -304,9 +386,14 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
     return 0;
 }
 
-/// The bands the radio has (S2BANDF_*).
+/// The bands the radio has (S2BANDF_*): 6 GHz where the card has it.
+/// Which of its channels are open there is the country's to say, and a
+/// join's own scan learns the country before it listens on 6 GHz.
 fn bandsOfRadio(work: *const Work) u32 {
-    return wireless.S2BANDF_2GHZ | if (work.has_5g) wireless.S2BANDF_5GHZ else 0;
+    var bands = wireless.S2BANDF_2GHZ;
+    if (work.has_5g) bands |= wireless.S2BANDF_5GHZ;
+    if (work.has_6g) bands |= wireless.S2BANDF_6GHZ;
+    return bands;
 }
 
 /// The bands a request's S2INFO_Bands asks for, as far as the radio has
@@ -352,7 +439,7 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     const join = &work.join;
     if (join.state != .joined) return net.S2ERR_OUTOFSERVICE;
     const target = &join.target;
-    const tag_count = 6;
+    const tag_count = 7;
     const memory: [*]u8 = @ptrCast(work.sys.AllocPooled(req.data, tag_count * @sizeOf(TagItem) + scan.ssid_max + 1 + 6) orelse return net.S2ERR_NO_RESOURCES);
     const tags: [*]TagItem = @ptrCast(@alignCast(memory));
     const name = memory + tag_count * @sizeOf(TagItem);
@@ -365,7 +452,8 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     tags[2] = .{ .tag = wireless.S2INFO_Channel, .data = target.channel };
     tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, target.signal)) };
     tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = target.authMode(radio.wpaBase(work)) };
-    tags[5] = .{};
+    tags[5] = .{ .tag = wireless.S2INFO_Bands, .data = target.bandFlag() };
+    tags[6] = .{};
     req.stat_data = @ptrCast(tags);
     return 0;
 }
@@ -410,13 +498,21 @@ pub fn due(work: *Work) bool {
         return true;
     }
     if (join.group_key.due) {
+        if (join.pmf and join.group_key.cipher == wpa.WPA_CIPHER_CCMP) {
+            join.group_kept = join.group_key;
+            join.group_kept.due = false;
+        }
         if (install(work, &join.group_key, false)) join.group_in = true;
+        return true;
+    }
+    if (join.integrity_key.due) {
+        if (installIntegrity(work)) join.integrity_in = true;
         return true;
     }
     if (join.authorized_due) {
         join.authorized_due = false;
         if (join.state != .keying) return true;
-        if (!join.pairwise_in or !join.group_in) {
+        if (!join.pairwise_in or !join.group_in or (join.pmf and !join.integrity_in)) {
             join.leave_due = REASON_UNSPECIFIED;
             return true;
         }
@@ -497,16 +593,25 @@ fn run(work: *Work) void {
     dropHandshake(work);
     join.protected = found.rsn_len != 0 or found.privacy;
     join.own_len = 0;
+    join.sae = false;
+    join.owe = false;
+    join.pmf = false;
     if (join.protected) join.own_len = prepareKeys(work) orelse return;
     join.facts = peer.factsOf(&join.target, work.streams);
     join.rate = frames.managementRate(&join.target);
     join.signal_sum = 0;
     join.signal_count = 0;
+    join.sent_as = @splat(0);
+    join.he_best_mcs = 0;
+    join.he_best_streams = 0;
     join.eapol_len = 0;
+    country.powerFor(work, &join.target);
     join.state = .joining;
     join.deadline = radio.elapsed(work) +% join_ms;
     radio.keepTime(work);
-    say(work.sys, "joining on channel %u, at %d dBm, the best of %u access points heard", .{ @as(u32, join.target.channel), @as(i32, join.target.signal), work.heard.countOf(name, join.want_bands) });
+    const of_six: [*:0]const u8 = if (join.target.band == scan.BAND_6G) " of 6 GHz" else "";
+    const with_he: [*:0]const u8 = if (join.facts.he) " with HE" else "";
+    say(work.sys, "joining on channel %u%s%s, at %d dBm, the best of %u access points heard", .{ @as(u32, join.target.channel), of_six, with_he, @as(i32, join.target.signal), work.heard.countOf(name, join.want_bands) });
     associate(work) catch |failure| {
         say(work.sys, "the network is not joined: %s", .{@as([*:0]const u8, @errorName(failure))});
         if (failure == error.Refused or failure == error.NoAnswer) join.refused_by = join.target.bssid;
@@ -521,26 +626,26 @@ fn associate(work: *Work) Failure!void {
     join.entry = true;
 
     try holdChannel(work);
-    join.auth_answered = false;
-    for (0..tries) |_| {
-        const buffer = tx.frameBuffer(work) orelse return error.NoRoom;
-        tx.sendManagement(work, frames.authentication(buffer, &join.target.bssid, &work.station), peer.WCID_AP, join.rate);
-        if (waitFor(work, &join.auth_answered, answer_ms)) break;
-    }
-    if (!join.auth_answered) return error.NoAnswer;
-    if (join.auth_status != 0) {
-        say(work.sys, "the access point refuses the authentication: status %u", .{@as(u32, join.auth_status)});
-        return error.Refused;
-    }
+    if (join.sae) try authenticateSae(work) else try authenticateOpen(work);
     giveChannelBack(work);
 
     try holdChannel(work);
     join.assoc_answered = false;
+    // The RSN element, what wpa.library put after it, and what the key
+    // management adds - OWE's public key.
+    const rsn_length = if (join.own_len != 0) rsnLengthOf(&join.own_element) else 0;
+    var more: [wpa.WPA_ASSOCIATION_MAX]u8 = undefined;
+    var more_length: usize = 0;
+    if (join.handshake) |handshake| more_length = radio.wpaBase(work).?.AssociationElements(handshake, &more, more.len);
+    join.owe_keyed = false;
     const asked = frames.Asked{
-        .element = join.own_element[0..join.own_len],
+        .element = join.own_element[0..rsn_length],
+        .extension = join.own_element[rsn_length..join.own_len],
+        .more = more[0..more_length],
         .ht = join.facts.ht,
         .streams = work.streams,
         .qos = join.facts.qos,
+        .he = join.facts.he,
     };
     for (0..tries) |_| {
         const buffer = tx.frameBuffer(work) orelse return error.NoRoom;
@@ -552,6 +657,10 @@ fn associate(work: *Work) Failure!void {
     if (!join.assoc_answered) return error.NoAnswer;
     if (join.assoc_status != 0) {
         say(work.sys, "the access point refuses the association: status %u", .{@as(u32, join.assoc_status)});
+        return error.Refused;
+    }
+    if (join.owe and !join.owe_keyed) {
+        say(work.sys, "the access point's answer has no key OWE can take", .{});
         return error.Refused;
     }
 
@@ -576,6 +685,71 @@ fn associate(work: *Work) Failure!void {
     }
     giveChannelBack(work);
     joined(work);
+}
+
+/// The open system's authentication: its first frame, sent until the
+/// access point answers, and its answer.
+fn authenticateOpen(work: *Work) Failure!void {
+    const join = &work.join;
+    join.auth_answered = false;
+    for (0..tries) |_| {
+        const buffer = tx.frameBuffer(work) orelse return error.NoRoom;
+        tx.sendManagement(work, frames.authentication(buffer, &join.target.bssid, &work.station), peer.WCID_AP, join.rate);
+        if (waitFor(work, &join.auth_answered, answer_ms)) break;
+    }
+    if (!join.auth_answered) return error.NoAnswer;
+    if (join.auth_status != 0) {
+        say(work.sys, "the access point refuses the authentication: status %u", .{@as(u32, join.auth_status)});
+        return error.Refused;
+    }
+}
+
+/// SAE's authentication: the commit sent, then each frame the exchange
+/// is at sent again while no answer comes - up to three times each - and
+/// waited for afresh whenever an answer moves it on, until the access
+/// point's confirm checks, the access point refuses, or the join's time
+/// is up.
+fn authenticateSae(work: *Work) Failure!void {
+    const join = &work.join;
+    const wb = radio.wpaBase(work) orelse return error.Refused;
+    const handshake = join.handshake orelse return error.Refused;
+    join.sae_done = false;
+    join.sae_refused = null;
+    var sent: u32 = 0;
+    var send = true;
+    while (true) {
+        if (passed(radio.elapsed(work), join.deadline)) return error.NoAnswer;
+        if (send) {
+            if (sent == tries) return error.NoAnswer;
+            sent += 1;
+            try keepChannel(work);
+            if (!wb.StartAuthentication(handshake)) return error.Refused;
+        }
+        join.sae_moved = false;
+        if (!waitFor(work, &join.sae_moved, answer_ms)) {
+            send = true;
+            continue;
+        }
+        if (join.sae_refused) |status| {
+            say(work.sys, "the access point refuses SAE's authentication: status %u", .{@as(u32, status)});
+            return error.Refused;
+        }
+        if (join.sae_done) return;
+        // An answer moved the exchange on, and its next frame went out
+        // with it: that one's answer waited for.
+        sent = 1;
+        send = false;
+    }
+}
+
+/// The channel held for another answer's wait: asked for again when its
+/// time would run out first.
+fn keepChannel(work: *Work) Failure!void {
+    const join = &work.join;
+    const left: i32 = @bitCast(join.channel_ends -% radio.elapsed(work));
+    if (join.holding and left > answer_ms) return;
+    giveChannelBack(work);
+    try holdChannel(work);
 }
 
 /// The network joined: the unit has its carrier.
@@ -629,7 +803,8 @@ fn leave(work: *Work, reason: u16, tell: bool) void {
     const join = &work.join;
     if (tell and join.entry) {
         if (tx.frameBuffer(work)) |buffer| {
-            tx.sendManagement(work, frames.deauthentication(buffer, &join.target.bssid, &work.station, reason), peer.WCID_AP, join.rate);
+            const protect = join.pmf and join.pairwise_in;
+            tx.sendManagement(work, frames.deauthentication(buffer, &join.target.bssid, &work.station, reason, protect), peer.WCID_AP, join.rate);
             // The entry it goes by is kept until it has gone.
             work.pause(leave_ms * 1000);
             _ = mcu.takeEvents(work, 0);
@@ -639,13 +814,23 @@ fn leave(work: *Work, reason: u16, tell: bool) void {
     if (join.group_in) peer.removeGroupKey(work);
     join.pairwise_in = false;
     join.group_in = false;
+    join.integrity_in = false;
     if (join.entry) peer.left(work, &join.facts, join.told);
     join.entry = false;
     join.told = false;
     dropHandshake(work);
+    country.powerFor(work, null);
     const was = join.state;
     join.state = .idle;
-    if (was == .joined) work.base.net.setCarrier(false);
+    if (was == .joined) {
+        work.base.net.setCarrier(false);
+        const sent = &join.sent_as;
+        if (sent[3] != 0) {
+            say(work.sys, "the access point's frames: %u without HT, %u HT, %u VHT, %u HE (up to MCS %u, %u streams)", .{ sent[0], sent[1], sent[2], sent[3], @as(u32, join.he_best_mcs), @as(u32, join.he_best_streams) });
+        } else if (sent[0] | sent[1] | sent[2] != 0) {
+            say(work.sys, "the access point's frames: %u without HT, %u HT, %u VHT", .{ sent[0], sent[1], sent[2] });
+        }
+    }
 }
 
 // --- what comes in ---------------------------------------------------------------------
@@ -662,7 +847,10 @@ pub fn frame(work: *Work, received: rxd.Received) void {
     }
     const bytes = received.frame;
     if (received.translated) {
-        if (received.wcid == peer.WCID_AP) dataIn(work, bytes);
+        if (received.wcid == peer.WCID_AP) {
+            countSent(join, received);
+            dataIn(work, bytes);
+        }
         return;
     }
     if (bytes.len < frames.header_bytes) return;
@@ -670,11 +858,29 @@ pub fn frame(work: *Work, received: rxd.Received) void {
         // Data the chip left as it was.
         0x08 => {
             if (received.wcid != peer.WCID_AP) return;
+            countSent(join, received);
             const length = frames.ethernetOf(&join.frame, bytes, received.decrypted);
             if (length != 0) dataIn(work, join.frame[0..length]);
         },
         0x00 => management(work, received),
         else => {},
+    }
+}
+
+/// A data frame from the access point counted by how it was sent.
+fn countSent(join: *Join, received: rxd.Received) void {
+    if (join.state != .joined) return;
+    const kind: usize = switch (received.mode) {
+        .none => return,
+        .cck, .ofdm => 0,
+        .ht, .ht_greenfield => 1,
+        .vht => 2,
+        else => if (received.mode.isHe()) 3 else return,
+    };
+    join.sent_as[kind] +|= 1;
+    if (kind == 3) {
+        join.he_best_mcs = @max(join.he_best_mcs, received.mcs);
+        join.he_best_streams = @max(join.he_best_streams, received.streams);
     }
 }
 
@@ -697,6 +903,10 @@ fn management(work: *Work, received: rxd.Received) void {
         join.assoc_answered = true;
         heardAt(work, received.signal);
         if (answer.status == 0) {
+            // OWE's key, from the access point's public key in it.
+            if (join.owe) {
+                if (join.handshake) |handshake| join.owe_keyed = radio.wpaBase(work).?.AssociationResponse(handshake, answer.elements.ptr, @intCast(answer.elements.len));
+            }
             // Its rates, HT and QoS as the answer gives them.
             join.target.rates_len = 0;
             join.target.ht = false;
@@ -705,13 +915,27 @@ fn management(work: *Work, received: rxd.Received) void {
         }
         return;
     }
+    if (frames.saeFrame(bytes, bssid, own)) |body| {
+        if (join.state != .joining or !join.sae) return;
+        const handshake = join.handshake orelse return;
+        heardAt(work, received.signal);
+        radio.wpaBase(work).?.AuthenticationFrame(handshake, body.ptr, @intCast(body.len));
+        return;
+    }
+    // Under protected management frames, once the keys are in, only what
+    // the chip decrypted counts.
+    const guarded = join.pmf and join.pairwise_in;
     if (frames.leaveReason(bytes, bssid, own)) |reason| {
+        if (guarded and !frames.trusted(bytes, received.decrypted)) return;
         join.thrown_due = reason;
         return;
     }
     if (join.state == .joining or bytes[0] != frames.FC_ACTION) return;
+    if (bytes[1] & frames.FC1_PROTECTED != 0 and !received.decrypted) return;
+    if (guarded and !frames.trusted(bytes, received.decrypted)) return;
     const buffer = tx.frameBuffer(work) orelse return;
-    const length = frames.declineBlockAck(buffer, bytes, bssid, own);
+    var length = frames.declineBlockAck(buffer, bytes, bssid, own, guarded);
+    if (length == 0 and guarded) length = frames.answerQuery(buffer, bytes, bssid, own);
     if (length != 0) tx.sendManagement(work, length, peer.WCID_AP, join.rate);
 }
 
@@ -766,8 +990,9 @@ pub fn frameGone(work: *Work, number: u32) void {
 
 // --- the handshake -------------------------------------------------------------------
 
-/// What the handshake asks, from inside HandshakeFrame and HandshakeSent:
-/// a frame sent at once, everything else noted for `due`.
+/// What the handshake asks, from inside StartAuthentication,
+/// AuthenticationFrame, HandshakeFrame and HandshakeSent: a frame sent at
+/// once, everything else noted - for `due`, or for SAE's wait.
 fn handshakeHook(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
     _ = object;
     const work: *Work = @ptrCast(@alignCast(hook.data.?));
@@ -783,8 +1008,25 @@ fn handshakeHook(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque)
             data.number = asked.number;
             tx.sendData(work, sent.len, data);
         },
+        wpa.WPAHM_AUTHENTICATE => {
+            const body = (asked.data orelse return 0)[0..asked.length];
+            const buffer = tx.frameBuffer(work) orelse return 0;
+            const length = frames.authenticationWith(buffer, &join.target.bssid, &work.station, body);
+            if (length == 0) return 0;
+            tx.sendManagement(work, length, peer.WCID_AP, join.rate);
+            join.sae_moved = true;
+        },
+        wpa.WPAHM_AUTHENTICATED => {
+            join.sae_done = true;
+            join.sae_moved = true;
+        },
         wpa.WPAHM_PAIRWISEKEY, wpa.WPAHM_GROUPKEY => {
-            const key = if (asked.kind == wpa.WPAHM_PAIRWISEKEY) &join.pairwise_key else &join.group_key;
+            const key = if (asked.kind == wpa.WPAHM_PAIRWISEKEY)
+                &join.pairwise_key
+            else if (asked.cipher == wpa.WPA_CIPHER_AES_128_CMAC)
+                &join.integrity_key
+            else
+                &join.group_key;
             const length = @min(asked.length, key.bytes.len);
             @memcpy(key.bytes[0..length], (asked.data orelse return 0)[0..length]);
             key.length = @intCast(length);
@@ -793,16 +1035,25 @@ fn handshakeHook(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque)
             key.due = true;
         },
         wpa.WPAHM_AUTHORIZED => join.authorized_due = true,
-        wpa.WPAHM_LEAVE => join.leave_due = @truncate(asked.reason),
+        wpa.WPAHM_LEAVE => {
+            // SAE's exchange given up is its authentication refused; any
+            // other leave is the handshake's.
+            if (join.state == .joining and join.sae and !join.sae_done) {
+                join.sae_refused = @truncate(asked.reason);
+                join.sae_moved = true;
+            } else join.leave_due = @truncate(asked.reason);
+        },
         else => {},
     }
     return 0;
 }
 
 /// A protected network's side made ready: wpa.library opened, the
-/// station's element made from the access point's, the network's key
-/// made (or the one kept), and the handshake made. The station element's
-/// length; null, said in the log, when the network can't be joined.
+/// station's elements made from the access point's - SAE where the
+/// network offers it, then OWE, else the pre-shared key - the network's
+/// key made (or the one kept) for the pre-shared key, and the handshake
+/// made. The station elements' length; null, said in the log, when the
+/// network can't be joined.
 fn prepareKeys(work: *Work) ?usize {
     const join = &work.join;
     const sys = work.sys;
@@ -812,47 +1063,88 @@ fn prepareKeys(work: *Work) ?usize {
         return null;
     };
     if (found.rsn_len == 0) {
-        say(sys, "the network is WEP or WPA: only WPA2 is joined", .{});
+        say(sys, "the network is WEP or WPA: only WPA2 and WPA3 are joined", .{});
         return null;
     }
-    const own_length = wb.StationElement(&found.rsn, &join.own_element, join.own_element.len);
-    if (own_length == 0) {
-        say(sys, "the network asks for a security this station can't do (WPA2-Personal with CCMP is)", .{});
-        return null;
-    }
-    if (join.want_pass[0] == 0) {
+    const offered = found.security(wb) orelse wpa.Security{};
+    const passphrase: [*:0]const u8 = @ptrCast(&join.want_pass);
+    const pass_length = lengthOf(passphrase);
+    if (pass_length == 0 and offered.managements & wpa.WPA_AKM_OWE == 0) {
         say(sys, "the network is protected, and no passphrase was given", .{});
         return null;
     }
-    const passphrase: [*:0]const u8 = @ptrCast(&join.want_pass);
-    const name = found.name();
-    const kept = join.key_made and join.key_ssid_len == name.len and
-        scan.sameBytes(join.key_ssid[0..name.len], name) and scan.sameBytes(&join.key_pass, &join.want_pass);
-    if (!kept) {
-        join.key_made = false;
-        if (!wb.PassphraseKey(passphrase, name.ptr, @intCast(name.len), &join.key)) {
-            say(sys, "the passphrase makes no key: 8 to 63 characters, or 64 hex digits", .{});
-            return null;
-        }
-        @memcpy(join.key_ssid[0..name.len], name);
-        join.key_ssid_len = name.len;
-        join.key_pass = join.want_pass;
-        join.key_made = true;
+    // OWE needs no passphrase. SAE takes one as it is: the key's 64 hex
+    // digits make only the pre-shared key.
+    var managements: u32 = wpa.WPA_AKM_OWE;
+    if (pass_length != 0) managements |= if (pass_length < wpa.WPA_PASSPHRASE_MAX) wpa.WPA_AKM_PSK | wpa.WPA_AKM_SAE else wpa.WPA_AKM_PSK;
+    const extension: ?[*]const u8 = if (found.rsnxe_len != 0) &found.rsnxe else null;
+    const own_length = wb.StationElement(&found.rsn, extension, managements, &join.own_element, join.own_element.len);
+    if (own_length == 0) {
+        say(sys, "the network asks for a security this station can't do (WPA2- or WPA3-Personal or OWE, with CCMP, is)", .{});
+        return null;
     }
-    const tags = [_]TagItem{
-        .{ .tag = wpa.WPAH_Key, .data = @intFromPtr(&join.key) },
+    var chosen: wpa.Security = .{};
+    if (!wb.ParseSecurity(&join.own_element, &chosen)) return null;
+    join.sae = chosen.managements == wpa.WPA_AKM_SAE;
+    join.owe = chosen.managements == wpa.WPA_AKM_OWE;
+    join.pmf = chosen.capabilities & CAPABILITY_MFPC != 0 and offered.capabilities & CAPABILITY_MFPC != 0;
+    const name = found.name();
+    var tags: [12]TagItem = @splat(.{});
+    var count: usize = 0;
+    if (join.sae) {
+        say(sys, "the network is joined with WPA3-Personal (SAE%s)", .{@as([*:0]const u8, if (own_length > rsnLengthOf(&join.own_element)) ", hash to element" else "")});
+        tags[count] = .{ .tag = wpa.WPAH_Password, .data = @intFromPtr(passphrase) };
+        tags[count + 1] = .{ .tag = wpa.WPAH_Ssid, .data = @intFromPtr(name.ptr) };
+        tags[count + 2] = .{ .tag = wpa.WPAH_SsidLength, .data = name.len };
+        count += 3;
+    } else if (join.owe) {
+        say(sys, "the network is joined with OWE (Enhanced Open)", .{});
+    } else {
+        const kept = join.key_made and join.key_ssid_len == name.len and
+            scan.sameBytes(join.key_ssid[0..name.len], name) and scan.sameBytes(&join.key_pass, &join.want_pass);
+        if (!kept) {
+            join.key_made = false;
+            if (!wb.PassphraseKey(passphrase, name.ptr, @intCast(name.len), &join.key)) {
+                say(sys, "the passphrase makes no key: 8 to 63 characters, or 64 hex digits", .{});
+                return null;
+            }
+            @memcpy(join.key_ssid[0..name.len], name);
+            join.key_ssid_len = name.len;
+            join.key_pass = join.want_pass;
+            join.key_made = true;
+        }
+        tags[count] = .{ .tag = wpa.WPAH_Key, .data = @intFromPtr(&join.key) };
+        count += 1;
+    }
+    if (extension) |element| {
+        tags[count] = .{ .tag = wpa.WPAH_NetworkExtension, .data = @intFromPtr(element) };
+        count += 1;
+    }
+    const rest = [_]TagItem{
         .{ .tag = wpa.WPAH_Authenticator, .data = @intFromPtr(&found.bssid) },
         .{ .tag = wpa.WPAH_Supplicant, .data = @intFromPtr(&work.station) },
         .{ .tag = wpa.WPAH_StationElement, .data = @intFromPtr(&join.own_element) },
         .{ .tag = wpa.WPAH_NetworkElement, .data = @intFromPtr(&found.rsn) },
         .{ .tag = wpa.WPAH_Hook, .data = @intFromPtr(&join.hook) },
-        .{},
     };
+    @memcpy(tags[count..][0..rest.len], &rest);
     join.handshake = wb.CreateHandshake(&tags) orelse {
-        say(sys, "no memory for the key handshake", .{});
+        say(sys, "the key handshake could not be made", .{});
         return null;
     };
     return own_length;
+}
+
+/// The length of an RSN element, from its length byte.
+fn rsnLengthOf(element: []const u8) usize {
+    return @as(usize, element[1]) + 2;
+}
+
+/// The length of a string, up to its zero.
+fn lengthOf(text: [*:0]const u8) usize {
+    var length: usize = 0;
+    while (text[length] != 0) length += 1;
+    return length;
 }
 
 /// The handshake given up, and what it left undone with it.
@@ -863,8 +1155,14 @@ fn dropHandshake(work: *Work) void {
     join.sent_due = false;
     join.authorized_due = false;
     join.eapol_len = 0;
+    join.sae_moved = false;
+    join.sae_done = false;
+    join.sae_refused = null;
+    join.owe_keyed = false;
     wipe(&join.pairwise_key);
     wipe(&join.group_key);
+    wipe(&join.integrity_key);
+    wipe(&join.group_kept);
 }
 
 /// A key the handshake handed over put into the chip, and wiped: whether
@@ -879,6 +1177,21 @@ fn install(work: *Work, key: *Key, pairwise: bool) bool {
     peer.installKey(work, pairwise, cipher, key.index, key.bytes[0..key.length]) catch |failure| {
         say(work.sys, "the card does not take the key: %s", .{@as([*:0]const u8, @errorName(failure))});
         work.join.leave_due = REASON_UNSPECIFIED;
+        return false;
+    };
+    return true;
+}
+
+/// The integrity group key put into the chip with the group key kept,
+/// and wiped: whether it went in. One that does not leaves the network.
+fn installIntegrity(work: *Work) bool {
+    const join = &work.join;
+    defer wipe(&join.integrity_key);
+    const group = &join.group_kept;
+    const integrity = &join.integrity_key;
+    peer.installIntegrityKey(work, group.index, group.bytes[0..group.length], integrity.bytes[0..integrity.length]) catch |failure| {
+        say(work.sys, "the card does not take the integrity key: %s", .{@as([*:0]const u8, @errorName(failure))});
+        join.leave_due = REASON_UNSPECIFIED;
         return false;
     };
     return true;

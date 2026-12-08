@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! wpa.library's functions: a Wi-Fi station's WPA2-Personal side for a
-//! driver whose radio leaves it to the host - the network's key from its
-//! passphrase, the station's RSN element, and the 4-way and group key
+//! wpa.library's functions: a Wi-Fi station's WPA2- and WPA3-Personal
+//! and OWE side for a driver whose radio leaves it to the host - the
+//! network's key from its passphrase, the station's RSN element, SAE's
+//! authentication, OWE's key exchange, and the 4-way and group key
 //! handshakes. Open it with OpenLibrary("wpa.library", 1); the structures
 //! are in sdk.wpa.
 //!
@@ -25,6 +26,10 @@ pub const LVO = struct {
     pub const HandshakeFrame = libraries.lvo(9);
     pub const HandshakeSent = libraries.lvo(10);
     pub const HandshakeStatus = libraries.lvo(11);
+    pub const StartAuthentication = libraries.lvo(12);
+    pub const AuthenticationFrame = libraries.lvo(13);
+    pub const AssociationElements = libraries.lvo(14);
+    pub const AssociationResponse = libraries.lvo(15);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -32,12 +37,16 @@ pub const LVO = struct {
 pub const Fn = struct {
     pub const PassphraseKey = *const fn (*WPABase, [*:0]const u8, [*]const u8, u32, *[32]u8) callconv(.c) bool;
     pub const ParseSecurity = *const fn (*WPABase, [*]const u8, *wpa.Security) callconv(.c) bool;
-    pub const StationElement = *const fn (*WPABase, [*]const u8, [*]u8, u32) callconv(.c) u32;
+    pub const StationElement = *const fn (*WPABase, [*]const u8, ?[*]const u8, u32, [*]u8, u32) callconv(.c) u32;
     pub const CreateHandshake = *const fn (*WPABase, ?[*]const utility.TagItem) callconv(.c) ?*wpa.Handshake;
     pub const DeleteHandshake = *const fn (*WPABase, ?*wpa.Handshake) callconv(.c) void;
     pub const HandshakeFrame = *const fn (*WPABase, *wpa.Handshake, [*]const u8, u32) callconv(.c) void;
     pub const HandshakeSent = *const fn (*WPABase, *wpa.Handshake, u32) callconv(.c) void;
     pub const HandshakeStatus = *const fn (*WPABase, *wpa.Handshake) callconv(.c) u32;
+    pub const StartAuthentication = *const fn (*WPABase, *wpa.Handshake) callconv(.c) bool;
+    pub const AuthenticationFrame = *const fn (*WPABase, *wpa.Handshake, [*]const u8, u32) callconv(.c) void;
+    pub const AssociationElements = *const fn (*WPABase, *wpa.Handshake, [*]u8, u32) callconv(.c) u32;
+    pub const AssociationResponse = *const fn (*WPABase, *wpa.Handshake, [*]const u8, u32) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -61,11 +70,12 @@ pub const WPABase = opaque {
         return libraries.call(self, LVO.ParseSecurity, Fn.ParseSecurity, .{ element, security });
     }
 
-    /// The RSN element a station joins the access point's (`element`) with,
-    /// into `into` (`size` bytes): its length, 0 when the network asks for
-    /// what the library does not do.
-    pub fn StationElement(self: *WPABase, element: [*]const u8, into: [*]u8, size: u32) u32 {
-        return libraries.call(self, LVO.StationElement, Fn.StationElement, .{ element, into, size });
+    /// The elements a station joins the access point's (`element`, and its
+    /// RSN extension `extension` or null) with, of the key managements
+    /// `managements` (WPA_AKM_*) the driver can, into `into` (`size` bytes):
+    /// their length, 0 when the network asks for what neither does.
+    pub fn StationElement(self: *WPABase, element: [*]const u8, extension: ?[*]const u8, managements: u32, into: [*]u8, size: u32) u32 {
+        return libraries.call(self, LVO.StationElement, Fn.StationElement, .{ element, extension, managements, into, size });
     }
 
     /// A key handshake, as the tags say (WPAH_*): null when one is missing
@@ -94,5 +104,31 @@ pub const WPABase = opaque {
     /// Where the handshake stands: WPAHS_*.
     pub fn HandshakeStatus(self: *WPABase, handshake: *wpa.Handshake) u32 {
         return libraries.call(self, LVO.HandshakeStatus, Fn.HandshakeStatus, .{handshake});
+    }
+
+    /// SAE's commit sent through the hook, or the frame the exchange is at
+    /// sent again: false for a handshake that is not SAE's.
+    pub fn StartAuthentication(self: *WPABase, handshake: *wpa.Handshake) bool {
+        return libraries.call(self, LVO.StartAuthentication, Fn.StartAuthentication, .{handshake});
+    }
+
+    /// An authentication frame from the access point, its body from the
+    /// algorithm number on (`length` bytes), into SAE's exchange.
+    pub fn AuthenticationFrame(self: *WPABase, handshake: *wpa.Handshake, body: [*]const u8, length: u32) void {
+        return libraries.call(self, LVO.AuthenticationFrame, Fn.AuthenticationFrame, .{ handshake, body, length });
+    }
+
+    /// The elements the association request carries for the key management
+    /// after the station's (OWE's Diffie-Hellman parameter element), into
+    /// `into` (`size` bytes): their length, 0 for none.
+    pub fn AssociationElements(self: *WPABase, handshake: *wpa.Handshake, into: [*]u8, size: u32) u32 {
+        return libraries.call(self, LVO.AssociationElements, Fn.AssociationElements, .{ handshake, into, size });
+    }
+
+    /// The access point's association response's elements (`length` bytes),
+    /// for what the key management takes from them (OWE's key): false when
+    /// it needs what they lack.
+    pub fn AssociationResponse(self: *WPABase, handshake: *wpa.Handshake, elements: [*]const u8, length: u32) bool {
+        return libraries.call(self, LVO.AssociationResponse, Fn.AssociationResponse, .{ handshake, elements, length });
     }
 };

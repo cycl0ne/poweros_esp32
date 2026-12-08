@@ -40,21 +40,21 @@ const List = memory_mod.List;
 /// reads (`styles.zig`'s `hint_names`): each the property it is a hint
 /// of, by the same name.
 const presentation = [_][]const u8{
-    "fill",                    "fill-opacity",        "fill-rule",                   "stroke",
-    "stroke-width",            "stroke-opacity",      "stroke-linecap",              "stroke-linejoin",
-    "stroke-miterlimit",       "stroke-dasharray",    "stroke-dashoffset",           "opacity",
-    "color",                   "display",             "visibility",                  "stop-color",
-    "stop-opacity",            "filter",              "clip-path",                   "mask",
-    "clip-rule",               "mask-type",           "overflow",                    "font-family",
-    "font-size",               "font-weight",         "font-style",                  "text-anchor",
-    "letter-spacing",          "word-spacing",        "text-decoration",             "white-space",
-    "flood-opacity",           "paint-order",         "lighting-color",              "flood-color",
+    "fill",                        "fill-opacity",        "fill-rule",               "stroke",
+    "stroke-width",                "stroke-opacity",      "stroke-linecap",          "stroke-linejoin",
+    "stroke-miterlimit",           "stroke-dasharray",    "stroke-dashoffset",       "opacity",
+    "color",                       "display",             "visibility",              "stop-color",
+    "stop-opacity",                "filter",              "clip-path",               "mask",
+    "clip-rule",                   "mask-type",           "overflow",                "font-family",
+    "font-size",                   "font-weight",         "font-style",              "text-anchor",
+    "letter-spacing",              "word-spacing",        "text-decoration",         "white-space",
+    "flood-opacity",               "paint-order",         "lighting-color",          "flood-color",
     "color-interpolation-filters", "color-interpolation", "image-rendering",         "shape-rendering",
-    "marker-start",            "marker-mid",          "marker-end",                  "dominant-baseline",
-    "alignment-baseline",      "baseline-shift",      "writing-mode",                "text-rendering",
-    "font-variant",            "font-stretch",        "font-variation-settings",     "font-optical-sizing",
-    "kerning",                 "direction",           "unicode-bidi",                "text-orientation",
-    "glyph-orientation-vertical", "transform-origin",
+    "marker-start",                "marker-mid",          "marker-end",              "dominant-baseline",
+    "alignment-baseline",          "baseline-shift",      "writing-mode",            "text-rendering",
+    "font-variant",                "font-stretch",        "font-variation-settings", "font-optical-sizing",
+    "kerning",                     "direction",           "unicode-bidi",            "text-orientation",
+    "glyph-orientation-vertical",  "transform-origin",
 };
 
 pub const max_hints = 24;

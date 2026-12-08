@@ -42,11 +42,11 @@ const hidden_tags = tagSet(&.{ .area, .base, .basefont, .datalist, .head, .link,
 /// Block-level boxes in the standard's rendering: a line before and
 /// after their text.
 const block_tags = tagSet(&.{
-    .html,     .body,    .address, .blockquote, .center,  .dialog,   .div,        .figure, .figcaption, .footer,
-    .form,     .header,  .hr,      .legend,     .listing, .main,     .plaintext,  .pre,    .search,     .xmp,
-    .article,  .aside,   .h1,      .h2,         .h3,      .h4,       .h5,         .h6,     .hgroup,     .nav,
-    .section,  .dir,     .dd,      .dl,         .dt,      .menu,     .ol,         .ul,     .li,         .table,
-    .caption,  .fieldset, .details, .summary,   .optgroup, .option,  .frameset,
+    .html,    .body,     .address, .blockquote, .center,   .dialog, .div,       .figure, .figcaption, .footer,
+    .form,    .header,   .hr,      .legend,     .listing,  .main,   .plaintext, .pre,    .search,     .xmp,
+    .article, .aside,    .h1,      .h2,         .h3,       .h4,     .h5,        .h6,     .hgroup,     .nav,
+    .section, .dir,      .dd,      .dl,         .dt,       .menu,   .ol,        .ul,     .li,         .table,
+    .caption, .fieldset, .details, .summary,    .optgroup, .option, .frameset,
 });
 
 /// Table rows and cells, and the groups of rows: each its own box, the

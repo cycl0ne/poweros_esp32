@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! crypto.library's functions: random bytes, hashes, HMAC, HKDF, AES and
-//! modular exponentiation on the chip's own engines; ChaCha20 and
-//! Poly1305; key agreement and signatures on X25519, Ed25519, P-256 and
-//! P-384, and RSA signatures.
+//! crypto.library's functions: random bytes, hashes, HMAC, HKDF, AES,
+//! AES-CMAC and modular exponentiation on the chip's own engines; ChaCha20
+//! and Poly1305; key agreement and signatures on X25519, Ed25519, P-256
+//! and P-384, the P-curves' points and scalars, and RSA signatures.
 //! A hash, an HMAC or a cipher under way is a context the caller keeps
 //! (sdk.crypto); a call that can fail answers 0 or a CRYPTOERR_* code.
 //!
@@ -47,6 +47,14 @@ pub const LVO = struct {
     pub const OpenChaChaPoly = libraries.lvo(31);
     pub const Poly1305Pieces = libraries.lvo(32);
     pub const CryptoEngines = libraries.lvo(33);
+    pub const DecodePoint = libraries.lvo(34);
+    pub const MultiplyPoint = libraries.lvo(35);
+    pub const AddPoints = libraries.lvo(36);
+    pub const NegatePoint = libraries.lvo(37);
+    pub const MapToCurve = libraries.lvo(38);
+    pub const ReduceScalar = libraries.lvo(39);
+    pub const AddScalars = libraries.lvo(40);
+    pub const CmacPieces = libraries.lvo(41);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -82,6 +90,14 @@ pub const Fn = struct {
     pub const OpenChaChaPoly = *const fn (*CryptoBase, *const crypto.AeadMessage) callconv(.c) i32;
     pub const Poly1305Pieces = *const fn (*CryptoBase, *const [32]u8, ?[*]const crypto.Bytes, u32, *[16]u8) callconv(.c) i32;
     pub const CryptoEngines = *const fn (*CryptoBase) callconv(.c) u32;
+    pub const DecodePoint = *const fn (*CryptoBase, u32, *const crypto.Bytes, *anyopaque) callconv(.c) i32;
+    pub const MultiplyPoint = *const fn (*CryptoBase, u32, *const anyopaque, ?*const anyopaque, *anyopaque) callconv(.c) i32;
+    pub const AddPoints = *const fn (*CryptoBase, u32, *const anyopaque, *const anyopaque, *anyopaque) callconv(.c) i32;
+    pub const NegatePoint = *const fn (*CryptoBase, u32, *const anyopaque, *anyopaque) callconv(.c) i32;
+    pub const MapToCurve = *const fn (*CryptoBase, u32, *const crypto.Bytes, *anyopaque) callconv(.c) i32;
+    pub const ReduceScalar = *const fn (*CryptoBase, u32, u32, *const crypto.Bytes, *anyopaque) callconv(.c) i32;
+    pub const AddScalars = *const fn (*CryptoBase, u32, *const anyopaque, *const anyopaque, *anyopaque) callconv(.c) i32;
+    pub const CmacPieces = *const fn (*CryptoBase, *const anyopaque, u32, ?[*]const crypto.Bytes, u32, *[16]u8) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -257,5 +273,50 @@ pub const CryptoBase = opaque {
     /// Which work runs on hardware here: CRYPTOENG_* bits.
     pub fn CryptoEngines(self: *CryptoBase) u32 {
         return libraries.call(self, LVO.CryptoEngines, Fn.CryptoEngines, .{});
+    }
+
+    /// A point of `curve` (CURVE_P256, CURVE_P384) from `encoded` -
+    /// uncompressed, compressed, or X and Y alone - checked to lie on the
+    /// curve, into `point` uncompressed.
+    pub fn DecodePoint(self: *CryptoBase, curve: u32, encoded: *const crypto.Bytes, point: *anyopaque) i32 {
+        return libraries.call(self, LVO.DecodePoint, Fn.DecodePoint, .{ curve, encoded, point });
+    }
+
+    /// `scalar` times `point` (null: the generator), into `result`.
+    pub fn MultiplyPoint(self: *CryptoBase, curve: u32, scalar: *const anyopaque, point: ?*const anyopaque, result: *anyopaque) i32 {
+        return libraries.call(self, LVO.MultiplyPoint, Fn.MultiplyPoint, .{ curve, scalar, point, result });
+    }
+
+    /// `first` plus `second`, into `result`.
+    pub fn AddPoints(self: *CryptoBase, curve: u32, first: *const anyopaque, second: *const anyopaque, result: *anyopaque) i32 {
+        return libraries.call(self, LVO.AddPoints, Fn.AddPoints, .{ curve, first, second, result });
+    }
+
+    /// The inverse of `point`, into `result`.
+    pub fn NegatePoint(self: *CryptoBase, curve: u32, point: *const anyopaque, result: *anyopaque) i32 {
+        return libraries.call(self, LVO.NegatePoint, Fn.NegatePoint, .{ curve, point, result });
+    }
+
+    /// The point the simplified SWU map (RFC 9380) gives `value` modulo the
+    /// field's prime, into `point`.
+    pub fn MapToCurve(self: *CryptoBase, curve: u32, value: *const crypto.Bytes, point: *anyopaque) i32 {
+        return libraries.call(self, LVO.MapToCurve, Fn.MapToCurve, .{ curve, value, point });
+    }
+
+    /// `value` made a scalar of `curve` as `how` says (SCALAR_*), into
+    /// `scalar`.
+    pub fn ReduceScalar(self: *CryptoBase, curve: u32, how: u32, value: *const crypto.Bytes, scalar: *anyopaque) i32 {
+        return libraries.call(self, LVO.ReduceScalar, Fn.ReduceScalar, .{ curve, how, value, scalar });
+    }
+
+    /// `first` plus `second` modulo the curve's order, into `sum`.
+    pub fn AddScalars(self: *CryptoBase, curve: u32, first: *const anyopaque, second: *const anyopaque, sum: *anyopaque) i32 {
+        return libraries.call(self, LVO.AddScalars, Fn.AddScalars, .{ curve, first, second, sum });
+    }
+
+    /// AES-CMAC (RFC 4493) with `key` over `count` pieces, taken one after
+    /// another: the MAC (CMAC_TAG bytes) into `mac`.
+    pub fn CmacPieces(self: *CryptoBase, key: *const anyopaque, key_length: u32, pieces: ?[*]const crypto.Bytes, count: u32, mac: *[16]u8) i32 {
+        return libraries.call(self, LVO.CmacPieces, Fn.CmacPieces, .{ key, key_length, pieces, count, mac });
     }
 };

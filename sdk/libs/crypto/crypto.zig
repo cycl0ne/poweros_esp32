@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! crypto.library's structures and constants: the hash, HMAC and cipher
 //! contexts a caller keeps, the AES-GCM message, the numbers ModExp
-//! takes, the curves and their keys, the signature algorithms, and the
-//! error codes. The calls are in `sdk.interface.crypto`.
+//! takes, the curves, their keys and scalars, the signature algorithms,
+//! and the error codes. The calls are in `sdk.interface.crypto`.
 //!
 //! A context is the caller's: it lives wherever the caller puts it (on
 //! the stack, in its own structure), holds the whole state of one
@@ -171,6 +171,9 @@ pub const CipherContext = extern struct {
 /// AES-GCM's tag: 16 bytes, always.
 pub const GCM_TAG: u32 = 16;
 
+/// AES-CMAC's MAC, from CmacPieces (since 2.14): 16 bytes, always.
+pub const CMAC_TAG: u32 = 16;
+
 /// One GMAC under way: InitGmac, UpdateGmac over the data, FinishGmac -
 /// GCM's tag over data it only authenticates, the tag SealGcm gives a
 /// message of header alone. 160 bytes.
@@ -293,6 +296,16 @@ pub const CURVE_ED25519: u32 = 4;
 pub const CURVE_PRIVATE_MAX: u32 = 48;
 pub const CURVE_PUBLIC_MAX: u32 = 97;
 pub const CURVE_SECRET_MAX: u32 = 48;
+
+/// How ReduceScalar makes a number a scalar of a P-curve (since 2.14).
+/// The scalars are as long as the curve's coordinates, most significant
+/// byte first; a point the point calls take and give is uncompressed.
+/// The value modulo the order: 0 to the order less one, from a value of
+/// up to twice a scalar's bytes.
+pub const SCALAR_REDUCE: u32 = 1;
+/// The value modulo the order less one, plus one: 1 to the order less
+/// one, from a value of up to a scalar's bytes.
+pub const SCALAR_NONZERO: u32 = 2;
 
 /// The bytes of a curve's private key, or 0 for one there is not.
 pub inline fn privateLength(curve: u32) u32 {

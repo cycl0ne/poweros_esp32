@@ -590,6 +590,12 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
 /// The bands the radio has: the chip has both.
 const radio_bands = wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ;
 
+/// The band of `channel` as S2INFO_Bands gives it: 1 to 14 are 2.4 GHz,
+/// the rest 5 GHz.
+fn bandOfChannel(channel: u32) u32 {
+    return if (channel <= 14) wireless.S2BANDF_2GHZ else wireless.S2BANDF_5GHZ;
+}
+
 /// The bands a request's S2INFO_Bands asks for, as far as the radio has
 /// them: 0 for any - not given, given as 0, or every one the radio has -
 /// and null when it names none of the radio's.
@@ -760,7 +766,7 @@ fn prepareKeys(work: *Work, found: *const scan.Network) ?usize {
         say(sys, "the network is WEP or WPA: only WPA2 is joined");
         return null;
     }
-    const own_length = wb.StationElement(&found.rsn, &work.own_element, work.own_element.len);
+    const own_length = wb.StationElement(&found.rsn, null, wpa.WPA_AKM_PSK, &work.own_element, work.own_element.len);
     if (own_length == 0) {
         say(sys, "the network asks for a security this station can't do (WPA2-Personal with CCMP is)");
         return null;
@@ -938,7 +944,7 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     }
     const sys = work.base.sys_base;
     const target = &work.target;
-    const tag_count = 7;
+    const tag_count = 8;
     const memory: [*]u8 = @ptrCast(sys.AllocPooled(req.data, tag_count * @sizeOf(TagItem) + 33 + 6) orelse return net.S2ERR_NO_RESOURCES);
     const tags: [*]TagItem = @ptrCast(@alignCast(memory));
     const name = memory + tag_count * @sizeOf(TagItem);
@@ -952,7 +958,8 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, target.rssi)) };
     tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = target.authMode() };
     tags[5] = .{ .tag = wireless.S2INFO_Encryption, .data = target.encryption() };
-    tags[6] = .{};
+    tags[6] = .{ .tag = wireless.S2INFO_Bands, .data = bandOfChannel(target.channel) };
+    tags[7] = .{};
     req.stat_data = @ptrCast(tags);
     return 0;
 }
@@ -1020,7 +1027,7 @@ fn sameName(name: []const u8, wanted: ?[*:0]const u8) bool {
 
 /// Tags per network: name, access point, channel, signal, how it is
 /// joined, its cipher, the end.
-const tags_per_network = 7;
+const tags_per_network = 8;
 
 /// One S2_GETNETWORKS answered: a tag list per network heard (with the
 /// name asked for, if one was), in the caller's pool.
@@ -1056,7 +1063,8 @@ fn answerNetworks(work: *Work, req: *net.IOSana2Req) void {
         tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, found.rssi)) };
         tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = found.authMode() };
         tags[5] = .{ .tag = wireless.S2INFO_Encryption, .data = found.encryption() };
-        tags[6] = .{};
+        tags[6] = .{ .tag = wireless.S2INFO_Bands, .data = bandOfChannel(found.channel) };
+        tags[7] = .{};
         lists[made] = tags;
         made += 1;
     }

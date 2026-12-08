@@ -14,8 +14,9 @@
 //! one, the chooser at the top picks the one the window works on.
 //!
 //! **The band chooser** beside it picks the bands a network is joined on
-//! - all, 2.4 GHz or 5 GHz - where the radio has both: every join from the
-//! window, and the one at start, which reads it as the `Band` of the
+//! - all, 2.4 GHz or 5 GHz, and on a radio with 6 GHz also 6 GHz, or 5
+//! and 6 GHz, the two fast ones - where the radio has more than one: every
+//! join from the window, and the one at start, which reads it as the `Band` of the
 //! radio's interface file, written as it is picked. A station on another
 //! band is joined to its network again, on the band picked; a network not
 //! heard there is not joined.
@@ -26,7 +27,8 @@
 //!
 //! **The networks in range** are what the last scan heard, one line per
 //! network name - its strongest access point's signal, channel and way in,
-//! and every band any of them is on - strongest first. Scan asks again;
+//! and every band any of them is on, as the device says it - strongest
+//! first. Scan asks again;
 //! the window scans as it opens and when another radio is picked. The
 //! network the station is on is marked; the last column also says which
 //! ones have a passphrase kept and which one the radio joins at start.
@@ -92,8 +94,8 @@ const cb_class = sdk.gadgets.checkbox;
 const ch = sdk.gadgets.chooser;
 
 pub const COMMAND_NAME = "WiFi";
-const VERSION = "1.2";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (07.12.2026)\r\n";
+const VERSION = "1.4";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
 
@@ -172,14 +174,27 @@ fn signalWord(dbm: i32) [*:0]const u8 {
 }
 
 fn bandsName(bands: u32) [*:0]const u8 {
-    if (bands & radio_file.both_bands == radio_file.both_bands) return "2.4 and 5 GHz";
-    if (bands & wireless.S2BANDF_5GHZ != 0) return "5 GHz";
-    return "2.4 GHz";
+    const two = wireless.S2BANDF_2GHZ;
+    const five = wireless.S2BANDF_5GHZ;
+    const six = wireless.S2BANDF_6GHZ;
+    return switch (bands & radio_file.all_bands) {
+        0 => "any band",
+        two => "2.4 GHz",
+        five => "5 GHz",
+        six => "6 GHz",
+        two | five => "2.4 and 5 GHz",
+        two | six => "2.4 and 6 GHz",
+        five | six => "5 and 6 GHz",
+        else => "2.4, 5, 6 GHz",
+    };
 }
 
-/// The band chooser's choices, and the bands each joins on (0: any).
+/// The band chooser's choices, and the bands each joins on (0: any): a
+/// radio with 6 GHz has two more.
 const band_labels = [_:null]?[*:0]const u8{ "All bands", "2.4 GHz", "5 GHz" };
 const band_choices = [_]u32{ 0, wireless.S2BANDF_2GHZ, wireless.S2BANDF_5GHZ };
+const band_labels_six = [_:null]?[*:0]const u8{ "All bands", "2.4 GHz", "5 GHz", "6 GHz", "5 and 6 GHz" };
+const band_choices_six = [_]u32{ 0, wireless.S2BANDF_2GHZ, wireless.S2BANDF_5GHZ, wireless.S2BANDF_6GHZ, wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ };
 
 /// Whether `passphrase` is one a WPA network takes: 8 to 63 characters,
 /// or the key itself in 64 hex digits.
@@ -394,15 +409,22 @@ const App = struct {
     /// none on a radio with one band, or one that does not say.
     fn showBands(app: *App) void {
         var active: usize = 0;
-        for (band_choices, 0..) |choice, index| {
+        for (app.bandChoices(), 0..) |choice, index| {
             if (choice == app.bands) active = index;
         }
-        const choice = app.link.opened and app.radio_bands & radio_file.both_bands == radio_file.both_bands;
+        const choice = app.link.opened and radio_file.bandCount(app.radio_bands) > 1;
+        const labels: [*:null]const ?[*:0]const u8 = if (app.radio_bands & wireless.S2BANDF_6GHZ != 0) &band_labels_six else &band_labels;
         app.set(app.band_chooser, &.{
+            pair(ch.CHOOSER_Labels, @intFromPtr(labels)),
             pair(ch.CHOOSER_Active, active),
             pair(gc.GA_Disabled, @intFromBool(!choice)),
             .{},
         });
+    }
+
+    /// The band chooser's choices for the radio picked.
+    fn bandChoices(app: *const App) []const u32 {
+        return if (app.radio_bands & wireless.S2BANDF_6GHZ != 0) &band_choices_six else &band_choices;
     }
 
     /// A band picked: kept in the radio's interface file where it has one -
@@ -410,8 +432,9 @@ const App = struct {
     /// given the radio, which joins a station on another band to its
     /// network again, on the band picked.
     fn pickBand(app: *App, index: usize) void {
-        if (index >= band_choices.len) return;
-        const bands = band_choices[index];
+        const choices = app.bandChoices();
+        if (index >= choices.len) return;
+        const bands = choices[index];
         if (bands == app.bands) return;
         const picked_radio = app.radio() orelse return;
         if (picked_radio.file[0] != 0 and !app.writeBand(bands)) return app.showBands();
@@ -421,7 +444,7 @@ const App = struct {
             app.say("The radio refused the band: error %d", .{@as(i32, refused)});
             return;
         }
-        if (app.on and bands != 0 and radio_file.bandOf(app.joined.channel) & bands == 0) {
+        if (app.on and bands != 0 and app.joined.band & bands == 0) {
             app.joining = app.joined.ssid;
             app.join_ticks = 0;
             app.moving = true;
@@ -493,7 +516,7 @@ const App = struct {
         line.say(app.sys, "On \"%s\" - channel %u (%s), %d dBm, %s - ", .{
             @as([*:0]const u8, @ptrCast(&joined.ssid)),
             joined.channel,
-            bandsName(radio_file.bandOf(joined.channel)),
+            bandsName(joined.band),
             joined.signal,
             signalWord(joined.signal),
         });
@@ -655,7 +678,7 @@ const App = struct {
         _ = text.copyInto(&ssid, name);
         const typed = passphrase != null and passphrase.? == @as([*:0]const u8, @ptrCast(&app.typed));
         const joined_by_file = brought and !typed and text.same(name, text.untilNul(&app.start_network));
-        const on_bands = app.bands == 0 or radio_file.bandOf(app.joined.channel) & app.bands != 0;
+        const on_bands = app.bands == 0 or app.joined.band & app.bands != 0;
         const still_on = brought and app.start_network[0] == 0 and app.on and text.same(name, app.joined.name()) and on_bands;
         if (!joined_by_file and !still_on) {
             const refused = app.link.join(@ptrCast(&ssid), passphrase, app.bands);
@@ -738,7 +761,7 @@ const App = struct {
         const name: [*:0]const u8 = @ptrCast(&app.joining);
         var now: radio_file.Joined = .{};
         const on = app.link.joined(&now);
-        const on_bands = app.bands == 0 or radio_file.bandOf(now.channel) & app.bands != 0;
+        const on_bands = app.bands == 0 or now.band & app.bands != 0;
         if (on and on_bands and text.same(now.name(), text.untilNul(&app.joining))) {
             if (app.link.signal()) |dbm| now.signal = dbm;
             app.joined = now;

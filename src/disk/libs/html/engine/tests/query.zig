@@ -202,10 +202,10 @@ test "QueryHTML's short walk finds what the whole one finds under each element" 
     defer parsed.doc.destroy();
     const doc = &parsed.doc.public;
     const selectors = [_][]const u8{
-        "p",                           "div p",              "* + *",              "h1 ~ * *",
-        ":nth-child(odd)",             ":nth-last-child(2)", ":first-of-type",     "div:has(p) *",
-        ":has(+ *) ~ *",               ":not(:has(*))",      "p:nth-last-child(1 of .x), :has(~ p.x)",
-        "section:has(aside) > :is(p, aside)", "body :has(> rect)", "[id] [id] [id]",
+        "p",                 "div p",              "* + *",                                  "h1 ~ * *",
+        ":nth-child(odd)",   ":nth-last-child(2)", ":first-of-type",                         "div:has(p) *",
+        ":has(+ *) ~ *",     ":not(:has(*))",      "p:nth-last-child(1 of .x), :has(~ p.x)", "section:has(aside) > :is(p, aside)",
+        "body :has(> rect)", "[id] [id] [id]",
     };
     var all: [64]*Node = undefined;
     var under: [64]*Node = undefined;

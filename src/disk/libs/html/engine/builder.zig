@@ -88,7 +88,6 @@ const Patch = struct { template: *Node, target: *Node, start: *Node, end: ?*Node
 
 const ScopeKind = enum { default, list_item, button, table };
 
-
 fn tagSet(comptime tags: []const Tag) [@typeInfo(Tag).@"enum".fields.len]bool {
     var set = [_]bool{false} ** @typeInfo(Tag).@"enum".fields.len;
     for (tags) |t| set[@intFromEnum(t)] = true;
@@ -96,17 +95,17 @@ fn tagSet(comptime tags: []const Tag) [@typeInfo(Tag).@"enum".fields.len]bool {
 }
 
 const special_tags = tagSet(&.{
-    .address,  .applet,   .area,       .article,  .aside,    .base,     .basefont, .bgsound,
-    .blockquote, .body,   .br,         .button,   .caption,  .center,   .col,      .colgroup,
-    .dd,       .details,  .dir,        .div,      .dl,       .dt,       .embed,    .fieldset,
-    .figcaption, .figure, .footer,     .form,     .frame,    .frameset, .h1,       .h2,
-    .h3,       .h4,       .h5,         .h6,       .head,     .header,   .hgroup,   .hr,
-    .html,     .iframe,   .img,        .input,    .keygen,   .li,       .link,     .listing,
-    .main,     .marquee,  .menu,       .meta,     .nav,      .noembed,  .noframes, .noscript,
-    .object,   .ol,       .p,          .param,    .plaintext, .pre,     .script,   .search,
-    .section,  .select,   .source,     .style,    .summary,  .table,    .tbody,    .td,
-    .template, .textarea, .tfoot,      .th,       .thead,    .title,    .tr,       .track,
-    .ul,       .wbr,      .xmp,
+    .address,    .applet,   .area,   .article, .aside,     .base,     .basefont, .bgsound,
+    .blockquote, .body,     .br,     .button,  .caption,   .center,   .col,      .colgroup,
+    .dd,         .details,  .dir,    .div,     .dl,        .dt,       .embed,    .fieldset,
+    .figcaption, .figure,   .footer, .form,    .frame,     .frameset, .h1,       .h2,
+    .h3,         .h4,       .h5,     .h6,      .head,      .header,   .hgroup,   .hr,
+    .html,       .iframe,   .img,    .input,   .keygen,    .li,       .link,     .listing,
+    .main,       .marquee,  .menu,   .meta,    .nav,       .noembed,  .noframes, .noscript,
+    .object,     .ol,       .p,      .param,   .plaintext, .pre,      .script,   .search,
+    .section,    .select,   .source, .style,   .summary,   .table,    .tbody,    .td,
+    .template,   .textarea, .tfoot,  .th,      .thead,     .title,    .tr,       .track,
+    .ul,         .wbr,      .xmp,
 });
 
 const default_scope_tags = tagSet(&.{ .applet, .caption, .html, .table, .td, .th, .marquee, .object, .select, .template });
@@ -187,35 +186,35 @@ fn isScopeBoundary(node: *const Node, kind: ScopeKind) bool {
 // --- names the standard adjusts ------------------------------------------------
 
 const svg_attributes = std.StaticStringMap([]const u8).initComptime(.{
-    .{ "attributename", "attributeName" },         .{ "attributetype", "attributeType" },
-    .{ "basefrequency", "baseFrequency" },         .{ "baseprofile", "baseProfile" },
-    .{ "calcmode", "calcMode" },                   .{ "clippathunits", "clipPathUnits" },
-    .{ "diffuseconstant", "diffuseConstant" },     .{ "edgemode", "edgeMode" },
-    .{ "filterunits", "filterUnits" },             .{ "glyphref", "glyphRef" },
-    .{ "gradienttransform", "gradientTransform" }, .{ "gradientunits", "gradientUnits" },
-    .{ "kernelmatrix", "kernelMatrix" },           .{ "kernelunitlength", "kernelUnitLength" },
-    .{ "keypoints", "keyPoints" },                 .{ "keysplines", "keySplines" },
-    .{ "keytimes", "keyTimes" },                   .{ "lengthadjust", "lengthAdjust" },
-    .{ "limitingconeangle", "limitingConeAngle" }, .{ "markerheight", "markerHeight" },
-    .{ "markerunits", "markerUnits" },             .{ "markerwidth", "markerWidth" },
-    .{ "maskcontentunits", "maskContentUnits" },   .{ "maskunits", "maskUnits" },
-    .{ "numoctaves", "numOctaves" },               .{ "pathlength", "pathLength" },
+    .{ "attributename", "attributeName" },             .{ "attributetype", "attributeType" },
+    .{ "basefrequency", "baseFrequency" },             .{ "baseprofile", "baseProfile" },
+    .{ "calcmode", "calcMode" },                       .{ "clippathunits", "clipPathUnits" },
+    .{ "diffuseconstant", "diffuseConstant" },         .{ "edgemode", "edgeMode" },
+    .{ "filterunits", "filterUnits" },                 .{ "glyphref", "glyphRef" },
+    .{ "gradienttransform", "gradientTransform" },     .{ "gradientunits", "gradientUnits" },
+    .{ "kernelmatrix", "kernelMatrix" },               .{ "kernelunitlength", "kernelUnitLength" },
+    .{ "keypoints", "keyPoints" },                     .{ "keysplines", "keySplines" },
+    .{ "keytimes", "keyTimes" },                       .{ "lengthadjust", "lengthAdjust" },
+    .{ "limitingconeangle", "limitingConeAngle" },     .{ "markerheight", "markerHeight" },
+    .{ "markerunits", "markerUnits" },                 .{ "markerwidth", "markerWidth" },
+    .{ "maskcontentunits", "maskContentUnits" },       .{ "maskunits", "maskUnits" },
+    .{ "numoctaves", "numOctaves" },                   .{ "pathlength", "pathLength" },
     .{ "patterncontentunits", "patternContentUnits" }, .{ "patterntransform", "patternTransform" },
-    .{ "patternunits", "patternUnits" },           .{ "pointsatx", "pointsAtX" },
-    .{ "pointsaty", "pointsAtY" },                 .{ "pointsatz", "pointsAtZ" },
-    .{ "preservealpha", "preserveAlpha" },         .{ "preserveaspectratio", "preserveAspectRatio" },
-    .{ "primitiveunits", "primitiveUnits" },       .{ "refx", "refX" },
-    .{ "refy", "refY" },                           .{ "repeatcount", "repeatCount" },
-    .{ "repeatdur", "repeatDur" },                 .{ "requiredextensions", "requiredExtensions" },
-    .{ "requiredfeatures", "requiredFeatures" },   .{ "specularconstant", "specularConstant" },
-    .{ "specularexponent", "specularExponent" },   .{ "spreadmethod", "spreadMethod" },
-    .{ "startoffset", "startOffset" },             .{ "stddeviation", "stdDeviation" },
-    .{ "stitchtiles", "stitchTiles" },             .{ "surfacescale", "surfaceScale" },
-    .{ "systemlanguage", "systemLanguage" },       .{ "tablevalues", "tableValues" },
-    .{ "targetx", "targetX" },                     .{ "targety", "targetY" },
-    .{ "textlength", "textLength" },               .{ "viewbox", "viewBox" },
-    .{ "viewtarget", "viewTarget" },               .{ "xchannelselector", "xChannelSelector" },
-    .{ "ychannelselector", "yChannelSelector" },   .{ "zoomandpan", "zoomAndPan" },
+    .{ "patternunits", "patternUnits" },               .{ "pointsatx", "pointsAtX" },
+    .{ "pointsaty", "pointsAtY" },                     .{ "pointsatz", "pointsAtZ" },
+    .{ "preservealpha", "preserveAlpha" },             .{ "preserveaspectratio", "preserveAspectRatio" },
+    .{ "primitiveunits", "primitiveUnits" },           .{ "refx", "refX" },
+    .{ "refy", "refY" },                               .{ "repeatcount", "repeatCount" },
+    .{ "repeatdur", "repeatDur" },                     .{ "requiredextensions", "requiredExtensions" },
+    .{ "requiredfeatures", "requiredFeatures" },       .{ "specularconstant", "specularConstant" },
+    .{ "specularexponent", "specularExponent" },       .{ "spreadmethod", "spreadMethod" },
+    .{ "startoffset", "startOffset" },                 .{ "stddeviation", "stdDeviation" },
+    .{ "stitchtiles", "stitchTiles" },                 .{ "surfacescale", "surfaceScale" },
+    .{ "systemlanguage", "systemLanguage" },           .{ "tablevalues", "tableValues" },
+    .{ "targetx", "targetX" },                         .{ "targety", "targetY" },
+    .{ "textlength", "textLength" },                   .{ "viewbox", "viewBox" },
+    .{ "viewtarget", "viewTarget" },                   .{ "xchannelselector", "xChannelSelector" },
+    .{ "ychannelselector", "yChannelSelector" },       .{ "zoomandpan", "zoomAndPan" },
 });
 
 const svg_tags = std.StaticStringMap([]const u8).initComptime(.{
@@ -259,41 +258,41 @@ const foreign_attributes = std.StaticStringMap(ForeignAttr).initComptime(.{
 
 /// The tags that leave foreign content for HTML's.
 const breakout_tags = tagSet(&.{
-    .b,    .big,  .blockquote, .body,  .br,     .center, .code,   .dd,     .div,   .dl,     .dt,
-    .em,   .embed, .h1,        .h2,    .h3,     .h4,     .h5,     .h6,     .head,  .hr,     .i,
-    .img,  .li,   .listing,    .menu,  .meta,   .nobr,   .ol,     .p,      .pre,   .ruby,   .s,
-    .small, .span, .strong,    .strike, .sub,   .sup,    .table,  .tt,     .u,     .ul,     .@"var",
+    .b,     .big,   .blockquote, .body,   .br,   .center, .code,  .dd, .div,  .dl,   .dt,
+    .em,    .embed, .h1,         .h2,     .h3,   .h4,     .h5,    .h6, .head, .hr,   .i,
+    .img,   .li,    .listing,    .menu,   .meta, .nobr,   .ol,    .p,  .pre,  .ruby, .s,
+    .small, .span,  .strong,     .strike, .sub,  .sup,    .table, .tt, .u,    .ul,   .@"var",
 });
 
 /// The public identifiers whose start sets quirks mode.
 const quirks_prefixes = [_][]const u8{
-    "+//silmaril//dtd html pro v0r11 19970101//",                              "-//as//dtd html 3.0 aswedit + extensions//",
-    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//",                    "-//ietf//dtd html 2.0 level 1//",
-    "-//ietf//dtd html 2.0 level 2//",                                         "-//ietf//dtd html 2.0 strict level 1//",
-    "-//ietf//dtd html 2.0 strict level 2//",                                  "-//ietf//dtd html 2.0 strict//",
-    "-//ietf//dtd html 2.0//",                                                 "-//ietf//dtd html 2.1e//",
-    "-//ietf//dtd html 3.0//",                                                 "-//ietf//dtd html 3.2 final//",
-    "-//ietf//dtd html 3.2//",                                                 "-//ietf//dtd html 3//",
-    "-//ietf//dtd html level 0//",                                             "-//ietf//dtd html level 1//",
-    "-//ietf//dtd html level 2//",                                             "-//ietf//dtd html level 3//",
-    "-//ietf//dtd html strict level 0//",                                      "-//ietf//dtd html strict level 1//",
-    "-//ietf//dtd html strict level 2//",                                      "-//ietf//dtd html strict level 3//",
-    "-//ietf//dtd html strict//",                                              "-//ietf//dtd html//",
-    "-//metrius//dtd metrius presentational//",                                "-//microsoft//dtd internet explorer 2.0 html strict//",
-    "-//microsoft//dtd internet explorer 2.0 html//",                          "-//microsoft//dtd internet explorer 2.0 tables//",
-    "-//microsoft//dtd internet explorer 3.0 html strict//",                   "-//microsoft//dtd internet explorer 3.0 html//",
-    "-//microsoft//dtd internet explorer 3.0 tables//",                        "-//netscape comm. corp.//dtd html//",
-    "-//netscape comm. corp.//dtd strict html//",                              "-//o'reilly and associates//dtd html 2.0//",
-    "-//o'reilly and associates//dtd html extended 1.0//",                     "-//o'reilly and associates//dtd html extended relaxed 1.0//",
-    "-//sq//dtd html 2.0 hotmetal + extensions//",                             "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
-    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//",   "-//spyglass//dtd html 2.0 extended//",
-    "-//sun microsystems corp.//dtd hotjava html//",                           "-//sun microsystems corp.//dtd hotjava strict html//",
-    "-//w3c//dtd html 3 1995-03-24//",                                         "-//w3c//dtd html 3.2 draft//",
-    "-//w3c//dtd html 3.2 final//",                                            "-//w3c//dtd html 3.2//",
-    "-//w3c//dtd html 3.2s draft//",                                           "-//w3c//dtd html 4.0 frameset//",
-    "-//w3c//dtd html 4.0 transitional//",                                     "-//w3c//dtd html experimental 19960712//",
-    "-//w3c//dtd html experimental 970421//",                                  "-//w3c//dtd w3 html//",
-    "-//w3o//dtd w3 html 3.0//",                                               "-//webtechs//dtd mozilla html 2.0//",
+    "+//silmaril//dtd html pro v0r11 19970101//",                            "-//as//dtd html 3.0 aswedit + extensions//",
+    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//",                  "-//ietf//dtd html 2.0 level 1//",
+    "-//ietf//dtd html 2.0 level 2//",                                       "-//ietf//dtd html 2.0 strict level 1//",
+    "-//ietf//dtd html 2.0 strict level 2//",                                "-//ietf//dtd html 2.0 strict//",
+    "-//ietf//dtd html 2.0//",                                               "-//ietf//dtd html 2.1e//",
+    "-//ietf//dtd html 3.0//",                                               "-//ietf//dtd html 3.2 final//",
+    "-//ietf//dtd html 3.2//",                                               "-//ietf//dtd html 3//",
+    "-//ietf//dtd html level 0//",                                           "-//ietf//dtd html level 1//",
+    "-//ietf//dtd html level 2//",                                           "-//ietf//dtd html level 3//",
+    "-//ietf//dtd html strict level 0//",                                    "-//ietf//dtd html strict level 1//",
+    "-//ietf//dtd html strict level 2//",                                    "-//ietf//dtd html strict level 3//",
+    "-//ietf//dtd html strict//",                                            "-//ietf//dtd html//",
+    "-//metrius//dtd metrius presentational//",                              "-//microsoft//dtd internet explorer 2.0 html strict//",
+    "-//microsoft//dtd internet explorer 2.0 html//",                        "-//microsoft//dtd internet explorer 2.0 tables//",
+    "-//microsoft//dtd internet explorer 3.0 html strict//",                 "-//microsoft//dtd internet explorer 3.0 html//",
+    "-//microsoft//dtd internet explorer 3.0 tables//",                      "-//netscape comm. corp.//dtd html//",
+    "-//netscape comm. corp.//dtd strict html//",                            "-//o'reilly and associates//dtd html 2.0//",
+    "-//o'reilly and associates//dtd html extended 1.0//",                   "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+    "-//sq//dtd html 2.0 hotmetal + extensions//",                           "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//", "-//spyglass//dtd html 2.0 extended//",
+    "-//sun microsystems corp.//dtd hotjava html//",                         "-//sun microsystems corp.//dtd hotjava strict html//",
+    "-//w3c//dtd html 3 1995-03-24//",                                       "-//w3c//dtd html 3.2 draft//",
+    "-//w3c//dtd html 3.2 final//",                                          "-//w3c//dtd html 3.2//",
+    "-//w3c//dtd html 3.2s draft//",                                         "-//w3c//dtd html 4.0 frameset//",
+    "-//w3c//dtd html 4.0 transitional//",                                   "-//w3c//dtd html experimental 19960712//",
+    "-//w3c//dtd html experimental 970421//",                                "-//w3c//dtd w3 html//",
+    "-//w3o//dtd w3 html 3.0//",                                             "-//webtechs//dtd mozilla html 2.0//",
     "-//webtechs//dtd mozilla html//",
 };
 
@@ -1097,7 +1096,6 @@ pub const Builder = struct {
         tree.detach(node);
         try b.selects.removed(node);
     }
-
 
     // --- the dispatcher and the insertion modes ------------------------------------------
 

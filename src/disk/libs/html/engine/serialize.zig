@@ -281,16 +281,11 @@ fn expectWritten(page: []const u8, select_body: bool, options: Options, expected
 }
 
 test "a page written out as the standard writes it" {
-    try expectWritten("<!DOCTYPE html><title>A&B</title><p class=\"x\" title='say \"hi\" <now>'>a<b>b</b>&nbsp;c<br>d<!--n--><?pi data>",
-        false, .{}, "<!DOCTYPE html><html><head><title>A&amp;B</title></head><body><p class=\"x\" title=\"say &quot;hi&quot; &lt;now&gt;\">a<b>b</b>&nbsp;c<br>d<!--n--><?pi data?></p></body></html>");
-    try expectWritten("<body><script>if (a < b && c) x()</script><style>p > q {}</style><noscript><p>a & b</p></noscript><xmp><&></xmp>",
-        true, .{ .children = true }, "<script>if (a < b && c) x()</script><style>p > q {}</style><noscript><p>a &amp; b</p></noscript><xmp><&></xmp>");
-    try expectWritten("<template><p>in</p></template><svg viewBox=\"0 0 1 1\"><a xlink:href=\"#x\" xml:lang=\"en\"/></svg><math><mi>x</mi></math>",
-        true, .{ .children = true }, "<svg viewBox=\"0 0 1 1\"><a xlink:href=\"#x\" xml:lang=\"en\"></a></svg><math><mi>x</mi></math>");
-    try expectWritten("<div><template shadowrootmode=\"open\" shadowrootserializable shadowrootclonable><slot></slot></template><span>light</span></div><div><template shadowrootmode=closed>hidden</template>x</div>",
-        true, .{ .children = true, .shadow_roots = true }, "<div><template shadowrootmode=\"open\" shadowrootserializable=\"\" shadowrootclonable=\"\"><slot></slot></template><span>light</span></div><div>x</div>");
-    try expectWritten("<div><template shadowrootmode=\"open\" shadowrootserializable>s</template>x</div>",
-        true, .{ .children = true }, "<div>x</div>");
+    try expectWritten("<!DOCTYPE html><title>A&B</title><p class=\"x\" title='say \"hi\" <now>'>a<b>b</b>&nbsp;c<br>d<!--n--><?pi data>", false, .{}, "<!DOCTYPE html><html><head><title>A&amp;B</title></head><body><p class=\"x\" title=\"say &quot;hi&quot; &lt;now&gt;\">a<b>b</b>&nbsp;c<br>d<!--n--><?pi data?></p></body></html>");
+    try expectWritten("<body><script>if (a < b && c) x()</script><style>p > q {}</style><noscript><p>a & b</p></noscript><xmp><&></xmp>", true, .{ .children = true }, "<script>if (a < b && c) x()</script><style>p > q {}</style><noscript><p>a &amp; b</p></noscript><xmp><&></xmp>");
+    try expectWritten("<template><p>in</p></template><svg viewBox=\"0 0 1 1\"><a xlink:href=\"#x\" xml:lang=\"en\"/></svg><math><mi>x</mi></math>", true, .{ .children = true }, "<svg viewBox=\"0 0 1 1\"><a xlink:href=\"#x\" xml:lang=\"en\"></a></svg><math><mi>x</mi></math>");
+    try expectWritten("<div><template shadowrootmode=\"open\" shadowrootserializable shadowrootclonable><slot></slot></template><span>light</span></div><div><template shadowrootmode=closed>hidden</template>x</div>", true, .{ .children = true, .shadow_roots = true }, "<div><template shadowrootmode=\"open\" shadowrootserializable=\"\" shadowrootclonable=\"\"><slot></slot></template><span>light</span></div><div>x</div>");
+    try expectWritten("<div><template shadowrootmode=\"open\" shadowrootserializable>s</template>x</div>", true, .{ .children = true }, "<div>x</div>");
     try expectWritten("<p>a<img src=x>b", true, .{}, "<body><p>a<img src=\"x\">b</p></body>");
 }
 

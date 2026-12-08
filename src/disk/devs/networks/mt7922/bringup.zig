@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The card brought up to a radio that can scan: who holds the chip,
 //! what it is, its Wi-Fi part reset, the DMA engine on its rings, the
-//! firmware loaded, what the firmware says the card has, and the station
-//! made (station.zig).
+//! firmware loaded, what the firmware says the card has, the country
+//! tables kept (country.zig), and the station made (station.zig).
 //!
 //! **Who holds the chip.** The chip's power is either the firmware's or
 //! the driver's. While the firmware holds it - the machine's start leaves
@@ -40,6 +40,7 @@ const dma = @import("dma.zig");
 const mcu = @import("mcu.zig");
 const firmware = @import("firmware.zig");
 const station = @import("station.zig");
+const country = @import("country.zig");
 const Work = _mt.Work;
 const say = _mt.say;
 
@@ -88,6 +89,7 @@ fn start(work: *Work) Error!void {
     regs.set(regs_file.PCIE_MAC_PM, regs_file.PCIE_L0S_DIS);
     try firmware.load(work);
     try capability(work);
+    country.load(work);
     try station.setUp(work);
 }
 
@@ -191,6 +193,9 @@ fn capability(work: *Work) Error!void {
             nic_cap_6g => if (data.len >= 1) {
                 work.has_6g = data[0] != 0;
             },
+            nic_cap_chip_cap => if (data.len >= 8) {
+                work.chip_cap = mcu.get32(data, 0) | @as(u64, mcu.get32(data, 4)) << 32;
+            },
             else => {},
         }
     }
@@ -203,6 +208,7 @@ fn capability(work: *Work) Error!void {
 const nic_cap_mac_addr = 0x07;
 const nic_cap_phy = 0x08;
 const nic_cap_6g = 0x18;
+const nic_cap_chip_cap = 0x20;
 
 /// The chip left quiet: no interrupts, the engine stopped, the Wi-Fi part
 /// reset.

@@ -41,8 +41,8 @@ const Command = _aic.Command;
 
 pub const DEVICE_NAME = _aic.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 5;
-const BUILD_DATE = "07.12.2026";
+const DEVICE_REVISION = 6;
+const BUILD_DATE = "08.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++

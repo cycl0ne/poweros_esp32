@@ -60,7 +60,7 @@ const config_file = @import("config.zig");
 const Config = config_file.Config;
 
 pub const COMMAND_NAME = "AddNetInterface";
-const VERSION_STRING = "\x00$VER: AddNetInterface 1.11 (07.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: AddNetInterface 1.12 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "NAME/M,ALL/S,QUIET/S,TIMEOUT/K/N,NOWAIT/S";
@@ -86,7 +86,7 @@ const MSG_IPV6 = "%s: IPv6 is AUTO, FIXED or OFF, not '%s', in %s, line %u colum
 const MSG_INTERFACEID = "%s: InterfaceID is STABLE or EUI64, not '%s', in %s, line %u column %u\n";
 const MSG_YESNO = "%s: PrivacyAddresses is YES or NO, not '%s', in %s, line %u column %u\n";
 const MSG_START = "%s: Start is BOOT or DEVICE, not '%s', in %s, line %u column %u\n";
-const MSG_BAND = "%s: Band is 2.4, 5, 2.4,5 or ALL, not '%s', in %s, line %u column %u\n";
+const MSG_BAND = "%s: Band is 2.4, 5, 6, a list of them such as 5,6, or ALL, not '%s', in %s, line %u column %u\n";
 const MSG_MISSING = "%s: %s says nothing about its %s\n";
 const MSG_FAILED = "%s: %s could not be added: %s (errno %d)\n";
 const MSG_UP = "%s: %s/%u on %s\n";

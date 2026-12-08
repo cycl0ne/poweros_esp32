@@ -9,14 +9,16 @@
 //! network of that name - with PASSPHRASE for a protected one, or else the
 //! passphrase kept for it in ENVARC:Sys/net/networks/<name> - and waits
 //! up to 15 seconds for the station to be on it, then says which access
-//! point it took, on which channel and how strong. BAND says which bands
-//! that access point may be on: `2.4`, `5`, both as `2.4,5`, or `ALL`
-//! (what a join without it takes); given without JOIN, it changes them for
-//! the network the radio was asked to join, which a station on another
-//! band leaves for one on them. SCAN - what it does when given nothing
+//! point it took, on which channel of which band and how strong. BAND
+//! says which bands that access point may be on: `2.4`, `5`, `6`, a list
+//! of them such as `2.4,5`, or `ALL` (what a join without it takes);
+//! given without JOIN, it changes them for the network the radio was
+//! asked to join, which a station on another band leaves for one on them. SCAN - what it does when given nothing
 //! else - asks the radio for the networks in range and prints one line
-//! each: the name, the access point's address, the channel, the signal in
-//! dBm, and how a station joins it.
+//! each: the name, the access point's address, its band (`2.4`, `5` or
+//! `6`; `-` from a device that does not say), the channel, the signal in
+//! dBm, and how a station joins it (`OWE`: open, its traffic encrypted
+//! with a key made for it, no passphrase).
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -30,7 +32,7 @@ const UtilityBase = sdk.interface.utility.UtilityBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Wireless";
-const VERSION_STRING = "\x00$VER: Wireless 1.3 (07.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Wireless 1.5 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "DEVICE/K,UNIT/K/N,SCAN/S,JOIN/K,PASSPHRASE/K,BAND/K,LEAVE/S";
@@ -52,15 +54,16 @@ const default_device = "networks/esp32s3wifi.device";
 const MSG_NODEVICE = "Can't open %s unit %u: error %d\n";
 const MSG_FAILED = "%s failed: error %d, wire error %u\n";
 const MSG_SCANNING = "Scanning...\n";
-const MSG_HEADER = "Network                          Access point       Chan Signal Security\n";
-const MSG_NETWORK = "%-32s %s %4lu %4ld   %s\n";
+const MSG_HEADER = "Network                          Access point      Band Chan Signal Security\n";
+const MSG_NETWORK = "%-32s %s %4s %4lu %6ld %s\n";
 const MSG_NONE = "No networks in range\n";
 const MSG_BREAK = "***Break\n";
 const MSG_LEFT = "Left the network\n";
 const MSG_JOINING = "Joining %s...\n";
 const MSG_JOINED = "On %s through %s, channel %lu, %ld dBm\n";
+const MSG_JOINED_BAND = "On %s through %s, channel %lu of %s GHz, %ld dBm\n";
 const MSG_NOLINK = "Not on %s after 15 seconds\n";
-const MSG_BAND = "BAND is 2.4, 5, 2.4,5 or ALL, not '%s'\n";
+const MSG_BAND = "BAND is 2.4, 5, 6, a list of them such as 2.4,5, or ALL, not '%s'\n";
 const MSG_BANDS = "The bands changed\n";
 
 /// The device's copy calls: nothing is read or written here, but the
@@ -93,12 +96,13 @@ fn authText(mode: usize) [*:0]const u8 {
         wireless.S2AUTH_WPA3_PSK => "WPA3",
         wireless.S2AUTH_WPA2_WPA3_PSK => "WPA2/WPA3",
         wireless.S2AUTH_ENTERPRISE => "enterprise",
+        wireless.S2AUTH_OWE => "OWE",
         else => "other",
     };
 }
 
-/// The bands BAND names (S2BANDF_*): `2.4` and `5`, each with `GHz`
-/// after it or not, one or both with a comma between, or `ALL` - 0, any
+/// The bands BAND names (S2BANDF_*): `2.4`, `5` and `6`, each with `GHz`
+/// after it or not, one or more with a comma between, or `ALL` - 0, any
 /// band. Null for anything else.
 fn bandsOf(text: [*:0]const u8) ?u32 {
     var length: usize = 0;
@@ -114,6 +118,8 @@ fn bandsOf(text: [*:0]const u8) ?u32 {
             bands |= wireless.S2BANDF_2GHZ;
         } else if (sameWord(item, "5") or sameWord(item, "5GHZ")) {
             bands |= wireless.S2BANDF_5GHZ;
+        } else if (sameWord(item, "6") or sameWord(item, "6GHZ")) {
+            bands |= wireless.S2BANDF_6GHZ;
         } else return null;
         start = at + 1;
     }
@@ -169,8 +175,9 @@ fn scanNetworks(sys: *ExecBase, dl: *DosBase, utility: *UtilityBase, req: *net.I
         const channel: u64 = utility.GetTagData(wireless.S2INFO_Channel, 0, tags);
         const signal: i64 = @as(isize, @bitCast(utility.GetTagData(wireless.S2INFO_Signal, 0, tags)));
         const auth = utility.GetTagData(wireless.S2INFO_AuthMode, wireless.S2AUTH_OTHER, tags);
+        const band = bandText(utility.GetTagData(wireless.S2INFO_Bands, 0, tags)) orelse "-";
         var text: [18]u8 = undefined;
-        _ = Printf(dl, MSG_NETWORK, .{ ssid, hardwareText(bssid, &text), channel, signal, authText(auth) });
+        _ = Printf(dl, MSG_NETWORK, .{ ssid, hardwareText(bssid, &text), band, channel, signal, authText(auth) });
     }
     return dos.RETURN_OK;
 }
@@ -200,8 +207,23 @@ fn showNetwork(sys: *ExecBase, dl: *DosBase, utility: *UtilityBase, req: *net.IO
     const channel: u64 = utility.GetTagData(wireless.S2INFO_Channel, 0, tags);
     const signal: i64 = @as(isize, @bitCast(utility.GetTagData(wireless.S2INFO_Signal, 0, tags)));
     var text: [18]u8 = undefined;
-    _ = Printf(dl, MSG_JOINED, .{ ssid, hardwareText(bssid, &text), channel, signal });
+    if (bandText(utility.GetTagData(wireless.S2INFO_Bands, 0, tags))) |band| {
+        _ = Printf(dl, MSG_JOINED_BAND, .{ ssid, hardwareText(bssid, &text), channel, band, signal });
+    } else {
+        _ = Printf(dl, MSG_JOINED, .{ ssid, hardwareText(bssid, &text), channel, signal });
+    }
     return true;
+}
+
+/// A network's band (one S2BANDF_* bit) as BAND names it; null for none,
+/// or for more than one.
+fn bandText(band: usize) ?[*:0]const u8 {
+    return switch (band) {
+        wireless.S2BANDF_2GHZ => "2.4",
+        wireless.S2BANDF_5GHZ => "5",
+        wireless.S2BANDF_6GHZ => "6",
+        else => null,
+    };
 }
 
 /// The network `name` joined on an access point of `bands` (0 for any),

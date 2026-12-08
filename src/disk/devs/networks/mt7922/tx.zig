@@ -33,6 +33,7 @@ const mcu = @import("mcu.zig");
 const dma = @import("dma.zig");
 const station = @import("station.zig");
 const join = @import("join.zig");
+const frames = @import("frames.zig");
 const Work = _mt.Work;
 
 const slots = _mt.tx_data_count;
@@ -99,7 +100,9 @@ pub fn frameBuffer(work: *Work) ?[]u8 {
 }
 
 /// The management frame of `length` bytes in the frame buffer sent, to
-/// the table entry `wcid`, at the chip's fixed `rate`.
+/// the table entry `wcid`, at the chip's fixed `rate`. One whose header
+/// has the protected bit is encrypted by the chip with the entry's
+/// pairwise key.
 pub fn sendManagement(work: *Work, length: usize, wcid: u16, rate: u16) void {
     const block = work.tx_data.nextBuffer();
     const frame = block[block_bytes..][0..length];
@@ -112,7 +115,8 @@ pub fn sendManagement(work: *Work, length: usize, wcid: u16, rate: u16) void {
     var word2 = TXD2_FIX_RATE | TXD2_HTC_VLD | frame_type << TXD2_FRAME_TYPE_SHIFT | sub_type;
     if (frame[4] & 1 != 0) word2 |= TXD2_MULTICAST;
     mcu.put32(block, 8, word2);
-    mcu.put32(block, 12, TXD3_REM_TX_COUNT | TXD3_BA_DISABLE);
+    const protect = frame[1] & frames.FC1_PROTECTED != 0;
+    mcu.put32(block, 12, TXD3_REM_TX_COUNT | TXD3_BA_DISABLE | if (protect) TXD3_PROTECT_FRAME else 0);
     mcu.put32(block, 20, PID_NO_STATUS);
     mcu.put32(block, 24, TXD6_FIXED_BW | @as(u32, rate) << TXD6_TX_RATE_SHIFT);
     mcu.put32(block, 28, frame_type << TXD7_TYPE_SHIFT | sub_type << TXD7_SUB_TYPE_SHIFT | @as(u32, spreading(work)) << TXD7_SPE_IDX_SHIFT);

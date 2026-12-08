@@ -361,7 +361,7 @@ fn staConnect(bssid: ?[*]u8) callconv(.c) c_int {
     // CCMP for what the station sends, PSK, and the station's own
     // capabilities - no protected management frames.
     const wb = base.wpa_base orelse return refuse(base, "there is no wpa.library");
-    station.own_ie_len = wb.StationElement(&station.ap_ie, station.own_ie[element_offset..].ptr, wpa.WPA_ELEMENT_MAX);
+    station.own_ie_len = wb.StationElement(&station.ap_ie, null, wpa.WPA_AKM_PSK, station.own_ie[element_offset..].ptr, wpa.WPA_ELEMENT_MAX);
     if (station.own_ie_len == 0) return refuse(base, "the network asks for a security it can't do (WPA2-Personal with CCMP is)");
     if (esp_wifi_set_appie_internal(appie_rsn, &station.own_ie, @intCast(station.own_ie_len), 1) != 0) {
         return refuse(base, "the radio would not take its RSN element");

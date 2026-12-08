@@ -137,9 +137,9 @@ const grid_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-templ
 /// `animation`'s longhands: those its items give, in the grammar's
 /// order, then those it sets to their initial values.
 const animation_longhands: []const []const u8 = &.{
-    "animation-duration",    "animation-timing-function", "animation-delay",       "animation-iteration-count",
-    "animation-direction",   "animation-fill-mode",       "animation-play-state",  "animation-name",
-    "animation-timeline",    "animation-range-start",     "animation-range-end",   "animation-composition",
+    "animation-duration",  "animation-timing-function", "animation-delay",      "animation-iteration-count",
+    "animation-direction", "animation-fill-mode",       "animation-play-state", "animation-name",
+    "animation-timeline",  "animation-range-start",     "animation-range-end",  "animation-composition",
 };
 
 /// `transition`'s longhands, in the grammar's order.
@@ -1945,8 +1945,8 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
     }
     if (n == 0) return false;
     const names = [_][]const u8{
-        "background-image",      "background-position-x", "background-position-y", "background-size",
-        "background-repeat",     "background-attachment", "background-origin",     "background-clip",
+        "background-image",  "background-position-x", "background-position-y", "background-size",
+        "background-repeat", "background-attachment", "background-origin",     "background-clip",
     };
     var lists: [names.len]ListValue = @splat(.{});
     defer for (&lists) |*list| list.deinit(memory);
@@ -1993,8 +1993,8 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
         const at = matches[g];
         const comma = if (k > 0) matches[commas[k]] else at;
         const parts = [names.len][]const grammar.Match{
-            image,      sides.x[0..sides.x_len], sides.y[0..sides.y_len], size,
-            repeat,     attachment,              boxes[0],                if (box_count == 2) boxes[1] else boxes[0],
+            image,  sides.x[0..sides.x_len], sides.y[0..sides.y_len], size,
+            repeat, attachment,              boxes[0],                if (box_count == 2) boxes[1] else boxes[0],
         };
         for (&lists, parts) |*list, item| try list.item(memory, comma, at, item);
     }

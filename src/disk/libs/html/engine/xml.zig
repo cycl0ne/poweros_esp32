@@ -1572,6 +1572,5 @@ test "a fragment read in its element, with the prefixes in scope there" {
 }
 
 test "a select's chosen option shown in its selectedcontent, as in HTML" {
-    try expectXml("<select xmlns=\"http://www.w3.org/1999/xhtml\"><button><selectedcontent/></button><option>A</option><option selected=\"\">B<b>!</b></option></select>",
-        "<select{h} xmlns{n}=\"http://www.w3.org/1999/xhtml\"><button{h}><selectedcontent{h}>B<b{h}>!</></></><option{h}>A</><option{h} selected=\"\">B<b{h}>!</></></>");
+    try expectXml("<select xmlns=\"http://www.w3.org/1999/xhtml\"><button><selectedcontent/></button><option>A</option><option selected=\"\">B<b>!</b></option></select>", "<select{h} xmlns{n}=\"http://www.w3.org/1999/xhtml\"><button{h}><selectedcontent{h}>B<b{h}>!</></></><option{h}>A</><option{h} selected=\"\">B<b{h}>!</></></>");
 }

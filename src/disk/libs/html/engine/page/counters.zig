@@ -394,10 +394,10 @@ test "counter styles and markers" {
     const t = std.testing;
     var room: [32]u8 = undefined;
     const cases = [_]struct { []const u8, i32, []const u8 }{
-        .{ "decimal", 7, "7. " },          .{ "lower-roman", 14, "xiv. " }, .{ "upper-roman", 1999, "MCMXCIX. " },
-        .{ "lower-alpha", 28, "ab. " },    .{ "upper-alpha", 1, "A. " },    .{ "disc", 3, "\u{2022} " },
-        .{ "lower-greek", 25, "αα. " },    .{ "unknown", -3, "-3. " },      .{ "decimal-leading-zero", 5, "05. " },
-        .{ "none", 1, "" },
+        .{ "decimal", 7, "7. " },       .{ "lower-roman", 14, "xiv. " },        .{ "upper-roman", 1999, "MCMXCIX. " },
+        .{ "lower-alpha", 28, "ab. " }, .{ "upper-alpha", 1, "A. " },           .{ "disc", 3, "\u{2022} " },
+        .{ "lower-greek", 25, "αα. " },
+        .{ "unknown", -3, "-3. " },     .{ "decimal-leading-zero", 5, "05. " }, .{ "none", 1, "" },
     };
     for (cases) |case| {
         var w = Writer{ .buffer = &room };

@@ -563,22 +563,21 @@ const attribute_names = names: {
 const hint_names = names: {
     var table: [name_count]?[*:0]const u8 = @splat(null);
     const all = [_]Name{
-        .fill,                     .@"fill-opacity",       .@"fill-rule",                .stroke,
-        .@"stroke-width",          .@"stroke-opacity",     .@"stroke-linecap",           .@"stroke-linejoin",
-        .@"stroke-miterlimit",     .@"stroke-dasharray",   .@"stroke-dashoffset",        .opacity,
-        .color,                    .display,               .visibility,                  .@"stop-color",
-        .@"stop-opacity",          .filter,                .@"clip-path",                .mask,
-        .@"clip-rule",             .@"mask-type",          .overflow,
-        .@"font-family",           .@"font-size",          .@"font-weight",              .@"font-style",
-        .@"text-anchor",           .@"letter-spacing",     .@"word-spacing",             .@"text-decoration",
-        .@"white-space",           .@"background-color",   .@"flood-opacity",            .@"paint-order",
-        .@"lighting-color",        .@"flood-color",        .@"color-interpolation-filters", .@"color-interpolation",
-        .@"image-rendering",       .@"shape-rendering",    .@"marker-start",             .@"marker-mid",
-        .@"marker-end",            .@"dominant-baseline",  .@"alignment-baseline",       .@"baseline-shift",
-        .@"writing-mode",          .@"text-rendering",     .@"font-variant",             .@"font-stretch",
-        .@"font-variation-settings", .@"font-optical-sizing", .kerning,                  .direction,
-        .@"unicode-bidi",          .@"text-orientation",   .@"glyph-orientation-vertical",
-        .@"transform-origin",
+        .fill,                   .@"fill-opacity",                .@"fill-rule",           .stroke,
+        .@"stroke-width",        .@"stroke-opacity",              .@"stroke-linecap",      .@"stroke-linejoin",
+        .@"stroke-miterlimit",   .@"stroke-dasharray",            .@"stroke-dashoffset",   .opacity,
+        .color,                  .display,                        .visibility,             .@"stop-color",
+        .@"stop-opacity",        .filter,                         .@"clip-path",           .mask,
+        .@"clip-rule",           .@"mask-type",                   .overflow,               .@"font-family",
+        .@"font-size",           .@"font-weight",                 .@"font-style",          .@"text-anchor",
+        .@"letter-spacing",      .@"word-spacing",                .@"text-decoration",     .@"white-space",
+        .@"background-color",    .@"flood-opacity",               .@"paint-order",         .@"lighting-color",
+        .@"flood-color",         .@"color-interpolation-filters", .@"color-interpolation", .@"image-rendering",
+        .@"shape-rendering",     .@"marker-start",                .@"marker-mid",          .@"marker-end",
+        .@"dominant-baseline",   .@"alignment-baseline",          .@"baseline-shift",      .@"writing-mode",
+        .@"text-rendering",      .@"font-variant",                .@"font-stretch",        .@"font-variation-settings",
+        .@"font-optical-sizing", .kerning,                        .direction,              .@"unicode-bidi",
+        .@"text-orientation",    .@"glyph-orientation-vertical",  .@"transform-origin",
     };
     for (all) |name| table[@intFromEnum(name)] = @tagName(name);
     break :names table;

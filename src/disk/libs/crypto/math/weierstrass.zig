@@ -12,6 +12,13 @@
 //! Multiplication is a Montgomery ladder over every bit of the number:
 //! two points R0 and R1 = R0 + P, exchanged by a mask before and after
 //! each step, so the work is one addition and one doubling a bit, always.
+//!
+//! Both primes are 3 modulo 4, so a square root is one power,
+//! v^((p+1)/4), checked by squaring it back: that gives a compressed
+//! point's y and tells whether a number is a square, in the same steps
+//! for every number. The simplified SWU map (RFC 9380 6.6.2) takes a
+//! number of the field to a point the same way, with the constant Z the
+//! RFC gives each curve: what a hash to the curve is built on.
 
 const field = @import("field.zig");
 
@@ -23,6 +30,7 @@ pub fn Curve(
     comptime b_value: comptime_int,
     comptime gx: comptime_int,
     comptime gy: comptime_int,
+    comptime sswu_z: comptime_int,
 ) type {
     return struct {
         const Self = @This();
@@ -37,6 +45,15 @@ pub fn Curve(
         pub const point_bytes = 1 + 2 * bytes;
 
         const b = Fp.constant(b_value);
+        const prime = Fp.modulus_value;
+        comptime {
+            if (prime % 4 != 3) @compileError("a square root here is a power: the prime must be 3 modulo 4");
+        }
+        /// The simplified SWU map's constants (A = -3): Z, -B/A and
+        /// B/(Z A).
+        const z = Fp.constant(prime + sswu_z);
+        const minus_b_over_a = Fp.constant(b_value * inverseOf(3, prime) % prime);
+        const b_over_z_a = Fp.constant(b_value * inverseOf(-3 * sswu_z, prime) % prime);
 
         pub const Point = struct {
             x: Fe,
@@ -187,6 +204,75 @@ pub fn Curve(
             return r;
         }
 
+        /// -p: the same x, the y negated.
+        pub fn negate(p: *const Point) Point {
+            return .{ .x = p.x, .y = Fp.negate(&p.y), .z = p.z };
+        }
+
+        /// x^3 - 3x + b: the y^2 of the points with that x.
+        fn rightSide(x: *const Fe) Fe {
+            var right = Fp.square(x);
+            right = Fp.mul(&right, x);
+            const three_x = Fp.add(x, &twice(x));
+            right = Fp.sub(&right, &three_x);
+            return Fp.add(&right, &b);
+        }
+
+        /// A square root of `value` into `root`, and whether there is one:
+        /// all ones if `root` squared is `value`, else 0 (`root` is then
+        /// of no use). One power and one square, whatever the value.
+        fn squareRoot(value: *const Fe, root: *Fe) u32 {
+            root.* = Fp.powPublic(value, (prime + 1) / 4);
+            const back = Fp.square(root);
+            return Fp.equalMask(&back, value);
+        }
+
+        /// The root of `value` whose parity is `odd` (1 or 0) once out of
+        /// Montgomery form: `root` or its negation, chosen by a mask.
+        fn rootOfParity(root: *const Fe, odd: u32) Fe {
+            const flip = 0 -% ((Fp.isOdd(root) ^ odd) & 1);
+            const negated = Fp.negate(root);
+            return Fp.select(flip, &negated, root);
+        }
+
+        /// The point with the x-coordinate `x_bytes` (most significant
+        /// first) whose y is odd for `odd` 1 and even for 0: a compressed
+        /// point's (SEC 1, 2.3.4). Null when x is not below the prime or
+        /// x^3 - 3x + b is no square, so that no point has that x. The
+        /// steps are the same for every x below the prime.
+        pub fn decompress(x_bytes: *const [bytes]u8, odd: u32) ?Point {
+            const x = Fp.fromBytesBig(x_bytes) orelse return null;
+            var root: Fe = undefined;
+            const found = squareRoot(&rightSide(&x), &root);
+            const y = rootOfParity(&root, odd);
+            if (found == 0) return null;
+            return .{ .x = x, .y = y, .z = Fp.one };
+        }
+
+        /// The simplified SWU map (RFC 9380 6.6.2) of `u`, a number of the
+        /// field: x1 = (-B/A) (1 + 1 / (Z^2 u^4 + Z u^2)), or B/(Z A) where
+        /// that divides by zero; x2 = Z u^2 x1; the x whose right side is a
+        /// square, with the root whose parity is u's. Every choice is a
+        /// mask: the steps are the same for every u.
+        pub fn mapToCurve(u: *const Fe) Point {
+            const u_squared = Fp.square(u);
+            const z_u2 = Fp.mul(&z, &u_squared);
+            var denominator = Fp.square(&z_u2);
+            denominator = Fp.add(&denominator, &z_u2);
+            const inverse = Fp.invert(&denominator);
+            const plus_one = Fp.add(&inverse, &Fp.one);
+            var x1 = Fp.mul(&minus_b_over_a, &plus_one);
+            x1 = Fp.select(Fp.isZeroMask(&inverse), &b_over_z_a, &x1);
+            const x2 = Fp.mul(&z_u2, &x1);
+            var root1: Fe = undefined;
+            var root2: Fe = undefined;
+            const square1 = squareRoot(&rightSide(&x1), &root1);
+            _ = squareRoot(&rightSide(&x2), &root2);
+            const x = Fp.select(square1, &x1, &x2);
+            const root = Fp.select(square1, &root1, &root2);
+            return .{ .x = x, .y = rootOfParity(&root, Fp.isOdd(u)), .z = Fp.one };
+        }
+
         /// Whether a point is the point at infinity.
         pub fn isInfinity(p: *const Point) bool {
             return Fp.isZeroMask(&p.z) != 0;
@@ -198,14 +284,8 @@ pub fn Curve(
             if (encoded.len != point_bytes or encoded[0] != 4) return null;
             const x = Fp.fromBytesBig(encoded[1..][0..bytes]) orelse return null;
             const y = Fp.fromBytesBig(encoded[1 + bytes ..][0..bytes]) orelse return null;
-            // y^2 = x^3 - 3x + b
             const left = Fp.square(&y);
-            var right = Fp.square(&x);
-            right = Fp.mul(&right, &x);
-            const three_x = Fp.add(&x, &twice(&x));
-            right = Fp.sub(&right, &three_x);
-            right = Fp.add(&right, &b);
-            if (Fp.equalMask(&left, &right) == 0) return null;
+            if (Fp.equalMask(&left, &rightSide(&x)) == 0) return null;
             return .{ .x = x, .y = y, .z = Fp.one };
         }
 
@@ -228,20 +308,42 @@ pub fn Curve(
     };
 }
 
-/// P-256 (secp256r1), FIPS 186-5 and SEC 2.
+/// 1 / value modulo a prime, at compile time (Euclid's algorithm,
+/// extended); `value` may be negative.
+fn inverseOf(comptime value: comptime_int, comptime modulus: comptime_int) comptime_int {
+    @setEvalBranchQuota(100_000);
+    var old_r = @mod(value, modulus);
+    var r = modulus;
+    var old_s = 1;
+    var s = 0;
+    while (r != 0) {
+        const quotient = @divFloor(old_r, r);
+        const next_r = old_r - quotient * r;
+        old_r = r;
+        r = next_r;
+        const next_s = old_s - quotient * s;
+        old_s = s;
+        s = next_s;
+    }
+    return @mod(old_s, modulus);
+}
+
+/// P-256 (secp256r1), FIPS 186-5 and SEC 2; Z = -10 for the SWU map.
 pub const P256 = Curve(
     field.Field(8, (1 << 256) - (1 << 224) + (1 << 192) + (1 << 96) - 1),
     0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551,
     0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B,
     0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
     0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5,
+    -10,
 );
 
-/// P-384 (secp384r1).
+/// P-384 (secp384r1); Z = -12.
 pub const P384 = Curve(
     field.Field(12, (1 << 384) - (1 << 128) - (1 << 96) + (1 << 32) - 1),
     0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973,
     0xB3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF,
     0xAA87CA22BE8B05378EB1C71EF320AD746E1D3B628BA79B9859F741E082542A385502F25DBF55296C3A545E3872760AB7,
     0x3617DE4A96262C6F5D9E98BF9292DC29F8F41DBD289A147CE9DA3113B5F0B8C00A60B1CE1D7E819D7A431D7C90EA0E5F,
+    -12,
 );

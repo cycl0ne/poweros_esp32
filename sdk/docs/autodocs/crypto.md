@@ -1,9 +1,9 @@
 # crypto.library
 
-crypto.library's functions: random bytes, hashes, HMAC, HKDF, AES and
-modular exponentiation on the chip's own engines; ChaCha20 and
-Poly1305; key agreement and signatures on X25519, Ed25519, P-256 and
-P-384, and RSA signatures.
+crypto.library's functions: random bytes, hashes, HMAC, HKDF, AES,
+AES-CMAC and modular exponentiation on the chip's own engines; ChaCha20
+and Poly1305; key agreement and signatures on X25519, Ed25519, P-256
+and P-384, the P-curves' points and scalars, and RSA signatures.
 A hash, an HMAC or a cipher under way is a context the caller keeps
 (sdk.crypto); a call that can fail answers 0 or a CRYPTOERR_* code.
 
@@ -11,8 +11,12 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [AddPoints](#addpoints) - Adds two points of a P-curve: the curve's group operation.
+- [AddScalars](#addscalars) - Adds two scalars of a P-curve modulo the order of its generator.
+- [CmacPieces](#cmacpieces) - AES-CMAC (RFC 4493, NIST SP 800-38B) with a key over a message given in any number of pieces.
 - [CryptoEngines](#cryptoengines) - Says which work runs on hardware here - an engine of the chip's, or the core's own instructions - and so which algorithms are the fast ones.
 - [Decapsulate](#decapsulate) - Takes the secret out of a ciphertext Encapsulate made for one's own public key.
+- [DecodePoint](#decodepoint) - Reads a point of a P-curve in any of the forms it is sent in, checks that it lies on the curve, and writes it uncompressed - the form the other point calls take.
 - [Encapsulate](#encapsulate) - Makes a secret for the owner of a public key, and the ciphertext that gives it to them: they take it out with Decapsulate, and nobody else can.
 - [FinishGmac](#finishgmac) - Ends a GMAC: its tag, and the context wiped.
 - [FinishHash](#finishhash) - Ends a hash and writes its digest.
@@ -27,11 +31,15 @@ Generated from the source by `./zig build autodoc`.
 - [InitHmac](#inithmac) - Sets up a context for a new HMAC with one hash algorithm and a key.
 - [KemKeyPair](#kemkeypair) - Makes a key pair for a key encapsulation mechanism: a public key that others encapsulate secrets to, and the private key that takes them out again.
 - [MakeKeyPair](#makekeypair) - Makes a key pair on a curve: a private key from the chip's random number generator, and the public key that goes with it.
+- [MapToCurve](#maptocurve) - Takes a number to a point of a P-curve by the simplified Shallue-van de Woestijne-Ulas map: the step of a hash to the curve that turns a hash's output into a point, with no point's discrete logarithm known.
 - [ModExp](#modexp) - Raises a number to a power modulo another.
+- [MultiplyPoint](#multiplypoint) - Multiplies a point of a P-curve, or the curve's generator, by a number: the scalar multiplication every protocol on the curve is built from.
+- [NegatePoint](#negatepoint) - Negates a point of a P-curve: the point that added to it gives the point at infinity.
 - [OpenChaChaPoly](#openchachapoly) - Checks a message's ChaCha20-Poly1305 tag and, if it is right, decrypts it.
 - [OpenGcm](#opengcm) - Checks a message's AES-GCM tag and, if it is right, decrypts it.
 - [Poly1305Pieces](#poly1305pieces) - Poly1305 (RFC 8439, 2.5) with a one-time key over a message given in any number of pieces.
 - [RandomBytes](#randombytes) - Fills a buffer with random bytes.
+- [ReduceScalar](#reducescalar) - Makes a number a scalar of a P-curve: a number below the order of the curve's generator, as long as a coordinate.
 - [SealChaChaPoly](#sealchachapoly) - Encrypts a message with ChaCha20-Poly1305 (RFC 8439) and writes its tag.
 - [SealGcm](#sealgcm) - Encrypts a message with AES-GCM and writes its tag.
 - [SharedSecret](#sharedsecret) - Works out the secret one's own private key shares with the owner of a public key: Diffie-Hellman on a curve.
@@ -41,6 +49,219 @@ Generated from the source by `./zig build autodoc`.
 - [UpdateHash](#updatehash) - Adds bytes to a hash under way.
 - [UpdateHmac](#updatehmac) - Adds bytes to an HMAC under way.
 - [VerifySignature](#verifysignature) - Checks a signature with a public key: RSA in both its encodings, ECDSA on P-256 and P-384, and Ed25519.
+
+## AddPoints
+
+Adds two points of a P-curve: the curve's group operation.
+
+**SYNOPSIS**
+
+```zig
+fn AddPoints(cb: *CryptoBase, curve: u32, first: *const anyopaque, second: *const anyopaque, result: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -148.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `first`, `second`: the points, uncompressed (`publicLength(curve)`
+  bytes each); they may be the same point.
+- `result`: room for `publicLength(curve)` bytes; it may be the same
+  memory as either point.
+
+**RESULT**
+
+CRYPTOERR_OK, with the sum written uncompressed; CRYPTOERR_ALGORITHM
+for a curve that is not a P-curve; CRYPTOERR_KEY for a point not on
+the curve, or a sum that is the point at infinity (a point and its
+negation) - nothing is written then.
+
+**BEHAVIOR**
+
+The complete addition formulas for a = -3: one sequence of field
+operations for any two points, equal ones included, so the work does
+not show which they were. Both points are checked to lie on the
+curve first.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; the sum is the caller's.
+
+**NOTES**
+
+802.11's hash to element adds the two points MapToCurve gives (PT =
+P1 + P2), and SAE's shared secret is the peer's scalar times the
+password element plus the peer's element, times one's own random
+number.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MultiplyPoint`, `NegatePoint`, `MapToCurve`
+
+**EXAMPLES**
+
+```zig
+var sum: [65]u8 = undefined;
+if (cb.AddPoints(crypto.CURVE_P256, &first, &second, &sum) != crypto.CRYPTOERR_OK) return error.Infinity;
+```
+
+## AddScalars
+
+Adds two scalars of a P-curve modulo the order of its generator.
+
+**SYNOPSIS**
+
+```zig
+fn AddScalars(cb: *CryptoBase, curve: u32, first: *const anyopaque, second: *const anyopaque, sum: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -164.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `first`, `second`: the scalars, `privateLength(curve)` bytes each,
+  most significant first. Any values: each is taken modulo the order.
+- `sum`: room for `privateLength(curve)` bytes; it may be the same
+  memory as either scalar.
+
+**RESULT**
+
+CRYPTOERR_OK, with the sum written, most significant byte first, 0 to
+the order less one; CRYPTOERR_ALGORITHM for a curve that is not a
+P-curve - nothing is written then.
+
+**BEHAVIOR**
+
+Each scalar is reduced modulo the order, and the sum is reduced once
+more by a subtraction a mask keeps or drops: the same steps for
+every pair.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated, and what the scalars left in the library is
+wiped before the call returns.
+
+**NOTES**
+
+SAE's commit scalar is its random number plus its mask, and the
+handshake's keys are drawn from the two sides' commit scalars added
+together.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ReduceScalar`, `MultiplyPoint`
+
+**EXAMPLES**
+
+```zig
+var commit_scalar: [32]u8 = undefined;
+_ = cb.AddScalars(crypto.CURVE_P256, &random, &mask, &commit_scalar);
+```
+
+## CmacPieces
+
+AES-CMAC (RFC 4493, NIST SP 800-38B) with a key over a message given in any number of pieces.
+
+**SYNOPSIS**
+
+```zig
+fn CmacPieces(cb: *CryptoBase, key: *const anyopaque, key_length: u32, pieces: ?[*]const Bytes, count: u32, mac: *[16]u8) i32
+```
+
+**SINCE**
+
+2.14. LVO -168.
+
+**INPUTS**
+
+- `key`: the AES key.
+- `key_length`: 16 (AES-128-CMAC) or 32 (AES-256-CMAC).
+- `pieces`: `count` pieces of the message, in order; null when
+  `count` is 0. A piece may be empty, its `bytes` then null.
+- `count`: how many pieces; 0 for the empty message.
+- `mac`: where the CMAC_TAG (16) bytes of the MAC go.
+
+**RESULT**
+
+CRYPTOERR_OK, with the MAC written; CRYPTOERR_KEY for a key length
+AES does not take; CRYPTOERR_LENGTH for `pieces` null with `count`
+above 0, or a piece with bytes to read and `bytes` null - nothing is
+written then.
+
+**BEHAVIOR**
+
+The two subkeys come from the key's encryption of the zero block,
+doubled once and twice in GF(2^128). The message runs through AES in
+CBC from a zero block, the last block exclusive-ored with the first
+subkey when it is whole, and padded with 80 00 ... and exclusive-ored
+with the second when it is not (the empty message included). The
+last block is held back until the pieces end, so how the message is
+cut makes no difference.
+
+**CONTEXT**
+
+- Waits: for the AES engine, while another task has it.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; the subkeys and the chaining block are wiped
+before the call returns.
+
+**NOTES**
+
+802.11 uses it twice: the MIC of the EAPOL-Key frames of a
+handshake whose key management is SAE (AES-128-CMAC under the KCK),
+and BIP-CMAC-128, the MIC that protects broadcast management frames
+(the first 8 bytes of AES-128-CMAC under the IGTK). The MAC is
+compared by the caller, every byte of it, whatever the first
+difference.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HmacPieces`, `InitGmac`, `Poly1305Pieces`
+
+**EXAMPLES**
+
+```zig
+var mic: [crypto.CMAC_TAG]u8 = undefined;
+const pieces = [_]crypto.Bytes{ .of(&aad), .of(body) };
+if (cb.CmacPieces(&igtk, 16, &pieces, pieces.len, &mic) != crypto.CRYPTOERR_OK) return error.Mic;
+```
 
 ## CryptoEngines
 
@@ -179,6 +400,85 @@ None known.
 ```zig
 var secret: [crypto.KEM_SECRET]u8 = undefined;
 _ = cb.Decapsulate(crypto.KEM_MLKEM768, &private_key, &crypto.Bytes.of(ciphertext), &secret);
+```
+
+## DecodePoint
+
+Reads a point of a P-curve in any of the forms it is sent in, checks that it lies on the curve, and writes it uncompressed - the form the other point calls take.
+
+**SYNOPSIS**
+
+```zig
+fn DecodePoint(cb: *CryptoBase, curve: u32, encoded: *const Bytes, point: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -140.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `encoded`: the point, as one of
+  - uncompressed (SEC 1, 2.3.3): 04, X, Y - `publicLength(curve)`
+    bytes;
+  - compressed: 02 for an even Y or 03 for an odd one, then X - one
+    byte and a coordinate's (`privateLength(curve)`);
+  - X and Y alone, without the 04 - two coordinates' bytes, as
+    802.11's SAE carries an element.
+- `point`: room for `publicLength(curve)` bytes; it may be the same
+  memory as `encoded`'s bytes.
+
+**RESULT**
+
+CRYPTOERR_OK, with the point written uncompressed; CRYPTOERR_ALGORITHM
+for a curve that is not a P-curve; CRYPTOERR_KEY for a length or a
+first byte that is none of the forms, a coordinate not below the
+field's prime, an X and Y that do not satisfy the curve's equation,
+or a compressed X that no point of the curve has - nothing is written
+then.
+
+**BEHAVIOR**
+
+A compressed point's Y is the square root of X^3 - 3X + B whose
+parity the first byte names: one power (the primes are 3 modulo 4)
+and a square to check it, in the same steps for every X. Whether the
+call succeeds is the one thing that depends on X: so the call also
+answers whether X^3 - 3X + B is a square, which is what SAE's
+hunting and pecking asks of each candidate.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; the point is the caller's.
+
+**NOTES**
+
+A peer's point goes through this call before any secret is multiplied
+by it: one not on the curve is how a key is drawn out of the replies
+to it. MultiplyPoint, AddPoints and NegatePoint check their points
+the same way, in the uncompressed form alone.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MultiplyPoint`, `AddPoints`, `MapToCurve`, `SharedSecret`
+
+**EXAMPLES**
+
+```zig
+// An SAE commit's element: X and Y of 32 bytes each.
+var element: [65]u8 = undefined;
+if (cb.DecodePoint(crypto.CURVE_P256, &crypto.Bytes.of(frame[34..98]), &element) != crypto.CRYPTOERR_OK) return error.BadElement;
 ```
 
 ## Encapsulate
@@ -1171,6 +1471,81 @@ var length: u32 = 0;
 _ = cb.MakeKeyPair(crypto.CURVE_X25519, &private_key, &public_key, &length);
 ```
 
+## MapToCurve
+
+Takes a number to a point of a P-curve by the simplified Shallue-van de Woestijne-Ulas map: the step of a hash to the curve that turns a hash's output into a point, with no point's discrete logarithm known.
+
+**SYNOPSIS**
+
+```zig
+fn MapToCurve(cb: *CryptoBase, curve: u32, value: *const Bytes, point: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -156.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `value`: a number, most significant byte first, 1 to twice a
+  coordinate's bytes long (64 for P-256, 96 for P-384); it is taken
+  modulo the field's prime.
+- `point`: room for `publicLength(curve)` bytes.
+
+**RESULT**
+
+CRYPTOERR_OK, with the point written uncompressed;
+CRYPTOERR_ALGORITHM for a curve that is not a P-curve;
+CRYPTOERR_LENGTH for a value that is empty or too long - nothing is
+written then.
+
+**BEHAVIOR**
+
+The value modulo the prime is u, and the point is RFC 9380's
+map_to_curve_simple_swu(u) (6.6.2) with the RFC's Z: -10 for P-256,
+-12 for P-384. Of the two candidate Xs the first whose X^3 - 3X + B
+is a square is taken, with the root whose parity is u's. Every choice
+is made by a mask: the steps are the same for every value of a given
+length, which a map of a password needs.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated, and nothing of the value is kept.
+
+**NOTES**
+
+802.11's SAE with hash to element (H2E, the only SAE 6 GHz takes)
+makes the password's point PT from two of these: each value is
+HKDF-Expand of the password's seed, olen(p) + olen(p)/2 bytes (48 for
+P-256), and PT is the sum of the two points (AddPoints). RFC 9380's
+hash_to_curve is the same with its own expand_message and a sum of
+two maps too; on these curves clearing the cofactor is nothing.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddPoints`, `HkdfExpand`, `DecodePoint`
+
+**EXAMPLES**
+
+```zig
+var value: [48]u8 = undefined;
+_ = cb.HkdfExpand(crypto.HASH_SHA256, &crypto.Bytes.of(&seed), &crypto.Bytes.of("SAE Hash to Element u1 P1"), &value, value.len);
+var p1: [65]u8 = undefined;
+_ = cb.MapToCurve(crypto.CURVE_P256, &crypto.Bytes.of(&value), &p1);
+```
+
 ## ModExp
 
 Raises a number to a power modulo another.
@@ -1266,6 +1641,144 @@ const s: crypto.Number = .{ .bytes = &signature, .length = 256 };
 const e: crypto.Number = .{ .bytes = &.{ 1, 0, 1 }, .length = 3 };
 const n: crypto.Number = .{ .bytes = &modulus, .length = 256 };
 if (cb.ModExp(&decoded, &s, &e, &n) != crypto.CRYPTOERR_OK) return error.Key;
+```
+
+## MultiplyPoint
+
+Multiplies a point of a P-curve, or the curve's generator, by a number: the scalar multiplication every protocol on the curve is built from.
+
+**SYNOPSIS**
+
+```zig
+fn MultiplyPoint(cb: *CryptoBase, curve: u32, scalar: *const anyopaque, point: ?*const anyopaque, result: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -144.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `scalar`: the number, `privateLength(curve)` bytes, most
+  significant first. Any value: one of the order or more counts as
+  itself modulo the order.
+- `point`: the point, uncompressed (`publicLength(curve)` bytes); null
+  for the curve's generator.
+- `result`: room for `publicLength(curve)` bytes; it may be the same
+  memory as `point`.
+
+**RESULT**
+
+CRYPTOERR_OK, with the product written uncompressed;
+CRYPTOERR_ALGORITHM for a curve that is not a P-curve; CRYPTOERR_KEY
+for a point not on the curve, or a product that is the point at
+infinity (a scalar that is a multiple of the order) - nothing is
+written then.
+
+**BEHAVIOR**
+
+A Montgomery ladder over every bit of the scalar, with complete
+formulas for adding and doubling: one addition and one doubling a
+bit, the same steps whatever the scalar's bits. The point is checked
+to lie on the curve first.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated, and nothing of the scalar is kept.
+
+**NOTES**
+
+SAE (802.11's dragonfly) is built on this: the commit's element is
+the password element times a random mask, negated (NegatePoint), and
+the shared secret a sum of points (AddPoints) times one's own random
+number. On a Ryzen 7 7840HS a P-256 multiplication takes about
+150 us.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddPoints`, `NegatePoint`, `DecodePoint`, `ReduceScalar`,
+`SharedSecret`
+
+**EXAMPLES**
+
+```zig
+var element: [65]u8 = undefined;
+if (cb.MultiplyPoint(crypto.CURVE_P256, &mask, &password_element, &element) != crypto.CRYPTOERR_OK) return error.Commit;
+_ = cb.NegatePoint(crypto.CURVE_P256, &element, &element);
+```
+
+## NegatePoint
+
+Negates a point of a P-curve: the point that added to it gives the point at infinity.
+
+**SYNOPSIS**
+
+```zig
+fn NegatePoint(cb: *CryptoBase, curve: u32, point: *const anyopaque, result: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -152.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `point`: the point, uncompressed (`publicLength(curve)` bytes).
+- `result`: room for `publicLength(curve)` bytes; it may be the same
+  memory as `point`.
+
+**RESULT**
+
+CRYPTOERR_OK, with the negated point written uncompressed;
+CRYPTOERR_ALGORITHM for a curve that is not a P-curve; CRYPTOERR_KEY
+for a point not on the curve - nothing is written then.
+
+**BEHAVIOR**
+
+The same X, and Y taken from the field's prime: (X, p - Y). The point
+is checked to lie on the curve first.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; the point is the caller's.
+
+**NOTES**
+
+SAE's commit sends the inverse of the password element times a
+random mask, so that the mask drops out of the shared secret.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MultiplyPoint`, `AddPoints`
+
+**EXAMPLES**
+
+```zig
+_ = cb.NegatePoint(crypto.CURVE_P256, &element, &element);
 ```
 
 ## OpenChaChaPoly
@@ -1557,6 +2070,84 @@ sampling, or the generator is left with timing noise alone.
 ```zig
 var key: [32]u8 = undefined;
 cb.RandomBytes(&key, key.len);
+```
+
+## ReduceScalar
+
+Makes a number a scalar of a P-curve: a number below the order of the curve's generator, as long as a coordinate.
+
+**SYNOPSIS**
+
+```zig
+fn ReduceScalar(cb: *CryptoBase, curve: u32, how: u32, value: *const Bytes, scalar: *anyopaque) i32
+```
+
+**SINCE**
+
+2.14. LVO -160.
+
+**INPUTS**
+
+- `curve`: CURVE_P256 or CURVE_P384.
+- `how`: SCALAR_REDUCE - the value modulo the order, 0 to the order
+  less one; SCALAR_NONZERO - the value modulo the order less one,
+  plus one: 1 to the order less one.
+- `value`: the number, most significant byte first: 1 to twice a
+  coordinate's bytes for SCALAR_REDUCE, 1 to a coordinate's bytes
+  for SCALAR_NONZERO.
+- `scalar`: room for `privateLength(curve)` bytes; it may be the same
+  memory as `value`'s bytes.
+
+**RESULT**
+
+CRYPTOERR_OK, with the scalar written, most significant byte first;
+CRYPTOERR_ALGORITHM for a curve that is not a P-curve or a `how`
+there is not; CRYPTOERR_LENGTH for a value that is empty or too long
+- nothing is written then.
+
+**BEHAVIOR**
+
+The arithmetic takes the same steps for every value of a given
+length: a reduction by Montgomery multiplications, the subtraction
+SCALAR_NONZERO needs kept or dropped by a mask.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated, and what the value left in the library is
+wiped before the call returns.
+
+**NOTES**
+
+A random scalar is twice a coordinate's random bytes (RandomBytes)
+reduced with SCALAR_REDUCE: the extra bytes leave no bias worth the
+name, where drawing again until a number is below the order would
+take a varying time. 802.11's hash to element takes val modulo the
+order less one, plus one (SCALAR_NONZERO), as the multiple of PT
+that is the password element. Whether a scalar a peer sent is below
+the order is whether SCALAR_REDUCE gives it back unchanged.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddScalars`, `MultiplyPoint`, `RandomBytes`
+
+**EXAMPLES**
+
+```zig
+var random: [64]u8 = undefined;
+cb.RandomBytes(&random, random.len);
+var mask: [32]u8 = undefined;
+_ = cb.ReduceScalar(crypto.CURVE_P256, crypto.SCALAR_REDUCE, &crypto.Bytes.of(&random), &mask);
 ```
 
 ## SealChaChaPoly
