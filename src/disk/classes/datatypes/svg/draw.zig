@@ -137,7 +137,11 @@
 //!   - `writing-mode` sets a text in columns: the ideographs, kana and
 //!     the like upright, the rest turned with the line - or, by
 //!     `text-orientation` or `glyph-orientation-vertical`, every glyph
-//!     upright or every glyph turned (since 1.7).
+//!     upright or every glyph turned (since 1.7). Since 1.14 which
+//!     characters stand upright is Unicode's Vertical_Orientation (UAX
+//!     #50, the SDK's `unicode.verticalOrientation`): those it sets
+//!     upright or in the font's upright form for columns (U, Tu), the
+//!     others turned; 1.7 to 1.13 read a coarser list of blocks.
 //!   - `font-kerning`, `font-variant: small-caps` and `text-rendering:
 //!     optimizeSpeed`, edges not smoothed.
 //!   - A text of both directions is read as Unicode's bidirectional

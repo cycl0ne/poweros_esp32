@@ -631,3 +631,74 @@ test "unicode.wordBreaks: every line of Unicode's WordBreakTest.txt" {
     }
     try testing.expectEqual(@as(usize, 1826), checked);
 }
+
+test "unicode.verticalOrientation: letters turned, ideographs upright, brackets and small kana in the font's form" {
+    const unicode = @import("sdk").utility.unicode;
+    try testing.expectEqual(unicode.VerticalOrientation.rotated, unicode.verticalOrientation('A'));
+    try testing.expectEqual(unicode.VerticalOrientation.rotated, unicode.verticalOrientation(0x0628)); // Arabic beh
+    try testing.expectEqual(unicode.VerticalOrientation.upright, unicode.verticalOrientation(0x00A9)); // ©
+    try testing.expectEqual(unicode.VerticalOrientation.upright, unicode.verticalOrientation(0x65E5)); // 日
+    try testing.expectEqual(unicode.VerticalOrientation.upright, unicode.verticalOrientation(0xAC00)); // 가
+    try testing.expectEqual(unicode.VerticalOrientation.upright, unicode.verticalOrientation(0x1F600)); // an emoji
+    try testing.expectEqual(unicode.VerticalOrientation.upright, unicode.verticalOrientation(0x20000)); // plane 2
+    try testing.expectEqual(unicode.VerticalOrientation.upright, unicode.verticalOrientation(0xE000)); // private use
+    try testing.expectEqual(unicode.VerticalOrientation.transformed_rotated, unicode.verticalOrientation(0x3008)); // 〈
+    try testing.expectEqual(unicode.VerticalOrientation.transformed_rotated, unicode.verticalOrientation(0x30FC)); // ー
+    try testing.expectEqual(unicode.VerticalOrientation.transformed_upright, unicode.verticalOrientation(0x3001)); // 、
+    try testing.expectEqual(unicode.VerticalOrientation.transformed_upright, unicode.verticalOrientation(0x3041)); // ぁ
+    try testing.expectEqual(unicode.VerticalOrientation.rotated, unicode.verticalOrientation(0x10FFFF));
+    try testing.expectEqual(unicode.VerticalOrientation.rotated, unicode.verticalOrientation(0x110000));
+}
+
+test "unicode.verticalOrientation: every code point as Unicode's VerticalOrientation.txt has it" {
+    const unicode = @import("sdk").utility.unicode;
+    const test_options = @import("test_options");
+    if (test_options.unicode_dir.len == 0) return error.SkipZigTest;
+    var path_buffer: [1024]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "{s}/VerticalOrientation.txt", .{test_options.unicode_dir});
+    const listing = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(4 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    defer testing.allocator.free(listing);
+
+    // R where no line names a value (its @missing line), then the lines.
+    const expected = try testing.allocator.alloc(unicode.VerticalOrientation, 0x110000);
+    defer testing.allocator.free(expected);
+    @memset(expected, .rotated);
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    var ranges: usize = 0;
+    while (lines.next()) |raw| {
+        // "3000..3001 ; Tu # ...": a code point or a range, and its value.
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, line, ';');
+        const span = std.mem.trim(u8, fields.next().?, " ");
+        const name = std.mem.trim(u8, fields.next() orelse return error.NoValue, " ");
+        const dots = std.mem.indexOf(u8, span, "..");
+        const first = try std.fmt.parseInt(u21, span[0 .. dots orelse span.len], 16);
+        const last = if (dots) |d| try std.fmt.parseInt(u21, span[d + 2 ..], 16) else first;
+        const value: unicode.VerticalOrientation = if (std.mem.eql(u8, name, "R"))
+            .rotated
+        else if (std.mem.eql(u8, name, "U"))
+            .upright
+        else if (std.mem.eql(u8, name, "Tr"))
+            .transformed_rotated
+        else if (std.mem.eql(u8, name, "Tu"))
+            .transformed_upright
+        else
+            return error.UnknownValue;
+        @memset(expected[first .. @as(usize, last) + 1], value);
+        ranges += 1;
+    }
+    try testing.expectEqual(@as(usize, 2427), ranges);
+    var unlike: usize = 0;
+    for (expected, 0..) |value, code| {
+        const found = unicode.verticalOrientation(@intCast(code));
+        if (found != value) {
+            if (unlike < 8) std.debug.print("U+{X:0>4}: {t}, the file has {t}\n", .{ code, found, value });
+            unlike += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), unlike);
+}

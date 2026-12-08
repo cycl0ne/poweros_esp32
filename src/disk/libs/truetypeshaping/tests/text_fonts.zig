@@ -5,7 +5,8 @@
 //! There is a test for each font `text_reference.zig` has texts for. It
 //! reads the file, opens it with truetype.library, and shapes each of the
 //! font's texts with ShapeText through the jump table, with the case's
-//! direction, language and features - a text of a variable font's
+//! direction (`TTS_TOP_TO_BOTTOM` for one in a column), language and
+//! features - a text of a variable font's
 //! instance with the font opened there. Each glyph that comes out is
 //! compared with the one written down: its number, its cluster, its
 //! advance and its offsets. A test is skipped when its font is not
@@ -45,7 +46,7 @@ fn sameAsWritten(rig: *Rig, outline: *truetype.Outline, case: *const reference.C
         features[index] = .{ .tag = tagOf(feature.tag), .value = feature.value, .first = feature.first, .last = feature.last };
     }
     features[case.features.len] = .{ .tag = 0 };
-    const direction: u32 = if (case.backward) tts.TTS_RIGHT_TO_LEFT else tts.TTS_LEFT_TO_RIGHT;
+    const direction: u32 = if (case.down) tts.TTS_TOP_TO_BOTTOM else if (case.backward) tts.TTS_RIGHT_TO_LEFT else tts.TTS_LEFT_TO_RIGHT;
 
     var shaped: [room]tts.ShapedGlyph = undefined;
     var run: tts.ShapedRun = .{ .glyphs = &shaped, .room = room };
@@ -130,13 +131,18 @@ test "truetypeshaping: texts in source-sans/SourceSans3VF-Upright.otf, at its de
     try expectFont(reference.source_sans_3_vf_otf);
 }
 
+test "truetypeshaping: texts in noto/NotoSansCJK-Regular.ttc, its Japanese font, in a line and in columns" {
+    try expectFont(reference.noto_sans_cjk_jp_regular);
+}
+
 test "truetypeshaping: there is a test for every font with texts" {
-    // The six above, each named with its file.
-    try testing.expectEqual(@as(usize, 6), reference.all.len);
+    // The seven above, each named with its file.
+    try testing.expectEqual(@as(usize, 7), reference.all.len);
     try testing.expectEqualStrings("go/Go-Regular.ttf", reference.go_regular.file);
     try testing.expectEqualStrings("liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf", reference.liberation_sans_regular.file);
     try testing.expectEqualStrings("noto/NotoSansDevanagari-Regular.ttf", reference.noto_sans_devanagari_regular.file);
     try testing.expectEqualStrings("noto/NotoColorEmoji.ttf", reference.noto_color_emoji.file);
     try testing.expectEqualStrings("source-sans/SourceSans3VF-Upright.ttf", reference.source_sans_3_vf.file);
     try testing.expectEqualStrings("source-sans/SourceSans3VF-Upright.otf", reference.source_sans_3_vf_otf.file);
+    try testing.expectEqualStrings("noto/NotoSansCJK-Regular.ttc", reference.noto_sans_cjk_jp_regular.file);
 }

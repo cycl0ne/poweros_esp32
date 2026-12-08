@@ -18,6 +18,12 @@
 //! which is the order they are applied in, whatever the order of the
 //! features - and makes one of a lookup named twice.
 //!
+//! A feature may be looked for anywhere (`Wanted.anywhere`): where the
+//! language does not list it, the table's first feature of its tag is
+//! taken, under whatever script and language it stands. A column's
+//! `vert` is looked for so where neither table lists it for the
+//! language, as HarfBuzz looks for it.
+//!
 //! A script's model (`_indic.zig`) says more of a feature, and its
 //! lookups carry it: the go through `GSUB` they belong to
 //! (`Wanted.go`), the forms whose items they hold for besides the
@@ -62,6 +68,9 @@ pub const Wanted = struct {
     per_syllable: bool = false,
     /// The joiners are the model's to deal with (`Apply.by_hand`).
     by_hand: bool = false,
+    /// Where the language does not list it, the table's first feature
+    /// of its tag is taken, under whatever script it stands.
+    anywhere: bool = false,
 };
 
 /// A lookup to apply: its number in the table's list, the bits of the
@@ -152,6 +161,16 @@ pub const Layout = struct {
         return layout.findFeature(wanted) != null;
     }
 
+    /// The number of the table's first feature tagged `wanted`, under
+    /// whatever script and language it is listed, or under none.
+    fn findAnywhere(layout: *const Layout, wanted: u32) ?u32 {
+        for (0..layout.features.count(0, 2, 6)) |entry| {
+            const index: u32 = @intCast(entry);
+            if (layout.features.long(2 + index * 6) == wanted) return index;
+        }
+        return null;
+    }
+
     /// The lookups of the features `wanted` - before them, with
     /// `required`, those of the feature the language requires - written
     /// to `entries` in the order found. Answers how many there are -
@@ -159,12 +178,14 @@ pub const Layout = struct {
     /// past it.
     pub fn collect(layout: *const Layout, wanted: []const Wanted, required: bool, entries: []Entry) u32 {
         var count: u32 = 0;
-        if (layout.language.empty()) return 0;
-        const needed = layout.language.word(2);
-        if (required and needed != no_feature) layout.add(needed, whole_run, 1, entries, &count);
+        if (!layout.language.empty()) {
+            const needed = layout.language.word(2);
+            if (required and needed != no_feature) layout.add(needed, whole_run, 1, entries, &count);
+        }
         for (wanted) |feature_wanted| {
             if (feature_wanted.value == 0) continue;
-            const index = layout.findFeature(feature_wanted.tag) orelse continue;
+            const index = layout.findFeature(feature_wanted.tag) orelse
+                (if (feature_wanted.anywhere) layout.findAnywhere(feature_wanted.tag) else null) orelse continue;
             const first = count;
             layout.add(index, feature_wanted.mask, feature_wanted.value, entries, &count);
             var added = first;
@@ -204,6 +225,13 @@ pub const Layout = struct {
         }
     }
 };
+
+/// Whether `table` - a `GSUB` or a `GPOS` - has a feature tagged `wanted`
+/// under any script and language.
+pub fn lists(table: Table, wanted: u32) bool {
+    const layout = Layout.init(table, 0, 0, 0, &.{});
+    return layout.findAnywhere(wanted) != null;
+}
 
 /// The table a list of tagged records has for `wanted`: the list's
 /// count is at `at`, each record a tag and an offset. Null when `wanted`

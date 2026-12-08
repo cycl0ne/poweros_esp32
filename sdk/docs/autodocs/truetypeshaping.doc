@@ -24,8 +24,9 @@ truetypeshaping.library/ShapeText
 	- `levels` - room for `length` levels, one for each byte.
 
    RESULT
-	`TTS_OK`; `TTSERR_DIRECTION` for a direction of no such number;
-	`TTSERR_NOMEM` without the memory, `levels` then as it was.
+	`TTS_OK`; `TTSERR_DIRECTION` for a direction of no such number, and
+	for `TTS_TOP_TO_BOTTOM`, which is no direction of a paragraph's
+	levels; `TTSERR_NOMEM` without the memory, `levels` then as it was.
 
    BEHAVIOR
 	The text is cut into paragraphs after each paragraph separator
@@ -137,14 +138,15 @@ truetypeshaping.library/ShapeText
 	    fn ShapeGlyphs(sb: *TrueTypeShapingBase, outline: *truetype.Outline, script: u32, direction: u32, language: u32, features: ?[*]const truetypeshaping.Feature, run: *truetypeshaping.ShapedRun) i32
 
    SINCE
-	1.0, a variable font at its instance since 1.3. LVO -20.
+	1.0, a variable font at its instance since 1.3, a column
+	(`TTS_TOP_TO_BOTTOM`) since 1.12. LVO -20.
 
    INPUTS
 	- `outline` - what truetype.library's `OpenOutline` answered.
 	- `script` - the script's four letters, as `scriptTag` makes them
 	  (`scriptTag("latn")`), or `TTS_SCRIPT_DEFAULT`.
-	- `direction` - `TTS_LEFT_TO_RIGHT` or `TTS_RIGHT_TO_LEFT`: the way
-	  the run is read.
+	- `direction` - `TTS_LEFT_TO_RIGHT`, `TTS_RIGHT_TO_LEFT` or
+	  `TTS_TOP_TO_BOTTOM`: the way the run is read.
 	- `language` - the language's four letters (`languageTag("TRK ")`), or
 	  `TTS_LANGUAGE_DEFAULT`.
 	- `features` - the features to apply, a list ended by a tag of 0;
@@ -155,11 +157,14 @@ truetypeshaping.library/ShapeText
 
    RESULT
 	`TTS_OK`, and `run` holds the shaped glyphs in the order they are
-	drawn, from left to right, `count` of them. Otherwise:
+	drawn, from left to right or in a column from the top down, `count`
+	of them. Otherwise:
 	- `TTSERR_ROOM` - the shaped run has more glyphs than `room`: `count`
 	  says how many, and `glyphs` is as it was.
 	- `TTSERR_NOMEM` - there was not the memory.
-	- `TTSERR_DIRECTION` - no direction of that number.
+	- `TTSERR_DIRECTION` - no direction of that number, or a column with a
+	  truetype.library older than 1.17, which has no
+	  `GlyphVerticalMetrics`.
 	- `TTSERR_FEATURES` - more than 31 features that hold for a part of
 	  the run or whose tag the list has twice.
 	But for `TTSERR_ROOM`, `run` is as it was.
@@ -205,6 +210,21 @@ truetypeshaping.library/ShapeText
 	glyph became all have its own. A run read from right to left is
 	answered turned around.
 
+	A run in a column (`TTS_TOP_TO_BOTTOM`) is set upright, read and
+	answered from the top down. A glyph's advance is the one
+	truetype.library's `GlyphVerticalMetrics` gives it, down the column;
+	its offsets start at `-origin_x` and `-origin_y` of the same call -
+	from the column's point, on its middle line at the top of the glyph's
+	place, to the glyph's own origin - and `GPOS` adds to them. A value
+	record's advance down the page (`YAdvance`) is the one added to, its
+	advance across is not read; a mark is moved up by the advances
+	between it and its glyph, back onto the glyph; joined glyphs meet
+	down the column, their anchors' heights on each other. Where neither `GSUB` nor `GPOS` lists
+	`vert` for the script and the language and `vert` is asked for, each
+	table's first `vert` is applied, under whatever script it stands. The
+	features of a column - `vert`, `vrt2`, `vkrn`, `vpal`, `vhal`,
+	`valt` - are the caller's to name like any other.
+
 	What a font asks for is bounded: a sequence a lookup matches is 64
 	glyphs at most, lookups call each other 8 deep, and a run grows to
 	64 times its length, or to 16384 glyphs where that is more. Past a
@@ -238,9 +258,10 @@ truetypeshaping.library/ShapeText
 	say. A mark keeps the advance the font gives it.
 
 	Without a `GDEF` that sorts the glyphs, none is a mark or a ligature
-	to a lookup's flags. Vertical advances, with what they are varied
-	by, and the adjustments a font makes for single sizes in pixels are
-	not read.
+	to a lookup's flags. The adjustments a font makes for single sizes in
+	pixels are not read. What a column's measures are where a font has
+	no `vhea`, `vmtx` or `VORG` - and at a variable font's instance - is
+	truetype.library's to say (`GlyphVerticalMetrics`).
 
 	An item of the store adds nothing where the store is not for the
 	font's number of axes, where it has no such item, and where its row
@@ -283,14 +304,15 @@ truetypeshaping.library/ShapeText
 
    SINCE
 	1.1, a variable font at its instance since 1.3, Devanagari
-	by its syllables since 1.5. LVO -24.
+	by its syllables since 1.5, a column (`TTS_TOP_TO_BOTTOM`) since
+	1.12. LVO -24.
 
    INPUTS
 	- `outline` - what truetype.library's `OpenOutline` answered.
 	- `text` - the text, in UTF-8.
 	- `length` - how many bytes it has.
-	- `direction` - `TTS_LEFT_TO_RIGHT` or `TTS_RIGHT_TO_LEFT`: the way
-	  the whole text is read.
+	- `direction` - `TTS_LEFT_TO_RIGHT`, `TTS_RIGHT_TO_LEFT` or
+	  `TTS_TOP_TO_BOTTOM`: the way the whole text is read.
 	- `language` - the language's four letters (`languageTag("TRK ")`), or
 	  `TTS_LANGUAGE_DEFAULT`.
 	- `features` - features to switch on or off besides the ones a text
@@ -301,11 +323,14 @@ truetypeshaping.library/ShapeText
 
    RESULT
 	`TTS_OK`, and `run` holds the shaped glyphs in the order they are
-	drawn, from left to right, `count` of them. Otherwise:
+	drawn, from left to right or in a column from the top down, `count`
+	of them. Otherwise:
 	- `TTSERR_ROOM` - the text has more glyphs than `room`: `count` says
 	  how many, and `glyphs` holds nothing of use.
 	- `TTSERR_NOMEM` - there was not the memory.
-	- `TTSERR_DIRECTION` - no direction of that number.
+	- `TTSERR_DIRECTION` - no direction of that number, or a column with a
+	  truetype.library older than 1.17, which has no
+	  `GlyphVerticalMetrics`.
 	- `TTSERR_FEATURES` - more than 31 features that hold for a part of
 	  the text or whose tag is there twice.
 	But for `TTSERR_ROOM`, `count` is as it was.
@@ -351,12 +376,14 @@ truetypeshaping.library/ShapeText
 	(since 1.11).
 
 	The features applied, where the font lists them for the script and
-	the language: `rvrn`, `ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt`,
-	`rclt`, `curs`, `dist`, `kern`, `mark`, `mkmk`, `abvm`, `blwm`, and
-	by the direction `ltra` and `ltrm`, or `rtla` and `rtlm`. One of
-	them is left out by an entry in `features` of its tag and the value
-	0 that holds for the whole text; an entry that holds for a part
-	switches it off there. Every other entry adds its feature. What the
+	the language: `rvrn`, `ccmp`, `locl`, `rlig`, `mark`, `mkmk`, `abvm`,
+	`blwm`; in a line also `liga`, `clig`, `calt`, `rclt`, `curs`,
+	`dist`, `kern`, and by the direction `ltra` and `ltrm`, or `rtla`
+	and `rtlm`; in a column `vert` instead. One of them is left out by
+	an entry in `features` of its tag and the value 0 that holds for the
+	whole text; an entry that holds for a part switches it off there.
+	Every other entry adds its feature - the column's own `vrt2`,
+	`vkrn`, `vpal`, `vhal` and `valt` are applied only so. What the
 	language requires is applied always.
 
 	A fraction written with the fraction slash (U+2044) is shaped as
@@ -459,6 +486,25 @@ truetypeshaping.library/ShapeText
 	mark or a letter of no outline leaves the mark moved back by what
 	its advance was.
 
+	A text in a column (`TTS_TOP_TO_BOTTOM`, since 1.12) is set
+	upright, read and answered from the top down, as `ShapeGlyphs` sets
+	a run: each glyph's advance is the one truetype.library's
+	`GlyphVerticalMetrics` gives it down the column, its offsets start at
+	`-origin_x` and `-origin_y` of the same call - from the column's
+	point, on its middle line at the top of the glyph's place, to the
+	glyph's own origin - and `GPOS` adds to them, a value record's
+	advance down the page (`YAdvance`) to the advance. Where neither
+	`GSUB` nor `GPOS` lists `vert` for the script and the language, each
+	table's first `vert` is applied, under whatever script it stands. In
+	a font with no `vert` at all, or with `vert` switched off for the
+	whole text, the characters Unicode has forms for a column of - the
+	ideographic comma and full stop, the corner brackets and the others
+	from U+FE10 to U+FE48 - are drawn with those forms where the font has
+	their glyphs. A column is not kerned by the `kern` table, and a
+	stretched character's pieces are not repeated. A mark's advance
+	becomes 0; in a font without `GPOS` the mark is moved up by what its
+	advance was, onto the glyph above it.
+
 	A variable font opened away from its default is shaped at that
 	instance, as `ShapeGlyphs` says: its advances, the numbers of
 	`GPOS` and the features replaced under conditions are the
@@ -501,7 +547,9 @@ truetypeshaping.library/ShapeText
 
    NOTES
 	The whole text is read in the one direction: a text of both
-	directions is the caller's to cut, by `BidiLevels`, and to order.
+	directions is the caller's to cut, by `BidiLevels`, and to order. So
+	is a column's: what is set sideways in it - a word of Latin, a run of
+	digits - is the caller's to cut out and to shape across.
 	Stretches are shaped apart, so no pair is kerned and no sequence
 	found across the border of two scripts.
 

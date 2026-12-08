@@ -94,7 +94,7 @@ bool PageStale(*const html.Page page)
 u32 AnimatePage(*html.Page page, *graphics.Rect damage)
 
 // A page drawn in parts (since 1.15)
-/// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts.
+/// The part `area` of a page drawn as DrawPage draws it, or only a part of it (HDPA_Layer): what scrolls with the page (HDPL_PAGE), in pieces a program may keep, or what is bound to the viewport (HDPL_VIEWPORT), over it; false and nothing drawn where the page may not be drawn in parts. Since 1.23 several tasks may draw those two parts of one page at once.
 bool DrawPageTagList(*html.Page page, *graphics.RastPort rp, i32 x, i32 y, *const graphics.Rect area, ?[*]const utility.TagItem tags)
 
 // A layout stopped (since 1.17)

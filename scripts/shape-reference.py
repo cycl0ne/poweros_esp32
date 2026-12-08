@@ -25,10 +25,25 @@ right to left has its case in that direction too. Each case is written with
 the SHA-256 of all its shaped runs; src/disk/libs/truetypeshaping/tests/
 reference.zig says how a run is hashed.
 
-A lookup kind none of the fonts has - alternates, cursive attachment, marks
-on ligatures, reverse chaining, extension lookups, features replaced under
-conditions - has no rule here: the script stops and says so, and the rule is
-written when a font needs it.
+A font set in columns has cases set upright in a column, read from the top
+down (TTS_TOP_TO_BOTTOM): no features, and each language system's features
+all together with `vert` - and for a font made for columns, Noto Sans CJK,
+each of them alone, and none of its cases in a line but the one of no
+features. A glyph's advance is then its advance
+down the column, and its offsets start from the column's point to its own
+origin: left by the middle of its advance across, down by its origin's
+height. Those are truetype.library's GlyphVerticalMetrics', read here from
+fontTools' vmtx and VORG, and where a font has neither from its line's
+height and the glyph's box. A value record's advance down the page is the
+one added to, its advance across is not read; a mark stands off the column
+across it by its glyph's offset when it is attached, and lies below its
+glyph by the advances between. `vert` is looked for under any script where
+neither table lists it for the language system.
+
+A lookup kind none of the fonts has - cursive attachment, marks on
+ligatures, reverse chaining, features replaced under conditions - has no
+rule here: the script stops and says so, and the rule is written when a font
+needs it.
 
 The files are committed, and the tests need neither Python nor fontTools. A
 test stops by name when its font's SHA-256 is not the one written here, so
@@ -57,14 +72,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTS_DIR = os.path.join(ROOT, "toolchain", "fonts")
 OUT_DIR = os.path.join(ROOT, "src", "disk", "libs", "truetypeshaping", "tests", "reference")
 
-# The fonts read, each as its path under toolchain/fonts and the name of the
-# file written for it. reference.zig lists the same files.
+# The fonts read, each as its path under toolchain/fonts, the number of the
+# font in a collection, the name of the file written for it, and how it is
+# set in columns: not at all, as a font of lines also is, or as a font made
+# for them. reference.zig lists the same files.
+LINES = 0
+COLUMNS_TOO = 1
+COLUMNS = 2
 FONTS = [
-    ("go/Go-Regular.ttf", "go_regular"),
-    ("liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf", "liberation_sans_regular"),
-    ("noto/NotoSansDevanagari-Regular.ttf", "noto_sans_devanagari_regular"),
-    ("noto/NotoColorEmoji.ttf", "noto_color_emoji"),
+    ("go/Go-Regular.ttf", 0, "go_regular", COLUMNS_TOO),
+    ("liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf", 0, "liberation_sans_regular", COLUMNS_TOO),
+    ("noto/NotoSansDevanagari-Regular.ttf", 0, "noto_sans_devanagari_regular", LINES),
+    ("noto/NotoColorEmoji.ttf", 0, "noto_color_emoji", LINES),
+    ("noto/NotoSansCJK-Regular.ttc", 0, "noto_sans_cjk_jp_regular", COLUMNS),
 ]
+
+# The feature a column looks for under any script.
+COLUMN_FEATURE = "vert"
 
 # The scripts written from right to left.
 BACKWARD_SCRIPTS = ("adlm", "arab", "hebr", "mand", "nko ", "rohg", "samr", "syrc", "thaa")
@@ -265,11 +289,12 @@ def by_coverage(glyph, said):
 class Applier:
     """Applies one table's lookups to a run."""
 
-    def __init__(self, run, gdef, lookups, backward):
+    def __init__(self, run, gdef, lookups, backward, down):
         self.run = run
         self.gdef = gdef
         self.lookups = lookups
         self.backward = backward
+        self.down = down
         self.places = [[0] * CONTEXT_LIMIT for _ in range(NESTING_LIMIT)]
         self.work = max(len(run.items) * 1024, 16384)
         self.present = None
@@ -501,6 +526,22 @@ class Single:
         return at + 1
 
 
+class Alternate:
+    """One of several glyphs for a glyph: the first, as a feature of the
+    value 1 picks. `mapping` is glyph -> list of glyphs."""
+
+    def __init__(self, mapping):
+        self.mapping = mapping
+        self.firsts = frozenset(mapping)
+
+    def apply(self, applier, at):
+        choices = self.mapping.get(applier.run.items[at].glyph)
+        if not choices:
+            return None
+        put(applier, at, choices[0])
+        return at + 1
+
+
 class Multiple:
     """Several glyphs for a glyph. `mapping` is glyph -> list of glyphs."""
 
@@ -666,11 +707,12 @@ class RuleByCoverage:
         return applier.apply_rule(at, self.rule, (by_coverage, by_coverage, by_coverage))
 
 
-def apply_value(item, value):
-    """Moves a glyph by a value record: to the right, up, and its advance."""
+def apply_value(item, value, down):
+    """Moves a glyph by a value record: to the right, up, and its advance -
+    across the page, or in a column (`down`) down it."""
     item.x_offset += value[0]
     item.y_offset += value[1]
-    item.advance += value[2]
+    item.advance += value[3] if down else value[2]
 
 
 class SinglePosition:
@@ -685,7 +727,7 @@ class SinglePosition:
         value = self.values.get(item.glyph)
         if value is None:
             return None
-        apply_value(item, value)
+        apply_value(item, value, applier.down)
         return at + 1
 
 
@@ -712,21 +754,25 @@ class PairPosition:
         values = self.find(first.glyph, second.glyph)
         if values is None:
             return None
-        apply_value(first, values[0])
-        apply_value(second, values[1])
+        apply_value(first, values[0], applier.down)
+        apply_value(second, values[1], applier.down)
         return second_at + 1 if self.second_moves else second_at
 
 
-def attach(items, at, to, mark, anchors):
+def attach(items, at, to, mark, anchors, down):
     """Puts the mark at `at` on the glyph at `to`: its anchor on the anchor
     the glyph has for the mark's class, as far off the line as the glyph
-    stands now."""
+    stands now - up, or in a column (`down`) to the right."""
     number, own = mark
     if number >= len(anchors) or anchors[number] is None:
         return None
     item = items[at]
     item.x_offset = anchors[number][0] - own[0]
-    item.y_offset = anchors[number][1] - own[1] + items[to].y_offset
+    item.y_offset = anchors[number][1] - own[1]
+    if down:
+        item.x_offset += items[to].x_offset
+    else:
+        item.y_offset += items[to].y_offset
     item.attach_chain = to - at
     return at + 1
 
@@ -767,7 +813,7 @@ class MarkToBase:
             if not carries_marks(items, index) and item.glyph not in self.bases:
                 continue
             anchors = self.bases.get(item.glyph)
-            return None if anchors is None else attach(items, at, index, mark, anchors)
+            return None if anchors is None else attach(items, at, index, mark, anchors, applier.down)
         return None
 
 
@@ -802,14 +848,19 @@ class MarkToMark:
                 if not over_made and not under_made:
                     return None
             anchors = self.unders.get(under.glyph)
-            return None if anchors is None else attach(items, at, index, mark, anchors)
+            return None if anchors is None else attach(items, at, index, mark, anchors, applier.down)
         return None
 
 
-def settle(items, child, parent, backward):
+def settle(items, child, parent, backward, down):
     """Adds to a mark's offset along the line what lies between it and what
-    it sits on."""
+    it sits on; in a column (`down`) the advances between lie above it."""
     item = items[child]
+    if down:
+        item.y_offset += items[parent].y_offset
+        if parent < child:
+            item.y_offset += sum(between.advance for between in items[parent:child])
+        return
     item.x_offset += items[parent].x_offset
     if parent >= child:
         return
@@ -819,7 +870,7 @@ def settle(items, child, parent, backward):
         item.x_offset -= sum(between.advance for between in items[parent:child])
 
 
-def finish(items, backward):
+def finish(items, backward, down):
     """Turns each attachment into offsets from where the glyph is drawn."""
     for start in range(len(items)):
         chain = []
@@ -837,7 +888,7 @@ def finish(items, backward):
         parent = node
         while chain:
             child = chain.pop()
-            settle(items, child, parent, backward)
+            settle(items, child, parent, backward, down)
             parent = child
 
 
@@ -923,10 +974,11 @@ def context_rules(sub, ids, chained, word):
 
 
 def value_of(record):
-    """What a value record moves: to the right, up, and the advance."""
+    """What a value record moves: to the right, up, the advance across the
+    page and the one down it."""
     if record is None:
-        return (0, 0, 0)
-    return (getattr(record, "XPlacement", 0) or 0, getattr(record, "YPlacement", 0) or 0, getattr(record, "XAdvance", 0) or 0)
+        return (0, 0, 0, 0)
+    return tuple(getattr(record, name, 0) or 0 for name in ("XPlacement", "YPlacement", "XAdvance", "YAdvance"))
 
 
 def anchor_of(anchor):
@@ -986,7 +1038,7 @@ def pair_position(sub, ids):
                 return None
             return matrix[row][column]
 
-        nothing = ((0, 0, 0), (0, 0, 0))
+        nothing = ((0, 0, 0, 0), (0, 0, 0, 0))
         pairs = []
         for row, cells in enumerate(matrix):
             first = min((glyph for glyph in coverage if firsts.get(glyph, 0) == row), default=None)
@@ -1035,8 +1087,10 @@ READERS = {
                 for first, listed in sub.ligatures.items()
             }
         ),
+        3: lambda sub, ids: Alternate({ids[name]: named(others, ids) for name, others in sub.alternates.items()}),
         5: lambda sub, ids: context_rules(sub, ids, False, "Sub"),
         6: lambda sub, ids: context_rules(sub, ids, True, "Sub"),
+        7: lambda sub, ids: extension("GSUB", sub, ids),
     },
     "GPOS": {
         1: single_position,
@@ -1045,8 +1099,18 @@ READERS = {
         6: mark_to_mark,
         7: lambda sub, ids: context_rules(sub, ids, False, "Pos"),
         8: lambda sub, ids: context_rules(sub, ids, True, "Pos"),
+        9: lambda sub, ids: extension("GPOS", sub, ids),
     },
 }
+
+
+def extension(tag, sub, ids):
+    """The subtable an extension subtable holds, read as its own kind."""
+    kind = sub.ExtensionLookupType
+    readers = READERS[tag]
+    if kind not in readers or readers[kind] is readers.get(7 if tag == "GSUB" else 9):
+        raise NoRule("%s extension lookups of the kind %d" % (tag, kind))
+    return readers[kind](sub.ExtSubTable, ids)
 
 
 class Layout:
@@ -1111,19 +1175,21 @@ class Layout:
                     tags.append(self.features[index][0])
         return tags
 
-    def planned(self, script, language, tags):
-        """The lookups applied for the features `tags`, in their order."""
+    def planned(self, script, language, tags, anywhere=()):
+        """The lookups applied for the features `tags`, in their order; a
+        tag of `anywhere` the language system does not list is the table's
+        first feature of that tag, under whatever script it stands."""
         system = self.system(script, language)
-        if system is None:
-            return ()
         chosen = []
-        if system.ReqFeatureIndex != 0xFFFF:
+        if system is not None and system.ReqFeatureIndex != 0xFFFF:
             chosen.append(system.ReqFeatureIndex)
         for tag in tags:
-            for index in system.FeatureIndex:
-                if index < len(self.features) and self.features[index][0] == tag:
-                    chosen.append(index)
-                    break
+            listed = [] if system is None else system.FeatureIndex
+            found = next((index for index in listed if index < len(self.features) and self.features[index][0] == tag), None)
+            if found is None and tag in anywhere:
+                found = next((index for index, (other, _) in enumerate(self.features) if other == tag), None)
+            if found is not None:
+                chosen.append(found)
         lookups = set()
         for index in chosen:
             if index < len(self.features):
@@ -1131,37 +1197,94 @@ class Layout:
         return tuple(sorted(lookups))
 
 
+def column_measures(font, order, advances):
+    """Each glyph's advance down a column and its vertical origin across and
+    up, as truetype.library's GlyphVerticalMetrics gives them: the advance
+    of vmtx, or the line's height; the middle of the advance across; the
+    origin of VORG, else the top of the glyph's box with its top side
+    bearing from vmtx, else the height that sets the box in the middle of
+    the line's height - the ascender for a glyph of no outline."""
+    ascender = font["hhea"].ascent
+    height = ascender - font["hhea"].descent
+    vmtx = None
+    if "vhea" in font and "vmtx" in font and font["vhea"].numberOfVMetrics != 0:
+        vmtx = font["vmtx"].metrics
+    vorg = font["VORG"] if "VORG" in font and font["VORG"].majorVersion == 1 else None
+    glyf = font["glyf"] if "glyf" in font else None
+    if vorg is None and glyf is None:
+        raise NoRule("a column's origins from the boxes of outlines not in glyf")
+    measures = []
+    for name, across in zip(order, advances):
+        advance = vmtx[name][0] if vmtx is not None else height
+        if vorg is not None:
+            origin = vorg.VOriginRecords.get(name, vorg.defaultVertOriginY)
+        else:
+            glyph = glyf[name]
+            box = (glyph.xMin, glyph.yMin, glyph.xMax, glyph.yMax) if hasattr(glyph, "xMin") else (0, 0, 0, 0)
+            if not (box[2] > box[0] or box[3] > box[1]):
+                origin = ascender
+            elif vmtx is not None:
+                origin = box[3] + vmtx[name][1]
+            else:
+                origin = box[3] + (height - (box[3] - box[1])) // 2
+        measures.append((advance, across // 2, origin))
+    return measures
+
+
 class Font:
     """A font as fontTools read it, and the shaping of a run with it."""
 
-    def __init__(self, path):
+    def __init__(self, path, index, columns):
         with open(os.path.join(FONTS_DIR, path), "rb") as file:
             self.sha256 = hashlib.sha256(file.read()).hexdigest()
         self.file = path
-        font = TTFont(os.path.join(FONTS_DIR, path), lazy=False)
+        self.index = index
+        self.mode = columns
+        font = TTFont(os.path.join(FONTS_DIR, path), fontNumber=index, lazy=False)
         ids = font.getReverseGlyphMap()
         order = font.getGlyphOrder()
         self.count = len(order)
         self.advances = [font["hmtx"].metrics[name][0] for name in order]
+        self.columns = column_measures(font, order, self.advances) if columns != LINES else None
         self.gdef = Gdef(font, ids)
         self.gsub = Layout(font, "GSUB", ids)
         self.gpos = Layout(font, "GPOS", ids)
 
-    def shape(self, glyphs, substitutions, positionings, backward):
+    def column_of(self, glyph):
+        """A glyph's advance down a column and its vertical origin; all 0
+        for a number past the font's glyphs."""
+        return self.columns[glyph] if glyph < self.count else (0, 0, 0)
+
+    def planned(self, script, language, tags, down):
+        """The GSUB and the GPOS lookups applied for the features `tags`. In
+        a column `vert` is looked for under any script where neither table
+        lists it for the language system."""
+        anywhere = ()
+        if down and COLUMN_FEATURE in tags:
+            if all(COLUMN_FEATURE not in layout.tags(script, language) for layout in (self.gsub, self.gpos)):
+                anywhere = (COLUMN_FEATURE,)
+        return (self.gsub.planned(script, language, tags, anywhere), self.gpos.planned(script, language, tags, anywhere))
+
+    def shape(self, glyphs, substitutions, positionings, backward, down):
         """The run `glyphs` shaped by the GSUB lookups `substitutions` and
-        the GPOS lookups `positionings`, as the glyphs it is drawn with."""
+        the GPOS lookups `positionings`, as the glyphs it is drawn with; in
+        a column for `down`."""
         run = Run(glyphs)
         for item in run.items:
             self.gdef.classify(item, KIND_NONE)
-        applier = Applier(run, self.gdef, self.gsub.lookups, backward)
+        applier = Applier(run, self.gdef, self.gsub.lookups, backward, down)
         for index in substitutions:
             applier.run_lookup(index)
         for item in run.items:
-            item.advance = self.advances[item.glyph] if item.glyph < self.count else 0
-        applier = Applier(run, self.gdef, self.gpos.lookups, backward)
+            if down:
+                item.advance, origin_x, origin_y = self.column_of(item.glyph)
+                item.x_offset, item.y_offset = -origin_x, -origin_y
+            else:
+                item.advance = self.advances[item.glyph] if item.glyph < self.count else 0
+        applier = Applier(run, self.gdef, self.gpos.lookups, backward, down)
         for index in positionings:
             applier.run_lookup(index)
-        finish(run.items, backward)
+        finish(run.items, backward, down)
         if backward:
             run.items.reverse()
         return run.items
@@ -1309,21 +1432,22 @@ def every_glyph(font):
 
 def cases_of(font):
     """The cases of a font, each as (script, language, feature tags,
-    backward, GSUB lookups, GPOS lookups): no features at all, and then for
-    each language system all its features and each feature alone, as far as
-    that gives lookups no case before it has."""
+    backward, down, GSUB lookups, GPOS lookups): no features at all, and
+    then for each language system all its features and each feature alone,
+    as far as that gives lookups no case before it has. Then those of a
+    column, as the font is set in them: no features, each language system's
+    features all together with `vert`, and for a font made for columns each
+    alone - of which, in a line, only the one of no features is."""
     cases = []
     seen = set()
 
-    def add(script, language, tags, backward):
-        substitutions = font.gsub.planned(script, language, tags)
-        positionings = font.gpos.planned(script, language, tags)
-        key = (substitutions, positionings, backward)
+    def add(script, language, tags, backward, down):
+        substitutions, positionings = font.planned(script, language, tags, down)
+        key = (substitutions, positionings, backward, down)
         if key not in seen:
             seen.add(key)
-            cases.append((script, language, tags, backward, substitutions, positionings))
+            cases.append((script, language, tags, backward, down, substitutions, positionings))
 
-    add("", "", [], False)
     systems = [("", "")]
     for script in sorted(set(font.gsub.scripts) | set(font.gpos.scripts)):
         languages = set()
@@ -1332,25 +1456,37 @@ def cases_of(font):
                 languages.update(layout.scripts[script][1])
         systems.append((script, ""))
         systems.extend((script, language) for language in sorted(languages))
+    listed = []
     for script, language in systems:
         tags = font.gsub.tags(script, language)
-        tags = tags + [tag for tag in font.gpos.tags(script, language) if tag not in tags]
-        add(script, language, tags, False)
+        listed.append((script, language, tags + [tag for tag in font.gpos.tags(script, language) if tag not in tags]))
+
+    add("", "", [], False, False)
+    for script, language, tags in listed if font.mode != COLUMNS else ():
+        add(script, language, tags, False, False)
         if script in BACKWARD_SCRIPTS:
-            add(script, language, tags, True)
+            add(script, language, tags, True, False)
         for tag in tags:
-            add(script, language, [tag], False)
+            add(script, language, [tag], False, False)
+    if font.mode == LINES:
+        return cases
+    add("", "", [], False, True)
+    for script, language, tags in listed:
+        # `vert` is asked for as a text in a column asks for it.
+        add(script, language, tags + [COLUMN_FEATURE] if COLUMN_FEATURE not in tags else tags, False, True)
+        for tag in tags if font.mode == COLUMNS else ():
+            add(script, language, [tag], False, True)
     return cases
 
 
 def shaped(font, case, runs):
     """Each of `runs` shaped for a case, as lists of (glyph, cluster,
     advance, offset to the right, offset up)."""
-    _, _, _, backward, substitutions, positionings = case
+    _, _, _, backward, down, substitutions, positionings = case
     return [
         [
             (item.glyph, item.cluster, item.advance, item.x_offset, item.y_offset)
-            for item in font.shape(glyphs, substitutions, positionings, backward)
+            for item in font.shape(glyphs, substitutions, positionings, backward, down)
         ]
         for glyphs in runs
     ]
@@ -1366,11 +1502,18 @@ def digest(results):
     return sha.hexdigest()
 
 
-def changed(font, runs, results):
-    """How many of the runs came out other than they went in."""
+def changed(font, runs, results, down):
+    """How many of the runs came out other than they went in: each glyph
+    with its advance and, in a column (`down`), the way to its origin."""
     count = 0
     for glyphs, result in zip(runs, results):
-        same = [(glyph, place, font.advances[glyph], 0, 0) for place, glyph in enumerate(glyphs)]
+        if down:
+            same = []
+            for place, glyph in enumerate(glyphs):
+                advance, origin_x, origin_y = font.column_of(glyph)
+                same.append((glyph, place, advance, -origin_x, -origin_y))
+        else:
+            same = [(glyph, place, font.advances[glyph], 0, 0) for place, glyph in enumerate(glyphs)]
         count += result != same
     return count
 
@@ -1381,7 +1524,7 @@ def written(font):
     every = every_glyph(font) + runs
     lines = [
         "// SPDX-License-Identifier: MIT",
-        "//! %s" % font.file,
+        "//! %s, font %d" % (font.file, font.index) if font.file.endswith(".ttc") else "//! %s" % font.file,
         "//! sha256 %s" % font.sha256,
         "//!",
         "//! What a second applier of that font's lookups shapes its runs to, as",
@@ -1406,11 +1549,19 @@ def written(font):
         lines.append('    .runs = "",')
     lines.append("    .cases = &.{")
     for case in cases_of(font):
-        script, language, tags, backward, _, _ = case
+        script, language, tags, backward, down, _, _ = case
         results = shaped(font, case, every)
         lines.append(
-            '        .{ .script = "%s", .language = "%s", .features = "%s", .backward = %s, .changed = %d, .sha256 = "%s" },'
-            % (script, language, "".join(tags), "true" if backward else "false", changed(font, every, results), digest(results))
+            '        .{ .script = "%s", .language = "%s", .features = "%s", .backward = %s,%s .changed = %d, .sha256 = "%s" },'
+            % (
+                script,
+                language,
+                "".join(tags),
+                "true" if backward else "false",
+                " .down = true," if down else "",
+                changed(font, every, results, down),
+                digest(results),
+            )
         )
     lines.append("    },")
     lines.append("};")
@@ -1420,10 +1571,10 @@ def written(font):
 def show(stem, number):
     """Prints each shaped run of a font's case, a run a line: its place
     among the runs, then each glyph as glyph/cluster/advance/right/up."""
-    paths = [path for path, name in FONTS if name == stem]
-    if not paths:
+    entries = [(path, index, columns) for path, index, name, columns in FONTS if name == stem]
+    if not entries:
         sys.exit("shape-reference: no font is written as %s" % stem)
-    font = Font(paths[0])
+    font = Font(*entries[0])
     cases = cases_of(font)
     if number >= len(cases):
         sys.exit("shape-reference: %s has %d cases" % (stem, len(cases)))
@@ -1440,10 +1591,10 @@ def main(arguments):
     if arguments and not check:
         sys.exit(__doc__)
     stale = 0
-    for path, stem in FONTS:
+    for path, index, stem, columns in FONTS:
         target = os.path.join(OUT_DIR, stem + ".zig")
         try:
-            text = written(Font(path))
+            text = written(Font(path, index, columns))
         except NoRule as missing:
             sys.exit("shape-reference: %s: no rule for %s" % (path, missing))
         if check:

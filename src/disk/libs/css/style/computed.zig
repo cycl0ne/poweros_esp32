@@ -390,6 +390,7 @@ pub const Builder = struct {
         resolveCurrent(&b.columns.rule_color, current);
         resolveCurrent(&b.effects.text_stroke_color, current);
         resolveCurrent(&b.effects.text_fill_color, current);
+        resolveCurrent(&b.text.text_emphasis_colour, current);
         resolveCurrent(&b.ui.accent_color, current);
         resolveCurrent(&b.ui.caret_color, current);
         resolveCurrent(&b.ui.caret_text, current);
@@ -715,7 +716,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "color", field(.text, "color", colourProperty) },
     .{ "direction", keywordInto(.text, "direction") },
     .{ "writing-mode", field(.text, "writing_mode", writingMode) },
-    .{ "text-orientation", keywordInto(.text, "text_orientation") },
+    .{ "text-orientation", field(.text, "text_orientation", textOrientation) },
     .{ "text-align", alignInto("text_align") },
     .{ "text-align-last", keywordInto(.text, "text_align_last") },
     .{ "text-transform", field(.text, "text_transform", textTransform) },
@@ -738,6 +739,13 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "visibility", keywordInto(.text, "visibility") },
     .{ "color-scheme", field(.text, "color_scheme", colorScheme) },
     .{ "quotes", field(.text, "quotes", quotes) },
+    // East Asian text (1.21).
+    .{ "text-combine-upright", keywordInto(.text, "text_combine_upright") },
+    .{ "ruby-position", keywordInto(.text, "ruby_position") },
+    .{ "ruby-align", keywordInto(.text, "ruby_align") },
+    .{ "text-emphasis-style", field(.text, "text_emphasis_style", emphasisStyle) },
+    .{ "text-emphasis-color", field(.text, "text_emphasis_colour", colourInto(.text, "text_emphasis_colour")) },
+    .{ "text-emphasis-position", field(.text, "text_emphasis_position", flagsInto(.text, "text_emphasis_position", css.EmphasisPosition)) },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -1853,6 +1861,44 @@ fn writingMode(b: *Builder, s: Source) Error!void {
         return;
     };
     if (enumOf(css.WritingMode, word)) |v| b.text.writing_mode = v;
+}
+
+/// `text-orientation`: its old `sideways-right` is `sideways` (1.21).
+fn textOrientation(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    if (std.ascii.eqlIgnoreCase(word, "sideways-right")) {
+        b.text.text_orientation = .sideways;
+    } else if (enumOf(css.TextOrientation, word)) |v| b.text.text_orientation = v;
+}
+
+/// `text-emphasis-style` (CSS Text Decoration 3 §3.1; 1.21): a string
+/// as written; a shape alone filled; `filled` or `open` alone the shape
+/// of the element's typographic mode - `sesame` where it is vertical
+/// (`vertical-rl`, `vertical-lr`), `circle` across and in the sideways
+/// modes.
+fn emphasisStyle(b: *Builder, s: Source) Error!void {
+    var style = css.EmphasisStyle{};
+    var fill = false;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .basic and m.node.basic == .string) {
+            style = .{ .shape = .string, .string = try keep(b, s.values.string(token(s, m).value)) };
+            break;
+        }
+        if (m.node.kind != .keyword) continue;
+        const word = m.node.text;
+        if (std.ascii.eqlIgnoreCase(word, "open")) {
+            style.open = true;
+            fill = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "filled")) {
+            fill = true;
+        } else if (enumOf(css.EmphasisShape, word)) |shape| style.shape = shape;
+    }
+    if (fill and style.shape == .none) {
+        const vertical = b.text.writing_mode == .vertical_rl or b.text.writing_mode == .vertical_lr;
+        style.shape = if (vertical) .sesame else .circle;
+    }
+    b.text.text_emphasis_style = style;
 }
 
 /// `transform`: its functions in their order, each `X` and `Y` form as

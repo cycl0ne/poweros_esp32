@@ -18,6 +18,9 @@
 //! them with features switched. What the script's head says of it
 //! holds for a case added.
 //!
+//! A font of a collection is its first: the one `OpenOutline` opens
+//! without being told another.
+//!
 //! Besides the fetched fonts there is one made of a rule (`Made`), which
 //! needs no file: a font is said by the characters it lacks, so that a
 //! text is shaped with a font that has a character, its parts, or
@@ -51,6 +54,9 @@ pub const Case = struct {
     text: []const u8,
     /// Whether it is read from right to left.
     backward: bool = false,
+    /// Whether it is set upright in a column, read from the top down: a
+    /// glyph's advance is then how far it moves the point down.
+    down: bool = false,
     /// The language's tag, four characters, or empty for the default.
     language: []const u8 = "",
     /// The instance of a variable font the text is shaped at: each axis
@@ -104,6 +110,7 @@ pub const noto_sans_devanagari_regular = &@import("text_reference/noto_sans_deva
 pub const noto_color_emoji = &@import("text_reference/noto_color_emoji.zig").font;
 pub const source_sans_3_vf = &@import("text_reference/source_sans_3_vf.zig").font;
 pub const source_sans_3_vf_otf = &@import("text_reference/source_sans_3_vf_otf.zig").font;
+pub const noto_sans_cjk_jp_regular = &@import("text_reference/noto_sans_cjk_jp_regular.zig").font;
 
 /// Every font there are texts for.
 pub const all = [_]*const Font{
@@ -113,6 +120,7 @@ pub const all = [_]*const Font{
     noto_color_emoji,
     source_sans_3_vf,
     source_sans_3_vf_otf,
+    noto_sans_cjk_jp_regular,
 };
 
 /// A fetched font's bytes, for the caller to free with the testing

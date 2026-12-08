@@ -129,6 +129,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
     const memory = _base.memoryOf(hb);
     const h = memory.create(Held) orelse return null;
     h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined, .heap = .{ .sys = hb.sys_base } };
+    hb.sys_base.InitSemaphore(&h.lazy);
     var user: ?[*:0]const u8 = null;
     var walk = _base.Tags{ .at = tags };
     while (walk.next()) |t| switch (t.tag) {

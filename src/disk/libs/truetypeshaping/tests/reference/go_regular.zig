@@ -18,5 +18,6 @@ pub const font: reference.Font = .{
     .runs = "",
     .cases = &.{
         .{ .script = "", .language = "", .features = "", .backward = false, .changed = 0, .sha256 = "22e28a916b9e0d8816dd8d91656a825e839306d6dc6f9edf44886ed37de766e1" },
+        .{ .script = "", .language = "", .features = "", .backward = false, .down = true, .changed = 0, .sha256 = "43cb7348b699d4103bf5dcece47e3b80b9786bf7ef08927f7de169b40801bf9f" },
     },
 };

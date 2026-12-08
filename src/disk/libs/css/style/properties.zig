@@ -213,7 +213,8 @@ pub const table = [_]Property{
     // With SVG 1.1's words (Writing Modes 3 §10.1): lr, lr-tb, rl and
     // rl-tb compute to horizontal-tb, tb and tb-rl to vertical-rl.
     long("writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl"),
-    long("text-orientation", true, "mixed", "mixed | upright | sideways"),
+    // With its old `sideways-right`, which computes to sideways (1.21).
+    long("text-orientation", true, "mixed", "mixed | upright | sideways | sideways-right"),
 
     // Display, the box, sizes (CSS Display 3, Box 4, Sizing 4).
     long("display", false, "inline", "[ <display-outside> || <display-inside> ] | <display-listitem> | <display-internal> | <display-box> | <display-legacy>"),
@@ -546,6 +547,17 @@ pub const table = [_]Property{
     long("perspective-origin", false, "50% 50%", "<position>"),
     long("transform-style", false, "flat", "flat | preserve-3d"),
     long("backface-visibility", false, "visible", "visible | hidden"),
+    // East Asian text (CSS Writing Modes 3, CSS Ruby 1, CSS Text
+    // Decoration 3): row 17, all inherited. What not every browser has
+    // is left out - `digits` of text-combine-upright, `alternate` of
+    // ruby-position, ruby-merge, ruby-overhang, text-emphasis-skip - and
+    // a page gets Blink's defaults for them.
+    long("text-combine-upright", true, "none", "none | all"),
+    long("ruby-position", true, "over", "over | under | inter-character"),
+    long("ruby-align", true, "space-around", "start | center | space-between | space-around"),
+    long("text-emphasis-style", true, "none", "none | [ [ filled | open ] || [ dot | circle | double-circle | triangle | sesame ] ] | <string>"),
+    long("text-emphasis-color", true, "currentcolor", "<color>"),
+    long("text-emphasis-position", true, "over right", "auto | [ over | under ] && [ right | left ]?"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -723,6 +735,13 @@ pub const table = [_]Property{
         "offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
     }, .parts),
     mapped("-webkit-text-stroke", "<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>", &.{ "-webkit-text-stroke-width", "-webkit-text-stroke-color" }, &.{}),
+    // Row 17: the emphasis marks' shorthand, which leaves their
+    // position alone (CSS Text Decoration 3 §3.3); and Blink's and
+    // WebKit's names whose words are not the longhand's (`webkitWord`).
+    short("text-emphasis", "<'text-emphasis-style'> || <'text-emphasis-color'>", &.{ "text-emphasis-style", "text-emphasis-color" }, .parts),
+    short("-webkit-text-combine", "none | horizontal", &.{"text-combine-upright"}, .special),
+    short("-webkit-ruby-position", "before | after | inter-character", &.{"ruby-position"}, .special),
+    short("-webkit-text-orientation", "vertical-right | mixed | upright | sideways | sideways-right", &.{"text-orientation"}, .special),
     // A position split into its sides; a background's layers, each part
     // to its longhand's list (E29).
     short("background-position", "<bg-position>#", &.{ "background-position-x", "background-position-y" }, .special),
@@ -786,6 +805,12 @@ pub const table = [_]Property{
     alias("-webkit-transition-duration", "transition-duration"),
     alias("-webkit-transition-timing-function", "transition-timing-function"),
     alias("-webkit-transition-delay", "transition-delay"),
+    // Row 17's -webkit- names, as Blink and WebKit still read them.
+    alias("-webkit-writing-mode", "writing-mode"),
+    alias("-webkit-text-emphasis", "text-emphasis"),
+    alias("-webkit-text-emphasis-style", "text-emphasis-style"),
+    alias("-webkit-text-emphasis-color", "text-emphasis-color"),
+    alias("-webkit-text-emphasis-position", "text-emphasis-position"),
 };
 
 /// `font-language-override`'s string: one to four characters from U+20
@@ -1637,11 +1662,33 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         var lower: [8]u8 = undefined;
         given[0] = try keywordValue(memory, store, first, p.longhands[0], std.ascii.lowerString(&lower, word[0..@min(word.len, lower.len)]));
     }
+    if (std.mem.eql(u8, name, "-webkit-text-combine") or std.mem.eql(u8, name, "-webkit-ruby-position") or
+        std.mem.eql(u8, name, "-webkit-text-orientation"))
+    {
+        // Blink's and WebKit's words (1.21): the longhand's word each
+        // stands for.
+        const first = matches[0];
+        given[0] = try keywordValue(memory, store, first, p.longhands[0], webkitWord(first.node.text));
+    }
     if (std.mem.eql(u8, name, "grid-row") or std.mem.eql(u8, name, "grid-column") or std.mem.eql(u8, name, "grid-area")) fillGridLines(store, name, &given);
     for (p.longhands, 0..) |longhand, i| {
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
     }
     return true;
+}
+
+/// The word of the longhand a word of `-webkit-text-combine`,
+/// `-webkit-ruby-position` or `-webkit-text-orientation` stands for:
+/// `horizontal` is `all`, `before` and `after` are `over` and `under`,
+/// `vertical-right` is `mixed` and `sideways-right` `sideways`; the
+/// others are the longhand's own.
+fn webkitWord(word: []const u8) []const u8 {
+    const words = [_][2][]const u8{
+        .{ "horizontal", "all" },       .{ "before", "over" },             .{ "after", "under" },
+        .{ "vertical-right", "mixed" }, .{ "sideways-right", "sideways" },
+    };
+    for (words) |pair| if (std.ascii.eqlIgnoreCase(word, pair[0])) return pair[1];
+    return word;
 }
 
 // --- grids --------------------------------------------------------------------------
@@ -2289,4 +2336,19 @@ test "declarations read into longhands" {
     try expectDeclarations("display", "inline list-item", 1);
     try expectDeclarations("display", "block block", null);
     try expectDeclarations("margin-inline", "auto", 2);
+    // Row 17 (1.21): the emphasis marks' shorthand, the -webkit- names,
+    // and what is left out.
+    try expectDeclarations("text-emphasis", "open red", 2);
+    try expectDeclarations("-webkit-text-emphasis", "'x'", 2);
+    try expectDeclarations("-webkit-text-combine", "horizontal", 1);
+    try expectDeclarations("-webkit-text-combine", "all", null);
+    try expectDeclarations("-webkit-ruby-position", "after", 1);
+    try expectDeclarations("-webkit-text-orientation", "vertical-right", 1);
+    try expectDeclarations("-webkit-writing-mode", "vertical-lr", 1);
+    try expectDeclarations("text-combine-upright", "digits 2", null);
+    try expectDeclarations("ruby-position", "alternate", null);
+    try expectDeclarations("ruby-position", "alternate over", null);
+    try expectDeclarations("text-emphasis-style", "filled open", null);
+    try expectDeclarations("text-emphasis-position", "auto left", null);
+    try testing.expect(lookup("text-emphasis-skip") == null and lookup("ruby-merge") == null and lookup("ruby-overhang") == null);
 }

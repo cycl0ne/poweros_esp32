@@ -122,9 +122,10 @@ comptime {
 /// over its fill or under it as `paint-order` says, its shadow too) is
 /// its glyphs' outlines on the places `Text` puts the glyphs
 /// (graphics.library 0.64's `TextGlyphs`), each font's outline opened
-/// by diskfont.library for the call and its glyphs' segments read by
-/// truetype.library, stroked by vector.library; a font of bitmaps, or
-/// graphics before 0.64, draws the text without its stroke.
+/// by diskfont.library - as the page is painted since 1.23, for the
+/// call before - and its glyphs' segments read by truetype.library,
+/// stroked by vector.library; a font of bitmaps, or graphics before
+/// 0.64, draws the text without its stroke.
 /// Since 1.2 the page's boxes are floated, positioned and stacked as
 /// CSS has them; a box that cuts off what it holds (`overflow`) draws
 /// it within itself, one that scrolls where it is scrolled to
@@ -159,17 +160,22 @@ comptime {
 ///
 /// CONTEXT:
 /// - Waits: no, but drawing text loads the glyphs it has not drawn
-///   before, and the first page drawn with an effect opens
-///   vector.library. The pictures were fetched and made as the page was
-///   laid out.
+///   before - for a moment, where another task loads the same. The
+///   pictures were fetched and made as the page was laid out; since 1.23
+///   vector.library and the outlines a stroked text or a text in colour
+///   is drawn from are opened as the page is painted, before by the first
+///   drawing that needed them. A picture turned back is made the first
+///   time it is drawn so.
 /// - Interrupts: no.
-/// - Locks: none taken; the caller keeps other tasks off the page.
+/// - Locks: none taken but for a moment, while a picture is turned back
+///   (since 1.23); the caller keeps other tasks from changing the page.
+///   Several may draw it at once (`DrawPageTagList`).
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// None; the RastPort is the caller's. An effect's layers, and the
-/// outlines a stroked text is drawn from, are taken for the call and
-/// given back before it returns.
+/// None; the RastPort is the caller's. An effect's layers are taken for
+/// the call and given back before it returns; the outlines a stroked
+/// text is drawn from are the page's (since 1.23).
 ///
 /// NOTES:
 /// The canvas covers the page and the whole viewport: a program that
@@ -616,9 +622,9 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 const base_y: f32 = @floatFromInt(oy + pixels(item.baseline) - dest.min_y);
                 var any = false;
                 var shift: i32 = 0;
-                var runs = _runs.runs(h, face, item.text);
+                var runs = _runs.drawn(h, face, item.text);
                 while (runs.next()) |run| {
-                    defer shift += @divTrunc(_page.measureIn(h, run.font, run.soft, run.text, item.spacing, item.rtl), unit);
+                    defer shift += gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
                     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
                     const glyphs = strokes.glyphsOf(gb, to, run.text) orelse continue;
                     const run_x = point_x + @as(f32, @floatFromInt(if (item.rtl) -shift else shift));
@@ -920,6 +926,74 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
     return true;
 }
 
+/// What drawing the page takes made ready as it is painted (since 1.23),
+/// on the task that paints it: vector.library opened where the page
+/// draws effects, stroked text or text in colour, and the outlines of
+/// the fonts the glyphs of those texts are of (`_page.Outlines`), each
+/// as `Text` would draw them - in the font a glyph falls back to where
+/// it does. A drawing then opens nothing - no library, no outline, no
+/// part of a page's own font -, reads no file, and waits for nothing but
+/// a glyph another task renders: several tasks may draw the page at
+/// once, and a task that is no Process may draw it.
+pub fn ready(h: *_page.Held) void {
+    const gb = h.gb;
+    var needs = h.page.fx.effects.len > 0;
+    const gfx = gb.lib();
+    const told = !(gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < _page.GRAPHICS_GLYPHS_REVISION);
+    var room = Strokes{ .h = h, .memory = _base.memoryOf(h.hb) };
+    defer room.deinit();
+    // Whether the face of the item before paints in colour.
+    var last: ?*const _page.Face = null;
+    var colours = false;
+    for (h.page.display.items()) |*item| {
+        const stroked = item.kind == .stroke;
+        if (!stroked and item.kind != .text) continue;
+        const f = item.font orelse continue;
+        const face: *const _page.Face = @ptrCast(@alignCast(f));
+        if (face.none or item.text.len == 0) continue;
+        if (stroked) {
+            if (item.colour >> 24 == 0 or !told) continue;
+        } else {
+            if (face != last) {
+                last = face;
+                colours = paintsColour(face);
+            }
+            if (!colours) continue;
+        }
+        needs = true;
+        if (h.tb == null or !told) continue;
+        // On the page's own RastPort, as the drawing sets its own.
+        gb.SetRPAttrs(h.rp, &[_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
+            .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
+            .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+            .{},
+        });
+        var runs = _runs.runs(h, face, item.text);
+        while (runs.next()) |run| {
+            if (!stroked and !run.colour) continue;
+            gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
+            const glyphs = room.glyphsOf(gb, h.rp, run.text) orelse continue;
+            for (glyphs) |g| h.outlines.open(h, g.font, run.font);
+        }
+    }
+    if (needs) _ = _page.vectorOf(h);
+}
+
+/// Whether a face draws a run in a font of glyphs in colour: its own, a
+/// part's of a page's own font, or its small capitals'.
+fn paintsColour(face: *const _page.Face) bool {
+    if (face.colour) return true;
+    if (face.caps) |c| return paintsColour(c.base) or paintsColour(c.small);
+    if (face.web) |c| {
+        for (c.parts[0..c.count]) |part| {
+            if (part.colour) return true;
+        }
+        return paintsColour(c.rest);
+    }
+    return false;
+}
+
 /// The 3D rendering contexts a drawing has open, their planes on
 /// layers of DrawPage's (`fx.Depth`).
 const Depth = fx.Depth(Layer);
@@ -1038,10 +1112,13 @@ const InFace = struct {
             return;
         }
         var at = x;
-        var it = _runs.runs(f.h, f.face, bytes);
+        var it = _runs.drawn(f.h, f.face, bytes);
         while (it.next()) |run| {
             gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
-            const width = @divTrunc(_page.measureIn(f.h, run.font, run.soft, run.text, f.spacing, f.rtl), unit);
+            // Measured on the RastPort drawn on, which has the run's
+            // font, style, spacing and direction - not on the page's
+            // (1.23): several tasks may draw at once.
+            const width = gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
             if (!run.colour or !f.painted(gb, to, run, at, baseline, width)) {
                 gb.Move(to, at, baseline);
                 gb.Text(to, run.text.ptr, @intCast(run.text.len));
@@ -1141,75 +1218,28 @@ const Images = struct {
     }
 };
 
-/// What a page's stroked text is drawn from while it is drawn: the
-/// outlines of the fonts its glyphs are of, opened as it asks for them,
-/// and room for its glyphs and their segments - given back when the
-/// drawing is done, so no font closed meanwhile is taken for another.
+/// What a page's stroked text and its text in colour are drawn from
+/// while it is drawn: the outlines of the fonts its glyphs are of, as the
+/// page opened them when it was painted (`ready`, 1.23 - before, opened
+/// by each drawing as it asked for them), and room of the drawing's own
+/// for its glyphs and their segments.
 const Strokes = struct {
     h: *_page.Held,
     memory: engine.memory.Memory,
-    outlines: [most_outlines]Outline = undefined,
-    outline_count: usize = 0,
-    /// The next kept to be given back when all are taken.
-    evict: usize = 0,
     glyphs: []graphics.TextGlyph = &.{},
     verbs: []u8 = &.{},
     points: []vector.Point = &.{},
 
-    const most_outlines = 16;
-
-    /// A font's outline, and how many pixels a unit of it is; none for
-    /// a font made of no outline at an em - a font of bitmaps.
-    const Outline = struct {
-        font: *const graphics.TextFont,
-        held: ?*diskfont.OutlineFont,
-        scale: f32 = 0,
-        /// It has glyphs in colour (`COLR`, 1.7).
-        colour: bool = false,
-    };
-
     fn deinit(s: *Strokes) void {
-        for (s.outlines[0..s.outline_count]) |o| {
-            if (o.held) |held| s.h.db.CloseOutlineFont(held);
-        }
         if (s.glyphs.len > 0) s.memory.free(graphics.TextGlyph, s.glyphs);
         if (s.verbs.len > 0) s.memory.free(u8, s.verbs);
         if (s.points.len > 0) s.memory.free(vector.Point, s.points);
     }
 
-    /// `font`'s outline: the face it was made of, opened by its name and
-    /// its tags, at the em they tell.
-    fn outlineOf(s: *Strokes, font: *const graphics.TextFont) ?Outline {
-        for (s.outlines[0..s.outline_count]) |o| {
-            if (o.font == font) return if (o.held != null) o else null;
-        }
-        const tb = s.h.tb orelse return null;
-        var made = Outline{ .font = font, .held = null };
-        const em = s.h.ub.GetTagData(diskfont.DFA_Em, 0, font.tags);
-        const name = font.node.name;
-        if (font.tags != null and em != 0 and name != null) {
-            if (s.h.db.OpenOutlineFontTagList(name.?, font.tags)) |held| {
-                var metrics = truetype.FontMetrics{};
-                tb.FontMetrics(held.outline, &metrics);
-                if (metrics.units_per_em != 0) {
-                    made.held = held;
-                    made.scale = @as(f32, @floatFromInt(em)) / unit / @as(f32, @floatFromInt(metrics.units_per_em));
-                    made.colour = _page.hasColour(tb, held.outline);
-                } else s.h.db.CloseOutlineFont(held);
-            }
-        }
-        if (s.outline_count == most_outlines) {
-            // The one kept longest given back for it: a page of more
-            // fonts drawn in outline or in colour than are kept.
-            const old = &s.outlines[s.evict];
-            if (old.held) |held| s.h.db.CloseOutlineFont(held);
-            old.* = made;
-            s.evict = (s.evict + 1) % most_outlines;
-            return if (made.held != null) made else null;
-        }
-        s.outlines[s.outline_count] = made;
-        s.outline_count += 1;
-        return if (made.held != null) made else null;
+    /// `font`'s outline, as the page opened it; none for a font of
+    /// bitmaps, or one the page did not open.
+    fn outlineOf(s: *Strokes, font: *const graphics.TextFont) ?_page.Outlines.Outline {
+        return s.h.outlines.of(font);
     }
 
     /// The glyphs `text` is drawn with on `rp`, as many as it has.

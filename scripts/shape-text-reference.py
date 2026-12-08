@@ -58,6 +58,14 @@ keep away from it:
   - Of a character whose bytes are cut short, or one UTF-8 forbids,
     HarfBuzz makes a U+FFFD for each byte and ShapeText one for them all.
     The bytes here that are no UTF-8 stand alone.
+  - A text set upright in a column (`down`, HarfBuzz's top to bottom) is
+    measured by the font's vertical metrics, truetype.library's to read. A
+    glyph of no outline - a space - in a font without VORG HarfBuzz sets
+    at half the line's height, truetype.library at the ascender: the texts
+    in a column of such a font have no space. And without GPOS HarfBuzz
+    sets a mark in a column from the letter's box moved by the letter's
+    own offsets, ShapeText as in a line from the letter's origin: no text
+    in a column has a mark in a font without GPOS.
 
 The files are committed, and the tests need neither Python nor libharfbuzz.
 A test stops by name when its font's SHA-256 is not the one written here, so
@@ -84,6 +92,7 @@ OUT_DIR = os.path.join(ROOT, "src", "disk", "libs", "truetypeshaping", "tests", 
 
 LEFT_TO_RIGHT = 4
 RIGHT_TO_LEFT = 5
+TOP_TO_BOTTOM = 6
 MONOTONE_CHARACTERS = 1
 REMOVE_DEFAULT_IGNORABLES = 0x08
 WHOLE = 0xFFFFFFFF
@@ -188,15 +197,18 @@ class Case:
     OpenType tag. `features` are (tag, value, first byte, last byte), the
     last two left out for the whole text. `axes` are (tag, value) for each
     axis of a variable font that is not at its default: the instance the
-    text is shaped at.
+    text is shaped at. `down` sets the text upright in a column, read from
+    the top down: a glyph's advance is then how far it moves the point
+    down.
 
     A text names a character outside ASCII by its number in braces, in
     hex: "q{301}" is a q and an acute accent behind it. A text given as
     bytes is taken as it stands, for one that is no UTF-8.
     """
 
-    def __init__(self, name, text, script, backward=False, language="", features=(), axes=()):
+    def __init__(self, name, text, script, backward=False, language="", features=(), axes=(), down=False):
         self.name = name
+        self.down = down
         if isinstance(text, bytes):
             self.data = text
         else:
@@ -234,7 +246,8 @@ class Font:
         hb.hb_font_set_variations(self.font, variations, len(axes))
         buffer = hb.hb_buffer_create()
         hb.hb_buffer_add_utf8(buffer, case.data, len(case.data), 0, len(case.data))
-        hb.hb_buffer_set_direction(buffer, RIGHT_TO_LEFT if case.backward else LEFT_TO_RIGHT)
+        down = getattr(case, "down", False)
+        hb.hb_buffer_set_direction(buffer, TOP_TO_BOTTOM if down else RIGHT_TO_LEFT if case.backward else LEFT_TO_RIGHT)
         hb.hb_buffer_set_script(buffer, tag_of(case.script))
         if case.language:
             private = "x-hbot" + case.language.strip()
@@ -250,13 +263,18 @@ class Font:
         positions = hb.hb_buffer_get_glyph_positions(buffer, ctypes.byref(count))
         shaped = []
         for place in range(count.value):
-            if positions[place].y_advance:
-                sys.exit("shape-text-reference: %s: %s: a glyph advances upward" % (self.file, case.name))
+            # Along the line, or down the column: HarfBuzz counts the
+            # advance down a column as one upward made less.
+            across, along = positions[place].y_advance, positions[place].x_advance
+            if down:
+                across, along = along, -across
+            if across:
+                sys.exit("shape-text-reference: %s: %s: a glyph advances across its line" % (self.file, case.name))
             shaped.append(
                 (
                     infos[place].codepoint,
                     infos[place].cluster,
-                    positions[place].x_advance,
+                    along,
                     positions[place].x_offset,
                     positions[place].y_offset,
                 )
@@ -451,6 +469,7 @@ def weights(name, text, **more):
 
 
 FAMILY = "{1F468}{200D}{1F469}{200D}{1F467}"
+KANA = "{3042}{3044}{3046}{3001}{3048}{304A}{3002}{300C}{304B}{304D}{304F}{300D}{30FC}{3063}{3083}"
 KERNED = "AVATAR Wave, To Type. LT Yo"
 MARKED = "q{301} j{301} x{323} q{308}{304}"
 CONJUNCTS = "{915}{94D}{937} {930}{941} {926}{94D}{927}{940}{902}"
@@ -526,6 +545,13 @@ FONTS = [
             Case("Greek with marks", "{3B1}{301} {3B9}{308}{301} {3B1}{345}{342}", "Grek"),
             Case("Cyrillic with marks", "{438}{306} {435}{308} {443}{306}{301}", "Cyrl"),
             Case("Hebrew points written out of order", "{5D1}{5B8}{5BC} {5E9}{5BC}{5C1}{5B8}", "Hebr", backward=True),
+            # In a column: the font has no vertical metrics, so no space.
+            Case("letters in a column", "AVATARWave", "Latn", down=True),
+            Case("kerning asked for in a column", "AVATARWave", "Latn", down=True, features=[("kern", 1)]),
+            Case("marks on letters in a column", "q{301}j{301}x{323}q{308}{304}", "Latn", down=True),
+            Case("Greek in a column", "{391}{3B8}{3AE}{3BD}{3B1}", "Grek", down=True),
+            Case("Cyrillic in a column", "{41F}{440}{438}{432}{435}{442}", "Cyrl", down=True),
+            Case("Hebrew with points in a column", "{5D1}{5BC}{5D3}{5B8}{5D2}{5DC}{5D5}{5B9}", "Hebr", down=True),
         ],
     ),
     (
@@ -593,6 +619,33 @@ FONTS = [
     ),
     ("source-sans/SourceSans3VF-Upright.ttf", "source_sans_3_vf", VARIABLE),
     ("source-sans/SourceSans3VF-Upright.otf", "source_sans_3_vf_otf", VARIABLE),
+    (
+        "noto/NotoSansCJK-Regular.ttc",
+        "noto_sans_cjk_jp_regular",
+        [
+            Case("kana and punctuation in a line", KANA, "Kana"),
+            Case("kana and punctuation in a column", KANA, "Kana", down=True),
+            Case("small kana in a column", "{3041}{3043}{3045}{3047}{3049}{3063}{3083}{3085}{3087}{308E}{30A1}{30A3}{30C3}{30E3}{30F5}{30F6}", "Kana", down=True),
+            Case("ideographs and punctuation in a column", "{6771}{4EAC}{3001}{5927}{962A}{3002}{FF08}{4EAC}{90FD}{FF09}", "Hani", down=True),
+            Case("Japanese ideographs in a column", "{6771}{4EAC}{3001}{5927}{962A}{3002}", "Hani", down=True, language="JAN "),
+            Case("a dash, an ellipsis and a wave dash in a column", "{3042}{2014}{3044}{2026}{3046}{301C}{3048}", "Kana", down=True),
+            Case("Latin upright in a column", "ABCxyz", "Latn", down=True),
+            Case("Latin turned in a column when asked", "ABCxyz{3001}", "Latn", down=True, features=[("vrt2", 1)]),
+            Case("an ideographic space in a column", "{3042}{3000}{3044}", "Kana", down=True),
+            Case("vert switched off: the forms Unicode has for a column", KANA, "Kana", down=True, features=[("vert", 0)]),
+            Case("vert switched off for a part", KANA, "Kana", down=True, features=[("vert", 0, 0, 11)]),
+            Case("proportional forms of a column", KANA, "Kana", down=True, features=[("vpal", 1)]),
+            Case("half forms of a column", KANA, "Kana", down=True, features=[("vhal", 1)]),
+            Case(
+                "kerning of a column",
+                "{30D8}{30AF}{30BF}{30FC}{30EB}{3001}{30C8}{30E9}{30A4}",
+                "Kana",
+                down=True,
+                features=[("vpal", 1), ("vkrn", 1)],
+            ),
+            Case("voiced marks on kana in a column", "{3042}{3099}{3044}{309A}{304B}{3099}", "Kana", down=True),
+        ],
+    ),
 ]
 
 
@@ -837,6 +890,8 @@ def written(hb, file, cases):
         lines.append("            .text = %s," % quoted(case.data))
         if case.backward:
             lines.append("            .backward = true,")
+        if case.down:
+            lines.append("            .down = true,")
         if case.language:
             lines.append('            .language = "%s",' % case.language)
         if case.axes:

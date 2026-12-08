@@ -40,8 +40,9 @@ pub const Options = struct {
 pub const Parsed = struct {
     doc: *Doc,
     /// The encoding the standard found for the bytes, and what said so;
-    /// `doc.public.charset` names the one they were decoded in, which
-    /// is windows-1252 where the library does not decode this one.
+    /// `doc.public.charset` names it. Since 1.24 every encoding is
+    /// decoded; before, a Chinese, Japanese or Korean one was read as
+    /// windows-1252, which `charset` named.
     encoding: encoding.Encoding,
     source: encoding.Source,
 };
@@ -118,12 +119,7 @@ pub fn parse(memory: Memory, bytes: []const u8, options: Options) Error!Parsed {
 
 fn finish(doc: *Doc, sniffed: encoding.Sniffed, options: Options) Error!void {
     const public = &doc.public;
-    if (encoding.canDecode(sniffed.encoding)) {
-        public.charset = encoding.nameOf(sniffed.encoding);
-    } else {
-        public.charset = encoding.nameOf(.windows_1252);
-        public.flags |= sdk_html.HTMLDF_UNREAD_CHARSET;
-    }
+    public.charset = encoding.nameOf(sniffed.encoding);
     public.charset_source = @intFromEnum(sniffed.source);
     if (options.context != null) {
         public.flags |= sdk_html.HTMLDF_FRAGMENT;
@@ -150,6 +146,18 @@ test "a page read into its tree" {
     try std.testing.expect(tree.isHtml(body.first.?, .p));
     try std.testing.expectEqualStrings("One", body.first.?.first.?.text.?[0..body.first.?.first.?.length]);
     try std.testing.expectEqual(sdk_html.HTMLQ_NONE, doc.quirks);
+}
+
+test "a page in Shift_JIS, as its meta names it, read in it" {
+    const parsed = try parse(memory_mod.test_memory, "<meta charset=shift_jis><p>\x93\xFA\x96\x7B", .{});
+    defer parsed.doc.destroy();
+    const doc = &parsed.doc.public;
+    try std.testing.expectEqualStrings("Shift_JIS", std.mem.span(doc.charset));
+    try std.testing.expectEqual(sdk_html.HTMLCS_META, doc.charset_source);
+    try std.testing.expectEqual(@as(u32, 0), doc.flags & sdk_html.HTMLDF_UNREAD_CHARSET);
+    const p = doc.root.?.last.?.first.?;
+    try std.testing.expect(tree.isHtml(p, .p));
+    try std.testing.expectEqualStrings("\u{65E5}\u{672C}", p.first.?.text.?[0..p.first.?.length]);
 }
 
 test "XML in the encoding its declaration names" {

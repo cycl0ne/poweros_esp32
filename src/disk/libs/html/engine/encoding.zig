@@ -9,9 +9,14 @@
 //!
 //! Decoded: UTF-8, UTF-16BE and LE, the single-byte encodings from
 //! their index files (`encodings_table.zig`, which tools/htmlgen
-//! writes), x-user-defined and replacement. The Chinese, Japanese and
-//! Korean multi-byte encodings are recognised but not decoded: their
-//! bytes are read as windows-1252.
+//! writes), x-user-defined and replacement. Since 1.24 the Chinese,
+//! Japanese and Korean multi-byte encodings too - Shift_JIS, EUC-JP and
+//! ISO-2022-JP, gb18030 and GBK, Big5, EUC-KR -, each as the standard's
+//! decoder reads it, from its indexes (`encodings_cjk_table.zig`, the
+//! same tool's); before, their bytes were read as windows-1252. Each
+//! error is one U+FFFD, and a byte the standard restores to its queue -
+//! an ASCII byte where a trail byte was wanted - is read again on its
+//! own.
 
 const std = @import("std");
 const mem = std.mem;
@@ -21,6 +26,7 @@ const List = memory_mod.List;
 const Error = memory_mod.Error;
 pub const table = @import("encodings_table.zig");
 pub const Encoding = table.Encoding;
+const cjk = @import("encodings_cjk_table.zig");
 
 /// How sure the parser is of the encoding: a tentative one gives way to
 /// a `<meta>` the tree builder finds.
@@ -62,14 +68,6 @@ pub fn getEncoding(label: []const u8) ?Encoding {
         }
     }
     return null;
-}
-
-/// Whether the library decodes an encoding's bytes.
-pub fn canDecode(encoding: Encoding) bool {
-    return switch (encoding) {
-        .gbk, .gb18030, .big5, .euc_jp, .iso_2022_jp, .shift_jis, .euc_kr => false,
-        else => true,
-    };
 }
 
 /// The encoding a byte order mark names, and its length.
@@ -371,8 +369,7 @@ const replacement_char: u21 = 0xFFFD;
 
 /// `bytes` decoded in `encoding` and appended to `out` as UTF-8, its
 /// line ends made LF. A byte order mark at their start decides the
-/// encoding and is dropped, as the Encoding Standard's decode does; an
-/// encoding the library does not decode is read as windows-1252.
+/// encoding and is dropped, as the Encoding Standard's decode does.
 pub fn decode(memory: Memory, bytes: []const u8, encoding: Encoding, out: *List(u8)) Error!void {
     _ = try decodeChecked(memory, bytes, encoding, out);
 }
@@ -388,10 +385,15 @@ pub fn decodeChecked(memory: Memory, bytes: []const u8, encoding: Encoding, out:
         enc = bom[0];
         input = input[bom[1]..];
     }
-    if (!canDecode(enc)) enc = .windows_1252;
     try out.reserve(memory, input.len + input.len / 8 + 4);
     switch (enc) {
         .utf_8 => try decodeUtf8(&o, input),
+        .gbk, .gb18030 => try decodeGb18030(&o, input),
+        .big5 => try decodeBig5(&o, input),
+        .euc_jp => try decodeEucJp(&o, input),
+        .iso_2022_jp => try decodeIso2022Jp(&o, input),
+        .shift_jis => try decodeShiftJis(&o, input),
+        .euc_kr => try decodeEucKr(&o, input),
         .utf_16be, .utf_16le => {
             const big = enc == .utf_16be;
             var i: usize = 0;
@@ -515,6 +517,394 @@ fn brokenLength(s: []const u8) usize {
     return n;
 }
 
+// --- the Chinese, Japanese and Korean encodings -------------------------------
+
+/// The place in `index.points` of `pointer`'s code point, or null where the
+/// index has none.
+fn indexSlot(index: *const cjk.Index, pointer: u32) ?usize {
+    // The last piece that starts at or before the pointer.
+    var low: usize = 0;
+    var high: usize = index.pieces.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (index.pieces[middle].first <= pointer) low = middle + 1 else high = middle;
+    }
+    if (low == 0) return null;
+    const piece = index.pieces[low - 1];
+    if (pointer - piece.first >= piece.count) return null;
+    const at = @as(usize, piece.at) + (pointer - piece.first);
+    return if (index.points[at] == 0) null else at;
+}
+
+/// The index code point for `pointer` in `index`: null where it has none.
+fn indexPoint(index: *const cjk.Index, pointer: u32) ?u21 {
+    return index.points[indexSlot(index, pointer) orelse return null];
+}
+
+/// The index code point for `pointer` in index Big5, whose code points
+/// past the BMP are in plane 2.
+fn big5Point(pointer: u32) ?u21 {
+    const at = indexSlot(&cjk.big5, pointer) orelse return null;
+    const low: u21 = cjk.big5.points[at];
+    return if (cjk.big5_plane2[at / 8] >> @intCast(at % 8) & 1 != 0) 0x20000 | low else low;
+}
+
+/// The index gb18030 ranges code point for `pointer`.
+fn rangesPoint(pointer: u32) ?u21 {
+    if ((pointer > 39419 and pointer < 189000) or pointer > 1237575) return null;
+    if (pointer == 7457) return 0xE7C7;
+    // The last range that starts at or before the pointer; the first
+    // starts at 0.
+    const ranges = &cjk.gb18030_ranges;
+    var low: usize = 0;
+    var high: usize = ranges.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (ranges[middle][0] <= pointer) low = middle + 1 else high = middle;
+    }
+    const range = ranges[low - 1];
+    return @intCast(range[1] + pointer - range[0]);
+}
+
+/// Where the run of ASCII bytes from `at` ends.
+fn asciiEnd(input: []const u8, at: usize) usize {
+    var end = at;
+    while (end < input.len and input[end] < 0x80) end += 1;
+    return end;
+}
+
+/// gb18030's decoder, which is GBK's too: one byte, two, or four (two
+/// digits each after a lead), the four standing for a pointer into the
+/// ranges. A byte a sequence cannot go on with is read again on its own,
+/// as the standard restores it.
+fn decodeGb18030(o: *Out, input: []const u8) Error!void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const first = input[i];
+        if (first < 0x80) {
+            const end = asciiEnd(input, i);
+            try o.bytes(input[i..end]);
+            i = end;
+            continue;
+        }
+        i += 1;
+        if (first == 0x80) {
+            try o.codePoint(0x20AC);
+            continue;
+        }
+        if (first == 0xFF) {
+            try o.replace();
+            continue;
+        }
+        if (i >= input.len) return o.replace();
+        const second = input[i];
+        i += 1;
+        if (second >= 0x30 and second <= 0x39) {
+            if (i >= input.len) return o.replace();
+            const third = input[i];
+            i += 1;
+            if (third < 0x81 or third > 0xFE) {
+                // The second and the third read again.
+                i -= 2;
+                try o.replace();
+                continue;
+            }
+            if (i >= input.len) return o.replace();
+            const fourth = input[i];
+            i += 1;
+            if (fourth < 0x30 or fourth > 0x39) {
+                // The second, the third and the fourth read again.
+                i -= 3;
+                try o.replace();
+                continue;
+            }
+            const pointer = (@as(u32, first) - 0x81) * (10 * 126 * 10) + (@as(u32, second) - 0x30) * (10 * 126) +
+                (@as(u32, third) - 0x81) * 10 + fourth - 0x30;
+            if (rangesPoint(pointer)) |cp| try o.codePoint(cp) else try o.replace();
+            continue;
+        }
+        if ((second >= 0x40 and second <= 0x7E) or (second >= 0x80 and second <= 0xFE)) {
+            const offset: u32 = if (second < 0x7F) 0x40 else 0x41;
+            if (indexPoint(&cjk.gb18030, (@as(u32, first) - 0x81) * 190 + second - offset)) |cp| {
+                try o.codePoint(cp);
+                continue;
+            }
+        }
+        if (second < 0x80) i -= 1;
+        try o.replace();
+    }
+}
+
+/// Big5's decoder: a lead and a trail byte, four pointers standing for a
+/// letter and its mark.
+fn decodeBig5(o: *Out, input: []const u8) Error!void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const lead = input[i];
+        if (lead < 0x80) {
+            const end = asciiEnd(input, i);
+            try o.bytes(input[i..end]);
+            i = end;
+            continue;
+        }
+        i += 1;
+        if (lead == 0x80 or lead == 0xFF) {
+            try o.replace();
+            continue;
+        }
+        if (i >= input.len) return o.replace();
+        const trail = input[i];
+        i += 1;
+        if ((trail >= 0x40 and trail <= 0x7E) or (trail >= 0xA1 and trail <= 0xFE)) {
+            const offset: u32 = if (trail < 0x7F) 0x40 else 0x62;
+            const pointer = (@as(u32, lead) - 0x81) * 157 + trail - offset;
+            const pair: ?[2]u21 = switch (pointer) {
+                1133 => .{ 0x00CA, 0x0304 },
+                1135 => .{ 0x00CA, 0x030C },
+                1164 => .{ 0x00EA, 0x0304 },
+                1166 => .{ 0x00EA, 0x030C },
+                else => null,
+            };
+            if (pair) |two| {
+                try o.codePoint(two[0]);
+                try o.codePoint(two[1]);
+                continue;
+            }
+            if (big5Point(pointer)) |cp| {
+                try o.codePoint(cp);
+                continue;
+            }
+        }
+        if (trail < 0x80) i -= 1;
+        try o.replace();
+    }
+}
+
+/// EUC-JP's decoder: JIS X 0208 in two bytes, the half-width katakana
+/// after 0x8E, JIS X 0212 in three after 0x8F.
+fn decodeEucJp(o: *Out, input: []const u8) Error!void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const b = input[i];
+        if (b < 0x80) {
+            const end = asciiEnd(input, i);
+            try o.bytes(input[i..end]);
+            i = end;
+            continue;
+        }
+        i += 1;
+        if (b != 0x8E and b != 0x8F and (b < 0xA1 or b == 0xFF)) {
+            try o.replace();
+            continue;
+        }
+        if (i >= input.len) return o.replace();
+        var lead = b;
+        var trail = input[i];
+        i += 1;
+        if (lead == 0x8E and trail >= 0xA1 and trail <= 0xDF) {
+            try o.codePoint(0xFF61 - 0xA1 + @as(u21, trail));
+            continue;
+        }
+        var jis0212 = false;
+        if (lead == 0x8F and trail >= 0xA1 and trail <= 0xFE) {
+            jis0212 = true;
+            lead = trail;
+            if (i >= input.len) return o.replace();
+            trail = input[i];
+            i += 1;
+        }
+        if (lead >= 0xA1 and lead <= 0xFE and trail >= 0xA1 and trail <= 0xFE) {
+            const pointer = (@as(u32, lead) - 0xA1) * 94 + trail - 0xA1;
+            if (indexPoint(if (jis0212) &cjk.jis0212 else &cjk.jis0208, pointer)) |cp| {
+                try o.codePoint(cp);
+                continue;
+            }
+        }
+        if (trail < 0x80) i -= 1;
+        try o.replace();
+    }
+}
+
+/// ISO-2022-JP's decoder: escapes switch between ASCII, JIS X 0201's
+/// Roman and katakana and JIS X 0208's two bytes; two escapes with
+/// nothing between them are an error, as the standard has them.
+fn decodeIso2022Jp(o: *Out, input: []const u8) Error!void {
+    const State = enum { ascii, roman, katakana, lead, trail, escape_start, escape };
+    var state: State = .ascii;
+    var output_state: State = .ascii;
+    var lead: u8 = 0;
+    var output = false;
+    var i: usize = 0;
+    while (true) {
+        // `end` is the end of the queue: no byte is read.
+        const end = i >= input.len;
+        const b: u8 = if (end) 0 else input[i];
+        if (!end) i += 1;
+        switch (state) {
+            .ascii, .roman, .katakana, .lead => {
+                if (end) return;
+                if (b == 0x1B) {
+                    state = .escape_start;
+                    continue;
+                }
+                output = false;
+                switch (state) {
+                    .ascii => if (b <= 0x7F and b != 0x0E and b != 0x0F) try o.byte(b) else try o.replace(),
+                    .roman => if (b == 0x5C)
+                        try o.codePoint(0x00A5)
+                    else if (b == 0x7E)
+                        try o.codePoint(0x203E)
+                    else if (b <= 0x7F and b != 0x0E and b != 0x0F)
+                        try o.byte(b)
+                    else
+                        try o.replace(),
+                    .katakana => if (b >= 0x21 and b <= 0x5F) try o.codePoint(0xFF61 - 0x21 + @as(u21, b)) else try o.replace(),
+                    else => if (b >= 0x21 and b <= 0x7E) {
+                        lead = b;
+                        state = .trail;
+                    } else try o.replace(),
+                }
+            },
+            .trail => {
+                if (end) {
+                    state = .lead;
+                    try o.replace();
+                    continue;
+                }
+                if (b == 0x1B) {
+                    state = .escape_start;
+                    try o.replace();
+                    continue;
+                }
+                state = .lead;
+                if (b >= 0x21 and b <= 0x7E) {
+                    if (indexPoint(&cjk.jis0208, (@as(u32, lead) - 0x21) * 94 + b - 0x21)) |cp| {
+                        try o.codePoint(cp);
+                        continue;
+                    }
+                }
+                try o.replace();
+            },
+            .escape_start => {
+                if (!end and (b == 0x24 or b == 0x28)) {
+                    lead = b;
+                    state = .escape;
+                    continue;
+                }
+                // The byte read again in the state before the escape.
+                if (!end) i -= 1;
+                output = false;
+                state = output_state;
+                try o.replace();
+            },
+            .escape => {
+                const first = lead;
+                lead = 0;
+                const next: ?State = if (end) null else if (first == 0x28 and b == 0x42)
+                    .ascii
+                else if (first == 0x28 and b == 0x4A)
+                    .roman
+                else if (first == 0x28 and b == 0x49)
+                    .katakana
+                else if (first == 0x24 and (b == 0x40 or b == 0x42))
+                    .lead
+                else
+                    null;
+                if (next) |s| {
+                    state = s;
+                    output_state = s;
+                    const was = output;
+                    output = true;
+                    if (was) try o.replace();
+                    continue;
+                }
+                // The escape's second byte, and the third, read again.
+                i -= if (end) 1 else 2;
+                output = false;
+                state = output_state;
+                try o.replace();
+            },
+        }
+    }
+}
+
+/// Shift_JIS's decoder: JIS X 0208 in two bytes, the half-width katakana
+/// in one, and the pointers of the user-defined area as the private use
+/// area's code points.
+fn decodeShiftJis(o: *Out, input: []const u8) Error!void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const lead = input[i];
+        if (lead < 0x80) {
+            const end = asciiEnd(input, i);
+            try o.bytes(input[i..end]);
+            i = end;
+            continue;
+        }
+        i += 1;
+        if (lead == 0x80) {
+            try o.codePoint(0x80);
+            continue;
+        }
+        if (lead >= 0xA1 and lead <= 0xDF) {
+            try o.codePoint(0xFF61 - 0xA1 + @as(u21, lead));
+            continue;
+        }
+        if (lead == 0xA0 or lead > 0xFC) {
+            try o.replace();
+            continue;
+        }
+        if (i >= input.len) return o.replace();
+        const trail = input[i];
+        i += 1;
+        if ((trail >= 0x40 and trail <= 0x7E) or (trail >= 0x80 and trail <= 0xFC)) {
+            const offset: u32 = if (trail < 0x7F) 0x40 else 0x41;
+            const lead_offset: u32 = if (lead < 0xA0) 0x81 else 0xC1;
+            const pointer = (@as(u32, lead) - lead_offset) * 188 + trail - offset;
+            if (pointer >= 8836 and pointer <= 10715) {
+                try o.codePoint(@intCast(0xE000 - 8836 + pointer));
+                continue;
+            }
+            if (indexPoint(&cjk.jis0208, pointer)) |cp| {
+                try o.codePoint(cp);
+                continue;
+            }
+        }
+        if (trail < 0x80) i -= 1;
+        try o.replace();
+    }
+}
+
+/// EUC-KR's decoder: a lead and a trail byte.
+fn decodeEucKr(o: *Out, input: []const u8) Error!void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const lead = input[i];
+        if (lead < 0x80) {
+            const end = asciiEnd(input, i);
+            try o.bytes(input[i..end]);
+            i = end;
+            continue;
+        }
+        i += 1;
+        if (lead == 0x80 or lead == 0xFF) {
+            try o.replace();
+            continue;
+        }
+        if (i >= input.len) return o.replace();
+        const trail = input[i];
+        i += 1;
+        if (trail >= 0x41 and trail <= 0xFE) {
+            if (indexPoint(&cjk.euc_kr, (@as(u32, lead) - 0x81) * 190 + trail - 0x41)) |cp| {
+                try o.codePoint(cp);
+                continue;
+            }
+        }
+        if (trail < 0x80) i -= 1;
+        try o.replace();
+    }
+}
+
 // --- tests ---------------------------------------------------------------------
 
 const testing = std.testing;
@@ -585,4 +975,73 @@ test "sniffing: a byte order mark, the caller, the prescan, UTF-8, the default" 
     try testing.expectEqual(Encoding.utf_8, sniff("<p>\xC3\xA9", null).encoding);
     try testing.expectEqual(Encoding.windows_1252, sniff("<p>\xE9", null).encoding);
     try testing.expectEqual(Encoding.windows_1252, sniff("<p>", null).encoding);
+}
+
+/// `bytes` decoded in `encoding` held against `text`.
+fn expectDecoded(text: []const u8, bytes: []const u8, encoding: Encoding) !void {
+    const got = try decoded(bytes, encoding);
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(text, got);
+}
+
+test "Shift_JIS: two bytes, the half-width katakana, the user-defined area, and its errors" {
+    try expectDecoded("\u{65E5}\u{672C}\u{8A9E}a\n\u{FF71}\\\u{80}", "\x93\xFA\x96\x7B\x8C\xEAa\r\n\xB1\x5C\x80", .shift_jis);
+    // Pointer 8836, the user-defined area's first: U+E000.
+    try expectDecoded("\u{E000}", "\xF0\x40", .shift_jis);
+    // A trail that is ASCII and no trail is read again; one that is not
+    // goes with the error. A lead at the end is one.
+    try expectDecoded("\u{FFFD} \u{FFFD}\u{FFFD}", "\x81\x20\x81\xFF\x81", .shift_jis);
+    try expectDecoded("\u{FFFD}\u{FFFD}", "\xA0\xFD", .shift_jis);
+    // A pointer the index has no code point for (0x85 0x40, 752).
+    try expectDecoded("\u{FFFD}@", "\x85\x40", .shift_jis);
+}
+
+test "EUC-JP: JIS X 0208, the half-width katakana, JIS X 0212, and its errors" {
+    try expectDecoded("\u{65E5}\u{672C}\u{FF71}\u{2D8}", "\xC6\xFC\xCB\xDC\x8E\xB1\x8F\xA2\xAF", .euc_jp);
+    try expectDecoded("\u{FFFD}A\u{FFFD}", "\x8E\x41\x8F\xA2", .euc_jp);
+    try expectDecoded("\u{FFFD}\u{FFFD}", "\x80\xA1", .euc_jp);
+}
+
+test "ISO-2022-JP: escapes to JIS X 0208, Roman and katakana, and its errors" {
+    try expectDecoded("a\u{65E5}\u{672C}\u{A5}\u{203E}\u{FF71}b", "a\x1B$BF|K\\\x1B(J\\~\x1B(I1\x1B(Bb", .iso_2022_jp);
+    // Two escapes with nothing between: the second an error.
+    try expectDecoded("\u{FFFD}a", "\x1B(B\x1B(Ba", .iso_2022_jp);
+    // An escape that is none: its bytes read again.
+    try expectDecoded("\u{FFFD}x\u{FFFD}(x\u{FFFD}$", "\x1Bx\x1B(x\x1B$", .iso_2022_jp);
+    // A lead at the end, a byte that is no lead, a byte past ASCII.
+    try expectDecoded("\u{FFFD}", "\x1B$BF", .iso_2022_jp);
+    try expectDecoded("\u{FFFD}", "\x1B$B\x0A", .iso_2022_jp);
+    try expectDecoded("\u{FFFD}\u{FFFD}", "\x0E\x80", .iso_2022_jp);
+}
+
+test "gb18030 and GBK: one, two and four bytes, and their errors" {
+    try expectDecoded("\u{4E2D}\u{6587}\u{20AC}", "\xD6\xD0\xCE\xC4\x80", .gb18030);
+    try expectDecoded("\u{4E2D}\u{6587}\u{20AC}", "\xD6\xD0\xCE\xC4\x80", .gbk);
+    // Four bytes: the first range's start, the BMP's last, the planes'
+    // first and last, and pointer 7457.
+    try expectDecoded("\u{80}\u{FFFF}\u{10000}\u{10FFFF}\u{E7C7}", "\x81\x30\x81\x30\x84\x31\xA4\x39\x90\x30\x81\x30\xE3\x32\x9A\x35\x81\x35\xF4\x37", .gbk);
+    // Past the BMP's and short of the planes', past U+10FFFF.
+    try expectDecoded("\u{FFFD}\u{FFFD}", "\x84\x31\xA5\x30\xE3\x32\x9A\x36", .gb18030);
+    // A third or a fourth byte that does not go on: the bytes after the
+    // first read again.
+    try expectDecoded("\u{FFFD}0 ", "\x81\x30\x20", .gb18030);
+    try expectDecoded("\u{FFFD}0\u{FFFD} ", "\x81\x30\x81\x20", .gb18030);
+    // 0xFF, which is no lead; three bytes of four, then the end: one
+    // error; a lead at the end.
+    try expectDecoded("\u{FFFD}\u{FFFD}", "\xFF\x81\x30\x81", .gb18030);
+    try expectDecoded("a\u{FFFD}", "a\x81", .gb18030);
+}
+
+test "Big5: two bytes, a plane 2 ideograph, the four pairs, and its errors" {
+    try expectDecoded("\u{4E2D}\u{6587}\u{27267}\u{CA}\u{304}\u{EA}\u{30C}", "\xA4\xA4\xA4\xE5\x87\x45\x88\x62\x88\xA5", .big5);
+    try expectDecoded("\u{FFFD} \u{FFFD}\u{FFFD}", "\x81\x20\x80\xFF", .big5);
+    try expectDecoded("\u{FFFD}", "\xA4", .big5);
+}
+
+test "EUC-KR: two bytes and its errors" {
+    try expectDecoded("\u{D55C}\u{AD6D}", "\xC7\xD1\xB1\xB9", .euc_kr);
+    try expectDecoded("\u{FFFD} \u{FFFD}\u{FFFD}", "\x81\x20\x80\xC7", .euc_kr);
+    // A pointer the index has no code point for (13680, in the row of
+    // the user-defined characters), its ASCII trail read again.
+    try expectDecoded("\u{FFFD}A", "\xC9\x41", .euc_kr);
 }

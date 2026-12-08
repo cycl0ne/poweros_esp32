@@ -39,7 +39,8 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # Row 14, columns: css-multicol's and css-break's parsing tests and
 # reftests. Row 15, animations and transitions: css-animations',
 # css-transitions', css-easing's and scroll-animations' parsing tests
-# and reftests.
+# and reftests. Row 17, vertical and East Asian text: css-writing-modes'
+# and css-ruby's parsing tests and reftests.
 paths="
 /LICENSE.md
 /css/support/
@@ -129,6 +130,8 @@ paths="
 /css/css-transitions/
 /css/css-easing/
 /scroll-animations/
+/css/css-writing-modes/
+/css/css-ruby/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

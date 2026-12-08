@@ -113,6 +113,11 @@ pub const Fonts = struct {
         /// `levels`, as long as the text. False where they cannot be
         /// had; null where the seam has none.
         levels: ?*const fn (context: *anyopaque, text: []const u8, base: Base, levels: []u8) bool = null,
+        /// Told each time the page is painted, its display list made
+        /// anew, on the task that painted it: for the seam to make ready
+        /// what drawing the list takes, so that a drawing opens nothing
+        /// itself. Null where the seam has nothing to make.
+        painted: ?*const fn (context: *anyopaque) void = null,
     };
 
     pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
@@ -138,6 +143,10 @@ pub const Fonts = struct {
         const find = f.vtable.levels orelse return false;
         if (text.len == 0) return true;
         return find(f.context, text, base, out);
+    }
+    /// The seam told the page was painted.
+    pub fn painted(f: Fonts) void {
+        if (f.vtable.painted) |ready| ready(f.context);
     }
 };
 

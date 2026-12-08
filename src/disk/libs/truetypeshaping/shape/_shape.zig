@@ -68,9 +68,22 @@
 //! (`_forms.zig`), after its `rlig`.
 //! The pieces its `stch` lookups made are repeated over the word behind
 //! them once the glyphs have their places (`_joining.stretch`).
+//!
+//! A run set upright in a column (`Order.down`, `TTS_TOP_TO_BOTTOM`) is
+//! read from the top down and answered so. Each glyph's advance is its
+//! advance down the column (`Font.columnFn`), and its offsets start as
+//! the way from the column's point to its own origin: left by
+//! `origin_x`, down by `origin_y`. `GPOS` then works down the page
+//! (`_gpos.zig`). `vert` is looked for under any script where neither
+//! table lists it for the script and the language, as HarfBuzz looks for
+//! it. A text in a column is not kerned by the `kern` table, whose pairs
+//! are for a line, and its stretched pieces are not repeated. In a font
+//! without `GPOS` its marks are set on their letters from the letters'
+//! own origins (`setMarks`).
 
 const sdk = @import("sdk");
 const truetypeshaping = sdk.truetypeshaping;
+const VerticalMetrics = sdk.truetype.VerticalMetrics;
 const Feature = truetypeshaping.Feature;
 const _tables = @import("_tables.zig");
 const Table = _tables.Table;
@@ -119,6 +132,18 @@ pub const Font = struct {
     /// What an item of a store of deltas adds at the font's place; null
     /// for a font whose numbers are not varied.
     deltaFn: ?_variation.DeltaFn = null,
+    /// A glyph's measures standing upright in a column - truetype.library's
+    /// `GlyphVerticalMetrics` - at the font's place; null where the call
+    /// sets no column.
+    columnFn: ?*const fn (context: *anyopaque, glyph: u32) VerticalMetrics = null,
+
+    /// A glyph's advance along the line, or down the column for `down`.
+    pub fn advanceOf(font: *const Font, glyph: u32, down: bool) i32 {
+        if (down) {
+            if (font.columnFn) |columnFn| return columnFn(font.context, glyph).advance;
+        }
+        return font.advanceFn(font.context, glyph);
+    }
 };
 
 /// The box of a glyph's outline.
@@ -160,17 +185,27 @@ fn seatOf(combining: u8) Seat {
 /// A mark that clears it already stays at its height. Without the boxes,
 /// or for a mark or a letter of no outline, the mark moves back by what
 /// its advance was and no further.
+///
+/// In a column (`Order.down`) the same is done from the letter's own
+/// origin, which its offsets place away from the column's point: the
+/// mark's offsets become the letter's, and the letter's advance down the
+/// column, with the move by the boxes added. Without the boxes the mark
+/// moves up by what its advance was, onto the letter above it.
 fn setMarks(order: *const Order, buffer: *Buffer) void {
     const font = &order.font;
     const gap: i32 = if (font.emFn) |emFn| @intCast(emFn(font.context) / 16) else 0;
     var base: ?Box = null;
     var base_advance: i32 = 0;
+    var base_x: i32 = 0;
+    var base_y: i32 = 0;
     var top: i32 = 0;
     var bottom: i32 = 0;
     for (buffer.slice()) |*item| {
         if (item.class != _buffer.CLASS_MARK) {
             base = null;
             base_advance = item.advance;
+            base_x = item.x_offset;
+            base_y = item.y_offset;
             if (font.boxFn) |boxFn| {
                 var box: Box = .{};
                 if (boxFn(font.context, item.glyph, &box)) {
@@ -185,11 +220,11 @@ fn setMarks(order: *const Order, buffer: *Buffer) void {
         item.advance = 0;
         var own: Box = .{};
         const on = base orelse {
-            item.x_offset -|= advance;
+            moveBack(item, advance, order.down);
             continue;
         };
         if (!font.boxFn.?(font.context, item.glyph, &own)) {
-            item.x_offset -|= advance;
+            moveBack(item, advance, order.down);
             continue;
         }
         const seat = seatOf(item.combining);
@@ -200,7 +235,12 @@ fn setMarks(order: *const Order, buffer: *Buffer) void {
             .left => on.x_min - own.x_min,
             .right => on.x_max - own.x_max,
         };
-        item.x_offset +|= across -| base_advance;
+        if (order.down) {
+            item.x_offset = across +| base_x;
+            item.y_offset = base_y +| base_advance;
+        } else {
+            item.x_offset +|= across -| base_advance;
+        }
         const room: i32 = if (seat.gap) gap else 0;
         switch (seat.side) {
             .above => {
@@ -218,6 +258,12 @@ fn setMarks(order: *const Order, buffer: *Buffer) void {
     }
 }
 
+/// Moves a mark whose advance was `advance` back by it, onto the glyph
+/// before it: left, or in a column (`down`) up.
+fn moveBack(item: *_buffer.Item, advance: i32, down: bool) void {
+    if (down) item.y_offset +|= advance else item.x_offset -|= advance;
+}
+
 /// What a call asks for.
 pub const Order = struct {
     memory: Memory,
@@ -229,6 +275,9 @@ pub const Order = struct {
     language: u32 = 0,
     /// The run is read from right to left.
     backward: bool = false,
+    /// The run is set upright in a column, read from the top down: see
+    /// the file's head. It needs `Font.columnFn`.
+    down: bool = false,
     features: []const Feature = &.{},
     /// The run is a text: see the file's head.
     text: bool = false,
@@ -258,6 +307,7 @@ const Call = struct {
 
 const variations_tag = truetypeshaping.featureTag("rvrn");
 const kerning_tag = truetypeshaping.featureTag("kern");
+const column_tag = truetypeshaping.featureTag("vert");
 
 /// The bits a call has for features of their own.
 const own_bits = 31;
@@ -340,6 +390,7 @@ fn stage(call: *const Call, table: Table, kind: _match.Kind, wanted: []const _pl
         .kind = kind,
         .lookups = layout.lookups,
         .backward = order.backward,
+        .down = order.down,
         .places = call.places,
         .place = .{
             .varied = order.font.coords.len != 0,
@@ -531,6 +582,20 @@ fn substituteInGoes(call: *const Call, wanted: []_plan.Wanted) i32 {
     return truetypeshaping.TTS_OK;
 }
 
+/// In a column: where neither `GSUB` nor `GPOS` lists `vert` for the
+/// script and the language, each of the two takes its first `vert`,
+/// under whatever script it stands (HarfBuzz's global search).
+fn searchAnywhere(order: *const Order, wanted: []_plan.Wanted) void {
+    const font = &order.font;
+    for ([_]Table{ font.gsub, font.gpos }) |table| {
+        const layout = _plan.Layout.init(table, order.script, order.other_script, order.language, font.coords);
+        if (layout.has(column_tag)) return;
+    }
+    for (wanted) |*want| {
+        if (want.tag == column_tag) want.anywhere = true;
+    }
+}
+
 /// Shapes the glyphs in `buffer` - each with its number and its cluster,
 /// in the order they are read - as `order` says. Answers `TTS_OK` with
 /// the buffer holding the shaped run in the order it is drawn, or one of
@@ -539,6 +604,8 @@ pub fn shape(order: *const Order, buffer: *Buffer) i32 {
     const memory = order.memory;
     const font = &order.font;
     const features = order.features;
+    // A column is measured by the font's vertical metrics, or not set.
+    if (order.down and font.columnFn == null) return truetypeshaping.TTSERR_DIRECTION;
     const places_size = _match.nesting_limit * _match.context_limit * @sizeOf(u32);
     const block = memory.alloc(places_size + features.len * @sizeOf(_plan.Wanted)) orelse return truetypeshaping.TTSERR_NOMEM;
     defer memory.free(block);
@@ -548,6 +615,7 @@ pub fn shape(order: *const Order, buffer: *Buffer) i32 {
     if (!assignBits(features, wanted)) return truetypeshaping.TTSERR_FEATURES;
     if (order.model) _indic.plan(wanted, order.own);
     if (order.joining) _joining.plan(wanted, order.own, order.script);
+    if (order.down) searchAnywhere(order, wanted);
 
     const gdef = Gdef.init(font.gdef);
     for (buffer.slice()) |*item| {
@@ -577,15 +645,23 @@ pub fn shape(order: *const Order, buffer: *Buffer) i32 {
         }
     }
     for (buffer.slice()) |*item| {
-        item.advance = font.advanceFn(font.context, item.glyph);
+        if (order.down) {
+            // From the column's point to the glyph's own origin.
+            const column = font.columnFn.?(font.context, item.glyph);
+            item.advance = column.advance;
+            item.x_offset -|= column.origin_x;
+            item.y_offset -|= column.origin_y;
+        } else {
+            item.advance = font.advanceFn(font.context, item.glyph);
+        }
         if (item.space != 0 and item.flags & _buffer.ITEM_LIGATED == 0) {
-            item.advance = _normal.spaceAdvance(font, item.space, item.advance);
+            item.advance = _normal.spaceAdvance(font, item.space, item.advance, order.down);
         }
     }
     result = stage(&call, font.gpos, .position, wanted, true);
     if (result != truetypeshaping.TTS_OK) return result;
     if (order.text) {
-        kernByTable(order, wanted, buffer);
+        if (!order.down) kernByTable(order, wanted, buffer);
         // A model's marks keep the advances the font gives them.
         if (!order.model) {
             if (!order.backward and font.gpos.empty()) {
@@ -595,8 +671,8 @@ pub fn shape(order: *const Order, buffer: *Buffer) i32 {
             }
         }
     }
-    _gpos.finish(buffer, order.backward);
-    if (order.joining) {
+    _gpos.finish(buffer, order.backward, order.down);
+    if (order.joining and !order.down) {
         _joining.stretch(font, buffer, order.backward);
         if (buffer.failed) return truetypeshaping.TTSERR_NOMEM;
     }

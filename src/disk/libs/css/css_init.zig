@@ -146,7 +146,19 @@ pub const LIBRARY_VERSION = 1;
 /// with `var()` read once for the same custom properties; the custom
 /// properties' group ordered by their names' rank, and taken again for
 /// a map with the entries of one before it.
-pub const LIBRARY_REVISION = 20;
+/// 20: transforms in three dimensions: `transform`'s 3D functions
+/// (`css.TransformKind`'s new kinds), `perspective`,
+/// `perspective-origin`, `transform-style` and `backface-visibility` in
+/// `css.Effects`, and 3D transforms mixed as CSS Transforms 2 has them.
+/// 21: East Asian text (row 17): six inherited properties at the end of
+/// `css.Text` - `text-combine-upright`, `ruby-position`, `ruby-align`,
+/// `text-emphasis-style`, `text-emphasis-color` and
+/// `text-emphasis-position`, with the shorthand `text-emphasis` -; the
+/// `-webkit-` names Blink and WebKit read (`-webkit-text-emphasis*`,
+/// `-webkit-text-combine`, `-webkit-ruby-position`,
+/// `-webkit-writing-mode`, `-webkit-text-orientation`), and
+/// `text-orientation`'s old `sideways-right`.
+pub const LIBRARY_REVISION = 21;
 const BUILD_DATE = "08.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
