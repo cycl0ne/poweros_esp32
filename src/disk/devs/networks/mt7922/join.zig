@@ -439,7 +439,7 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     const join = &work.join;
     if (join.state != .joined) return net.S2ERR_OUTOFSERVICE;
     const target = &join.target;
-    const tag_count = 6;
+    const tag_count = 7;
     const memory: [*]u8 = @ptrCast(work.sys.AllocPooled(req.data, tag_count * @sizeOf(TagItem) + scan.ssid_max + 1 + 6) orelse return net.S2ERR_NO_RESOURCES);
     const tags: [*]TagItem = @ptrCast(@alignCast(memory));
     const name = memory + tag_count * @sizeOf(TagItem);
@@ -452,7 +452,8 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     tags[2] = .{ .tag = wireless.S2INFO_Channel, .data = target.channel };
     tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, target.signal)) };
     tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = target.authMode(radio.wpaBase(work)) };
-    tags[5] = .{};
+    tags[5] = .{ .tag = wireless.S2INFO_Bands, .data = target.bandFlag() };
+    tags[6] = .{};
     req.stat_data = @ptrCast(tags);
     return 0;
 }

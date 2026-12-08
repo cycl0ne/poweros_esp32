@@ -300,12 +300,16 @@ pub const Network = struct {
 
     /// Whether it is on one of `bands` (S2BANDF_*; 0 for any).
     pub fn onBands(heard: *const Network, bands: u32) bool {
-        const band = switch (heard.band) {
+        return bands == 0 or bands & heard.bandFlag() != 0;
+    }
+
+    /// Its band as S2INFO_Bands gives it: one S2BANDF_* bit.
+    pub fn bandFlag(heard: *const Network) u32 {
+        return switch (heard.band) {
             BAND_6G => wireless.S2BANDF_6GHZ,
             BAND_5G => wireless.S2BANDF_5GHZ,
             else => wireless.S2BANDF_2GHZ,
         };
-        return bands == 0 or bands & band != 0;
     }
 
     pub fn rateList(heard: *const Network) []const u8 {

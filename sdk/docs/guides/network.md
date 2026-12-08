@@ -591,7 +591,7 @@ Configure  = DHCP
 | `ReadRequests`, `WriteRequests` | how many requests the stack keeps with the device |
 | `TCPSendSpace`, `TCPRecvSpace` | the ring sizes of every TCP connection |
 | `Network` | the Wi-Fi network to join as the interface comes up |
-| `Band` | the bands its access point may be on: `2.4`, `5`, both as `2.4,5`, or `ALL` (the default) |
+| `Band` | the bands its access point may be on: `2.4`, `5`, `6`, a list of them such as `5,6`, or `ALL` (the default) |
 | `IPv6` | `AUTO` (the default), `FIXED` (link-local and `Address6` only) or `OFF` |
 | `InterfaceID` | `STABLE` (the default, from `ENVARC:Sys/net/ipv6-secret`) or `EUI64` |
 | `Address6`, `Prefix6`, `Gateway6` | a fixed IPv6 address, its prefix length, and an IPv6 router |
@@ -865,9 +865,9 @@ once by deleting the pool.
 
 | Request | Does |
 |---|---|
-| `S2_GETNETWORKS` | scans; answers an array of tag lists, one per network: `S2INFO_SSID`, `S2INFO_BSSID`, `S2INFO_Channel`, `S2INFO_Signal` (dBm), `S2INFO_Encryption`, `S2INFO_AuthMode` |
+| `S2_GETNETWORKS` | scans; answers an array of tag lists, one per network: `S2INFO_SSID`, `S2INFO_BSSID`, `S2INFO_Channel`, `S2INFO_Bands` (the one band its access point is on - a channel's number alone does not tell 5 GHz from 6 GHz), `S2INFO_Signal` (dBm), `S2INFO_Encryption`, `S2INFO_AuthMode` |
 | `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Bands` the bands it may be on (`S2BANDF_2GHZ`, `S2BANDF_5GHZ`, `S2BANDF_6GHZ`; every one when not given or 0), `S2INFO_Disassociate` leaves; `S2INFO_Bands` alone changes the bands of the network asked for, and a station on another band joins it again on one of them; bands that hold none of the radio's are refused |
-| `S2_GETNETWORKINFO` | the network joined, as a tag list |
+| `S2_GETNETWORKINFO` | the network joined, as a tag list, its band in `S2INFO_Bands` |
 | `S2_GETRADIOBANDS` | the bands the radio has: a tag list with `S2INFO_Bands` |
 | `S2_GETSIGNALQUALITY` | the signal and noise now |
 | `S2_GETCRYPTTYPES` | the ciphers the device can use |
@@ -882,7 +882,8 @@ keyword is joined at every boot, its passphrase read from
 `SYS:System/WiFi` does all of that in a window: the networks in range, a
 join with the passphrase asked for and kept once it worked, a leave, a
 network forgotten, the `Network` the radio joins at start, and the band
-it joins on - all, 2.4 GHz or 5 GHz, for a radio that has both
+it joins on - all, 2.4 GHz or 5 GHz, and 6 GHz or 5 and 6 GHz on a
+radio with 6 GHz, for a radio that has more than one
 (`SYS:System/Docs/WiFi.md`). It finds a radio whose interface is not up
 too - a device that lists `DEVIF_WIRELESS` among what it speaks, which
 `ShowConfig SPEAKS=wireless` shows - and brings its interface up as it
@@ -902,10 +903,12 @@ PCs: it loads the card's firmware from `DEVS:networks/firmware/mt7922/`
 station address the firmware reads from the card, and scans: the 2.4 GHz
 channels 1 to 13 and the 5 GHz ones, sending probe requests only on 2.4
 GHz 1 to 11 and listening on the rest. It keeps the rules of a country:
-"00", the world's, from its start, then the one the strongest access
-point heard names in its Country element, taken after each scan while
-no network is joined and sent to the card from the country tables in
-its firmware file, with the power limits of every band. A country whose
+"00", the world's, from its start, then the one the locale settings
+name (Prefs' Region page, as locale.library's default locale has
+it) - or, where they name none, the one the strongest access
+point heard names in its Country element - taken after each scan pass
+while no network is joined and sent to the card from the country tables
+in its firmware file, with the power limits of every band. A country whose
 rules open 6 GHz opens its channels there to be listened on: after 2.4
 and 5 GHz a scan listens on the preferred scanning channels (5, 21, 37
 ... 229) and on those the access points' neighbour reports name, in a

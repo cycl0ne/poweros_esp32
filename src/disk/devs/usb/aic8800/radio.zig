@@ -89,7 +89,7 @@ const join_ms = 15_000;
 const pause_first_s = 1;
 const pause_most_s = 60;
 /// The networks a scan's answer holds at most, and the tags of each.
-const tags_per_network = 7;
+const tags_per_network = 8;
 
 /// Where the station stands with a network: told the firmware to connect;
 /// associated, the key handshake under way; joined, the port open.
@@ -774,7 +774,8 @@ fn answerNetworks(work: *Work, req: *net.IOSana2Req) void {
         tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, found.rssi)) };
         tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = found.authMode() };
         tags[5] = .{ .tag = wireless.S2INFO_Encryption, .data = found.encryption() };
-        tags[6] = .{};
+        tags[6] = .{ .tag = wireless.S2INFO_Bands, .data = bandOfChannel(found.channel) };
+        tags[7] = .{};
         lists[made] = tags;
         made += 1;
     }
@@ -833,6 +834,12 @@ fn setOptions(work: *Work, req: *net.IOSana2Req) i8 {
 /// The bands the stick has (S2BANDF_*): 5 GHz where its firmware says so.
 fn bandsOfRadio(work: *const Work) u32 {
     return wireless.S2BANDF_2GHZ | if (work.station.has_5g) wireless.S2BANDF_5GHZ else 0;
+}
+
+/// The band of `channel` as S2INFO_Bands gives it: 1 to 14 are 2.4 GHz,
+/// the rest 5 GHz.
+fn bandOfChannel(channel: u32) u32 {
+    return if (channel <= 14) wireless.S2BANDF_2GHZ else wireless.S2BANDF_5GHZ;
 }
 
 /// The bands a request's S2INFO_Bands asks for, as far as the radio has
@@ -1065,7 +1072,7 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     }
     const sys = work.base.sys_base;
     const target = &work.target;
-    const tag_count = 6;
+    const tag_count = 7;
     const memory: [*]u8 = @ptrCast(sys.AllocPooled(req.data, tag_count * @sizeOf(TagItem) + 33 + 6) orelse return net.S2ERR_NO_RESOURCES);
     const tags: [*]TagItem = @ptrCast(@alignCast(memory));
     const name = memory + tag_count * @sizeOf(TagItem);
@@ -1078,7 +1085,8 @@ fn networkInfo(work: *Work, req: *net.IOSana2Req) i8 {
     tags[2] = .{ .tag = wireless.S2INFO_Channel, .data = target.channel };
     tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, target.rssi)) };
     tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = target.authMode() };
-    tags[5] = .{};
+    tags[5] = .{ .tag = wireless.S2INFO_Bands, .data = bandOfChannel(target.channel) };
+    tags[6] = .{};
     req.stat_data = @ptrCast(tags);
     return 0;
 }

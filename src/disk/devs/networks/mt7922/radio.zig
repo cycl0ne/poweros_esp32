@@ -242,7 +242,7 @@ fn sameName(name: []const u8, wanted: ?[*:0]const u8) bool {
 
 /// Tags per network: name, access point, channel, signal, how it is
 /// joined, its cipher, the end.
-const tags_per_network = 7;
+const tags_per_network = 8;
 
 /// One S2_GETNETWORKS answered: a tag list per network heard (with the
 /// name asked for, if one was), in the caller's pool.
@@ -275,7 +275,8 @@ fn answerNetworks(work: *Work, req: *net.IOSana2Req) void {
         tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, found.signal)) };
         tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = found.authMode(wb) };
         tags[5] = .{ .tag = wireless.S2INFO_Encryption, .data = found.encryption(wb) };
-        tags[6] = .{};
+        tags[6] = .{ .tag = wireless.S2INFO_Bands, .data = found.bandFlag() };
+        tags[7] = .{};
         lists[made] = tags;
         made += 1;
     }

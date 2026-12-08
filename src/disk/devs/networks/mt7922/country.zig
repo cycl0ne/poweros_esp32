@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The country whose rules the radio keeps: its tables read from the
-//! firmware file, the firmware told them, and the country found from
-//! what the access points say.
+//! firmware file, the firmware told them, and the country found from the
+//! locale settings or from what the access points say.
 //!
 //! **The tables** are the RAM firmware file's region that is not
 //! downloaded and holds the country tables (firmware.zig): entries back
@@ -24,9 +24,14 @@
 //! code.
 //!
 //! **Which country**: "00" from the start, which opens no 6 GHz channel;
-//! then, after each scan while no network is joined, the one the
-//! strongest access point heard names in its Country element. The
-//! firmware is told only when that is another.
+//! then, after each scan pass while no network is joined, the one the
+//! locale settings name (Prefs' Region page: the code of locale.library's
+//! default locale) - or, where they name none, the one the strongest
+//! access point heard names in its Country element. The firmware is told
+//! only when that is another. The settings are read at the pass's end,
+//! not as the card starts: the first scan's own pass over 6 GHz comes
+//! after it, so the channels they open are listened on from the first
+//! scan, and a change to them holds from the next.
 //!
 //! **The 6 GHz power type** goes with the rules: the one the access point
 //! joined on 6 GHz says in its HE operation - low power indoors, standard
@@ -36,6 +41,8 @@
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
+const locale = sdk.locale;
+const LocaleBase = sdk.interface.locale.LocaleBase;
 const _mt = @import("_mt7922.zig");
 const mcu = @import("mcu.zig");
 const scan = @import("scan.zig");
@@ -241,20 +248,28 @@ pub fn sixOpen(parts: u8) u64 {
     return open;
 }
 
-/// After a scan: the country the strongest access point heard names,
-/// told to the firmware when it is another - unless a network is joined,
-/// whose rules hold until it is left.
+/// After a scan pass: the country the locale settings name, else the one
+/// the strongest access point heard names, told to the firmware when it is
+/// another - unless a network is joined, whose rules hold until it is
+/// left.
 pub fn learn(work: *Work) void {
     if (work.join.state != .idle) return;
+    if (settingCountry(work)) |code| return choose(work, code, ENV_ANY, "the locale settings say");
     const named = work.heard.countryNamer() orelse return;
     const env: u8 = switch (named.country_env) {
         'I' => ENV_INDOOR,
         'O' => ENV_OUTDOOR,
         else => ENV_ANY,
     };
-    if (same(named.country, work.country[0..2].*) and env == work.country_env) return;
-    work.country[0] = named.country[0];
-    work.country[1] = named.country[1];
+    choose(work, named.country, env, "the access points say");
+}
+
+/// The country `code`, used as `env` says, told to the firmware when it
+/// is another than the one the radio keeps, and said with `source`.
+fn choose(work: *Work, code: [2]u8, env: u8, source: [*:0]const u8) void {
+    if (same(code, work.country[0..2].*) and env == work.country_env) return;
+    work.country[0] = code[0];
+    work.country[1] = code[1];
     work.country_env = env;
     tell(work) catch |failure| {
         say(work.sys, "the country %s cannot be told to the firmware: %s", .{ @as([*:0]const u8, &work.country), @as([*:0]const u8, @errorName(failure)) });
@@ -262,11 +277,43 @@ pub fn learn(work: *Work) void {
     };
     const first = @ctz(work.six_open);
     if (work.six_open == 0) {
-        say(work.sys, "the country is %s, as the access points say: no 6 GHz channel open", .{@as([*:0]const u8, &work.country)});
+        say(work.sys, "the country is %s, as %s: no 6 GHz channel open", .{ @as([*:0]const u8, &work.country), source });
     } else {
         const last = 63 - @clz(work.six_open);
-        say(work.sys, "the country is %s, as the access points say: 6 GHz channels %u to %u open", .{ @as([*:0]const u8, &work.country), @as(u32, scan.sixChannel(first)), @as(u32, scan.sixChannel(last)) });
+        say(work.sys, "the country is %s, as %s: 6 GHz channels %u to %u open", .{ @as([*:0]const u8, &work.country), source, @as(u32, scan.sixChannel(first)), @as(u32, scan.sixChannel(last)) });
     }
+}
+
+/// The country the locale settings name: the code of locale.library's
+/// default locale, which `C:SetPrefs` makes from the Region page's
+/// country. Null where they name none - the library's own locale,
+/// `default`, stands then - or where the code is not two letters, or
+/// locale.library is not there.
+fn settingCountry(work: *Work) ?[2]u8 {
+    const sys = work.sys;
+    const library: *LocaleBase = @ptrCast(sys.OpenLibrary(locale.LOCALENAME, 1) orelse return null);
+    defer sys.CloseLibrary(library.lib());
+    const loc = library.OpenLocale(null) orelse return null;
+    defer library.CloseLocale(loc);
+    return countryCode(loc.locale_name, loc.country_code);
+}
+
+/// A locale's country as its name and code give it: the code's two
+/// letters in capitals; null for the library's own locale, or a code that
+/// is not two letters.
+fn countryCode(name: [*:0]const u8, code: [*:0]const u8) ?[2]u8 {
+    const own = "default";
+    var at: usize = 0;
+    while (at < own.len and name[at] == own[at]) : (at += 1) {}
+    if (at == own.len and name[at] == 0) return null;
+    if (code[0] == 0 or code[1] == 0 or code[2] != 0) return null;
+    return .{ letter(code[0]) orelse return null, letter(code[1]) orelse return null };
+}
+
+fn letter(char: u8) ?u8 {
+    if (char >= 'A' and char <= 'Z') return char;
+    if (char >= 'a' and char <= 'z') return char - 0x20;
+    return null;
 }
 
 fn same(one: [2]u8, other: [2]u8) bool {
@@ -319,4 +366,14 @@ test "the 6 GHz power type of an access point's regulatory info" {
     try testing.expectEqual(@as(u8, POWER_VLP), powerOf(2));
     try testing.expectEqual(@as(u8, POWER_UNSET), powerOf(7));
     try testing.expectEqual(@as(u8, POWER_UNSET), powerOf(null));
+}
+
+test "the country the locale settings name: none for the library's own locale, two letters in capitals" {
+    try testing.expectEqual(@as(?[2]u8, "DE".*), countryCode("deutschland", "DE"));
+    try testing.expectEqual(@as(?[2]u8, "CH".*), countryCode("schweiz", "ch"));
+    try testing.expectEqual(@as(?[2]u8, null), countryCode("default", "US"));
+    try testing.expectEqual(@as(?[2]u8, "US".*), countryCode("defaults", "US"));
+    try testing.expectEqual(@as(?[2]u8, null), countryCode("deutschland", ""));
+    try testing.expectEqual(@as(?[2]u8, null), countryCode("deutschland", "DEU"));
+    try testing.expectEqual(@as(?[2]u8, null), countryCode("deutschland", "D1"));
 }

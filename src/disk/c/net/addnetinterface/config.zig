@@ -20,7 +20,7 @@
 //! | `ReadRequests`, `WriteRequests` | how many requests the stack keeps with the device |
 //! | `TCPSendSpace`, `TCPRecvSpace` | the ring sizes of every TCP connection |
 //! | `Network` | the Wi-Fi network to join, for a Wi-Fi device |
-//! | `Band` | the bands its access point may be on: `2.4`, `5`, both as `2.4,5`, or `ALL` (the default); `GHz` may follow each |
+//! | `Band` | the bands its access point may be on: `2.4`, `5`, `6`, a list of them such as `5,6`, or `ALL` (the default); `GHz` may follow each |
 //! | `IPv6` | `AUTO` (the default: a link-local address, and addresses from the routers' prefixes), `FIXED` (the link-local one and `Address6` only) or `OFF` |
 //! | `InterfaceID` | how IPv6 addresses end: `STABLE` (the default, RFC 7217, with the secret in `ENVARC:Sys/net/ipv6-secret`) or `EUI64` (the link's address) |
 //! | `Address6`, `Prefix6`, `Gateway6` | an IPv6 address, its prefix length (64), and a router for the IPv6 default route |
@@ -263,9 +263,9 @@ pub fn read(scanner: *Scanner, config: *Config) Problem {
     return .{};
 }
 
-/// The bands `Band` names (S2BANDF_*): `2.4` and `5`, each with `GHz`
-/// after it or not, one or both with a comma between, or `ALL` - 0, any
-/// band. Null for anything else.
+/// The bands `Band` names (S2BANDF_*): `2.4`, `5` and `6`, each with
+/// `GHz` after it or not, one or several with a comma between, or `ALL` -
+/// 0, any band. Null for anything else.
 pub fn parseBands(text: []const u8) ?u32 {
     if (keywordIs(text, "ALL")) return 0;
     var bands: u32 = 0;
@@ -277,6 +277,8 @@ pub fn parseBands(text: []const u8) ?u32 {
             bands |= wireless.S2BANDF_2GHZ;
         } else if (keywordIs(item, "5") or keywordIs(item, "5GHZ")) {
             bands |= wireless.S2BANDF_5GHZ;
+        } else if (keywordIs(item, "6") or keywordIs(item, "6GHZ")) {
+            bands |= wireless.S2BANDF_6GHZ;
         } else return null;
         start = at + 1;
     }
@@ -450,12 +452,14 @@ test "the bands a Wi-Fi network is joined on" {
     try testing.expectEqual(.none, readText("Device = x.device\nConfigure = DHCP\nBand = 2.4GHz\n", &config).kind);
     try testing.expectEqual(wireless.S2BANDF_2GHZ, config.bands);
     try testing.expectEqual(wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ, parseBands("2.4,5").?);
+    try testing.expectEqual(wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ, parseBands("5,6GHz").?);
+    try testing.expectEqual(wireless.S2BANDF_6GHZ, parseBands("6").?);
     try testing.expectEqual(@as(?u32, 0), parseBands("all"));
-    for ([_][]const u8{ "", "6", "2.4,", ",5", "2,4", "5 GHz" }) |bad| {
+    for ([_][]const u8{ "", "7", "2.4,", ",5", "2,4", "5 GHz", "6,60" }) |bad| {
         try testing.expectEqual(@as(?u32, null), parseBands(bad));
     }
     config = .{};
-    const wrong = readText("Device = x.device\nConfigure = DHCP\nBand = 6\n", &config);
+    const wrong = readText("Device = x.device\nConfigure = DHCP\nBand = 7\n", &config);
     try testing.expectEqual(.band, wrong.kind);
     try testing.expectEqual(@as(u32, 3), wrong.line);
 }

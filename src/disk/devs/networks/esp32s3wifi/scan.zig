@@ -21,7 +21,7 @@ const vendor = @import("vendor.zig");
 /// The most networks one scan answers.
 pub const max_networks = 24;
 /// Tags per network, with the end.
-const tags_per_network = 7;
+const tags_per_network = 8;
 
 pub fn authMode(mode: c_uint) u32 {
     return switch (mode) {
@@ -108,6 +108,8 @@ fn answer(base: *WifiBase, req: *net.IOSana2Req, records: []const vendor.ApRecor
         tags[at] = .{ .tag = wireless.S2INFO_BSSID, .data = @intFromPtr(bssid) };
         at += 1;
         tags[at] = .{ .tag = wireless.S2INFO_Channel, .data = record.primary };
+        at += 1;
+        tags[at] = .{ .tag = wireless.S2INFO_Bands, .data = wireless.S2BANDF_2GHZ };
         at += 1;
         tags[at] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, record.rssi)) };
         at += 1;

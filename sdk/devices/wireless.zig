@@ -40,8 +40,10 @@
 //!
 //! In a network's tag list: S2INFO_SSID (a C string), S2INFO_BSSID (6
 //! bytes), S2INFO_Channel, S2INFO_Signal (dBm, a signed value in ti_Data),
-//! S2INFO_Encryption (S2ENC_*, the cipher for its traffic) and
-//! S2INFO_AuthMode (S2AUTH_*, how a station proves it may join).
+//! S2INFO_Encryption (S2ENC_*, the cipher for its traffic),
+//! S2INFO_AuthMode (S2AUTH_*, how a station proves it may join) and
+//! S2INFO_Bands (the one band its access point is on, an S2BANDF_* bit:
+//! a channel's number alone does not tell 5 GHz from 6 GHz).
 //! S2INFO_AuthMode is this system's: the extension has no tag for the key
 //! management a network asks for, and a list of networks is little use
 //! without it. S2INFO_Bands is this system's too: S2INFO_Band names a
@@ -153,7 +155,8 @@ pub const S2INFO_Disassociate: u32 = TAG_USER + 16;
 /// How a station proves it may join (S2AUTH_*).
 pub const S2INFO_AuthMode: u32 = TAG_USER + 32;
 /// Bands of the spectrum (S2BANDF_*): those a join's access point may be
-/// on, or those a radio has.
+/// on, those a radio has, or - in a network's tag list - the one band its
+/// access point is on.
 pub const S2INFO_Bands: u32 = TAG_USER + 33;
 
 // The commands.
