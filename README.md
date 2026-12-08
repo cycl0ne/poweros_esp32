@@ -280,7 +280,15 @@ scripts/prune-cache.sh --dir ~/.cache/zig --limit 8G  # the global one
 ./zig build sums                            # release/SHA256SUMS over the archives that are there
 ```
 
-Fetched once into `toolchain/`, pinned and checked, never committed:
+Fetched once into `toolchain/`, pinned and checked, never committed.
+`scripts/setup.sh` fetches them on a fresh checkout: with nothing named,
+the Zig toolchain and everything the disks carry - the fonts, icons,
+emoji, certificates and firmware below -; `scripts/setup.sh emulators`
+builds QEMU and fetches esp-emulator, `tests` the data the host tests
+read, `all` every step. Run again, it runs only what is not done yet or
+whose script has changed since; `--list` names the steps and their
+groups, `scripts/setup.sh fonts icons` runs those alone, `--skip amdgpu`
+leaves one out:
 
 | Script | For |
 |---|---|
@@ -312,16 +320,14 @@ another. A desktop that cannot start leaves that shell on the display.
 From a fresh clone to the desktop in a window:
 
 ```sh
-scripts/build-qemu.sh        # once: QEMU with the display, into toolchain/qemu
-scripts/fetch-icons.sh       # optional: the desktop's icons
-scripts/fetch-fonts.sh       # optional: the fonts
-scripts/fetch-emoji.sh       # optional: the emoji's list and names
-./zig build qemu-display     # the first run also fetches the Zig toolchain
+scripts/setup.sh             # once: the Zig toolchain, the fonts, icons, emoji and firmware
+scripts/setup.sh qemu        # once: QEMU with the display, built into toolchain/qemu
+./zig build qemu-display
 ```
 
-`scripts/build-qemu.sh` needs a C compiler, git, Python 3, ninja,
-pkg-config and the development files of glib, pixman, SDL2, libgcrypt and
-libslirp:
+`scripts/build-qemu.sh` (the `qemu` step of `scripts/setup.sh`) needs a
+C compiler, git, Python 3, ninja, pkg-config and the development files of
+glib, pixman, SDL2, libgcrypt and libslirp:
 
 ```sh
 # Debian, Ubuntu
