@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Where the words of a text begin and end: Unicode's word boundaries,
-//! UAX #29 (revision 45, for Unicode 16), its rules WB1 to WB999 as they
+//! UAX #29 (revision 49, for Unicode 18), its rules WB1 to WB999 as they
 //! stand. What `text-transform: capitalize` takes for a word, and what a
 //! double click selects.
 //!

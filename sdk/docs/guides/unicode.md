@@ -8,7 +8,7 @@ compare once folded. Every call is in
 [`autodocs/unicode.md`](../autodocs/unicode.md).
 
 The library is in the ROM of every machine. Its tables are Unicode
-16.0.0, written by `tools/foldgen` from the files
+18.0.0, written by `tools/foldgen` from the files
 `scripts/fetch-unicode.sh` fetches. The calls keep no state: any task
 may call them at once, and an interrupt may too.
 

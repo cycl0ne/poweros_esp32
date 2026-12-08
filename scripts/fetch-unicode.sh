@@ -6,7 +6,7 @@
 # toolchain/unicode/<version>, and foldgen is run by hand on it - the
 # tables it writes are committed, the build never runs it.
 set -eu
-version=16.0.0
+version=18.0.0
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/toolchain/unicode/$version"
 mkdir -p "$out"
@@ -20,30 +20,30 @@ for name in UnicodeData.txt CaseFolding.txt EastAsianWidth.txt Scripts.txt Prope
     curl -sSfL -o "${name##*/}" "https://www.unicode.org/Public/$version/ucd/$name"
 done
 # The collation element table is beside the database, not in it.
-curl -sSfL -o allkeys.txt "https://www.unicode.org/Public/UCA/$version/allkeys.txt"
+curl -sSfL -o allkeys.txt "https://www.unicode.org/Public/$version/uca/allkeys.txt"
 sha256sum -c --quiet <<EOF
-ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f  UnicodeData.txt
-6f1f9c588eb4a5c718d9e8f93b782685e5c7fec872cf05e8e6878053599e09bb  CaseFolding.txt
-43adc76c0686a42cb370764eb8cfe2b2a45b10b855e5572a2db4a0eecce15d5b  EastAsianWidth.txt
-9e88f0a677df47311106340be8ede2ecdacd9c1c931831218d2be6d5508e0039  Scripts.txt
-440fd3e5460b9bfe31da67b6f923992e1989d31fe2ed91e091c4b8f8e2620bf9  PropertyValueAliases.txt
-89e83cf9cc8bef6c1f8bf77e42cf6f0341dfa42e66261f4dbe9b492e7a23c8ee  CompositionExclusions.txt
-d811971453e7075e1ad56fb1b301eece5aa80757b81f6156e74a1bfb3ae5ceb1  NormalizationTest.txt
-39d35161f2954497f69e08bdb9e701493f476a3d30222de20028feda36c1dabd  DerivedCoreProperties.txt
-c29360bd6f7132811d701d29069541e827eb44bfc4c8fbde8c370d6982689dc1  GraphemeBreakProperty.txt
-ee2b9354d270ac061b29f09662cafea06341d77e704b8cc6bd72aaeeda363cb5  GraphemeBreakTest.txt
-f1365a5173eee18e1f98b240cdc492e84a25f1ce7e0c9d1094eb29c41a22696a  emoji-data.txt
-71d93ec015011371a027ba2bc0a63155d381c6e0b94a586c1a88a49400cd6864  emoji-variation-sequences.txt
-764f420cedfc8b43d9fec251c957a5d55fc45d40f6573f162990ed1dce7e36e0  ArabicShaping.txt
-71ed943a49c58568d8d92e80ecc2ba2f06e62aee9c8ebb0e6e8bd2c3ed8b180e  DerivedBidiClass.txt
-b8f32554c6f658821fb0ee742d21c5b1f2086b9bf13071fed04894b022f93d67  BidiBrackets.txt
-d7afdadd1bbd66f5a663ac0e8f7958f18fd9491fc0bc59ec5877cb82db71db7d  BidiMirroring.txt
-d04a51a90052dcd71c4e91ee5b3a9d973ee35c12406b5a99875ac8163c8f2804  BidiCharacterTest.txt
-e97e4259d0d20fab150b9c7b4b28abfae5cd78ca97e7f4ac6ed20d685d5f4a7c  LineBreak.txt
-910759a611a479f37df4f535d2e64d7589be3c5ac5f7491cf1fb4fa4cdb211e9  LineBreakTest.txt
-8d5de354eef79f2395a54c9c7dcebbaf3d30fc962d0f85611ea97aa973a0c451  SpecialCasing.txt
-476464e71a4b7b779b8ba7c5671f4338fea77da8e6b6b05fb82b3fdd14603779  WordBreakProperty.txt
-ad985d5721f3fa6b45495663dfe44180f2f68976100dee0ea7451ef1a8f838e8  WordBreakTest.txt
-7b47769f4a95615ada83b6812dea1d2a76d74580b1e4d7af48d383eb902017f0  allkeys.txt
+0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950  UnicodeData.txt
+a004797658a457bec4dc11683e39f69249ea3b595b752dbea6721c4c9f587b0d  CaseFolding.txt
+a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa  EastAsianWidth.txt
+0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a  Scripts.txt
+06c4c8eaf7b0bf34abe73b113da1215bd784ac254d4c223600b90267caa4bbbd  PropertyValueAliases.txt
+c759b100e9ae8960ae6b50fc5765950a7581fd9f30d4ef95f68f25a6d97e818e  CompositionExclusions.txt
+25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3  NormalizationTest.txt
+09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9  DerivedCoreProperties.txt
+0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a  GraphemeBreakProperty.txt
+b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31  GraphemeBreakTest.txt
+80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1  emoji-data.txt
+ff1707564aa1f1b2fcf4ec92d609d4cb26940bc0d4dcf07f5328ad6879e84da3  emoji-variation-sequences.txt
+8ccde4ebd070500a68e8bcb9d5514522fb0bebe57b9ebad3ff925b8e1e669f83  ArabicShaping.txt
+d9e23222522551348ea1ccfbb4f62efbf98982afb95840f8959c08ed992c5607  DerivedBidiClass.txt
+4b3b62e4a14b84ee752808c810c602534921c09a4a1bf78cfbee566d66c125b3  BidiBrackets.txt
+cd54810ebf52f0e61a730c8b9cb25975de6c85f6d788a559b416afd548923fd6  BidiMirroring.txt
+045b24d2c8ab066951bd32fe8c6b4de34647f72b5b1c7df0265f24ab53573e01  BidiCharacterTest.txt
+ae8cf1970c73f3f1a12d77852df96c4b2b1723ca8b388e36bb5739250c6849de  LineBreak.txt
+fd9ff9eca411080085b41471bba79ae19d9db2e16924f9770b8509f1affd3f95  LineBreakTest.txt
+8538dea57c184f1ef3783885ea79677b10f6efa06423717157e63712f14d1ad2  SpecialCasing.txt
+8dbfa17063e11084201f33c3e76d485d3b9166930c71db8e39ed1c9234171aec  WordBreakProperty.txt
+3dd70c071781276067c680d87303f60434adce7b067bd063194af374edad86a5  WordBreakTest.txt
+9b7539f54715e9b9f6686eee87fd846185e689eef7f182ac23fd5eae1eca5814  allkeys.txt
 EOF
 echo "Unicode $version in $out"

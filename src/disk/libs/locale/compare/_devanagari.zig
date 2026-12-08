@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The order of the Devanagari block, U+0900 to U+097F, from the
-//! Default Unicode Collation Element Table of Unicode 16.0.0: the place
+//! Default Unicode Collation Element Table of Unicode 18.0.0: the place
 //! of each character's primary weight among the block's. Written by
 //! tools/foldgen (`foldgen collate`) from allkeys.txt, and written
 //! again for a new version of Unicode.
@@ -11,7 +11,7 @@
 //! letter with a nukta have one place.
 
 /// The Unicode version the table is from.
-pub const unicode_version = "16.0.0";
+pub const unicode_version = "18.0.0";
 
 /// The first character of the block.
 pub const first: u32 = 0x0900;

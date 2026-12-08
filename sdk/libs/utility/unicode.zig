@@ -466,10 +466,10 @@ fn link(before: Part, after: Part) Link {
         .lead, .syllable, .syllable_trail => before == .lead,
         .vowel => before == .lead or before == .vowel or before == .syllable,
         .trail => before == .vowel or before == .trail or before == .syllable or before == .syllable_trail,
-        // A consonant joins one a linker stands behind, a pictograph one
-        // a joiner stands behind, a regional indicator the one before
-        // that is not a flag's second already.
-        .consonant => return if (before == .linker or before == .conjunct_extend or before == .joiner) .asked else .never,
+        // A consonant joins a linker with nothing but marks behind it,
+        // a pictograph one a joiner stands behind, a regional indicator
+        // the one before that is not a flag's second already.
+        .consonant => return if (before == .linker or before == .linking_letter or before == .conjunct_extend or before == .joiner) .asked else .never,
         .pictographic => return if (before == .joiner) .asked else .never,
         .regional => return if (before == .regional) .asked else .never,
         else => false,
@@ -479,9 +479,10 @@ fn link(before: Part, after: Part) Link {
 
 /// What a cluster holds so far, for the characters `link` asks about.
 const Held = struct {
-    /// A consonant with nothing but marks behind it, and whether a
-    /// linker is among them.
-    conjunct: enum { none, consonant, linked } = .none,
+    /// A linker - a mark, or a letter that links - with nothing but the
+    /// marks of a conjunct behind it (Indic_Conjunct_Break's Extend): a
+    /// consonant that follows joins.
+    linked: bool = false,
     /// A pictograph with nothing but marks behind it.
     pictograph: bool = false,
     /// The last character is a joiner behind such a pictograph.
@@ -490,11 +491,10 @@ const Held = struct {
     regionals: u32 = 0,
 
     fn take(self: *Held, what: Part) void {
-        self.conjunct = switch (what) {
-            .consonant => .consonant,
-            .linker => if (self.conjunct == .none) .none else .linked,
-            .conjunct_extend, .joiner => self.conjunct,
-            else => .none,
+        self.linked = switch (what) {
+            .linker, .linking_letter => true,
+            .conjunct_extend, .joiner => self.linked,
+            else => false,
         };
         self.joined = what == .joiner and self.pictograph;
         self.pictograph = switch (what) {
@@ -507,7 +507,7 @@ const Held = struct {
 
     fn joins(self: Held, after: Part) bool {
         return switch (after) {
-            .consonant => self.conjunct == .linked,
+            .consonant => self.linked,
             .pictographic => self.joined,
             else => self.regionals % 2 == 1,
         };

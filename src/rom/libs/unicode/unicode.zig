@@ -5,7 +5,7 @@
 //! and of a text, where its clusters, lines and words break and how two
 //! texts compare once folded.
 //!
-//! The calls answer from constant tables, Unicode 16.0.0, which
+//! The calls answer from constant tables, Unicode 18.0.0, which
 //! tools/foldgen writes; they keep no state, so any task, and an
 //! interrupt, may call them at once. Each call is a file of its own in
 //! the folder of its area - `case/`, `chars/`, `clusters/`, `compare/`,

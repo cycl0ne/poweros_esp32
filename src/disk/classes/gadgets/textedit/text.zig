@@ -1231,9 +1231,10 @@ test "clusters: a syllable and a joined sequence are one step, one piece and nev
     try testing.expectEqual(@as(u32, 0), text.clusterBefore(1, 0));
     try testing.expectEqual(@as(u32, 17), text.clusterBefore(18, 0));
     // Never past the bounds asked for, and what is between them is
-    // taken by itself: a consonant behind a virama that joins nothing.
+    // taken by itself: a virama at its start still joins the consonant
+    // behind it.
     try testing.expectEqual(@as(u32, 7), text.clusterEnd(1, 7));
-    try testing.expectEqual(@as(u32, 7), text.clusterBefore(10, 4));
+    try testing.expectEqual(@as(u32, 4), text.clusterBefore(10, 4));
     try testing.expectEqual(@as(u32, 4), text.clusterBefore(7, 4));
 
     // The same with the gap inside the syllable: an edit there and one

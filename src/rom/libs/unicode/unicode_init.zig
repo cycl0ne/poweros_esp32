@@ -13,7 +13,7 @@ pub const LIBRARY_NAME = sdk.unicode.UNICODENAME;
 pub const LIBRARY_VERSION = 1;
 /// 0: case, classes, widths, emoji, compositions, base letters, mirrors,
 /// clusters, folded compares, line and word breaks.
-pub const LIBRARY_REVISION = 0;
+pub const LIBRARY_REVISION = 1;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

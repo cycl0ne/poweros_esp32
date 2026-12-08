@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The characters two others are put together as, from Unicode
-//! 16.0.0: the canonical decompositions of UnicodeData.txt into two
+//! 18.0.0: the canonical decompositions of UnicodeData.txt into two
 //! characters that CompositionExclusions.txt does not keep from being
 //! put together, where the two and the one they make are in the BMP.
 //! Written by tools/foldgen (`foldgen compose`) from the files
@@ -9,7 +9,7 @@
 //! 928 pairs, sorted; `wholes[i]` is what `pairs[i]` makes.
 
 /// The Unicode version the table is from.
-pub const unicode_version = "16.0.0";
+pub const unicode_version = "18.0.0";
 
 /// The pairs, `first << 16 | second`, sorted.
 pub const pairs = [_]u32{

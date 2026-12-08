@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Where a line may break in a text: Unicode's line breaking algorithm,
-//! UAX #14 (revision 53, for Unicode 16), its rules LB1 to LB31 as they
+//! UAX #14 (revision 57, for Unicode 18), its rules LB1 to LB31 as they
 //! stand, and the ways CSS's `line-break`, `word-break` and `hyphens`
 //! tailor it.
 //!
@@ -8,7 +8,7 @@
 //! the rules write - `al` a letter, `nu` a digit, `sp` the space, `op`
 //! an opening bracket ... (`unicode_linebreak.zig`, written by
 //! tools/foldgen) -, whether it is wide, full width or half width, an
-//! East Asian character as LB19a, LB21a and LB30 ask, and whether it is
+//! East Asian character as LB19a and LB30 ask, and whether it is
 //! a place kept for a pictograph (LB30b). The classes the rules leave to
 //! the caller are resolved as LB1 does with nothing more to go on: a
 //! character of an ambiguous width, an unassigned one and a surrogate
@@ -272,7 +272,7 @@ pub const LineBreaks = struct {
         const unspaced: Class = if (lb.unspaced) |u| u.class else .sp;
         // LB11, LB12, LB12a.
         if (cc == .wj or pc == .wj or pc == .gl) return .none;
-        if (cc == .gl and pc != .sp and pc != .ba and pc != .hy) return .none;
+        if (cc == .gl and pc != .sp and pc != .hy and pc != .hh) return .none;
         // LB13.
         switch (cc) {
             .cl, .cp, .ex, .sy => return .none,
@@ -317,7 +317,7 @@ pub const LineBreaks = struct {
         // LB20.
         if (cc == .cb or pc == .cb) return .allowed;
         // LB20a.
-        if (cc == .al and (pc == .hy or p.char == 0x2010)) {
+        if ((cc == .al or cc == .hl) and (pc == .hy or pc == .hh)) {
             const pp = lb.before_that orelse return .none;
             switch (pp.class) {
                 .bk, .cr, .lf, .nl, .sp, .zw, .cb, .gl => return .none,
@@ -326,12 +326,12 @@ pub const LineBreaks = struct {
         }
         // LB21.
         switch (cc) {
-            .ba, .hy, .ns => return .none,
+            .ba, .hy, .hh, .ns => return .none,
             else => {},
         }
         if (pc == .bb) return .none;
         // LB21a, LB21b, LB22.
-        if (cc != .hl and (pc == .hy or (pc == .ba and !p.east_asian))) {
+        if (cc != .hl and (pc == .hy or pc == .hh)) {
             if (lb.before_that) |pp| {
                 if (pp.class == .hl) return .none;
             }

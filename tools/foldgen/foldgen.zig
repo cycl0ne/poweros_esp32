@@ -107,13 +107,14 @@
 //! with none that emoji-data.txt lists as Extended_Pictographic is a
 //! pictograph; and DerivedCoreProperties.txt's Indic_Conjunct_Break
 //! makes a character with none a consonant, a mark the linker of a
-//! conjunct, or a mark that may stand inside one - which nearly every
-//! mark may. The table is where
+//! conjunct, a letter with none a linker that stands on its own, or a
+//! mark one that may stand inside a conjunct - which nearly every mark
+//! may. The table is where
 //! the part changes, as `class`'s is, the Hangul syllables - one of a
 //! lead and a vowel, then 27 with a trail - an entry of their own kind.
 //! It stops where the three files are not what the rules are written
 //! for: a pictograph or a consonant with a break property, a linker
-//! that is no mark. The version is GraphemeBreakProperty.txt's.
+//! that is neither a mark nor a letter with none. The version is GraphemeBreakProperty.txt's.
 //!
 //! `emoji` writes how each character stands to the emoji
 //! (sdk/libs/utility/unicode_emoji.zig), which `unicode.emoji` answers:
@@ -215,7 +216,7 @@
 //!
 //! A case table is runs: code points one or two apart that all move by the same
 //! amount (A-Z by +32; Ā, Ă, Ą... by +1 every second one), each run packed
-//! into a u64 and found by a binary search - 210 runs for Unicode 16's 1484
+//! into a u64 and found by a binary search - 219 runs for Unicode 18's 1533
 //! foldings.
 
 const std = @import("std");
@@ -593,10 +594,14 @@ pub fn main(init: std.process.Init) !void {
             \\    pictographic = 16,
             \\    /// A consonant that a linker joins to the next.
             \\    consonant = 17,
+            \\    /// A letter that joins the consonant after it to a conjunct, as a
+            \\    /// linker does, and stands on its own before: a Vedic sign
+            \\    /// written before a consonant.
+            \\    linking_letter = 18,
             \\}};
             \\
             \\/// The part of the entry that starts the Hangul syllables.
-            \\pub const syllables: u8 = 18;
+            \\pub const syllables: u8 = 19;
             \\
             \\
         , .{ version, starts.len, version });
@@ -652,7 +657,7 @@ pub fn main(init: std.process.Init) !void {
         if (args.len != 5) fatal(usage, .{});
         const emoji = try cwd.readFileAlloc(io, args[2], arena, limit);
         const selectors = try cwd.readFileAlloc(io, args[3], arena, limit);
-        const named = try versionNamed(emoji, "# Used with Emoji Version ", args[2]);
+        const named = try emojiVersion(emoji, args[2]);
         const version = named[0 .. mem.indexOfScalar(u8, named, ' ') orelse named.len];
         const kinds = try emojiKinds(arena, emoji, selectors);
         const starts = try kindStarts(arena, kinds);
@@ -1162,7 +1167,7 @@ const line_classes = [_]struct { short: []const u8, name: []const u8, doc: []con
     .{ .short = "AP", .name = "ap", .doc = "A sign written before the letter of a syllable." },
     .{ .short = "AS", .name = "as", .doc = "A letter that starts a syllable on its own." },
     .{ .short = "B2", .name = "b2", .doc = "The em dash: no break between two." },
-    .{ .short = "BA", .name = "ba", .doc = "A line may break after it: a space of a set width, the soft hyphen,\n    /// a hyphen of its own script." },
+    .{ .short = "BA", .name = "ba", .doc = "A line may break after it: a space of a set width, a dash, a mark\n    /// between words." },
     .{ .short = "BB", .name = "bb", .doc = "A line may break before it: an accent written apart, a dictionary's\n    /// mark." },
     .{ .short = "CB", .name = "cb", .doc = "Breaks by what stands round it: the object replacement character." },
     .{ .short = "CJ", .name = "cj", .doc = "A small kana, the prolonged sound mark: kept off the start of a line\n    /// when breaking strictly, an ideograph otherwise." },
@@ -1173,6 +1178,7 @@ const line_classes = [_]struct { short: []const u8, name: []const u8, doc: []con
     .{ .short = "EX", .name = "ex", .doc = "An exclamation or a question mark." },
     .{ .short = "H2", .name = "h2", .doc = "A Hangul syllable of a lead and a vowel." },
     .{ .short = "H3", .name = "h3", .doc = "A Hangul syllable of a lead, a vowel and a trail." },
+    .{ .short = "HH", .name = "hh", .doc = "A hyphen that is never a minus: a line may break after it, and a\n    /// word that starts with it keeps it - the hyphen, the soft hyphen, the\n    /// maqaf, a script's own hyphen." },
     .{ .short = "HL", .name = "hl", .doc = "A Hebrew letter." },
     .{ .short = "HY", .name = "hy", .doc = "The hyphen-minus." },
     .{ .short = "ID", .name = "id", .doc = "An ideograph, a kana, an emoji: a line may break before and after\n    /// each." },
@@ -1527,7 +1533,8 @@ const part_syllable: u8 = 14;
 const part_syllable_trail: u8 = 15;
 const part_pictographic: u8 = 16;
 const part_consonant: u8 = 17;
-const part_syllables: u8 = 18;
+const part_linking_letter: u8 = 18;
+const part_syllables: u8 = 19;
 
 /// The block `collate` writes the order of: Devanagari.
 const collate_first: u21 = 0x0900;
@@ -1693,8 +1700,11 @@ fn clusterParts(arena: mem.Allocator, breaks: []const u8, emoji: []const u8, der
                 if (part.* != part_other) fatal("the consonant {X} has a break property", .{code});
                 part.* = part_consonant;
             } else if (mem.eql(u8, kind, "Linker")) {
-                if (part.* != part_extend) fatal("the linker {X} is no mark", .{code});
-                part.* = part_linker;
+                part.* = switch (part.*) {
+                    part_extend => part_linker,
+                    part_other => part_linking_letter,
+                    else => fatal("the linker {X} is neither a mark nor a letter", .{code}),
+                };
             } else if (mem.eql(u8, kind, "Extend")) {
                 if (part.* == part_joiner) continue;
                 if (part.* != part_extend) fatal("{X} may stand inside a conjunct and is no mark", .{code});
@@ -2443,6 +2453,19 @@ fn versionNamed(text: []const u8, comptime prefix: []const u8, path: []const u8)
     while (lines.next()) |raw| {
         const line = mem.trim(u8, raw, " \t\r");
         if (mem.startsWith(u8, line, prefix)) return mem.trim(u8, line[prefix.len..], " .txt");
+    }
+    fatal("{s}: no version line", .{path});
+}
+
+/// The Emoji version emoji-data.txt names: "# Used with Emoji Version
+/// 16.0 and ..." up to 16.0, "# Version: 17.0" since.
+fn emojiVersion(text: []const u8, path: []const u8) ![]const u8 {
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw, " \t\r");
+        inline for (.{ "# Used with Emoji Version ", "# Version: " }) |prefix| {
+            if (mem.startsWith(u8, line, prefix)) return mem.trim(u8, line[prefix.len..], " ");
+        }
     }
     fatal("{s}: no version line", .{path});
 }

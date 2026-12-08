@@ -364,7 +364,7 @@ test "unicode.clusterEnd, clusterStart: every line of Unicode's GraphemeBreakTes
         };
         checked += 1;
     }
-    try testing.expectEqual(@as(usize, 1093), checked);
+    try testing.expectEqual(@as(usize, 853), checked);
 }
 
 /// The places `unicode.lineBreaks` answers in `text`, tailored, and
@@ -463,7 +463,7 @@ test "unicode.lineBreaks: every line of Unicode's LineBreakTest.txt" {
         };
         checked += 1;
     }
-    try testing.expectEqual(@as(usize, 16672), checked);
+    try testing.expectEqual(@as(usize, 19346), checked);
 }
 
 /// What the full mapping `of` gives `char`, as UTF-8.
@@ -629,5 +629,5 @@ test "unicode.wordBreaks: every line of Unicode's WordBreakTest.txt" {
         };
         checked += 1;
     }
-    try testing.expectEqual(@as(usize, 1826), checked);
+    try testing.expectEqual(@as(usize, 1944), checked);
 }

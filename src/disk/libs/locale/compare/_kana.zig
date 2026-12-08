@@ -2,7 +2,7 @@
 //! The order of the kana - hiragana and katakana, U+3040 to
 //! U+30FF, and the halfwidth katakana, U+FF66 to U+FF9F -
 //! from the Default Unicode Collation Element Table of Unicode
-//! 16.0.0: the place of each character's primary weight among
+//! 18.0.0: the place of each character's primary weight among
 //! theirs. Written by tools/foldgen (`foldgen kana`) from
 //! allkeys.txt, and written again for a new version of Unicode.
 //!
@@ -13,7 +13,7 @@
 //! gives no primary weight - the voiced marks - or punctuation.
 
 /// The Unicode version the table is from.
-pub const unicode_version = "16.0.0";
+pub const unicode_version = "18.0.0";
 
 /// The first character of hiragana and katakana.
 pub const first: u32 = 0x3040;

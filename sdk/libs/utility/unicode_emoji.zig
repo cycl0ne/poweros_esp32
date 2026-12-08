@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! How each character stands to the emoji, from emoji-data.txt as it
-//! is used with Emoji 16.0: its Emoji, Emoji_Presentation,
+//! is used with Emoji 18.0.0: its Emoji, Emoji_Presentation,
 //! Emoji_Modifier_Base and Emoji_Modifier, and from
 //! emoji-variation-sequences.txt whether a selector may stand behind
 //! it. Written by tools/foldgen (`foldgen emoji`) from the files
@@ -9,10 +9,10 @@
 //! `starts` is where the kind changes, sorted: each entry the code
 //! point it starts at shifted up by 8, in the low byte its kind and,
 //! added to it, `selected` for a character a selector may stand
-//! behind; both good up to the next entry's code point. 499 entries.
+//! behind; both good up to the next entry's code point. 500 entries.
 
 /// The emoji version the table is from.
-pub const emoji_version = "16.0";
+pub const emoji_version = "18.0.0";
 
 /// How a character stands to the emoji.
 pub const Emoji = enum(u8) {
@@ -95,12 +95,12 @@ pub const starts = [_]u32{
     0x01F69502, 0x01F69882, 0x01F69902, 0x01F6A304, 0x01F6A402, 0x01F6AD82, 0x01F6AE02, 0x01F6B282,
     0x01F6B302, 0x01F6B404, 0x01F6B702, 0x01F6B982, 0x01F6BB02, 0x01F6BC82, 0x01F6BD02, 0x01F6C004,
     0x01F6C102, 0x01F6C600, 0x01F6CB81, 0x01F6CC04, 0x01F6CD81, 0x01F6D002, 0x01F6D300, 0x01F6D502,
-    0x01F6D800, 0x01F6DC02, 0x01F6E081, 0x01F6E600, 0x01F6E981, 0x01F6EA00, 0x01F6EB02, 0x01F6ED00,
+    0x01F6DA00, 0x01F6DC02, 0x01F6E081, 0x01F6E600, 0x01F6E981, 0x01F6EA00, 0x01F6EB02, 0x01F6ED00,
     0x01F6F081, 0x01F6F100, 0x01F6F381, 0x01F6F402, 0x01F6FD00, 0x01F7E002, 0x01F7EC00, 0x01F7F002,
     0x01F7F100, 0x01F90C04, 0x01F90D02, 0x01F90F04, 0x01F91002, 0x01F91804, 0x01F92002, 0x01F92604,
     0x01F92702, 0x01F93004, 0x01F93A02, 0x01F93B00, 0x01F93C04, 0x01F93F02, 0x01F94600, 0x01F94702,
     0x01F97704, 0x01F97802, 0x01F9B504, 0x01F9B702, 0x01F9B804, 0x01F9BA02, 0x01F9BB04, 0x01F9BC02,
     0x01F9CD04, 0x01F9D002, 0x01F9D104, 0x01F9DE02, 0x01FA0000, 0x01FA7002, 0x01FA7D00, 0x01FA8002,
-    0x01FA8A00, 0x01FA8F02, 0x01FAC304, 0x01FAC602, 0x01FAC700, 0x01FACE02, 0x01FADD00, 0x01FADF02,
-    0x01FAEA00, 0x01FAF004, 0x01FAF900,
+    0x01FAC304, 0x01FAC602, 0x01FAC700, 0x01FAC802, 0x01FAC900, 0x01FACC02, 0x01FADE00, 0x01FADF02,
+    0x01FAEC00, 0x01FAEF02, 0x01FAF004, 0x01FAFB00,
 };
