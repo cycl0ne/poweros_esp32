@@ -92,6 +92,13 @@
 //! corner, as a browser shows a window it is still laying out; 2.4 drew
 //! the screen's grey ground there till the layout was done. Without
 //! memory for the picture the page is drawn on the window as before.
+//! The picture is drawn whole each time it is made anew - the box's size
+//! changed - or the view has moved since it was drawn, whatever part of
+//! the window is asked for: a window made larger has its room drawn a
+//! band of rows at a time, and a band asked for while the page is laid
+//! out shows the picture. 2.5 to 2.12 drew only the part asked for into
+//! a picture made anew, and the rest of it, never drawn, showed as
+//! streaks of other pictures' pixels in the bands drawn after it.
 //!
 //! **Kept in tiles** (since 2.6, with html.library 1.15). What scrolls
 //! with the page is kept in tiles 256 pixels high and as wide as the
@@ -246,7 +253,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 12,
+    .revision = 13,
     .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -447,6 +454,12 @@ pub const Data = extern struct {
     shown_rp: ?*graphics.RastPort = null,
     shown_width: i32 = 0,
     shown_height: i32 = 0,
+    /// The picture drawn whole, at the view's place (`shown_x`,
+    /// `shown_y`) (since 2.13): till it is, it is drawn whole, and not
+    /// shown while the page is laid out.
+    shown_whole: bool = false,
+    shown_x: i32 = 0,
+    shown_y: i32 = 0,
     shown_lock: exec.SignalSemaphore = undefined,
     /// What the gadget is doing while it is active.
     mode: Mode = .none,
@@ -921,16 +934,27 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
     const at: [2]i32 = if (into != null) .{ 0, 0 } else .{ box.left, box.top };
     const to = into orelse rp;
     const part = graphics.Rect{ .min_x = within.min_x - box.left + at[0], .min_y = within.min_y - box.top + at[1], .max_x = within.max_x - box.left + at[0], .max_y = within.max_y - box.top + at[1] };
+    // The picture made anew, or drawn at another place of the page: drawn
+    // whole, whatever part of the window is asked for - a window made
+    // larger has its room drawn a band at a time, and the bands asked for
+    // while the page is laid out show all of the picture (`showLast`).
+    const whole = into != null and (!own.shown_whole or own.shown_x != top_horiz or own.shown_y != top_vert);
+    const drawn = if (whole) graphics.Rect{ .max_x = box.width, .max_y = box.height } else part;
     var was: graphics.Rect = .{};
     gb.GetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&was) }, .{} });
-    gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&part) }, .{} });
+    gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&drawn) }, .{} });
     // The ground where the page does not reach.
     groundBeyond(gb, to, .{ .left = at[0], .top = at[1], .width = box.width, .height = box.height }, own.width - top_horiz, own.height - top_vert, own.screen.ground);
     // On the stack of its own (2.11), where there is one.
-    var job = DrawJob{ .base = base, .own = own, .page = page, .window = rp, .to = to, .tiled = into != null, .part = part, .area = area, .x = at[0] - top_horiz, .y = at[1] - top_vert };
+    var job = DrawJob{ .base = base, .own = own, .page = page, .window = rp, .to = to, .tiled = into != null, .part = drawn, .area = area, .x = at[0] - top_horiz, .y = at[1] - top_vert };
     if (own.draw_stack) |stack| _ = sys.StackRun(&drawOn, &job, stack, draw_stack_size) else _ = drawOn(&job);
     gb.SetRPAttrs(to, &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&was) }, .{} });
-    if (into != null) gb.BltBitMapRastPort(own.shown.?, part.min_x, part.min_y, rp, within.min_x, within.min_y, within.max_x - within.min_x, within.max_y - within.min_y);
+    if (into != null) {
+        gb.BltBitMapRastPort(own.shown.?, part.min_x, part.min_y, rp, within.min_x, within.min_y, within.max_x - within.min_x, within.max_y - within.min_y);
+        own.shown_whole = true;
+        own.shown_x = top_horiz;
+        own.shown_y = top_vert;
+    }
     sys.ReleaseSemaphore(&own.shown_lock);
     // A frame drawn while the page moves: the next handed to the layout
     // process, once till it is shown.
@@ -968,6 +992,9 @@ fn showLast(base: *Base, own: *Data, rp: *graphics.RastPort, box: gc.Box) void {
     const gb = base.graphics_base;
     sys.ObtainSemaphore(&own.shown_lock);
     defer sys.ReleaseSemaphore(&own.shown_lock);
+    // Only a picture drawn whole: one made anew holds whatever its memory
+    // held.
+    if (!own.shown_whole) return support.fill(gb, rp, box, own.screen.ground);
     const shown = own.shown orelse return support.fill(gb, rp, box, own.screen.ground);
     const w = @min(box.width, own.shown_width);
     const h = @min(box.height, own.shown_height);
@@ -1013,6 +1040,7 @@ fn forgetShown(gb: *sdk.interface.graphics.GraphicsBase, own: *Data) void {
     own.shown = null;
     own.shown_width = 0;
     own.shown_height = 0;
+    own.shown_whole = false;
 }
 
 // --- kept in tiles ------------------------------------------------------------
