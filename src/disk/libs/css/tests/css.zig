@@ -439,8 +439,8 @@ test "presentational hints (1.2): each value alone, unitless lengths, SVG 1.1's 
     const outer_hints = [_]css.Hint{ hint("dominant-baseline", "text-after-edge"), hint("font-stretch", "condensed") };
     const outer_block = cb.ParseHints(&outer_hints, outer_hints.len).?;
     const span_hints = [_]css.Hint{
-        hint("dominant-baseline", "central"),     hint("alignment-baseline", "text-before-edge"),
-        hint("baseline-shift", "super"), hint("font-stretch", "wider"),
+        hint("dominant-baseline", "central"), hint("alignment-baseline", "text-before-edge"),
+        hint("baseline-shift", "super"),      hint("font-stretch", "wider"),
     };
     const span_block = cb.ParseHints(&span_hints, span_hints.len).?;
     const outer = css.Element{ .name = "text", .hints = outer_block, .flags = .{ .not_html = true } };

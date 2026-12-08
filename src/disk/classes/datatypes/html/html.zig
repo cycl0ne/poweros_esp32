@@ -480,8 +480,6 @@ fn htmlOf(base: *Base) *HTMLBase {
     return @ptrCast(base.opened[opened_html].?);
 }
 
-
-
 /// datatypes.library's question, asked once the name has matched or when
 /// there is none: whether the bytes are a page. 1.4's, as it was.
 fn recognise(_: *Base, context: *datatypes.DTHookContext) callconv(.c) bool {

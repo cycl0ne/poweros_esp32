@@ -187,12 +187,11 @@ pub const Kept = struct {
     }
 
     const list_fields = .{
-        "families",          "settings",         "lengths",            "counters",         "items",          "filters",        "transforms", "texts",           "custom_properties",
-        "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",   "shape_commands", "images",     "image_options",   "gradients",
-        "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites", "track_items",
-        "track_sizes",       "grid_areas",       "cursor_images",      "features",         "palette_colours",
-        "optional_texts",    "numbers",          "easings",            "linear_stops",     "directions",     "play_states",    "fill_modes", "compositions",    "behaviors",
-        "axes",              "timelines",        "range_edges",        "view_insets",
+        "families",          "settings",         "lengths",            "counters",         "items",           "filters",        "transforms", "texts",           "custom_properties",
+        "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",    "shape_commands", "images",     "image_options",   "gradients",
+        "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes",  "length_pairs",   "mask_modes", "mask_composites", "track_items",
+        "track_sizes",       "grid_areas",       "cursor_images",      "features",         "palette_colours", "optional_texts", "numbers",    "easings",         "linear_stops",
+        "directions",        "play_states",      "fill_modes",         "compositions",     "behaviors",       "axes",           "timelines",  "range_edges",     "view_insets",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -1778,7 +1777,7 @@ fn dominantBaseline(b: *Builder, s: Source) Error!void {
     const word = firstKeyword(s) orelse return;
     if (std.ascii.eqlIgnoreCase(word, "no-change")) return;
     const legacy = [_]struct { []const u8, css.DominantBaseline }{
-        .{ "use-script", .auto },              .{ "reset-size", .auto },
+        .{ "use-script", .auto },           .{ "reset-size", .auto },
         .{ "text-before-edge", .text_top }, .{ "text-after-edge", .text_bottom },
     };
     for (legacy) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
@@ -1793,7 +1792,7 @@ fn dominantBaseline(b: *Builder, s: Source) Error!void {
 fn alignmentBaseline(b: *Builder, s: Source) Error!void {
     const word = firstKeyword(s) orelse return;
     const legacy = [_]struct { []const u8, css.AlignmentBaseline }{
-        .{ "before-edge", .text_top },    .{ "text-before-edge", .text_top },
+        .{ "before-edge", .text_top },   .{ "text-before-edge", .text_top },
         .{ "after-edge", .text_bottom }, .{ "text-after-edge", .text_bottom },
     };
     for (legacy) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
@@ -1808,8 +1807,8 @@ fn alignmentBaseline(b: *Builder, s: Source) Error!void {
 fn writingMode(b: *Builder, s: Source) Error!void {
     const word = firstKeyword(s) orelse return;
     const legacy = [_]struct { []const u8, css.WritingMode }{
-        .{ "lr", .horizontal_tb }, .{ "lr-tb", .horizontal_tb }, .{ "rl", .horizontal_tb },
-        .{ "rl-tb", .horizontal_tb }, .{ "tb", .vertical_rl }, .{ "tb-rl", .vertical_rl },
+        .{ "lr", .horizontal_tb },    .{ "lr-tb", .horizontal_tb }, .{ "rl", .horizontal_tb },
+        .{ "rl-tb", .horizontal_tb }, .{ "tb", .vertical_rl },      .{ "tb-rl", .vertical_rl },
     };
     for (legacy) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
         b.text.writing_mode = entry[1];
@@ -3620,7 +3619,6 @@ pub fn shapeFunction(b: *Builder, s: Source, m: Match, items: []const Match) Err
     }
     return shape;
 }
-
 
 // --- registered custom properties ---------------------------------------------------
 

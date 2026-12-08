@@ -572,10 +572,12 @@ test "a list's numbers: start, reversed and value" {
     defer laid.deinit();
     try expectTexts(&laid, &.{
         "3. ",  "4. ",
-        "3. ",  "2. ", "1. ",
-        "20. ", "19. ",
+        "3. ",  "2. ",
+        "1. ",  "20. ",
+        "19. ",
         // li-value-reversed-001 and -004 of web-platform-tests.
-        "7. ",  "6. ", "5. ",
+        "7. ",
+        "6. ",  "5. ",
         "3. ",  "1. ",
         "x. ",
     });
@@ -2120,12 +2122,11 @@ test "text-overflow: a line past its block's end ends in the mark, what the mark
     // Eight pixels a character: nine and the ellipsis in 80, eight and
     // two dashes; one that fits as it is; clipped, or not cut off, whole.
     try expectDrawn(&laid, &.{
-        "aaaaaaaaa", "\u{2026}",
-        "bbbbbbbb", "--",
-        "cccc",
-        "dddddddddddddddd",
-        "eeeeeeeeeeeeeeee",
-        "fff ", "ggggg", "\u{2026}",
+        "aaaaaaaaa",        "\u{2026}",
+        "bbbbbbbb",         "--",
+        "cccc",             "dddddddddddddddd",
+        "eeeeeeeeeeeeeeee", "fff ",
+        "ggggg",            "\u{2026}",
     });
     const a = drawnItem(&laid, "aaaaaaaaa").?;
     try testing.expectEqual(@as(i32, 9 * 8 * 64), a.width);

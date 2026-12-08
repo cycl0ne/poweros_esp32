@@ -12,7 +12,6 @@
 //! over the square root of two - and is turned into units by whoever
 //! knows the viewport.
 
-
 const std = @import("std");
 const sdk = @import("sdk");
 const vector = sdk.vector;
