@@ -66,6 +66,9 @@ pub const Block = struct {
     count: u32 = 0,
     first_custom: u32 = 0,
     custom_count: u32 = 0,
+    /// Whether any of them is `!important`: else the cascade passes
+    /// over its important part.
+    important: bool = false,
 
     pub fn isEmpty(block: Block) bool {
         return block.count == 0 and block.custom_count == 0;
@@ -104,6 +107,8 @@ pub const Declared = struct {
         }
         block.count = @intCast(d.declarations.len - block.first);
         block.custom_count = @intCast(d.customs.len - block.first_custom);
+        for (d.declarationsOf(block)) |declaration| block.important = block.important or declaration.important;
+        for (d.customsOf(block)) |declaration| block.important = block.important or declaration.important;
         return block;
     }
 

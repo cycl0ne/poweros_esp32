@@ -1068,13 +1068,18 @@ pub const Cascade = struct {
     parts: List(Part) = .{},
     stamps: List(u32) = .{},
     stamp: u32 = 0,
+    /// The stamp of `custom_decisions`: theirs, as they are decided once
+    /// for an element, before its longhands are decided again by its
+    /// writing mode.
+    custom_stamp: u32 = 0,
     /// What `isRoot` has found out in one `scopeProximity` (`Roots`).
     scope_roots: List(u8) = .{},
     decisions: []Decision = &.{},
     custom_decisions: List(Decision) = .{},
     /// The longhands the last `decide` found a declaration for.
     decided: Allowed = .initEmpty(),
-    /// The custom properties it found one for, by number.
+    /// The custom properties the last `decide` that decided them found
+    /// one for, by number.
     custom_decided: List(u32) = .{},
     text: List(u8) = .{},
     /// The custom properties' names by number in the order of their
@@ -2324,6 +2329,9 @@ pub const Cascade = struct {
             const rank = c.index.layers.items()[layer_node].rank;
             const global = occurrence.first_rule + found.rule;
             for ([_]bool{ false, true }) |important| {
+                // A block with no important declaration has nothing
+                // in its important part.
+                if (important and !rule.block.important) continue;
                 const class = classOf(occurrence.origin, important, false);
                 if (!c.parts.append(m, .{
                     .key = makeKey(class, rank, important, found.proximity, found.specificity, global),
@@ -2345,6 +2353,7 @@ pub const Cascade = struct {
             if (g.style) |style| {
                 const d: *const sheet_module.Declarations = @ptrCast(@alignCast(style));
                 for ([_]bool{ false, true }) |important| {
+                    if (important and !d.block.important) continue;
                     const class = classOf(.author, important, true);
                     if (!c.parts.append(m, .{ .key = makeKey(class, 0, false, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = important, .origin = .author, .layer = attribute_layer, .rule = attribute_layer })) return error.OutOfMemory;
                 }
@@ -2377,11 +2386,17 @@ pub const Cascade = struct {
     }
 
     /// The declaration that wins for each property, walking the parts
-    /// from the strongest down; `only` limits it to some longhands.
-    fn decide(c: *Cascade, writing: css.WritingMode, direction: css.Direction, only: ?[]const properties.Id) Error!void {
+    /// from the strongest down; `only` limits it to some longhands;
+    /// with `customs`, each custom property's too - which no writing
+    /// mode changes, so decided once for an element.
+    fn decide(c: *Cascade, writing: css.WritingMode, direction: css.Direction, only: ?[]const properties.Id, customs: bool) Error!void {
+        std.debug.assert(!customs or only == null);
         c.nextStamp();
         c.decided = .initEmpty();
-        c.custom_decided.clear();
+        if (customs) {
+            c.nextCustomStamp();
+            c.custom_decided.clear();
+        }
         const parts = c.parts.items();
         var p = parts.len;
         while (p > 0) {
@@ -2411,17 +2426,17 @@ pub const Cascade = struct {
                     c.decided.set(property);
                 }
             }
-            if (only == null) {
-                const customs = part.declared.customsOf(part.block);
-                var j = customs.len;
+            if (customs) {
+                const declared = part.declared.customsOf(part.block);
+                var j = declared.len;
                 while (j > 0) {
                     j -= 1;
-                    const cd = &customs[j];
+                    const cd = &declared[j];
                     if (cd.important != part.important) continue;
                     const number = try c.names.intern(cd.name);
                     while (c.custom_decisions.len <= number) if (!c.custom_decisions.append(c.memory, .{})) return error.OutOfMemory;
                     const decision = &c.custom_decisions.items()[number];
-                    if (decision.stamp != c.stamp) decision.* = .{ .stamp = c.stamp };
+                    if (decision.stamp != c.custom_stamp) decision.* = .{ .stamp = c.custom_stamp };
                     if (c.considered(decision, part, wideOfText(cd.value))) {
                         decision.decided = true;
                         decision.part = @intCast(p);
@@ -2437,8 +2452,15 @@ pub const Cascade = struct {
         c.stamp +%= 1;
         if (c.stamp == 0) {
             for (c.decisions) |*d| d.* = .{};
-            for (c.custom_decisions.items()) |*d| d.* = .{};
             c.stamp = 1;
+        }
+    }
+
+    fn nextCustomStamp(c: *Cascade) void {
+        c.custom_stamp +%= 1;
+        if (c.custom_stamp == 0) {
+            for (c.custom_decisions.items()) |*d| d.* = .{};
+            c.custom_stamp = 1;
         }
     }
 
@@ -2578,7 +2600,7 @@ pub const Cascade = struct {
         if (c.depth > 0) c.queryContainers(pseudo, &context);
         var b = computed.Builder.init(&context);
         // Custom properties first: every other value may name them.
-        try c.decide(.horizontal_tb, .ltr, null);
+        try c.decide(.horizontal_tb, .ltr, null, true);
         // ::before and ::after make a box only with content, which no
         // rule gives them here.
         if ((pseudo == before_code or pseudo == after_code) and !c.decided.isSet(content_id)) return null;
@@ -2590,9 +2612,9 @@ pub const Cascade = struct {
         if (own_level) c.levels.items()[c.depth - 1].customs = customs;
         // The writing mode and direction, which the logical properties
         // are mapped by.
-        try c.decide(.horizontal_tb, .ltr, &flow);
+        try c.decide(.horizontal_tb, .ltr, &flow, false);
         for (flow) |property| try c.computeOne(&b, property, customs);
-        try c.decide(b.text.writing_mode, b.text.direction, null);
+        try c.decide(b.text.writing_mode, b.text.direction, null, false);
         for (early) |property| {
             try c.computeOne(&b, property, customs);
             // The size a family of `monospace` alone takes, before the
