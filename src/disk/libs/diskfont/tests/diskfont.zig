@@ -616,6 +616,82 @@ test "revision 15: a ligature's places are the ones its font names" {
     gb.CloseFont(font);
 }
 
+test "revision 20: a stretch upright in a column shaped down it - the font's form for a column, advances down it, places from its middle line, no places inside a ligature" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 20);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const made = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(made));
+    defer _ = rig.sysLib().RemLibrary(shaping_lib);
+
+    // 'A', 'B' and 'C' are the glyphs 1 to 3, squares 500 units wide and
+    // 700 tall in advances of 600 of 1000; `vert` gives 'A' the glyph 4
+    // in a column, `liga` makes 'B' and 'C' the glyph 5 across, with a
+    // place for the 'C' inside it. No vertical metrics: truetypeshaping
+    // makes them, each advance down the column the font's height, 1000.
+    const builder = @import("../../truetype/tests/builder.zig");
+    const layout = @import("../../truetypeshaping/tests/layout.zig");
+    const subtables = @import("../../truetypeshaping/tests/subtables.zig");
+    var cmap = builder.Cmap.init(1);
+    cmap.begin(3, 1);
+    cmap.run('A', &.{ 1, 2, 3 });
+    var turned: layout.File = .{};
+    subtables.singleList(&turned, &.{1}, &.{4});
+    var joined: layout.File = .{};
+    subtables.ligature(&joined, &.{2}, &.{&.{.{ .rest = &.{3}, .glyph = 5 }}});
+    var gsub: layout.File = .{};
+    layout.table(&gsub, &.{ .{ .tag = "vert", .lookups = &.{0} }, .{ .tag = "liga", .lookups = &.{1} } }, &.{
+        .{ .kind = 1, .subtables = &.{turned.written()} },
+        .{ .kind = 4, .subtables = &.{joined.written()} },
+    });
+    var gdef: layout.File = .{};
+    for ([_]u16{ 1, 0, 0, 0, 12, 0 }) |word| gdef.word(word);
+    for ([_]u16{ 6, 1, 12 }) |word| gdef.word(word);
+    for ([_]u16{ 1, 1, 5 }) |word| gdef.word(word);
+    for ([_]u16{ 1, 4, 1, 250 }) |word| gdef.word(word);
+    var file: builder.File = .{};
+    _ = builder.font(&file, .{ .cmap = cmap.written(), .glyphs = 6, .more = &.{
+        .{ .tag = "GDEF", .bytes = gdef.written() },
+        .{ .tag = "GSUB", .bytes = gsub.written() },
+    } });
+    try writeOutlineFile(&rig, "col", file.written());
+    const font = rig.dfb.OpenDiskFont(&.{ .name = "col.font", .y_size = 20, .flags = graphics.FPF_DESIGNED }) orelse return error.NoFont;
+    defer rig.graphicsLib().CloseFont(font);
+    const hook = font.shape.?;
+
+    // Down a column at 20 rows: each glyph 20 rows down; its origin 300
+    // units - 6 pixels - left of the middle line, and its square, 700
+    // tall in a place of 1000, 150 units below the place's top, so its
+    // baseline 850 units - 17 rows - down. 'A' is its form for a column,
+    // named by its number; 'B' and 'C' stay apart, and no ligature's
+    // place is answered as a space.
+    var glyphs: [8]graphics.PlacedGlyph = undefined;
+    var request = graphics.ShapeRequest{ .text = "ABC", .length = 3, .direction = graphics.TEXTDIR_TOP_TO_BOTTOM, .glyphs = &glyphs, .room = glyphs.len };
+    try testing.expectEqual(graphics.SHAPE_OK, hook.entry.?(hook, font, &request));
+    try testing.expectEqual(@as(u32, 3), request.count);
+    try testing.expectEqual(graphics.PlacedGlyph{ .which = 4, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 0, .advance = 20, .x = -6, .y = -17 }, glyphs[0]);
+    try testing.expectEqual(graphics.PlacedGlyph{ .which = 'B', .cluster = 1, .advance = 20, .x = -6, .y = -17 }, glyphs[1]);
+    try testing.expectEqual(graphics.PlacedGlyph{ .which = 'C', .cluster = 2, .advance = 20, .x = -6, .y = -17 }, glyphs[2]);
+    request = .{ .text = "ABC", .length = 3, .direction = graphics.TEXTDIR_TOP_TO_BOTTOM, .glyphs = &glyphs, .room = 2 };
+    try testing.expectEqual(graphics.SHAPE_ROOM, hook.entry.?(hook, font, &request));
+    try testing.expectEqual(@as(u32, 3), request.count);
+
+    // Across, as before: 'A' its own glyph, 'B' and 'C' the ligature
+    // with the place inside it.
+    request = .{ .text = "ABC", .length = 3, .glyphs = &glyphs, .room = glyphs.len };
+    try testing.expectEqual(graphics.SHAPE_OK, hook.entry.?(hook, font, &request));
+    try testing.expectEqual(@as(u32, 3), request.count);
+    try testing.expectEqual(graphics.PlacedGlyph{ .which = 'A', .cluster = 0, .advance = 12 }, glyphs[0]);
+    try testing.expectEqual(graphics.PlacedGlyph{ .which = 5, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 1, .advance = 5 }, glyphs[1]);
+    try testing.expectEqual(graphics.PlacedGlyph{ .which = 0, .flags = graphics.GLYPHREQ_SPACE, .cluster = 2, .advance = 7 }, glyphs[2]);
+}
+
 test "faces: bold asked of a family is its bold face, drawn bold; a face it lacks is left to the soft styles" {
     var rig: Rig = undefined;
     try rig.init();

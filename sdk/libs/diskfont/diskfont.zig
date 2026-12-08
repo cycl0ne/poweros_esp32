@@ -21,7 +21,10 @@
 //! in (`DFA_Features`, `DFA_Language`, `DFA_Palette`), and a font is
 //! added from memory (`AddFontData`) - a page's `@font-face`, sent as
 //! TrueType, OpenType, WOFF or WOFF2 - and opened in place of a family's
-//! files (`DFA_FontData`).
+//! files (`DFA_FontData`). Since 1.20 a size made from an outline shapes
+//! the text graphics.library sets upright in a column of vertical text
+//! (`TEXTDIR_TOP_TO_BOTTOM`, graphics 0.65): with the font's forms for a
+//! column, each glyph's advance down it.
 
 const graphics = @import("../graphics/graphics.zig");
 const truetype = @import("../truetype/truetype.zig");

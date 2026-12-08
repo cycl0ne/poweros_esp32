@@ -56,6 +56,12 @@
 //! hooks render and shape at the size it was made at, and its fallbacks
 //! are faces like it, at its size.
 //!
+//! **A size shapes a column as well** (since 1.20). graphics asks the
+//! hook for a stretch set upright in a column of vertical text with
+//! `TEXTDIR_TOP_TO_BOTTOM`, and the hook has truetypeshaping shape it
+//! down the column: the font's forms for a column, the advances down
+//! it, the places from its middle line.
+//!
 //! **A face is asked with how it shapes and paints** (since 1.19): the
 //! features its texts are shaped with and their language, which its
 //! `shape` hook passes on, and the palette its outline is opened in. The
@@ -783,6 +789,16 @@ comptime {
 /// image's glyphs are the ones drawn; any other by its number, which
 /// `makeGlyph` renders it by.
 ///
+/// A stretch graphics sets upright in a column (`TEXTDIR_TOP_TO_BOTTOM`,
+/// since 1.20) is shaped down it (`TTS_TOP_TO_BOTTOM`): each advance is
+/// how far the glyph moves the point down the column, and its offsets
+/// place its origin from the point on the column's middle line at the
+/// top of its place, all in pixels rounded as across. A glyph the
+/// column puts in the font's form for it (`vert`) is not the outline's
+/// glyph of its character, and is named by its number. Without
+/// truetype.library 1.17, which measures a glyph down a column, the
+/// shaper refuses the column and the hook answers `SHAPE_LATER`.
+///
 /// It runs on whichever task draws or measures, several at once, and
 /// waits for nothing: no lock of the library's, no file. Both libraries
 /// read the outline without changing it.
@@ -806,10 +822,13 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
     const shaping = dfb.shaping_base orelse return graphics.SHAPE_LATER;
 
     var run = truetypeshaping.ShapedRun{ .glyphs = @ptrCast(request.glyphs), .room = request.room };
-    const direction = if (request.direction == graphics.TEXTDIR_RIGHT_TO_LEFT)
-        truetypeshaping.TTS_RIGHT_TO_LEFT
-    else
-        truetypeshaping.TTS_LEFT_TO_RIGHT;
+    // A stretch upright in a column (since 1.20): truetypeshaping's
+    // column, whose measures come out of it as a line's do.
+    const direction = switch (request.direction) {
+        graphics.TEXTDIR_RIGHT_TO_LEFT => truetypeshaping.TTS_RIGHT_TO_LEFT,
+        graphics.TEXTDIR_TOP_TO_BOTTOM => truetypeshaping.TTS_TOP_TO_BOTTOM,
+        else => truetypeshaping.TTS_LEFT_TO_RIGHT,
+    };
     // A face's features and language (since 1.19); a list the shaper
     // will not take - too many that hold for a part of the text - the
     // text shaped without it.
@@ -827,7 +846,9 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
     const text = request.text[0..request.length];
     // A glyph that stands for several characters, whose places between
     // them the font names, is answered with a space behind it for each
-    // character after the first: how many more glyphs that makes.
+    // character after the first: how many more glyphs that makes. The
+    // places are across a line read from left to right; a column has
+    // none.
     const parted = direction == truetypeshaping.TTS_LEFT_TO_RIGHT;
     var spaces: u32 = 0;
     if (parted) {

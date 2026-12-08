@@ -375,14 +375,21 @@ pub const GLYPH_LATER: usize = 3;
 
 /// What a font's `shape` hook is asked for and answers: the glyphs one
 /// text is drawn with, in the order they are drawn from left to right,
-/// each with where it goes, in pixels at the image's height.
+/// each with where it goes, in pixels at the image's height. A text set
+/// upright in a column (`TEXTDIR_TOP_TO_BOTTOM`, since 0.65) is answered
+/// in the order it is drawn from the top down.
 pub const ShapeRequest = extern struct {
     /// The text, UTF-8.
     text: [*]const u8,
     /// How many bytes.
     length: u32,
     /// How the text reads: `TEXTDIR_LEFT_TO_RIGHT` or
-    /// `TEXTDIR_RIGHT_TO_LEFT`.
+    /// `TEXTDIR_RIGHT_TO_LEFT` - or, since 0.65, `TEXTDIR_TOP_TO_BOTTOM`
+    /// for a stretch standing upright in a column. A hook that does not
+    /// know the last - diskfont.library's before 1.20 - shapes the
+    /// stretch as a line, and its glyphs stand in the wrong places: a
+    /// program sets text upright in a column with a font whose builder
+    /// shapes columns.
     direction: u32 = TEXTDIR_LEFT_TO_RIGHT,
     /// Where the glyphs go.
     glyphs: [*]PlacedGlyph,
@@ -412,13 +419,17 @@ pub const PlacedGlyph = extern struct {
     /// names. In a text read from left to right it never goes back
     /// from one glyph to the next.
     cluster: u32,
-    /// How far the point moves past the glyph, in pixels. None for a
-    /// mark set on its letter.
+    /// How far the point moves past the glyph, in pixels - in a column
+    /// (`TEXTDIR_TOP_TO_BOTTOM`), down it. None for a mark set on its
+    /// letter.
     advance: i32,
-    /// Where the glyph is drawn from the point: this many columns to
-    /// the right,
+    /// Where the glyph's origin is drawn from the point: this many
+    /// columns to the right,
     x: i32 = 0,
-    /// and this many rows up.
+    /// and this many rows up. In a column the point is on the column's
+    /// middle line, at the top of the glyph's place, so a glyph a font
+    /// sets in the middle of its place has an `x` of half its own width
+    /// left and a `y` of its ascent down.
     y: i32 = 0,
 };
 
@@ -811,6 +822,13 @@ pub const RPTAG_TextDirection = RPTAG_Dummy + 27;
 pub const TEXTDIR_LEFT_TO_RIGHT: u32 = 0;
 /// A text that reads from right to left.
 pub const TEXTDIR_RIGHT_TO_LEFT: u32 = 1;
+/// For `ShapeRequest.direction` only (since 0.65): graphics asks a font's
+/// `shape` hook to shape a stretch standing upright in a column, read
+/// from the top down. `PlacedGlyph.advance` is then down the column, and
+/// `x` and `y` are from the point on the column's middle line at the top
+/// of the glyph's place. `RPTAG_TextDirection` does not take it: a
+/// RastPort's text is set in a column by `RPTAG_TextOrientation`.
+pub const TEXTDIR_TOP_TO_BOTTOM: u32 = 2;
 
 /// `i32` to set, `*i32` to get: what is put after each cluster of the
 /// text drawn through the RastPort - what a reader takes for one
