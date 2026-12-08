@@ -297,6 +297,22 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     fontconv_tests_truetype.addImport("sdk", sdk);
     fontconv_tests.addImport("truetype", fontconv_tests_truetype);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fontconv_tests })).step);
+    // htmlcompare's columns: set in the fetched fonts as graphics.library
+    // 0.65 sets them, cut by graphics' own code.
+    const column_tests = b.createModule(.{
+        .root_source_file = b.path("tools/htmlcompare/column.zig"),
+        .target = b.graph.host,
+    });
+    column_tests.addImport("sdk", sdk);
+    column_tests.addImport("truetype", fontconv_tests_truetype);
+    const column_tests_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host });
+    column_tests_shaping.addImport("sdk", sdk);
+    column_tests.addImport("shaping", column_tests_shaping);
+    const column_tests_cut = b.createModule(.{ .root_source_file = b.path("src/rom/libs/graphics/text/_column.zig"), .target = b.graph.host });
+    column_tests_cut.addImport("sdk", sdk);
+    column_tests.addImport("column", column_tests_cut);
+    column_tests.addOptions("test_options", test_options);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = column_tests })).step);
     // emojigen's own tests: the list and the names it makes, read back
     // with the SDK's reader.
     const emojigen_tests = b.createModule(.{

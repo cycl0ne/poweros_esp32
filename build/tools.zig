@@ -403,6 +403,12 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("svgdraw", svgdraw);
     // truetypeshaping's code, html.library's levels and its shaping.
     htmlcompare.root_module.addImport("shaping", svgcompare_shaping);
+    // graphics.library's cut of a text in a column into the stretches
+    // that stand upright and those turned, so that a column is cut on
+    // the host as the machine cuts it (tools/htmlcompare/column.zig).
+    const htmlcompare_column = b.createModule(.{ .root_source_file = b.path("src/rom/libs/graphics/text/_column.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_column.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("column", htmlcompare_column);
     // A page's own fonts as html.library 1.7 has them: its look of a
     // font, its colour glyphs; WOFF and WOFF2 unpacked by diskfont's and
     // compression.library's code.
