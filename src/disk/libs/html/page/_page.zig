@@ -69,7 +69,9 @@ const _measures = @import("_measures.zig");
 const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's states
+/// The first revisions with what a page takes: css.library's transforms
+/// in three dimensions (`css.Effects`' `perspective`, `transform_style`,
+/// `backface_visibility`, read by html.library 1.21: 1.20), its states
 /// that reach (`StateEffects`) and its walks begun again
 /// (`RestartCascade`, 1.14), its own fonts of a page (`FontFace`, 1.12)
 /// and diskfont.library's fonts added from memory (`AddFontData`, 1.19);
@@ -79,7 +81,7 @@ const _look = @import("_look.zig");
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 14;
+pub const CSS_REVISION = 20;
 /// The first css.library that runs animations and transitions: the
 /// cascade reads `css.Element`'s times, and starts transitions.
 pub const TRANSITIONS_REVISION = 17;
@@ -91,6 +93,10 @@ pub const DATATYPES_REVISION = 2;
 pub const TRUETYPESHAPING_REVISION = 11;
 /// A gradient's colours mixed as CSS mixes them (`PAINTF_SPACE`).
 pub const VECTOR_REVISION = 6;
+/// An image painted where a plane with depth is seen
+/// (`PAINTF_PROJECTIVE`): a 3D transform drawn as it is; before it, by its
+/// 2D part.
+pub const VECTOR_PROJECTIVE_REVISION = 7;
 /// A layer that keeps its alpha (`BMTAG_Alpha`), for a page's effects;
 /// a page is drawn without them on graphics before it.
 pub const GRAPHICS_ALPHA_REVISION = 63;
@@ -144,6 +150,8 @@ pub const Held = struct {
     /// where it cannot be.
     vb: ?*VectorBase = null,
     vb_tried: bool = false,
+    /// The layers of the groups that move, kept as drawn (`HDPL_MOVING`).
+    kept: [engine.page_paint.Layers.most_moving]Kept = @splat(.{}),
     /// What its texts measured in the faces it keeps (`measure`).
     measures: _measures.Measures = .{},
     /// The memory of its page in the engine: all it holds, given back
@@ -1072,6 +1080,18 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
 }
 
 // --- fetching ---------------------------------------------------------------------
+
+/// A layer of a group that moves, kept as it was drawn (`HDPL_MOVING`):
+/// of the group at `index` of the display list as the page drew at
+/// `drawing` (`Page.drawing`), its pixels `source` from its corner;
+/// none where `surface` is null.
+pub const Kept = struct {
+    index: u32 = 0,
+    drawing: u32 = 0,
+    surface: ?*rtg.Surface = null,
+    canvas: ?*vector.Canvas = null,
+    source: [4]i32 = .{ 0, 0, 0, 0 },
+};
 
 /// The whole page laid out, in pixels: what must be drawn again where
 /// it was laid out again.

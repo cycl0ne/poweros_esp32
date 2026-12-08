@@ -1306,3 +1306,320 @@ test "a walk begun again (1.14): RestartCascade keeps the styles, the same style
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+test "custom properties styled again: the same values in the group they were in, and with a sheet added that registers one, its initial value too" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "html { --a: 1px; --b: var(--a) x } p { --c: y }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p", .flags = .{ .empty = true } };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    const p_style = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqualStrings("1px x", customOf(p_style, "--b").?);
+    try testing.expectEqualStrings("y", customOf(p_style, "--c").?);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // Styled again, each one's custom properties worked out anew: the
+    // groups they were in.
+    cb.RestartCascade(cascade);
+    try testing.expect(cb.StyleElement(cascade, &html).?.custom == root.custom);
+    try testing.expect(cb.StyleElement(cascade, &p).?.custom == p_style.custom);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // A sheet that registers --d: the same values, with its initial
+    // value, in new groups.
+    const more = "@property --d { syntax: '<length>'; inherits: true; initial-value: 3px }";
+    const registers = cb.ParseSheetTagList(more, more.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, registers));
+    cb.RestartCascade(cascade);
+    const again = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqualStrings("3px", customOf(again, "--d").?);
+    try testing.expectEqualStrings("1px x", customOf(again, "--b").?);
+    const p_again = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqualStrings("3px", customOf(p_again, "--d").?);
+    try testing.expectEqualStrings("y", customOf(p_again, "--c").?);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(registers);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "custom properties styled again: the map of the same parent's and declarations taken again, a style attribute's by its text, another state's worked out" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "html { --a: 1px } p { --b: var(--a) x } p:hover { --b: 2px } em { --d: var(--c) }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const first = "--c: one; color: red";
+    var block = cb.ParseDeclarations(first, first.len).?;
+    var p = css.Element{ .name = "p", .style = block };
+    const em = css.Element{ .name = "em", .flags = .{ .empty = true } };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    const p_style = cb.StyleElement(cascade, &p).?;
+    const em_style = cb.StyleElement(cascade, &em).?;
+    try testing.expectEqualStrings("1px x", customOf(p_style, "--b").?);
+    try testing.expectEqualStrings("one", customOf(em_style, "--d").?);
+    for (0..3) |_| cb.LeaveElement(cascade);
+
+    // Styled again as they were: the same groups.
+    cb.RestartCascade(cascade);
+    try testing.expect(cb.StyleElement(cascade, &html).?.custom == root.custom);
+    try testing.expect(cb.StyleElement(cascade, &p).?.custom == p_style.custom);
+    try testing.expect(cb.StyleElement(cascade, &em).?.custom == em_style.custom);
+    for (0..3) |_| cb.LeaveElement(cascade);
+
+    // A style attribute given back and another read, which may be where
+    // it was: its text, and what is in it.
+    const attributes = [_][]const u8{ "--c: two", "--c: one; color: red", "--c: three" };
+    const values = [_][]const u8{ "two", "one", "three" };
+    for (attributes, values) |attribute, value| {
+        cb.DisposeDeclarations(block);
+        block = cb.ParseDeclarations(attribute.ptr, attribute.len).?;
+        p.style = block;
+        cb.RestartCascade(cascade);
+        _ = cb.StyleElement(cascade, &html).?;
+        const again = cb.StyleElement(cascade, &p).?;
+        const em_again = cb.StyleElement(cascade, &em).?;
+        try testing.expectEqualStrings(value, customOf(again, "--c").?);
+        try testing.expectEqualStrings(value, customOf(em_again, "--d").?);
+        try testing.expectEqualStrings("1px x", customOf(again, "--b").?);
+        for (0..3) |_| cb.LeaveElement(cascade);
+    }
+
+    // Hovered, and not: each state's declarations.
+    p.state.hover = true;
+    cb.RestartCascade(cascade);
+    _ = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqualStrings("2px", customOf(cb.StyleElement(cascade, &p).?, "--b").?);
+    for (0..2) |_| cb.LeaveElement(cascade);
+    p.state.hover = false;
+    cb.RestartCascade(cascade);
+    _ = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqualStrings("1px x", customOf(cb.StyleElement(cascade, &p).?, "--b").?);
+    for (0..2) |_| cb.LeaveElement(cascade);
+
+    // The root's own changed: its children's worked out again from it.
+    const root_attribute = "--a: 3px";
+    const root_block = cb.ParseDeclarations(root_attribute, root_attribute.len).?;
+    const html_styled = css.Element{ .name = "html", .style = root_block, .flags = .{ .root = true } };
+    cb.RestartCascade(cascade);
+    _ = cb.StyleElement(cascade, &html_styled).?;
+    try testing.expectEqualStrings("3px x", customOf(cb.StyleElement(cascade, &p).?, "--b").?);
+    for (0..2) |_| cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeDeclarations(root_block);
+    cb.DisposeDeclarations(block);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+/// The style of a root `div` of `class`, its one animation `time` seconds
+/// in, the walk begun again for it.
+fn styleAt(cb: *CSSBase, cascade: *css.Cascade, class: [*:0]const u8, time: f64) !*const css.Style {
+    const classes = [_][*:0]const u8{class};
+    const times = [_]f64{time};
+    const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = 1, .animation_times = &times };
+    cb.RestartCascade(cascade);
+    const got = cb.StyleElement(cascade, &e) orelse return error.NoStyle;
+    cb.LeaveElement(cascade);
+    return got;
+}
+
+test "three dimensions (1.20): transform's 3D functions as they compute, each X, Y and Z form the function of three" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\.f { transform: translate3d(1px, 50%, 3px) translateZ(4px) scale3d(2, 3, 50%) scaleZ(5) rotate3d(1, 2, 3, 0.25turn) rotateX(10deg) rotateY(20deg) rotateZ(30deg) perspective(100px) perspective(none) matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1) translate(2px) }
+        \\.bad { transform: rotate(5deg); transform: translate3d(1px, 2px, 3%); transform: perspective(-1px) }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const s = try styleAt(cb, cascade, "f", 0);
+    try testing.expectEqual(@as(u32, 12), s.box.transform_count);
+    const t = s.box.transforms.?;
+    const kinds = [_]css.TransformKind{ .translate3d, .translate3d, .scale3d, .scale3d, .rotate3d, .rotate3d, .rotate3d, .rotate3d, .perspective, .perspective, .matrix3d, .translate };
+    for (kinds, t[0..kinds.len]) |kind, f| try testing.expectEqual(kind, f.kind);
+    // translate3d(): across and down as lengths or percentages, the
+    // depth in pixels the first number; translateZ() the depth alone.
+    try testing.expectEqual(@as(f32, 1), t[0].x.px);
+    try testing.expectEqual(css.LengthKind.percentage, t[0].y.kind);
+    try testing.expectEqual(@as(f32, 50), t[0].y.percent);
+    try testing.expectEqual(@as(f32, 3), t[0].values[0]);
+    try testing.expectEqual(@as(f32, 0), t[1].x.px);
+    try testing.expectEqual(@as(f32, 4), t[1].values[0]);
+    // scale3d(): three factors, a percentage as one; scaleZ() 1, 1 and
+    // its own.
+    try testing.expectEqualSlices(f32, &.{ 2, 3, 0.5 }, t[2].values[0..3]);
+    try testing.expectEqualSlices(f32, &.{ 1, 1, 5 }, t[3].values[0..3]);
+    // rotate3d(): the axis as written, the angle in degrees; rotateX(),
+    // rotateY() and rotateZ() about each axis.
+    try testing.expectEqualSlices(f32, &.{ 1, 2, 3, 90 }, t[4].values[0..4]);
+    try testing.expectEqualSlices(f32, &.{ 1, 0, 0, 10 }, t[5].values[0..4]);
+    try testing.expectEqualSlices(f32, &.{ 0, 1, 0, 20 }, t[6].values[0..4]);
+    try testing.expectEqualSlices(f32, &.{ 0, 0, 1, 30 }, t[7].values[0..4]);
+    // perspective(): its length, none infinitely far.
+    try testing.expectEqual(@as(f32, 100), t[8].values[0]);
+    try testing.expect(std.math.isInf(t[9].values[0]) and t[9].values[0] > 0);
+    // matrix3d(): its sixteen as written, column by column.
+    try testing.expectEqualSlices(f32, &.{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1 }, &t[10].values);
+    try testing.expectEqual(@as(f32, 2), t[11].x.px);
+
+    // A depth in percent and a perspective below 0 are not read: the turn
+    // before them stays.
+    const bad = try styleAt(cb, cascade, "bad", 0);
+    try testing.expectEqual(@as(u32, 1), bad.box.transform_count);
+    try testing.expectEqual(css.TransformKind.rotate, bad.box.transforms.?[0].kind);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "three dimensions (1.20): perspective, perspective-origin, transform-style and backface-visibility, none of them inherited, and will-change naming them" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\.a { font-size: 10px; perspective: 2em; perspective-origin: left 10px; transform-style: preserve-3d; backface-visibility: hidden; will-change: transform-style }
+        \\.b { perspective: calc(-5px); perspective-origin: right 25%; will-change: perspective }
+        \\.c { perspective: 1px; perspective: none; will-change: opacity }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const a_class = [_][*:0]const u8{"a"};
+    const a = css.Element{ .name = "div", .classes = &a_class, .class_count = 1, .flags = .{ .root = true } };
+    const child = css.Element{ .name = "div", .flags = .{ .empty = true } };
+    const a_style = cb.StyleElement(cascade, &a).?;
+    const e = a_style.effects;
+    try testing.expect(!e.perspective.none);
+    try testing.expectEqual(@as(f32, 20), e.perspective.length);
+    try testing.expectEqual(css.LengthKind.percentage, e.perspective_origin.x.kind);
+    try testing.expectEqual(@as(f32, 0), e.perspective_origin.x.percent);
+    try testing.expectEqual(css.LengthKind.length, e.perspective_origin.y.kind);
+    try testing.expectEqual(@as(f32, 10), e.perspective_origin.y.px);
+    try testing.expectEqual(css.TransformStyle.preserve_3d, e.transform_style);
+    try testing.expectEqual(css.BackfaceVisibility.hidden, e.backface_visibility);
+    // `transform-style` named: a stacking context and the containing
+    // block of what is positioned in it, as `transform` is.
+    const w = a_style.layout.will_change;
+    try testing.expect(w.stacking and w.fixed_container and w.absolute_container);
+    // The child has the initial values.
+    const child_style = cb.StyleElement(cascade, &child).?;
+    const ce = child_style.effects;
+    try testing.expect(ce.perspective.none);
+    try testing.expectEqual(@as(f32, 50), ce.perspective_origin.x.percent);
+    try testing.expectEqual(@as(f32, 50), ce.perspective_origin.y.percent);
+    try testing.expectEqual(css.TransformStyle.flat, ce.transform_style);
+    try testing.expectEqual(css.BackfaceVisibility.visible, ce.backface_visibility);
+    try testing.expect(!child_style.layout.will_change.stacking);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // A length below 0 worked out is 0; `perspective` named is both too.
+    const b = try styleAt(cb, cascade, "b", 0);
+    try testing.expect(!b.effects.perspective.none);
+    try testing.expectEqual(@as(f32, 0), b.effects.perspective.length);
+    try testing.expectEqual(@as(f32, 100), b.effects.perspective_origin.x.percent);
+    try testing.expectEqual(@as(f32, 25), b.effects.perspective_origin.y.percent);
+    try testing.expect(b.layout.will_change.stacking and b.layout.will_change.fixed_container);
+    const c = try styleAt(cb, cascade, "c", 0);
+    try testing.expect(c.effects.perspective.none);
+    try testing.expect(c.layout.will_change.stacking and !c.layout.will_change.fixed_container);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "three dimensions (1.20): transforms mixed as CSS Transforms 2 mixes them - a turn about y by its angle, lists that do not pair up as matrices, perspective() by its nearness - and the four properties" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\@keyframes turn { from { transform: rotateY(0deg) } to { transform: rotateY(90deg) } }
+        \\@keyframes axes { from { transform: rotateX(90deg) } to { transform: rotateY(90deg) } }
+        \\@keyframes apart { from { transform: translateZ(10px) rotate(0deg) } to { transform: scale3d(2, 2, 2) } }
+        \\@keyframes eye { from { transform: perspective(100px) } to { transform: perspective(none) } }
+        \\@keyframes flat { from { transform: rotate(0deg) } to { transform: scale(2) } }
+        \\@keyframes one { from { rotate: x 90deg } to { rotate: y 90deg } }
+        \\@keyframes room { from { perspective: 100px; perspective-origin: 0% 0%; transform-style: flat } to { perspective: 300px; perspective-origin: 100% 50%; transform-style: preserve-3d } }
+        \\@keyframes far { from { perspective: none } to { perspective: 300px } }
+        \\.turn { animation: turn 1s linear both }
+        \\.axes { animation: axes 1s linear both }
+        \\.apart { animation: apart 1s linear both }
+        \\.eye { animation: eye 1s linear both }
+        \\.flat { animation: flat 1s linear both }
+        \\.one { animation: one 1s linear both }
+        \\.room { animation: room 1s linear both }
+        \\.far { animation: far 1s linear both }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    // rotateY() to rotateY(): about y by half the angle.
+    const turn = try styleAt(cb, cascade, "turn", 0.5);
+    try testing.expectEqual(@as(u32, 1), turn.box.transform_count);
+    try testing.expectEqual(css.TransformKind.rotate3d, turn.box.transforms.?[0].kind);
+    try testing.expectEqualSlices(f32, &.{ 0, 1, 0, 45 }, turn.box.transforms.?[0].values[0..4]);
+    // About x to about y: along the arc between them, about x and y
+    // alike, by 2 acos(sqrt(2/3)).
+    const axes = (try styleAt(cb, cascade, "axes", 0.5)).box.transforms.?[0];
+    try testing.expectEqual(css.TransformKind.rotate3d, axes.kind);
+    try testing.expectApproxEqAbs(@as(f32, 0.70711), axes.values[0], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.70711), axes.values[1], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0), axes.values[2], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 70.5288), axes.values[3], 1e-3);
+    // A depth and a turn to a scale: no primitive in common, the two as
+    // matrices, half the depth and half way to twice the size.
+    const apart = try styleAt(cb, cascade, "apart", 0.5);
+    try testing.expectEqual(@as(u32, 1), apart.box.transform_count);
+    const m = apart.box.transforms.?[0];
+    try testing.expectEqual(css.TransformKind.matrix3d, m.kind);
+    const want = [16]f32{ 1.5, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, 1.5, 0, 0, 0, 5, 1 };
+    for (want, m.values) |w, v| try testing.expectApproxEqAbs(w, v, 1e-5);
+    // perspective(100px) to none: half as near, 200 pixels.
+    const eye = (try styleAt(cb, cascade, "eye", 0.5)).box.transforms.?[0];
+    try testing.expectEqual(css.TransformKind.perspective, eye.kind);
+    try testing.expectApproxEqAbs(@as(f32, 200), eye.values[0], 1e-3);
+    // Two flat lists that do not pair up flip half way, as before.
+    try testing.expectEqual(css.TransformKind.rotate, (try styleAt(cb, cascade, "flat", 0.25)).box.transforms.?[0].kind);
+    try testing.expectEqual(css.TransformKind.scale, (try styleAt(cb, cascade, "flat", 0.75)).box.transforms.?[0].kind);
+    // `rotate` about two axes: along the arc too.
+    const one = (try styleAt(cb, cascade, "one", 0.5)).effects.rotate;
+    try testing.expect(!one.none);
+    try testing.expectApproxEqAbs(@as(f32, 0.70711), one.axis[0], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.70711), one.axis[1], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 70.5288), one.angle, 1e-3);
+    // `perspective` as a length, `perspective-origin` as a position,
+    // `transform-style` flipped half way; none to a length flipped too.
+    const room = (try styleAt(cb, cascade, "room", 0.25)).effects;
+    try testing.expectApproxEqAbs(@as(f32, 150), room.perspective.length, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 25), room.perspective_origin.x.percent, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 12.5), room.perspective_origin.y.percent, 1e-3);
+    try testing.expectEqual(css.TransformStyle.flat, room.transform_style);
+    try testing.expectEqual(css.TransformStyle.preserve_3d, (try styleAt(cb, cascade, "room", 0.75)).effects.transform_style);
+    try testing.expect((try styleAt(cb, cascade, "far", 0.25)).effects.perspective.none);
+    const far = (try styleAt(cb, cascade, "far", 0.75)).effects.perspective;
+    try testing.expect(!far.none);
+    try testing.expectEqual(@as(f32, 300), far.length);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}

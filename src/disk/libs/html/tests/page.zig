@@ -1512,7 +1512,7 @@ fn drawnWhereDamaged(rig: *Rig, page: *html.Page, node: *const html.Node, which:
     return damage;
 }
 
-test "html: a state that changes only what is drawn damages only where that changed (1.16): a colour, a shadow, an underline, an opacity, a turn, in a box fixed to the viewport - each drawn again where damaged is the page drawn whole; on a page that blends, the whole page" {
+test "html: a state that changes only what is drawn damages only where that changed (1.16): a colour, a shadow, an underline, an opacity, a turn, in a box fixed to the viewport - each drawn again where damaged is the page drawn whole; on a page that blends, what changed grown by where what blends lands, where what changed meets it (1.20; the whole page before)" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch unreachable;
@@ -1559,22 +1559,34 @@ test "html: a state that changes only what is drawn damages only where that chan
         };
     }
 
-    // What blends reads what is under it: the whole page damaged, and
-    // drawn again so.
+    // What blends reads what is under it: what changed under it grows
+    // the damage by where it lands (#k, under #m's top half); it itself
+    // damages where it lands (#m); what changed away from it, only that
+    // (#f). Each drawn again so as it is drawn whole.
     const blending = try rig.parse(
-        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px } #m { mix-blend-mode: multiply; background: #FF8800 }
-        \\#m:hover { background: #88FF00 } #k:hover { color: #FF0000 }</style><div id=k>ABC</div><div id=m>BB</div><div style="height: 200px"></div>
+        \\<!DOCTYPE html><style>body { margin: 0 } div { height: 20px } #m { mix-blend-mode: multiply; background: #FF8800; margin-top: -10px; width: 50px }
+        \\#m:hover { background: #88FF00 } #k:hover { color: #FF0000 } #f { margin-top: 30px } #f:hover { color: #FF0000 }</style>
+        \\<div id=k>ABC</div><div id=m>BB</div><div id=f>F</div><div style="height: 200px"></div>
     , null);
     defer hb.DisposeHTMLDocument(blending);
     const blended = hb.CreatePageTagList(blending, null) orelse return error.NoPage;
     defer hb.DisposePage(blended);
     try testing.expectEqual(html.HTML_OK, hb.LayoutPage(blended, 100, 100));
-    for ([_][:0]const u8{ "m", "k" }) |name| {
-        const node = hb.FindHTMLElement(blending, name.ptr) orelse return error.NoElement;
-        const on = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 17);
-        try testing.expectEqual(@as(i32, 0), on.min_y);
-        _ = try drawnWhereDamaged(&rig, blended, node, html.HTMLSTATE_HOVER, 0, 17);
-    }
+    const k = hb.FindHTMLElement(blending, "k") orelse return error.NoElement;
+    const under = try drawnWhereDamaged(&rig, blended, k, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 0);
+    try testing.expect(under.min_y <= 0 and under.max_y >= 30 and under.max_y < 50);
+    _ = try drawnWhereDamaged(&rig, blended, k, html.HTMLSTATE_HOVER, 0, 0);
+    const m = hb.FindHTMLElement(blending, "m") orelse return error.NoElement;
+    const own = try drawnWhereDamaged(&rig, blended, m, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 0);
+    try testing.expect(own.max_y <= 50);
+    _ = try drawnWhereDamaged(&rig, blended, m, html.HTMLSTATE_HOVER, 0, 0);
+    const f = hb.FindHTMLElement(blending, "f") orelse return error.NoElement;
+    const away = try drawnWhereDamaged(&rig, blended, f, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, 0);
+    testing.expect(away.min_y >= 40 and away.max_y <= 100) catch |e| {
+        std.debug.print("#f: damage {d},{d} to {d},{d}\n", .{ away.min_x, away.min_y, away.max_x, away.max_y });
+        return e;
+    };
+    _ = try drawnWhereDamaged(&rig, blended, f, html.HTMLSTATE_HOVER, 0, 0);
 }
 
 test "html: a layout stopped (1.17): AbortLayout stops every layout of the page at once while it is set, LayoutPage saying so and the page with nothing to ask of; let be again, the page is laid out as before" {
@@ -1739,5 +1751,218 @@ test "html: a page painted again compares only what the boxes given new styles d
         const on = try drawnWhereDamaged(&rig, on_canvas, a, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, at);
         try testing.expect(on.min_y <= at and on.max_y >= at + 100);
         _ = try drawnWhereDamaged(&rig, on_canvas, a, html.HTMLSTATE_HOVER, 0, at);
+    }
+}
+
+test "html: the boxes that move drawn apart (1.20): what scrolls with the page, the boxes whose animations turn them (HDPL_MOVING) over it and what is bound over that make the page drawn whole; MovedPart false where nothing moved" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // Without timer.device the time stands still at 0: each box at its
+    // animation's start, running.
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#s { width: 30px; height: 30px; margin: 20px; background: #0000FF; animation: spin 1s linear infinite }
+        \\#over { position: relative; height: 10px; margin-top: -35px; background: #FF0000 } .s { height: 30px; background: #00FF00 }
+        \\#fix { position: fixed; left: 10px; top: 0; width: 60px; height: 15px; background: #FFFF00; z-index: 2 }</style>
+        \\<div id=s>AB</div><div id=over>C</div><div class=s>ABC</div><div style="height: 200px">BBB</div><div id=fix>CC</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var damage: graphics.Rect = .{};
+    var part: graphics.Rect = .{};
+    try testing.expect(hb.AnimatePage(page, &damage) > 0);
+    try testing.expect(!hb.MovedPart(page, &part));
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    const moving_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
+    const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+    var view: Canvas(100, 100) = .{};
+    try view.up(gb, 0xFF000000);
+    defer view.down(gb);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    var alone: Canvas(100, 100) = .{};
+    try alone.up(gb, 0xFF000000);
+    defer alone.down(gb);
+    for ([_]i32{ 0, 7, 30, 150 }) |at| {
+        _ = hb.ScrollNode(page, null, 0, at, &damage);
+        const area = graphics.Rect{ .min_y = at, .max_x = 100, .max_y = at + 100 };
+        whole.fill(gb, 0xFF000000);
+        hb.DrawPage(page, whole.rp, 0, -at, &area);
+        view.fill(gb, 0xFF000000);
+        alone.fill(gb, 0xFF000000);
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, -at, &area, &page_part));
+        try testing.expect(hb.DrawPageTagList(page, alone.rp, 0, -at, &area, &page_part));
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, -at, &area, &moving_part));
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, -at, &area, &viewport_part));
+        if (firstDifference(&whole.pixels, &view.pixels)) |i| {
+            std.debug.print("scrolled {d}: pixel ({d}, {d}) is {x} drawn whole, {x} in parts\n", .{ at, i % 100, i / 100, whole.pixels[i], view.pixels[i] });
+            return error.TestUnexpectedResult;
+        }
+        // The page's part alone has no blue: the box that turns is not
+        // in it, nor the red strip drawn over it.
+        if (at == 0) {
+            try testing.expectEqual(@as(Pen, 0xFF0000FF), whole.at(gb, 46, 28));
+            for (alone.pixels) |p| try testing.expect(p != 0xFF0000FF and p != 0xFFFF0000);
+        }
+    }
+}
+
+test "html: the boxes that move drawn apart in a box that scrolls: wherever it is scrolled, the page's part, the box that turns in it (HDPL_MOVING) over that and what is bound over that make the page drawn whole - what is drawn after it in the box over it where it is there, and after the box where the box is -; its pixels kept where the page reaches round it no further than it did" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What draws the groups - the box turned, its layer kept.
+    const vector_init = @import("../../vector/vector_init.zig");
+    const painter = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoVector;
+    const vector_lib: *exec.Library = @ptrCast(@alignCast(painter));
+    defer _ = Rig.sys().RemLibrary(vector_lib);
+    // The box that turns far down the box that scrolls: at its start more
+    // than the page's height below the page's top, where what the page
+    // draws round it is cut (`reachOf`); a red strip over its corner, a
+    // badge after the box over its bottom, a bar fixed to the viewport.
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#box { margin: 10px 0 0 10px; width: 70px; height: 60px; overflow: auto; background: #FFFFFF }
+        \\#s { width: 30px; height: 30px; margin: 185px 0 0 15px; background: #0000FF; animation: spin 1s linear infinite }
+        \\#near { position: relative; height: 10px; margin-top: -20px; background: #FF0000 } .s { height: 200px; background: #00FF00 }
+        \\#badge { position: relative; top: -25px; left: 50px; width: 40px; height: 10px; background: #FF00FF }
+        \\#fix { position: fixed; left: 0; top: 0; width: 100px; height: 8px; background: #FFFF00; z-index: 2 }</style>
+        \\<div id=box><div id=s>AB</div><div id=near>C</div><div class=s>ABC</div></div><div id=badge>D</div><div id=fix>CC</div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 100));
+    var damage: graphics.Rect = .{};
+    try testing.expect(hb.AnimatePage(page, &damage) > 0);
+    const box = hb.FindHTMLElement(document, "box").?;
+    const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
+    const moving_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
+    const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+    var view: Canvas(100, 100) = .{};
+    try view.up(gb, 0xFF000000);
+    defer view.down(gb);
+    var whole: Canvas(100, 100) = .{};
+    try whole.up(gb, 0xFF000000);
+    defer whole.down(gb);
+    var alone: Canvas(100, 100) = .{};
+    try alone.up(gb, 0xFF000000);
+    defer alone.down(gb);
+    const area = graphics.Rect{ .max_x = 100, .max_y = 100 };
+    for ([_]i32{ 0, 7, 170, 180, 200, 1000, 160 }) |at| {
+        _ = hb.ScrollNode(page, box, 0, at, &damage);
+        whole.fill(gb, 0xFF000000);
+        hb.DrawPage(page, whole.rp, 0, 0, &area);
+        view.fill(gb, 0xFF000000);
+        alone.fill(gb, 0xFF000000);
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, 0, &area, &page_part));
+        try testing.expect(hb.DrawPageTagList(page, alone.rp, 0, 0, &area, &page_part));
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, 0, &area, &moving_part));
+        try testing.expect(hb.DrawPageTagList(page, view.rp, 0, 0, &area, &viewport_part));
+        if (firstDifference(&whole.pixels, &view.pixels)) |i| {
+            std.debug.print("the box scrolled {d}: pixel ({d}, {d}) is {x} drawn whole, {x} in parts\n", .{ at, i % 100, i / 100, whole.pixels[i], view.pixels[i] });
+            return error.TestUnexpectedResult;
+        }
+        // Scrolled to it, the box that turns shows - drawn apart: the
+        // page's part has no blue, nor the red strip over it, nor the
+        // badge over the box.
+        if (at == 170) {
+            var blue: usize = 0;
+            for (whole.pixels) |p| blue += @intFromBool(p == 0xFF0000FF);
+            try testing.expect(blue > 400);
+            for (alone.pixels) |p| try testing.expect(p != 0xFF0000FF and p != 0xFFFF0000 and p != 0xFFFF00FF);
+        }
+    }
+}
+
+test "html: 3D transforms (1.21): a box turned about y under its parent's perspective drawn where its plane is seen - its near edge taller than the box, its far edge shorter -; a card turned to its back with backface-visibility: hidden shows its back; planes in a 3D rendering context drawn as the eye sees them, not in the page's order - the nearer over the farther, two that cross each over the other where it is nearer" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    // What draws the planes.
+    const vector_init = @import("../../vector/vector_init.zig");
+    const painter = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoVector;
+    const vector_lib: *exec.Library = @ptrCast(@alignCast(painter));
+    defer _ = Rig.sys().RemLibrary(vector_lib);
+    const pages = [_][]const u8{
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 200px }
+        \\.box { width: 100px; height: 100px; background: #FF0000; transform: rotateY(40deg) }</style>
+        \\<div class=scene><div class=box></div></div>
+        ,
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 400px }
+        \\.card { width: 100px; height: 100px; position: relative; transform-style: preserve-3d; transform: rotateY(160deg) }
+        \\.face { position: absolute; inset: 0; backface-visibility: hidden } .front { background: #FF0000 } .back { background: #0000FF; transform: rotateY(180deg) }</style>
+        \\<div class=scene><div class=card><div class="face front"></div><div class="face back"></div></div></div>
+        ,
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 400px }
+        \\.space { width: 100px; height: 100px; position: relative; transform-style: preserve-3d } .space div { position: absolute; inset: 0 }
+        \\.near { background: #FF0000; transform: translateZ(30px) } .far { background: #0000FF; transform: translateZ(-30px) }</style>
+        \\<div class=scene><div class=space><div class=near></div><div class=far></div></div></div>
+        ,
+        \\<!DOCTYPE html><style>body { margin: 30px } .scene { width: 100px; height: 100px; perspective: 400px }
+        \\.space { width: 100px; height: 100px; position: relative; transform-style: preserve-3d } .space div { position: absolute; inset: 0 }
+        \\.a { background: #FF0000; transform: rotateY(30deg) } .b { background: #0000FF; transform: rotateY(-30deg) }</style>
+        \\<div class=scene><div class=space><div class=a></div><div class=b></div></div></div>
+    };
+    const red: Pen = 0xFFFF0000;
+    const blue: Pen = 0xFF0000FF;
+    const black: Pen = 0xFF000000;
+    // Outside the planes: the page's white.
+    const white: Pen = 0xFFFFFFFF;
+    var view: Canvas(160, 160) = .{};
+    try view.up(gb, black);
+    defer view.down(gb);
+    const area = graphics.Rect{ .max_x = 160, .max_y = 160 };
+    for (pages, 0..) |text, n| {
+        const document = try rig.parse(text, null);
+        defer hb.DisposeHTMLDocument(document);
+        const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+        defer hb.DisposePage(page);
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 160, 160));
+        view.fill(gb, black);
+        hb.DrawPage(page, view.rp, 0, 0, &area);
+        switch (n) {
+            0 => {
+                // The near edge, at the left, from about (34, 20) to
+                // (34, 140); the far one at about x = 113, from y = 37
+                // to 123.
+                try testing.expectEqual(red, view.at(gb, 80, 80));
+                try testing.expectEqual(red, view.at(gb, 39, 26));
+                try testing.expectEqual(red, view.at(gb, 39, 134));
+                try testing.expectEqual(white, view.at(gb, 109, 31));
+                try testing.expectEqual(white, view.at(gb, 109, 129));
+                try testing.expectEqual(white, view.at(gb, 120, 80));
+                try testing.expectEqual(white, view.at(gb, 30, 80));
+            },
+            1 => {
+                // Its front turned away, not drawn; its back seen.
+                try testing.expectEqual(blue, view.at(gb, 80, 80));
+                try testing.expectEqual(@as(u32, 0), view.count(gb, 0, 0, 160, 160, red));
+            },
+            2 => {
+                // The near plane first in the page, the far one over it
+                // there: the near one seen, and larger, all round it.
+                try testing.expectEqual(red, view.at(gb, 80, 80));
+                try testing.expectEqual(@as(u32, 0), view.count(gb, 0, 0, 160, 160, blue));
+                try testing.expectEqual(red, view.at(gb, 28, 80));
+            },
+            3 => {
+                // Crossed at the middle: the first nearer on the left,
+                // the second on the right.
+                try testing.expectEqual(red, view.at(gb, 50, 80));
+                try testing.expectEqual(blue, view.at(gb, 110, 80));
+            },
+            else => unreachable,
+        }
     }
 }

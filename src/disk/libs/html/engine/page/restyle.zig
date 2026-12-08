@@ -33,7 +33,9 @@
 //! is compared with what they draw (`damage.ofBoxes`). Anything else - a box's size or kind, a pseudo-element
 //! that comes or goes, a box in a style the builder made of the
 //! element's (a field's, a marker's picture's), a first line's style -
-//! and the page is styled and laid out again whole.
+//! and the page is styled and laid out again whole. The boxes and items
+//! are found by their elements, as the first restyle after a layout put
+//! them (`Owned`): what an element that changed has, not every box.
 //!
 //! **Moving.** Each element styled again keeps its animations up
 //! (`animate.zig`); where a state changed its style, its transitions
@@ -91,6 +93,51 @@ pub const Record = struct {
 };
 
 pub const Records = PointerMap(Record);
+
+/// The boxes and the items of lines of each element - its own, its
+/// texts', and those of the anonymous boxes in them (`ownerOf`) -, as
+/// the page is laid out: where a restyle finds those of the elements
+/// whose styles changed, the boxes not walked again each time. Made by
+/// the first restyle after a layout (`ownedOf`), given back as the page
+/// is laid out again (`Page.owned`). Only an element with a record can
+/// be styled again: those of the others are left out.
+pub const Owned = struct {
+    made: bool = false,
+    /// Each element's last box in `boxes` and last run of items in
+    /// `runs`, by its place in the walk (`Record.order`); each of those
+    /// links to the one of the same element before it.
+    heads: List(Heads) = .{},
+    boxes: List(BoxLink) = .{},
+    runs: List(ItemRun) = .{},
+    /// The boxes of no element.
+    loose: List(*Box) = .{},
+
+    pub fn deinit(o: *Owned, m: Memory) void {
+        o.heads.deinit(m);
+        o.boxes.deinit(m);
+        o.runs.deinit(m);
+        o.loose.deinit(m);
+        o.* = .{};
+    }
+
+    /// The heads of the element with the record `rec`; none where it has
+    /// no box nor item.
+    fn headsOf(o: *const Owned, rec: *const Record) Heads {
+        return if (rec.order < o.heads.len) o.heads.items()[rec.order] else .{};
+    }
+};
+
+/// Where an element's chains of boxes and of runs of items begin; `none`
+/// for none.
+const Heads = struct { box: u32 = none, run: u32 = none };
+const none = std.math.maxInt(u32);
+
+/// A box, and where the box of the same element before it is.
+const BoxLink = struct { box: *Box, next: u32 };
+
+/// Items of an element's one after another in a block's lines, and
+/// where the run of the same element before them is.
+const ItemRun = struct { first: [*]box_mod.Item, count: u32, next: u32 };
 
 pub const Outcome = enum {
     /// No style changed: nothing is drawn otherwise.
@@ -367,33 +414,31 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
 
     // The boxes and the items of lines in the old styles, each found in
     // its element's: all of them, or the page is laid out again.
-    var index: PointerMap(u32) = .{};
-    defer index.deinit(m);
-    for (changes.items(), 0..) |c, i| try index.put(m, c.node, @intCast(i));
+    const owned = try ownedOf(page);
     var slots: List(Slot) = .{};
     defer slots.deinit(m);
     var pictures: List(PictureSlot) = .{};
     defer pictures.deinit(m);
     var hides: List(*Box) = .{};
     defer hides.deinit(m);
-    var stack: List(*Box) = .{};
-    defer stack.deinit(m);
     // Those given new styles or pictures kept for the page painted
-    // again: what alone may be drawn otherwise (`damage.ofBoxes`).
+    // again: what alone may be drawn otherwise (`damage.ofBoxes`); and
+    // whether each changed in its opacity and its transform alone.
     page.restyled.clear();
-    try stack.append(m, page.root.?);
-    while (stack.pop()) |box| {
-        if (box.next) |n| try stack.append(m, n);
-        if (box.first) |n| try stack.append(m, n);
-        if (box.marker) |n| try stack.append(m, n);
-        const owner = ownerOf(box);
-        if (if (owner) |o| index.get(o) else null) |i| {
-            const c = &changes.items()[i.*];
+    page.restyled_own.clear();
+    page.restyled_moves = true;
+    for (changes.items()) |*c| {
+        const heads = owned.headsOf(page.records.get(c.node) orelse continue);
+        var link = heads.box;
+        while (link != none) : (link = owned.boxes.items()[link].next) {
+            const box = owned.boxes.items()[link].box;
             if (box.line != null) return .whole;
             const to = c.newOf(box.style) orelse return .whole;
             if (to != box.style) {
                 try slots.append(m, .{ .at = &box.style, .to = to });
                 try page.restyled.append(page.memory, box);
+                try page.restyled_own.append(page.memory, box);
+                if (!movesOnly(box.style, to)) page.restyled_moves = false;
                 if (hiddenByStyle(box)) try hides.append(m, box);
             }
             if (c.picture) |picture| {
@@ -402,23 +447,29 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                         if (had.width != picture.width or had.height != picture.height or !std.meta.eql(had.ratio, picture.ratio)) return .whole;
                         try pictures.append(m, .{ .box = box, .to = picture });
                         try page.restyled.append(page.memory, box);
+                        page.restyled_moves = false;
                     }
                 }
             }
-        } else if (owner == null) {
-            for (changes.items()) |*c| {
-                if (c.newOf(box.style) != null) return .whole;
+        }
+        link = heads.run;
+        while (link != none) : (link = owned.runs.items()[link].next) {
+            const run = owned.runs.items()[link];
+            for (run.first[0..run.count]) |*item| {
+                const to = c.newOf(item.style) orelse return .whole;
+                if (to != item.style) {
+                    try slots.append(m, .{ .at = &item.style, .to = to });
+                    try page.restyled.append(page.memory, item.box);
+                    if (!movesOnly(item.style, to)) page.restyled_moves = false;
+                }
             }
         }
-        const lines = box.lines orelse continue;
-        for (lines.items) |*item| {
-            const o = ownerOf(item.box) orelse continue;
-            const i = index.get(o) orelse continue;
-            const to = changes.items()[i.*].newOf(item.style) orelse return .whole;
-            if (to != item.style) {
-                try slots.append(m, .{ .at = &item.style, .to = to });
-                try page.restyled.append(page.memory, item.box);
-            }
+    }
+    // A box of no element in the style of one that changed: which it
+    // is cannot be told.
+    for (owned.loose.items()) |box| {
+        for (changes.items()) |*c| {
+            if (c.newOf(box.style) != null) return .whole;
         }
     }
     for (slots.items()) |slot| slot.at.* = slot.to;
@@ -493,6 +544,70 @@ fn hiddenByStyle(box: *const Box) bool {
     return n.kind == tree.ELEMENT;
 }
 
+/// The page's boxes and items of lines by their elements (`Owned`),
+/// made where the page was laid out since: each box walked once.
+fn ownedOf(page: *Page) Error!*const Owned {
+    const o = &page.owned;
+    if (o.made) return o;
+    const m = page.memory;
+    errdefer o.deinit(m);
+    var stack: List(*Box) = .{};
+    defer stack.deinit(m);
+    // The element found last, and where its heads are: the boxes and
+    // items of one element that follow each other not looked up again.
+    var last: ?*const Node = null;
+    var place: ?u32 = null;
+    try stack.append(m, page.root.?);
+    while (stack.pop()) |box| {
+        if (box.next) |n| try stack.append(m, n);
+        if (box.first) |n| try stack.append(m, n);
+        if (box.marker) |n| try stack.append(m, n);
+        if (ownerOf(box)) |owner| {
+            if (owner != last) place = try placeOf(o, m, page, owner);
+            last = owner;
+            if (place) |p| {
+                const heads = &o.heads.items()[p];
+                try o.boxes.append(m, .{ .box = box, .next = heads.box });
+                heads.box = @intCast(o.boxes.len - 1);
+            }
+        } else try o.loose.append(m, box);
+        const lines = box.lines orelse continue;
+        // The item before was of the same element, in the run this one
+        // goes on.
+        var on = false;
+        for (lines.items) |*item| {
+            const owner = ownerOf(item.box) orelse {
+                on = false;
+                continue;
+            };
+            if (owner != last) {
+                place = try placeOf(o, m, page, owner);
+                on = false;
+            }
+            last = owner;
+            const p = place orelse continue;
+            const heads = &o.heads.items()[p];
+            if (on) {
+                o.runs.items()[heads.run].count += 1;
+            } else {
+                try o.runs.append(m, .{ .first = @ptrCast(item), .count = 1, .next = heads.run });
+                heads.run = @intCast(o.runs.len - 1);
+                on = true;
+            }
+        }
+    }
+    o.made = true;
+    return o;
+}
+
+/// Where the heads of `owner` are in `o`, made where they are not yet;
+/// null for an element without a record.
+fn placeOf(o: *Owned, m: Memory, page: *const Page, owner: *const Node) Error!?u32 {
+    const rec = page.records.get(owner) orelse return null;
+    while (o.heads.len <= rec.order) try o.heads.append(m, .{});
+    return rec.order;
+}
+
 /// The element a box is of: its own, a text's, or for an anonymous one
 /// the one of the box it is in.
 fn ownerOf(box: *const Box) ?*const Node {
@@ -558,6 +673,30 @@ pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
     })) return false;
     // `background`, `painting` and `custom` are drawn alone.
     return true;
+}
+
+/// Whether an element styled `old` and now `new` differs in its
+/// opacity and its transform alone - `transform`, `translate`, `rotate`,
+/// `scale` and their origin -, and in what is not drawn: its custom
+/// properties, its animations, the pointer. What its box's own group
+/// does then is all that changes (`fx.Group.own`). Within `paintOnly`:
+/// an opacity below 1 or not, a transform or none, as it was.
+pub fn movesOnly(old: *const css.Style, new: *const css.Style) bool {
+    if (!sameGroup(css.Font, old.font, new.font) or !sameGroup(css.Text, old.text, new.text) or
+        !sameGroup(css.List, old.list, new.list) or !sameGroup(css.Painting, old.painting, new.painting) or
+        !sameGroup(css.Edges, old.edges, new.edges) or !sameGroup(css.Position, old.position, new.position) or
+        !sameGroup(css.Background, old.background, new.background) or !sameGroup(css.Shape, old.shape, new.shape) or
+        !sameGroup(css.Generated, old.generated, new.generated) or !sameGroup(css.Layout, old.layout, new.layout) or
+        !sameGroup(css.Grid, old.grid, new.grid) or !sameGroup(css.Containment, old.containment, new.containment) or
+        !sameGroup(css.Columns, old.columns, new.columns)) return false;
+    if (old.box != new.box and !sameBut(css.Box, old.box, new.box, &.{ "opacity", "transform_origin", "transform_count", "transforms" })) return false;
+    if (old.effects != new.effects and !sameBut(css.Effects, old.effects, new.effects, &.{ "translate", "rotate", "scale" })) return false;
+    if (old.ui != new.ui and !sameBut(css.UI, old.ui, new.ui, &.{ "cursor", "cursor_image_count", "cursor_images" })) return false;
+    return true;
+}
+
+fn sameGroup(comptime T: type, a: *const T, z: *const T) bool {
+    return a == z or sameBut(T, a, z, &.{});
 }
 
 /// Whether two groups of a style are the same but in the fields

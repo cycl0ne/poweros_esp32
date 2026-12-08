@@ -20,6 +20,7 @@ const cascade = @import("../cascade.zig");
 const serialize = @import("../serialize.zig");
 const values = @import("../values.zig");
 const calc = @import("../calc.zig");
+const matrix = @import("../matrix.zig");
 const memory_module = @import("../memory.zig");
 
 pub const Error = Writer.Error || error{OutOfMemory};
@@ -743,14 +744,19 @@ fn transformOrigin(out: *Writer, style: *const css.Style) Error!Written {
 }
 
 /// `none`, or the functions made one `matrix()` (CSS Transforms 1's
-/// resolved value); a translation by a percentage is of the box, which
-/// the layout knows.
+/// resolved value) - or one `matrix3d()` where what they come to is not
+/// two-dimensional (CSS Transforms 2); a translation by a percentage is
+/// of the box, which the layout knows.
 fn transform(out: *Writer, style: *const css.Style) Error!Written {
     const box = style.box;
     if (box.transform_count == 0) {
         try out.writeAll("none");
         return .written;
     }
+    for (box.transforms.?[0..box.transform_count]) |t| switch (t.kind) {
+        .matrix, .translate, .scale, .rotate, .skew => {},
+        else => return transformDeep(out, box.transforms.?[0..box.transform_count]),
+    };
     // a c e / b d f, each function multiplied in on the right.
     var m = [6]f64{ 1, 0, 0, 1, 0, 0 };
     for (box.transforms.?[0..box.transform_count]) |t| {
@@ -764,6 +770,7 @@ fn transform(out: *Writer, style: *const css.Style) Error!Written {
             .scale => .{ t.values[0], 0, 0, t.values[1], 0, 0 },
             .rotate => .{ @cos(t.values[0] * radians), @sin(t.values[0] * radians), -@sin(t.values[0] * radians), @cos(t.values[0] * radians), 0, 0 },
             .skew => .{ 1, @tan(t.values[1] * radians), @tan(t.values[0] * radians), 1, 0, 0 },
+            else => unreachable,
         };
         m = .{
             m[0] * f[0] + m[2] * f[1],
@@ -780,6 +787,38 @@ fn transform(out: *Writer, style: *const css.Style) Error!Written {
         try number(out, n);
     }
     try out.writeByte(')');
+    return .written;
+}
+
+/// A list with a three-dimensional function in it: its 4x4 matrix,
+/// `matrix()` where that is two-dimensional.
+fn transformDeep(out: *Writer, list: []const css.Transform) Error!Written {
+    const m = matrix.ofList(list) orelse return .needs_layout;
+    const two = matrix.is2d(m);
+    try out.writeAll(if (two) "matrix(" else "matrix3d(");
+    const picked = [_]usize{ 0, 1, 4, 5, 12, 13 };
+    for (0..if (two) picked.len else m.len) |i| {
+        if (i > 0) try out.writeAll(", ");
+        try number(out, m[if (two) picked[i] else i]);
+    }
+    try out.writeByte(')');
+    return .written;
+}
+
+/// `none` or a length.
+fn perspective(out: *Writer, style: *const css.Style) Error!Written {
+    const p = style.effects.perspective;
+    if (p.none) try out.writeAll("none") else try px(out, p.length);
+    return .written;
+}
+
+/// The used origin in pixels, as `transform-origin`'s.
+fn perspectiveOrigin(out: *Writer, style: *const css.Style) Error!Written {
+    const o = style.effects.perspective_origin;
+    if (o.x.kind != .length or o.y.kind != .length) return .needs_layout;
+    try px(out, o.x.px);
+    try out.writeByte(' ');
+    try px(out, o.y.px);
     return .written;
 }
 
@@ -2575,6 +2614,11 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "-webkit-text-stroke-width", pxOfEffects("text_stroke_width") },
     .{ "-webkit-text-stroke-color", colourOf("effects", "text_stroke_color") },
     .{ "-webkit-text-fill-color", colourOf("effects", "text_fill_color") },
+    // Three dimensions (1.20).
+    .{ "perspective", &perspective },
+    .{ "perspective-origin", &perspectiveOrigin },
+    .{ "transform-style", keywordOf("effects", "transform_style") },
+    .{ "backface-visibility", keywordOf("effects", "backface_visibility") },
 });
 
 comptime {

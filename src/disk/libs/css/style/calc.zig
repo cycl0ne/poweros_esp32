@@ -523,6 +523,18 @@ pub const Known = struct {
     channels: []const f64 = &.{},
 };
 
+/// Where the units of a font's measures - `ex`, `cap`, `ch` and `ic`,
+/// and the root's - are worked out when a value first needs one: the
+/// font hook asked then, not for every value.
+pub const Measures = struct {
+    context: *anyopaque,
+    /// Which of the context's fonts the units are of.
+    font: u8,
+    /// `ex`, `cap`, `ch` and `ic` of `font`, or with `root` of the
+    /// root's, in px.
+    measure: *const fn (context: *anyopaque, font: u8, root: bool) [4]f64,
+};
+
 /// What one of each unit that needs the element is, in px, and what the
 /// element's tree-counting functions and a relative colour's channels
 /// are.
@@ -537,6 +549,9 @@ pub const Environment = struct {
     rch: f64 = 8,
     ic: f64 = 16,
     ric: f64 = 16,
+    /// Where `ex` to `ric` are worked out, in place of the values above,
+    /// where they are not given.
+    measures: ?Measures = null,
     lh: f64 = 19.2,
     rlh: f64 = 19.2,
     /// The viewport's width and height: small, large and dynamic.
@@ -556,6 +571,13 @@ pub const Environment = struct {
     sibling_count: f64 = 1,
     channels: []const f64 = &.{},
 
+    /// A unit of a font's measures, the `which`th of `ex`, `cap`, `ch`
+    /// and `ic`, or of the root's: `given` where there is no `measures`.
+    fn fontUnit(env: *const Environment, root: bool, which: usize, given: f64) f64 {
+        const m = env.measures orelse return given;
+        return m.measure(m.context, m.font, root)[which];
+    }
+
     /// One `cq` unit of an axis, 0 width and 1 height, in px.
     fn containerPx(env: *const Environment, axis: usize) f64 {
         if (env.container_found[axis]) {
@@ -572,14 +594,14 @@ pub const Environment = struct {
         return switch (unit) {
             .em => env.em,
             .rem => env.rem,
-            .ex => env.ex,
-            .rex => env.rex,
-            .cap => env.cap,
-            .rcap => env.rcap,
-            .ch => env.ch,
-            .rch => env.rch,
-            .ic => env.ic,
-            .ric => env.ric,
+            .ex => env.fontUnit(false, 0, env.ex),
+            .rex => env.fontUnit(true, 0, env.rex),
+            .cap => env.fontUnit(false, 1, env.cap),
+            .rcap => env.fontUnit(true, 1, env.rcap),
+            .ch => env.fontUnit(false, 2, env.ch),
+            .rch => env.fontUnit(true, 2, env.rch),
+            .ic => env.fontUnit(false, 3, env.ic),
+            .ric => env.fontUnit(true, 3, env.ric),
             .lh => env.lh,
             .rlh => env.rlh,
             .vw, .lvw => env.large[0] / 100,

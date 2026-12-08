@@ -800,6 +800,25 @@ pub fn scale(b: *Builder, s: Source) Error!void {
     b.effects.scale = sc;
 }
 
+/// `perspective` (row 16): none, or the eye's distance in pixels - as
+/// it is given, never below 0; the layout uses one under a pixel as one.
+pub fn perspective(b: *Builder, s: Source) Error!void {
+    const m = computed.firstLeaf(s) orelse return;
+    if (m.node.kind == .keyword) {
+        b.effects.perspective = .{};
+        return;
+    }
+    const env = b.environment();
+    b.effects.perspective = .{ .none = false, .length = @floatCast(@max(0, try computed.pixels(b, s, m, &env))) };
+}
+
+/// `perspective-origin`: a position, as `object-position`'s.
+pub fn perspectiveOrigin(b: *Builder, s: Source) Error!void {
+    var r = computed.ShapeReader{ .b = b, .s = s, .items = s.matches };
+    const at = try r.position();
+    b.effects.perspective_origin = .{ .x = at[0], .y = at[1] };
+}
+
 /// `offset-path`: a ray, an address, a basic shape, and a box.
 pub fn offsetPath(b: *Builder, s: Source) Error!void {
     var path = css.OffsetPath{};

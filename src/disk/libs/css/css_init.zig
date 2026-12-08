@@ -138,8 +138,16 @@ pub const LIBRARY_VERSION = 1;
 /// iterations sharing the range alike - a duration in seconds as well as
 /// `auto` -, and active at both ends of it, as Blink keeps one at such a
 /// timeline's boundary.
-pub const LIBRARY_REVISION = 18;
-const BUILD_DATE = "06.12.2026";
+/// 19: a page styled in half to a quarter of the time on GitHub's
+/// pages, every style the same: a rule filed under `:root` and its
+/// subject's attribute too, and each branch of an `:is()` or a `:where()`
+/// subject; only the properties the rules decide computed; `::before`
+/// and `::after` with no rule giving them `content` not styled; a value
+/// with `var()` read once for the same custom properties; the custom
+/// properties' group ordered by their names' rank, and taken again for
+/// a map with the entries of one before it.
+pub const LIBRARY_REVISION = 20;
+const BUILD_DATE = "08.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

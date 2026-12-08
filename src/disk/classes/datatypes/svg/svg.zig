@@ -68,7 +68,10 @@
 //! `transform-origin` - the attribute a presentation attribute, an
 //! element's own 0 0 by default as SVG 2's sheet has it - in the box its
 //! `transform-box` names: the viewport's, or what it draws, with its
-//! stroke or without (css.library 1.9's `css.Effects`).
+//! stroke or without (css.library 1.9's `css.Effects`). Since 1.13 a
+//! function with depth (css.library 1.20's `matrix3d()`, `rotateX()`,
+//! `translate3d()` ...) draws by its part across and down, as a browser
+//! flattens one in an SVG picture: before, it drew as none.
 //!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
@@ -128,8 +131,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 12,
-    .date = "07.12.2026",
+    .revision = 13,
+    .date = "08.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
     .Instance = Data,

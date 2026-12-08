@@ -359,7 +359,7 @@ pub const table = [_]Property{
     long("filter", false, "none", "none | [ <filter-function> | <url> ]+"),
     long("mix-blend-mode", false, "normal", "<blend-mode> | plus-darker | plus-lighter"),
     long("isolation", false, "auto", "auto | isolate"),
-    long("transform", false, "none", "none | <transform-function-2d>+"),
+    long("transform", false, "none", "none | [ <transform-function-2d> | <transform-function-3d> ]+"),
     long("transform-origin", false, "50% 50% 0", "[ [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] <length>? ] | [ [ center | left | right ] && [ center | top | bottom ] ] <length>? | [ left | center | right | top | bottom | <length-percentage> ]"),
 
     // The properties only a script's view transitions use: read, and
@@ -541,6 +541,11 @@ pub const table = [_]Property{
     long("view-timeline-axis", false, "block", "<axis>#"),
     long("view-timeline-inset", false, "auto", "<single-view-inset>#"),
     long("timeline-scope", false, "none", "none | all | <dashed-ident>#"),
+    // Three dimensions (CSS Transforms 2): row 16.
+    long("perspective", false, "none", "none | <length [0,∞]>"),
+    long("perspective-origin", false, "50% 50%", "<position>"),
+    long("transform-style", false, "flat", "flat | preserve-3d"),
+    long("backface-visibility", false, "visible", "visible | hidden"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -904,11 +909,12 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "final-bg-layer", compile("<'background-color'> || <bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
     // CSS Transforms 1 and 2's functions, which a registered custom
     // property's syntax names. `transform` takes the two-dimensional
-    // ones (E24, brought forward from row 8); the others come with row
-    // 16.
+    // ones (E24, brought forward from row 8) and the three-dimensional
+    // ones (row 16).
     // Their names as CSSOM writes them back (web-platform-tests'
-    // transform-valid): translateX, but scalex and skewx.
+    // transform-valid): translateX, but scalex and skewx - and scalez.
     .{ "transform-function-2d", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scalex( [ <number> | <percentage> ] ) | scaley( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewx( [ <angle> | <number [0,0]> ] ) | skewy( [ <angle> | <number [0,0]> ] )") },
+    .{ "transform-function-3d", compile("matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scalez( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
     .{ "transform-function", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scaleX( [ <number> | <percentage> ] ) | scaleY( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewX( [ <angle> | <number [0,0]> ] ) | skewY( [ <angle> | <number [0,0]> ] ) | matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scaleZ( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
     .{ "transform-list", compile("<transform-function>+") },
     .{ "blend-mode", compile("normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity") },

@@ -18,12 +18,6 @@
 # function clamps; and where two of the tests disagree, the one
 # css.library follows named.
 
-# Row 16, three dimensions: `transform` takes the two-dimensional
-# functions (E24), the others come with the row.
-css/css-transforms/parsing/transform-valid.html	scalez(	row 16: transform's three-dimensional functions
-css/css-transforms/parsing/transform-valid.html	scale3d(	row 16: transform's three-dimensional functions
-css/css-transforms/parsing/transform-valid.html	perspective(	row 16: transform's three-dimensional functions
-
 # Row 8, pictures and paint (css.library 1.9): path()'s data is kept as
 # it is written, neither checked nor normalized as it is read - as for
 # shape-outside since row 6 -, and ellipse() takes two radii or none.
@@ -117,6 +111,7 @@ css/css-text/parsing/tab-size-computed.html	cqw	row 13: container units
 css/filter-effects/parsing/filter-computed.html	cqw	row 13: container units
 css/css-borders/parsing/border-image-outset-computed.html	cqw	row 13: container units
 css/css-borders/parsing/border-image-slice-computed.html	cqw	row 13: container units
+css/css-transforms/parsing/perspective-computed.html	cqw	row 13: container units
 
 # Row 6, overflow and scroll bars: the root's `overflow: scroll` gives the
 # viewport scroll bars, and the viewport units are of what they leave -
@@ -137,6 +132,7 @@ css/css-logical/parsing/inline-size-computed.html	needs_layout	needs layout (row
 css/css-logical/parsing/margin-block-inline-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-logical/parsing/padding-block-inline-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-transforms/parsing/transform-origin-computed.html	needs_layout	needs layout (row 4): a percentage of the box
+css/css-transforms/parsing/perspective-origin-computed.html	needs_layout	needs layout (row 4): a percentage of the box
 css/css-values/calc-infinity-nan-computed.html	needs_layout	needs layout (row 4): width's used value
 css/css-values/calc-percentage-in-number-functions.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-values/hypot-pow-sqrt-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block

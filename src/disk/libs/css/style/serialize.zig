@@ -1379,9 +1379,10 @@ fn aspectRatio(out: *Writer, memory: Memory, values: *const syntax.Values, store
     return true;
 }
 
-/// `mask-position`, `object-position`, `offset-position` and
-/// `offset-anchor`: each position as CSS Values 4 writes it - one value
-/// with `center` as its other, the horizontal first.
+/// `mask-position`, `object-position`, `offset-position`,
+/// `offset-anchor` and `perspective-origin`: each position as CSS Values
+/// 4 writes it - one value with `center` as its other, the horizontal
+/// first.
 fn positionItems(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!void {
     var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
     var from: usize = 0;
@@ -1547,7 +1548,8 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
             {
                 return backgroundItems(out, memory, values, store, name, matches);
             } else if (std.mem.eql(u8, name, "mask-position") or std.mem.eql(u8, name, "object-position") or
-                std.mem.eql(u8, name, "offset-position") or std.mem.eql(u8, name, "offset-anchor"))
+                std.mem.eql(u8, name, "offset-position") or std.mem.eql(u8, name, "offset-anchor") or
+                std.mem.eql(u8, name, "perspective-origin"))
             {
                 return positionItems(out, memory, values, store, name, matches);
             } else if (std.mem.eql(u8, name, "rotate")) {

@@ -137,6 +137,17 @@
 //! before - waits for an element or a block of the layout, not for the
 //! whole page, every window held meanwhile.
 //!
+//! **Boxes that move drawn over the tiles** (since 2.10, with
+//! html.library 1.20). A box whose animations or transitions turn, move
+//! or fade it is drawn apart from the tiles (`HDPL_MOVING`), from pixels
+//! html.library keeps of it, between the tiles and what is bound to the
+//! viewport; a frame or a `:hover` that only moved such boxes
+//! (`MovedPart`) draws no tile again - the view is put together from the
+//! tiles as they are. A page that blends or filters what is under a
+//! box in what scrolls with it - GitHub's - is kept in tiles too
+//! (html.library 1.20); one that does so in what is bound to the
+//! viewport is still drawn whole.
+//!
 //! **Boxes that scroll.** A box in the page that scrolls (`overflow`)
 //! is drawn with its own bars, as the page draws them (`DrawPage`), and
 //! worked as a browser's are: the thumb dragged, a press on the track a
@@ -211,8 +222,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 9,
-    .date = "07.12.2026",
+    .revision = 10,
+    .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -261,6 +272,9 @@ const PARTS_REVISION = 15;
 /// The first that stops a layout under way on another task
 /// (`AbortLayout`): a page given back mid-layout is not waited for.
 const ABORT_REVISION = 17;
+/// The first that draws the boxes that move apart (`HDPL_MOVING`) and
+/// says where only they moved (`MovedPart`).
+const MOVING_REVISION = 20;
 
 /// How long the layout process waits before a frame, in ticks of a
 /// fiftieth of a second: fifty frames a second at most.
@@ -425,6 +439,8 @@ pub const Data = extern struct {
     parts: bool = false,
     /// Whether html.library stops a layout under way (1.17).
     aborts: bool = false,
+    /// Whether html.library draws the boxes that move apart (1.20).
+    moves: bool = false,
     /// Counts the changes to what the page draws - laid out, worked,
     /// marked, a box in it scrolled, a frame shown -, all but the view
     /// scrolled: under `lock` held alone. A tile drawn at another count
@@ -508,6 +524,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.animates = hb.lib().revision >= ANIMATE_REVISION or hb.lib().version > html.HTML_VERSION;
     own.parts = hb.lib().revision >= PARTS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.aborts = hb.lib().revision >= ABORT_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.moves = hb.lib().revision >= MOVING_REVISION or hb.lib().version > html.HTML_VERSION;
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
     if (own.forms) {
@@ -707,18 +724,18 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         work.page = page;
         _ = sys.NewStackRun(&workOn, &work, layout_stack);
         measure(htmlOf(base), own, page);
-        changedAt(sys, own, work.damage, work.whole, size);
+        changedAt(sys, own, work.damage, work.whole, work.moved, size);
     }
     // The page's animations and transitions at the time now, and
     // whether the drawing asks for the next frame.
     if (own.animates and own.laid_width != 0) {
-        var frame = FrameJob{ .hb = htmlOf(base), .page = page };
+        var frame = FrameJob{ .hb = htmlOf(base), .page = page, .moves = own.moves };
         _ = sys.NewStackRun(&frameOn, &frame, layout_stack);
         own.moving = frame.next != 0;
         if (frame.redrawn) {
             const size = [2]i32{ own.width, own.height };
             measure(htmlOf(base), own, page);
-            changedAt(sys, own, frame.damage, false, size);
+            changedAt(sys, own, frame.damage, false, frame.moved, size);
         }
     }
     var total_w = own.width;
@@ -745,6 +762,10 @@ const FrameJob = struct {
     redrawn: bool = false,
     /// Where it drew otherwise, in the page's pixels.
     damage: graphics.Rect = .{},
+    /// Whether html.library says where only the boxes that move moved
+    /// (1.20), and whether they alone did (`MovedPart`).
+    moves: bool = false,
+    moved: bool = false,
 };
 
 /// A frame of the page's animations and transitions (`AnimatePage`), on
@@ -753,6 +774,8 @@ fn frameOn(arg: ?*anyopaque) callconv(.c) i32 {
     const job: *FrameJob = @ptrCast(@alignCast(arg.?));
     job.next = job.hb.AnimatePage(job.page, &job.damage);
     job.redrawn = job.damage.max_x > job.damage.min_x and job.damage.max_y > job.damage.min_y;
+    var part: graphics.Rect = .{};
+    job.moved = job.moves and job.hb.MovedPart(job.page, &part);
     return 0;
 }
 
@@ -920,6 +943,7 @@ const most_tiles = 64;
 
 const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
 const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+const moving_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
 
 /// A piece of the page, `Tiles.width` pixels wide and `tile_side` high,
 /// at (`column`, `row`) of them, drawn as it scrolls with the page
@@ -953,8 +977,8 @@ const Tiles = struct {
 
 /// The view of the page, `area` of it, put together in `to` from its
 /// tiles - those not yet drawn, or drawn before the page changed, drawn
-/// -, then what is bound to the viewport drawn over them, within `part`
-/// of `to`. Under `shown_lock`, the page held shared. False, nothing
+/// -, then the boxes that move and what is bound to the viewport drawn
+/// over them, within `part` of `to`. Under `shown_lock`, the page held shared. False, nothing
 /// drawn, where it is drawn whole: html.library older than 1.15, a page
 /// that may not be drawn in parts, too large a view or no memory for its
 /// tiles; and in the first drawing after each change, which would draw
@@ -1039,6 +1063,7 @@ fn drawTiled(base: *Base, own: *Data, page: *html.Page, window: *graphics.RastPo
         }
         trimTiles(gb, tiles, budget);
     }
+    if (own.moves) _ = hb.DrawPageTagList(page, to, -left, -top, &area, &moving_part);
     _ = hb.DrawPageTagList(page, to, -left, -top, &area, &viewport_part);
     return true;
 }
@@ -1191,9 +1216,20 @@ const WorkJob = struct {
     /// where `whole` - after a press or a key, which may change anything.
     damage: graphics.Rect = .{},
     whole: bool = false,
+    /// Each state given that drew otherwise moved only the boxes that
+    /// move (`MovedPart`): the tiles stay as they are.
+    moved: bool = true,
 
     fn any(job: *const WorkJob) bool {
         return job.hover_new or job.active_new or job.press or job.key_count > 0;
+    }
+
+    /// Whether the state just given, which drew otherwise in `damage`,
+    /// moved only the boxes that move, kept with those before.
+    fn movedAlone(job: *WorkJob, damage: graphics.Rect) void {
+        if (damage.max_x <= damage.min_x or damage.max_y <= damage.min_y) return;
+        var part: graphics.Rect = .{};
+        if (!job.own.moves or !job.hb.MovedPart(job.page.?, &part)) job.moved = false;
     }
 };
 
@@ -1249,6 +1285,7 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         } else if (own.hovered) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_HOVER, 0, &damage);
         }
+        job.movedAlone(damage);
         job.damage = joined(job.damage, damage);
         own.hovered = job.hover;
     }
@@ -1258,6 +1295,7 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         } else if (own.activated) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_ACTIVE, 0, &damage);
         }
+        job.movedAlone(damage);
         job.damage = joined(job.damage, damage);
         own.activated = job.active;
     }
@@ -1289,18 +1327,20 @@ fn joined(a: graphics.Rect, b: graphics.Rect) graphics.Rect {
 /// What a piece of work or a frame drew otherwise - `damage`, in the
 /// page's pixels, or all of it where `whole` -, the page `size` before
 /// it, taken to the tiles: those it touches are drawn again as they come
-/// into view (html.library 1.16 damages no more than what changed). The
-/// whole page damaged, or the page grown or shrunk, counts as a change
-/// of all of it (`painted`): the view drawn whole once, then every tile
-/// again. Under `lock`, held alone.
-fn changedAt(sys: *sdk.interface.exec.ExecBase, own: *Data, damage: graphics.Rect, whole: bool, size: [2]i32) void {
+/// into view (html.library 1.16 damages no more than what changed), but
+/// where it `moved` only the boxes that move (`MovedPart`, html.library
+/// 1.20), drawn over the tiles as they are. The whole page damaged, or
+/// the page grown or shrunk, counts as a change of all of it
+/// (`painted`): the view drawn whole once, then every tile again. Under
+/// `lock`, held alone.
+fn changedAt(sys: *sdk.interface.exec.ExecBase, own: *Data, damage: graphics.Rect, whole: bool, moved: bool, size: [2]i32) void {
     const empty = damage.max_x <= damage.min_x or damage.max_y <= damage.min_y;
     const all = damage.min_x <= 0 and damage.min_y <= 0 and damage.max_x >= own.width and damage.max_y >= own.height;
     if (whole or (!empty and all) or own.width != size[0] or own.height != size[1]) {
         own.painted +%= 1;
         return;
     }
-    if (empty) return;
+    if (empty or moved) return;
     sys.ObtainSemaphore(&own.shown_lock);
     defer sys.ReleaseSemaphore(&own.shown_lock);
     const tiles = own.tiles orelse return;

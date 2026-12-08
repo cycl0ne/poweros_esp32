@@ -231,9 +231,13 @@ pub const Builder = struct {
     containment: css.Containment,
     columns: css.Columns,
     animations: css.Animations,
-    /// The element's font's measures, asked of the hook when first
-    /// needed.
+    /// The element's font's measures, asked of the hook when a value
+    /// first needs them: of the font as it was when a value first could
+    /// (`metrics_font`, `environment`), since the font last changed.
     metrics: ?Metrics = null,
+    metrics_font: ?css.Font = null,
+    /// The root's font's, the same.
+    root_metrics: ?Metrics = null,
 
     /// The inherited groups as the parent's, the others initial.
     pub fn init(context: *const Context) Builder {
@@ -315,7 +319,7 @@ pub const Builder = struct {
             b.font.size_keyword = 4;
             b.font.size_absolute = false;
             b.font.size = @floatCast(b.keywordSize(4));
-            b.metrics = null;
+            b.fontChanged();
         }
     }
 
@@ -352,7 +356,7 @@ pub const Builder = struct {
             const size: f64 = b.font.size;
             b.font.size = @floatCast(if (now) size * ratio else size / ratio);
         }
-        b.metrics = null;
+        b.fontChanged();
     }
 
     pub fn bytes(b: *Builder, group: Group) []u8 {
@@ -423,36 +427,34 @@ pub const Builder = struct {
 
     // --- what the units need -----------------------------------------------------
 
-    /// The units of the element's own values, in pixels.
+    /// The units of the element's own values, in pixels; those of its
+    /// font's measures of the font as it is now, asked of the hook where
+    /// a value needs them.
     pub fn environment(b: *Builder) calc.Environment {
-        return b.environmentAt(b.font.size, b.ownMetrics(), b.lineHeight());
+        if (b.metrics == null and b.metrics_font == null) b.metrics_font = b.font;
+        return b.environmentAt(b.font.size, own_font, b.lineHeight());
     }
 
     /// The units of `font-size` itself: the parent's font.
     fn parentEnvironment(b: *Builder) calc.Environment {
         const size: f64 = if (b.context.parent) |p| p.font.size else b.context.medium;
-        const metrics = if (b.context.parent) |p| b.metricsOf(p.font) else Metrics.fallback(size);
         const lh: f64 = if (b.context.parent) |p| lineHeightOf(p.font) else size * 1.2;
-        return b.environmentAt(@floatCast(size), metrics, lh);
+        return b.environmentAt(@floatCast(size), parent_font, lh);
     }
 
-    fn environmentAt(b: *Builder, size: f32, metrics: Metrics, line_height: f64) calc.Environment {
+    /// The fonts the units of a font's measures may be of (`measure`).
+    const own_font: u8 = 0;
+    const parent_font: u8 = 1;
+
+    fn environmentAt(b: *Builder, size: f32, font: u8, line_height: f64) calc.Environment {
         const root_font: ?*const css.Font = if (b.context.root) |r| r.font else null;
         const rem: f64 = if (root_font) |f| f.size else size;
-        const root_metrics = if (root_font) |f| b.metricsOf(f) else metrics;
         const rlh: f64 = if (root_font) |f| lineHeightOf(f) else line_height;
         const view = b.context.viewport;
         return .{
             .em = size,
             .rem = rem,
-            .ex = metrics.ex,
-            .rex = root_metrics.ex,
-            .cap = metrics.cap,
-            .rcap = root_metrics.cap,
-            .ch = metrics.ch,
-            .rch = root_metrics.ch,
-            .ic = metrics.ic,
-            .ric = root_metrics.ic,
+            .measures = .{ .context = b, .font = font, .measure = measure },
             .lh = line_height,
             .rlh = rlh,
             .small = view,
@@ -467,10 +469,38 @@ pub const Builder = struct {
         };
     }
 
+    /// `ex`, `cap`, `ch` and `ic` of the element's font or its parent's
+    /// (`font`), or of the root's - the font's own where it is the root.
+    fn measure(context: *anyopaque, font: u8, root: bool) [4]f64 {
+        const b: *Builder = @ptrCast(@alignCast(context));
+        const m = if (root and b.context.root != null)
+            b.rootMetrics(b.context.root.?.font)
+        else if (font == own_font)
+            b.ownMetrics()
+        else if (b.context.parent) |p|
+            b.metricsOf(p.font)
+        else
+            Metrics.fallback(b.context.medium);
+        return .{ m.ex, m.cap, m.ch, m.ic };
+    }
+
     fn ownMetrics(b: *Builder) Metrics {
         if (b.metrics) |m| return m;
-        const m = b.metricsOf(&b.font);
+        const m = b.metricsOf(if (b.metrics_font) |*f| f else &b.font);
         b.metrics = m;
+        return m;
+    }
+
+    /// The font changed: its measures are asked again.
+    fn fontChanged(b: *Builder) void {
+        b.metrics = null;
+        b.metrics_font = null;
+    }
+
+    fn rootMetrics(b: *Builder, font: *const css.Font) Metrics {
+        if (b.root_metrics) |m| return m;
+        const m = b.metricsOf(font);
+        b.root_metrics = m;
         return m;
     }
 
@@ -554,6 +584,9 @@ fn GroupType(comptime group: Group) type {
 
 /// The bytes of fields `first` to `last` of a group.
 pub fn fields(comptime group: Group, comptime first: []const u8, comptime last: []const u8, handler: Handler) Slot {
+    // Room for the slot table's every property, which is worked out
+    // with these.
+    @setEvalBranchQuota(10_000);
     const G = GroupType(group);
     const start = @offsetOf(G, first);
     const end = @offsetOf(G, last) + @sizeOf(@FieldType(G, last));
@@ -891,6 +924,11 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "-webkit-text-stroke-width", field(.effects, "text_stroke_width", effects.textStrokeWidth) },
     .{ "-webkit-text-stroke-color", field(.effects, "text_stroke_color", colourInto(.effects, "text_stroke_color")) },
     .{ "-webkit-text-fill-color", field(.effects, "text_fill_color", colourInto(.effects, "text_fill_color")) },
+    // Three dimensions (1.20).
+    .{ "perspective", field(.effects, "perspective", effects.perspective) },
+    .{ "perspective-origin", field(.effects, "perspective_origin", effects.perspectiveOrigin) },
+    .{ "transform-style", keywordInto(.effects, "transform_style") },
+    .{ "backface-visibility", keywordInto(.effects, "backface_visibility") },
     // The grid group (1.10).
     .{ "grid-template-columns", field(.grid, "template_columns", grid.templateColumns) },
     .{ "grid-template-rows", field(.grid, "template_rows", grid.templateRows) },
@@ -1631,7 +1669,7 @@ fn fontFamily(b: *Builder, s: Source) Error!void {
     if (n == 0) return;
     b.font.families = try keepSlice(b, css.Family, list[0..n]);
     b.font.family_count = @intCast(n);
-    b.metrics = null;
+    b.fontChanged();
 }
 
 /// `xx-small` to `xxx-large`, 1 to 8.
@@ -1716,7 +1754,7 @@ fn fontSize(b: *Builder, s: Source) Error!void {
     b.font.size = @floatCast(@max(px, 0));
     b.font.size_keyword = keyword;
     b.font.size_absolute = absolute;
-    b.metrics = null;
+    b.fontChanged();
 }
 
 fn fontWeight(b: *Builder, s: Source) Error!void {
@@ -1767,7 +1805,7 @@ fn fontStyle(b: *Builder, s: Source) Error!void {
         };
         b.font.style = if (angle == 0) .{} else .{ .kind = .oblique, .angle = @floatCast(angle), .angle_given = given };
     }
-    b.metrics = null;
+    b.fontChanged();
 }
 
 /// `dominant-baseline`, SVG 1.1's words too (E25): `use-script` and
@@ -1818,27 +1856,46 @@ fn writingMode(b: *Builder, s: Source) Error!void {
 }
 
 /// `transform`: its functions in their order, each `X` and `Y` form as
-/// the function of both (E24).
+/// the function of both (E24); the three-dimensional ones (row 16) each
+/// `X`, `Y` and `Z` form as the function of three - `rotateX()` a
+/// `rotate3d` about `1 0 0`, `translateZ()` a `translate3d` of 0, 0 and
+/// its length, `scaleZ()` a `scale3d` of 1, 1 and its factor -, and
+/// `perspective(none)` a perspective infinitely far.
 fn transformList(b: *Builder, s: Source) Error!void {
     var list: [64]css.Transform = undefined;
     var n: usize = 0;
     var i: usize = 0;
+    const env = b.environment();
     while (i < s.matches.len) : (i += 1) {
         const f = s.matches[i];
         if (f.role != .function) continue;
         const inner = s.matches[i + 1 ..][0..f.inner];
         i += f.inner;
         if (n == list.len) continue;
-        // The function's leaves, in order.
-        var leaves: [6]Match = undefined;
+        // The function's leaves, in order: matrix3d()'s sixteen at most;
+        // a keyword is perspective()'s none.
+        var leaves: [16]Match = undefined;
         var count: usize = 0;
-        for (inner) |m| if (m.role == .leaf and m.node.kind == .basic and count < leaves.len) {
-            leaves[count] = m;
-            count += 1;
-        };
-        if (count == 0) continue;
+        var none = false;
+        for (inner) |m| {
+            if (m.role != .leaf) continue;
+            if (m.node.kind == .keyword) {
+                none = true;
+            } else if (m.node.kind == .basic and count < leaves.len) {
+                leaves[count] = m;
+                count += 1;
+            }
+        }
         const name = f.node.text;
         var t = css.Transform{ .kind = .matrix };
+        if (std.ascii.eqlIgnoreCase(name, "perspective")) {
+            t.kind = .perspective;
+            t.values[0] = if (none or count == 0) std.math.inf(f32) else @floatCast(@max(0, try pixels(b, s, leaves[0], &env)));
+            list[n] = t;
+            n += 1;
+            continue;
+        }
+        if (count == 0) continue;
         if (std.ascii.eqlIgnoreCase(name, "matrix")) {
             if (count < 6) continue;
             for (0..6) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
@@ -1877,12 +1934,51 @@ fn transformList(b: *Builder, s: Source) Error!void {
         } else if (std.ascii.eqlIgnoreCase(name, "skewY")) {
             t.kind = .skew;
             t.values[1] = @floatCast(try angleOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "matrix3d")) {
+            if (count < 16) continue;
+            t.kind = .matrix3d;
+            for (0..16) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
+        } else if (std.ascii.eqlIgnoreCase(name, "translate3d")) {
+            if (count < 3) continue;
+            t.kind = .translate3d;
+            t.x = try lengthPercentage(b, s, leaves[0]);
+            t.y = try lengthPercentage(b, s, leaves[1]);
+            t.values[0] = @floatCast(try pixels(b, s, leaves[2], &env));
+        } else if (std.ascii.eqlIgnoreCase(name, "translateZ")) {
+            t.kind = .translate3d;
+            t.values[0] = @floatCast(try pixels(b, s, leaves[0], &env));
+        } else if (std.ascii.eqlIgnoreCase(name, "scale3d")) {
+            if (count < 3) continue;
+            t.kind = .scale3d;
+            for (0..3) |k| t.values[k] = @floatCast(try factorOf(b, s, leaves[k]));
+        } else if (std.ascii.eqlIgnoreCase(name, "scaleZ")) {
+            t.kind = .scale3d;
+            t.values[0] = 1;
+            t.values[1] = 1;
+            t.values[2] = @floatCast(try factorOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "rotate3d")) {
+            if (count < 4) continue;
+            t.kind = .rotate3d;
+            for (0..3) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
+            t.values[3] = @floatCast(try angleOf(b, s, leaves[3]));
+        } else if (axisOf(name)) |axis| {
+            t.kind = .rotate3d;
+            t.values[axis] = 1;
+            t.values[3] = @floatCast(try angleOf(b, s, leaves[0]));
         } else continue;
         list[n] = t;
         n += 1;
     }
     b.box.transform_count = @intCast(n);
     b.box.transforms = if (n == 0) null else try keepSlice(b, css.Transform, list[0..n]);
+}
+
+/// The axis `rotateX()`, `rotateY()` and `rotateZ()` turn about: 0, 1
+/// or 2.
+fn axisOf(name: []const u8) ?usize {
+    const names = [_][]const u8{ "rotateX", "rotateY", "rotateZ" };
+    for (names, 0..) |n, axis| if (std.ascii.eqlIgnoreCase(name, n)) return axis;
+    return null;
 }
 
 // --- the backgrounds ---------------------------------------------------------------
@@ -2985,9 +3081,11 @@ fn flexOrder(b: *Builder, s: Source) Error!void {
 /// The properties whose values other than their initial ones make a box
 /// a stacking context, and those that make it the containing block of
 /// boxes positioned fixed inside it: what `will-change` naming them
-/// brings at once (CSS Will Change 1 §3).
-const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "contain", "view-transition-name", "offset-path" };
-const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter", "contain", "offset-path" };
+/// brings at once (CSS Will Change 1 §3). `perspective` other than none
+/// and `transform-style: preserve-3d` make both, as a transform does
+/// (CSS Transforms 2).
+const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "transform-style", "contain", "view-transition-name", "offset-path" };
+const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "transform-style", "filter", "backdrop-filter", "contain", "offset-path" };
 
 fn named(list: []const []const u8, word: []const u8) bool {
     for (list) |name| if (std.ascii.eqlIgnoreCase(name, word)) return true;

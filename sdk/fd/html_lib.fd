@@ -100,3 +100,7 @@ bool DrawPageTagList(*html.Page page, *graphics.RastPort rp, i32 x, i32 y, *cons
 // A layout stopped (since 1.17)
 /// While abort is set, a layout of the page - LayoutPage, or a call that lays it out again - stops before the next element it styles or block it lays out, on whatever task it runs, and one asked for stops at once: LayoutPage returns HTMLERR_ABORTED, and the page has nothing to draw until laid out again. The one call that may be made while another task lays the page out.
 void AbortLayout(*html.Page page, bool abort)
+
+// The boxes that move drawn apart (since 1.20)
+/// True where the last SetNodeState, ActivateNode, PageKey or AnimatePage moved or faded only the page's boxes drawn apart as they move (HDPL_MOVING), and changed nothing HDPL_PAGE or HDPL_VIEWPORT draws: the pieces of the page a program keeps stay as they are; part is where those boxes were and are. False, part empty, where anything else changed.
+bool MovedPart(*html.Page page, *graphics.Rect part)

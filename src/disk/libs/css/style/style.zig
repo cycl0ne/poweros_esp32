@@ -16,6 +16,7 @@ pub const anb = @import("anb.zig");
 pub const colour = @import("colour.zig");
 pub const values = @import("values.zig");
 pub const calc = @import("calc.zig");
+pub const matrix = @import("matrix.zig");
 pub const grammar = @import("grammar.zig");
 pub const properties = @import("properties.zig");
 pub const serialize = @import("serialize.zig");
@@ -38,6 +39,7 @@ test {
     _ = colour;
     _ = values;
     _ = calc;
+    _ = matrix;
     _ = grammar;
     _ = properties;
     _ = serialize;
