@@ -4,8 +4,9 @@
 //! class's dispatcher:
 //!
 //! - The base: exec's library, the segments it was loaded from,
-//!   intuition.library, graphics.library, utility.library and the class.
-//! - The init opens the three, and the libraries the class says it needs
+//!   intuition.library, graphics.library, utility.library,
+//!   unicode.library and the class.
+//! - The init opens the four, and the libraries the class says it needs
 //!   (`opens`: another class library whose class it makes objects of),
 //!   makes the class from its superclass by name
 //!   (`MakeClass`), sets the dispatcher, keeps the base in the class's
@@ -38,11 +39,13 @@
 const std = @import("std");
 const exec = @import("../exec/exec.zig");
 const utility = @import("../utility/utility.zig");
+const unicode = @import("../unicode/unicode.zig");
 const classes = @import("../intuition/classes.zig");
 const ExecBase = @import("../../interface/exec.zig").ExecBase;
 const IntuitionBase = @import("../../interface/intuition.zig").IntuitionBase;
 const GraphicsBase = @import("../../interface/graphics.zig").GraphicsBase;
 const UtilityBase = @import("../../interface/utility.zig").UtilityBase;
+const UnicodeBase = @import("../../interface/unicode.zig").UnicodeBase;
 const Class = classes.Class;
 
 /// What a class library is.
@@ -76,6 +79,7 @@ pub const Base = extern struct {
     intuition_base: *IntuitionBase,
     graphics_base: *GraphicsBase,
     utility_base: *UtilityBase,
+    unicode_base: *UnicodeBase,
     /// What LoadSeg made, handed to the init and back at the expunge.
     seg_list: ?*anyopaque = null,
     class: *Class,
@@ -111,9 +115,16 @@ pub fn ClassLibrary(comptime spec: Spec) type {
                 sys.CloseLibrary(intuition_lib);
                 return null;
             };
+            const unicode_lib = sys.OpenLibrary(unicode.UNICODENAME, 1) orelse {
+                sys.CloseLibrary(utility_lib);
+                sys.CloseLibrary(graphics_lib);
+                sys.CloseLibrary(intuition_lib);
+                return null;
+            };
             base.intuition_base = @ptrCast(intuition_lib);
             base.graphics_base = @ptrCast(graphics_lib);
             base.utility_base = @ptrCast(utility_lib);
+            base.unicode_base = @ptrCast(unicode_lib);
             base.opened = @splat(null);
             for (spec.opens, 0..) |name, i| {
                 base.opened[i] = sys.OpenLibrary(name, 0) orelse {
@@ -135,6 +146,7 @@ pub fn ClassLibrary(comptime spec: Spec) type {
         fn closeAll(base: *Base) void {
             const sys = base.sys_base;
             for (base.opened) |lib| sys.CloseLibrary(lib);
+            sys.CloseLibrary(base.unicode_base.lib());
             sys.CloseLibrary(base.utility_base.lib());
             sys.CloseLibrary(base.graphics_base.lib());
             sys.CloseLibrary(base.intuition_base.lib());

@@ -75,8 +75,8 @@ const fake = @import("../rtg_driver/fakeboard/fakeboard.zig");
 /// them in.
 fn setUp() !*GraphicsBase {
     try kexec.setUp();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &graphics_library_tag, null) orelse return error.NoGraphics;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
@@ -110,7 +110,6 @@ fn tearDown(gb: *GraphicsBase) !void {
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
 
     kutility.freeForTests(ub);
-    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 
@@ -3154,8 +3153,8 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     try testing.expectEqual(@as(u32, 13), baseline);
     const eight_image = @as(*fonts.TextFont, @ptrCast(@alignCast(font))).image;
     const sixteen_image = @as(*fonts.TextFont, @ptrCast(@alignCast(sixteen))).image;
-    const eight_a = fontimage.glyphFor(eight_image, 'A');
-    const sixteen_a = fontimage.glyphFor(sixteen_image, 'A');
+    const eight_a = fontimage.glyphFor(gb.unicode_base, eight_image, 'A');
+    const sixteen_a = fontimage.glyphFor(gb.unicode_base, sixteen_image, 'A');
     try testing.expectEqual(eight_a.width, sixteen_a.width);
     try testing.expectEqual(eight_a.left, sixteen_a.left);
     try testing.expectEqual(2 * eight_a.rows, sixteen_a.rows);
@@ -3173,16 +3172,16 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     // letter down its chain of base letters that it has.
     const box = fontimage.find(eight_image, fontimage.MISSING).?;
     try testing.expectEqual(eight_image.default_char, fontimage.MISSING);
-    for ([_]u32{ 7, 0x85, 0x9F, 0x3042, 0xFFFD, 0x1F600 }) |code| try testing.expectEqual(box, fontimage.glyphFor(eight_image, code));
+    for ([_]u32{ 7, 0x85, 0x9F, 0x3042, 0xFFFD, 0x1F600 }) |code| try testing.expectEqual(box, fontimage.glyphFor(gb.unicode_base, eight_image, code));
     for ([_]u32{ 0x0152, 0x0153, 0x0160, 0x0161, 0x0178, 0x017D, 0x017E, 0x0192, 0x02C6, 0x02DC, 0x2013, 0x2014, 0x2018, 0x2019, 0x201A, 0x201C, 0x201D, 0x201E, 0x2020, 0x2021, 0x2022, 0x2026, 0x2030, 0x2039, 0x203A, 0x20AC, 0x2122 }) |code| {
         try testing.expect(fontimage.find(eight_image, code) != null);
         try testing.expect(fontimage.find(sixteen_image, code) != null);
     }
-    try testing.expectEqual(fontimage.find(eight_image, 'A').?, fontimage.glyphFor(eight_image, 0x0100)); // Ā
-    try testing.expectEqual(fontimage.find(eight_image, 'h').?, fontimage.glyphFor(eight_image, 0x0127)); // ħ
-    try testing.expectEqual(fontimage.find(eight_image, 0xC5).?, fontimage.glyphFor(eight_image, 0x01FA)); // Ǻ as Å
-    try testing.expectEqual(fontimage.find(eight_image, 'a').?, fontimage.glyphFor(eight_image, 0x1EAD)); // ậ as ạ, then a
-    try testing.expectEqual(box, fontimage.glyphFor(eight_image, 0x03B1)); // α: no Greek here
+    try testing.expectEqual(fontimage.find(eight_image, 'A').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x0100)); // Ā
+    try testing.expectEqual(fontimage.find(eight_image, 'h').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x0127)); // ħ
+    try testing.expectEqual(fontimage.find(eight_image, 0xC5).?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x01FA)); // Ǻ as Å
+    try testing.expectEqual(fontimage.find(eight_image, 'a').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x1EAD)); // ậ as ạ, then a
+    try testing.expectEqual(box, fontimage.glyphFor(gb.unicode_base, eight_image, 0x03B1)); // α: no Greek here
     // UTF-8: a character is one glyph, whatever its bytes; a byte that
     // is no UTF-8 is U+FFFD, which this font draws as its box.
     base(gb).SetRPAttrs(rp, &use);
@@ -3953,7 +3952,7 @@ test "font images: built, checked, and refused when they do not hold together" {
     try testing.expectEqual(@as(u32, 4), image.range_count);
     try testing.expectEqual(@as(i16, -1), fontimage.find(image, 'j').?.left);
     try testing.expect(fontimage.find(image, 'k') == null);
-    try testing.expectEqual(fontimage.find(image, '?').?, fontimage.glyphFor(image, 'k'));
+    try testing.expectEqual(fontimage.find(image, '?').?, fontimage.glyphFor(null, image, 'k'));
 
     // Built whole: the longwords add up to zero, and a changed byte
     // shows.

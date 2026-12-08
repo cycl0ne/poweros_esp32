@@ -34,6 +34,7 @@ const Rig = struct {
         try kexec.setUp();
         const sys = kexec.SysBase.iface();
         const region = sys.AddMemList(lent.len, sdk.exec.MEMF_ANY, 0, &lent, "lent").?;
+        _ = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
         const made = kexec.InitResident(kexec.SysBase, &css_init.css_library_tag, null) orelse return error.NoLibrary;
         const cb: *CSSBase = @ptrCast(sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return error.NoBase);

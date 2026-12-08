@@ -13,9 +13,14 @@ The library is in the ROM of every machine. Its tables are Unicode
 `scripts/fetch-unicode.sh` fetches. The calls keep no state: any task
 may call them at once, and an interrupt may too.
 
-graphics.library, intuition.library's string gadgets, keymap.library,
-console.device, con-handler and flashfs-handler ask it what a character
-is: each opens it at its start and keeps it. A call goes through the
+utility.library (made after it, for `ToUpper`, `ToLower`, `Stricmp`
+and the patterns without case), graphics.library, intuition.library -
+its string gadgets, and the key typed in a window, folded before the
+gadgets are asked -, keymap.library, console.device, con-handler and
+flashfs-handler ask it what a character is: each opens it at its start
+and keeps it. So does every class library (`sdk.gadgets.Base`), a
+volume's watchers (`dos.notify.Watchers`) and a sort's `locale.Order`.
+A call goes through the
 jump table; `C:test/UniBench` times it against the same look-up compiled
 into a program - the width, class and folding of each character of a
 text, the text's clusters, and two names compared once folded - and

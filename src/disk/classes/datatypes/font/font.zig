@@ -53,8 +53,8 @@ const Base = gadgets.Base;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "font.datatype",
     .version = 1,
-    .revision = 2,
-    .date = "11.11.2026",
+    .revision = 3,
+    .date = "08.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, sdk.diskfont.DISKFONTNAME, sdk.dos.DOSNAME },
     .Instance = Data,
@@ -244,6 +244,7 @@ fn readFamily(base: *Base, cl: *Class, o: *Object, dl: *DosBase, lock: *dos.File
     }
     const title = dl.FilePart(&path);
     var page = sheet.Sheet{
+        .unicode_base = base.unicode_base,
         .caption = caption.image,
         .title = std.mem.span(title),
         .note = note[0..note_len],
@@ -278,7 +279,7 @@ fn readFamily(base: *Base, cl: *Class, o: *Object, dl: *DosBase, lock: *dos.File
     defer sys.FreeVec(strip_memory);
     const strip: [*]u8 = @ptrCast(strip_memory);
     for (lines[0..layout.count]) |*line| {
-        const band = sheet.Band{ .rgb = strip[0..strip_bytes], .width = layout.width, .height = line.height };
+        const band = sheet.Band{ .unicode_base = base.unicode_base, .rgb = strip[0..strip_bytes], .width = layout.width, .height = line.height };
         sheet.drawLine(&page, line, band);
         subclass.putPixels(ib, cl, o, 0, line.top, layout.width, line.height, pic.PBPAFMT_RGB, layout.width * 3, strip);
     }

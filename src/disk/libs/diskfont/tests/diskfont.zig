@@ -274,7 +274,7 @@ test "OpenDiskFont: a size loaded, then found in memory; the nearest drawn; scal
     // 32, any: scaled from half its height, 16, loaded for it.
     const big = dfb.OpenDiskFont(&.{ .name = "test.font", .y_size = 32 }).?;
     try testing.expectEqual(@as(u16, 32), big.image.height);
-    const glyph = fontimage.glyphFor(big.image, 'A');
+    const glyph = fontimage.glyphFor(null, big.image, 'A');
     try testing.expectEqual(@as(u16, 16), glyph.width);
     try testing.expectEqual(@as(u16, 4), glyph.rows);
     try testing.expectEqual(@as(i16, 2), glyph.top);
@@ -674,8 +674,8 @@ test "NewScaledDiskFont: the caller's, freed with FreeVec" {
     try testing.expectEqual(@as(u16, 16), double.image.x_size);
     try testing.expect(fontimage.check(@ptrCast(double.image), double.image.size));
     // Every pixel of 'A' doubled: twice the width and twice the rows.
-    const from = fontimage.glyphFor(pospaz.image, 'A');
-    const to = fontimage.glyphFor(double.image, 'A');
+    const from = fontimage.glyphFor(null, pospaz.image, 'A');
+    const to = fontimage.glyphFor(null, double.image, 'A');
     try testing.expectEqual(2 * from.width, to.width);
     try testing.expectEqual(2 * from.rows, to.rows);
     try testing.expect(rig.dfb.NewScaledDiskFont(pospaz, &.{ .name = "", .y_size = 0 }) == null);
@@ -711,7 +711,7 @@ test "NewScaledDiskFont: a font of 32-bit colour keeps every pixel's four bytes;
     try testing.expect(fontimage.check(@ptrCast(double.image), double.image.size));
     try testing.expect(fontimage.sound(@ptrCast(double.image), double.image.size));
     // Every pixel doubled each way, its colour and its coverage whole.
-    const glyph = fontimage.glyphFor(double.image, 'r');
+    const glyph = fontimage.glyphFor(null, double.image, 'r');
     try testing.expectEqual(@as(u16, 4), glyph.width);
     try testing.expectEqual(@as(u16, 2), glyph.rows);
     try testing.expectEqual(@as(i16, 2), glyph.top);
@@ -729,7 +729,7 @@ test "NewScaledDiskFont: a font of 32-bit colour keeps every pixel's four bytes;
     // Three rows from four: the nearest pixel, never a mix of two.
     const small = rig.dfb.NewScaledDiskFont(&colour, &.{ .name = "", .y_size = 3 }) orelse return error.NoFont;
     try testing.expect(fontimage.check(@ptrCast(small.image), small.image.size));
-    const small_glyph = fontimage.glyphFor(small.image, 'r');
+    const small_glyph = fontimage.glyphFor(null, small.image, 'r');
     const small_px = fontimage.pixelsOf(small.image, small_glyph);
     for (0..small_glyph.rows) |y| for (0..small_glyph.width) |x| {
         const pixel = small_px[y * small_glyph.pitch + x * 4 ..][0..4];

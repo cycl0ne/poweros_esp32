@@ -194,8 +194,8 @@ const cases = [_]Case{
 test "gfx-bench" {
     const io = std.testing.io;
     try kexec.setUp();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     const gb: *Interface = @ptrCast(@alignCast(made));

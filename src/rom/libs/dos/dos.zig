@@ -79,10 +79,12 @@ const testing = std.testing;
 /// The kernel's exec, to set up and tear down around the library.
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 
 /// exec on its test RAM, utility.library and dos.library from their tags.
 fn setUp() !*DosBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const made = kexec.InitResident(kexec.SysBase, &dos_library_tag, null) orelse return error.NoDos;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));

@@ -67,6 +67,7 @@ const Rig = struct {
         const region = sys.AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
         const made = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoLibrary;
         const vb: *VectorBase = @ptrCast(sys.OpenLibrary(vector.VECTORNAME, vector.VECTOR_VERSION) orelse return error.NoBase);
+        _ = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
         const css_made = kexec.InitResident(kexec.SysBase, &css_init.css_library_tag, null) orelse return error.NoCss;
         const cb: *CSSBase = @ptrCast(sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return error.NoCssBase);
@@ -534,6 +535,7 @@ const Sources = struct {
 
     fn open(s: *Sources) !void {
         const sys = kexec.SysBase.iface();
+        _ = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
         s.utility_library = @ptrCast(@alignCast(utility_made));
         const made = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoLibrary;

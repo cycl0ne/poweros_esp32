@@ -36,7 +36,7 @@
 const graphics = @import("../graphics/graphics.zig");
 const utility = @import("../utility/utility.zig");
 const utf8 = utility.utf8;
-const unicode = utility.unicode;
+const UnicodeBase = @import("../../interface/unicode.zig").UnicodeBase;
 const classusr = @import("classusr.zig");
 const ie = @import("../../devices/inputevent.zig");
 const MethodID = classusr.MethodID;
@@ -621,6 +621,10 @@ pub const GpKey = extern struct {
     gadget_info: ?*GadgetInfo = null,
     /// The character, as IDCMP_VANILLAKEY gave it.
     key: u32 = 0,
+    /// The same case folded (unicode.library's `FoldChar`), which is what
+    /// a gadget's key is compared with: the window folds it, so that a
+    /// key matches whatever case it is typed in.
+    folded: u32 = 0,
     /// The qualifiers as they were. A gadget that steps through choices
     /// steps back with a Shift key held.
     qualifier: u32 = 0,
@@ -642,18 +646,12 @@ pub const GMKR_VERIFY: usize = 1 << 1;
 /// would.
 pub const GMKR_ACTIVATE: usize = 1 << 2;
 
-/// The character a `GM_KEY` names, case folded, so that a key matches
-/// whatever case it is typed in; 0 when it is none.
-pub fn keyOf(key: u32) u32 {
-    return unicode.fold(key);
-}
-
 /// Whether a `GM_KEY` is this gadget's: the character is the one the
 /// gadget answers to, and the gadget is not disabled. Every class that
 /// answers `GM_KEY` asks this first.
 pub fn keyIsFor(o: *classusr.Object, k: *const GpKey) bool {
     const g = gadget(o);
-    return g.key != 0 and g.key == keyOf(k.key) and g.flags & GFLG_DISABLED == 0;
+    return g.key != 0 and g.key == k.folded and g.flags & GFLG_DISABLED == 0;
 }
 
 /// Where the key a label marks is: the index in `text` of the character
@@ -702,11 +700,11 @@ pub fn plainLabel(piece: []const u8, underscore: u32, plain: *PlainLabel) bool {
     return true;
 }
 
-/// The key a label names: the character its `_` marks, case folded, or 0
-/// for none.
-pub fn labelKey(text: ?[*:0]const u8) u32 {
+/// The key a label names: the character its `_` marks, case folded by
+/// `unicode_base`'s `FoldChar`, or 0 for none.
+pub fn labelKey(unicode_base: *UnicodeBase, text: ?[*:0]const u8) u32 {
     const at = labelMark(text) orelse return 0;
-    return keyOf(utf8.readZ(text.? + at).char);
+    return unicode_base.FoldChar(utf8.readZ(text.? + at).char);
 }
 
 /// GM_LAYOUT: the room this gadget is measured against has changed.

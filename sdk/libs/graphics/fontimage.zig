@@ -44,7 +44,7 @@
 //! Codes are Unicode code points, so a font carries any of them; text is
 //! drawn from UTF-8. A code the font has no glyph for is drawn as its
 //! base letter's when it is a letter with marks and the font has that
-//! letter (`Ā` as `A`, by `utility.unicode.base`), and otherwise as
+//! letter (`Ā` as `A`, by unicode.library's `BaseLetter`), and otherwise as
 //! `default_char`, which every image must have. A font whose stand-in is
 //! no character of its own gives it the code `MISSING`, past every code
 //! point, so that no text draws it except as the stand-in.
@@ -55,7 +55,7 @@
 //! a byte on the way is known before anything draws from it.
 
 const graphics = @import("graphics.zig");
-const unicode = @import("../utility/unicode.zig");
+const UnicodeBase = @import("../../interface/unicode.zig").UnicodeBase;
 
 /// The first four bytes of every image: "PFNT".
 pub const MAGIC: u32 = 0x544E_4650;
@@ -235,13 +235,18 @@ pub fn find(image: *const FontImage, code: u32) ?*const Glyph {
 /// character's.
 ///
 /// INPUTS:
+/// - `unicode_base` - unicode.library, whose `BaseLetter` gives the
+///   letters a letter is written on; null: a character the font lacks is
+///   the default character at once.
 /// - `image` - a block `check` has passed, which guarantees the default.
 /// - `code` - the character.
-pub fn glyphFor(image: *const FontImage, code: u32) *const Glyph {
+pub fn glyphFor(unicode_base: ?*UnicodeBase, image: *const FontImage, code: u32) *const Glyph {
     if (find(image, code)) |own| return own;
-    var letter = code;
-    while (unicode.base(letter)) |under| : (letter = under) {
-        if (find(image, under)) |drawn| return drawn;
+    if (unicode_base) |letters| {
+        var letter = letters.BaseLetter(code);
+        while (letter != 0) : (letter = letters.BaseLetter(letter)) {
+            if (find(image, letter)) |drawn| return drawn;
+        }
     }
     return find(image, image.default_char).?;
 }

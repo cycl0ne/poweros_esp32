@@ -16,6 +16,7 @@ const crypto_init = @import("../../../../libs/crypto/crypto_init.zig");
 const compression_init = @import("../../../../libs/compression/compression_init.zig");
 const kexec = @import("host_rom").exec;
 const kutility = @import("host_rom").utility;
+const kunicode = @import("host_rom").unicode;
 const _git = @import("../_git.zig");
 
 const testing = std.testing;
@@ -39,6 +40,7 @@ pub const Rig = struct {
         const compression_made = kexec.InitResident(kexec.SysBase, &compression_init.compression_library_tag, null) orelse return error.NoCompression;
         const cb = sys.OpenLibrary(sdk.crypto.CRYPTONAME, 1) orelse return error.NoBase;
         const zb = sys.OpenLibrary(compression.COMPRESSIONNAME, 1) orelse return error.NoBase;
+        _ = try kunicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
         return .{
             .sys = sys,

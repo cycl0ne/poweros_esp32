@@ -346,8 +346,8 @@ test "Order: names in the locale's order, and by folding without the library" {
     long_two[10] = 'B';
     try testing.expect(order.compare(&long_one, &long_two) < 0);
 
-    // No library: the folded code points, where ä is behind z.
-    const folded: locale.Order = .{};
+    // No locale: the folded code points, where ä is behind z.
+    const folded: locale.Order = .{ .unicode_base = order.unicode_base };
     try testing.expect(folded.compare("äpfel", "Zebra") > 0);
     try testing.expect(folded.compare("apple", "Banana") < 0);
     try testing.expect(folded.compareZ("Note", "notes") < 0);

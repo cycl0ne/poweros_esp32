@@ -119,8 +119,8 @@ test {
 
 fn setUp() !*LayersBase {
     try kexec.setUp();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     _ = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     const made = kexec.InitResident(kexec.SysBase, &layers_library_tag, null) orelse return error.NoLayers;
@@ -152,7 +152,6 @@ fn tearDown(lb: *LayersBase) !void {
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
 
     kutility.freeForTests(ub);
-    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 

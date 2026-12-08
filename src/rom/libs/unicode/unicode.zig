@@ -59,11 +59,15 @@ fn setUp() !*sdk.interface.unicode.UnicodeBase {
 }
 
 /// For the tests of what calls unicode.library: the library made from
-/// its tag on the exec a test has set up - for what the test makes next
-/// to open - and opened for the test itself. `freeForTests` takes it
-/// down, opens and all.
+/// its tag on the exec a test has set up, unless it is there already -
+/// for what the test makes next to open (utility.library first) - and
+/// opened for the test itself. `freeForTests` takes it down, opens and
+/// all.
 pub fn makeForTests() !*sdk.interface.unicode.UnicodeBase {
-    _ = kexec.InitResident(kexec.SysBase, &unicode_library_tag, null) orelse return error.NoUnicode;
+    const sys = kexec.SysBase;
+    if (kexec.FindName(sys, &sys.lib_list, unicode.UNICODENAME) == null) {
+        _ = kexec.InitResident(sys, &unicode_library_tag, null) orelse return error.NoUnicode;
+    }
     return @ptrCast(kexec.SysBase.iface().OpenLibrary(unicode.UNICODENAME, 1) orelse return error.NoUnicode);
 }
 

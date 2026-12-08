@@ -13,7 +13,8 @@ pub const LIBRARY_NAME = sdk.unicode.UNICODENAME;
 pub const LIBRARY_VERSION = 1;
 /// 0: case, classes, widths, emoji, compositions, base letters, mirrors,
 /// clusters, folded compares, line and word breaks.
-pub const LIBRARY_REVISION = 4;
+/// 5: made before utility.library, which opens it.
+pub const LIBRARY_REVISION = 5;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -52,14 +53,14 @@ const init_table = exec.InitTable{
     .init = &init,
 };
 
-/// Cold start, right after utility.library: it needs nothing, and
-/// everything that draws, writes or compares text - keymap, the console,
-/// graphics, the handlers - opens it.
+/// Cold start, before utility.library (103): it needs nothing, and
+/// everything that draws, writes or compares text - utility.library,
+/// keymap, the console, graphics, the handlers - opens it.
 pub export const unicode_library_tag: exec.Resident linksection(".resident") = .{
     .match_tag = &unicode_library_tag,
     .flags = exec.RTF_COLDSTART | exec.RTF_AUTOINIT,
     .version = LIBRARY_VERSION,
-    .pri = 102,
+    .pri = 104,
     .type = .library,
     .name = LIBRARY_NAME,
     .id_string = LIBRARY_VERSION_STRING[1..],

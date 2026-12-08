@@ -197,8 +197,8 @@ test {
 /// exec on its test RAM, and every library this one stands on.
 pub fn setUp() !*IntuitionBase {
     try kexec.setUp();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     _ = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     _ = kexec.InitResident(kexec.SysBase, &klayers.layers_library_tag, null) orelse return error.NoLayers;
@@ -267,7 +267,6 @@ pub fn tearDown(ib: *IntuitionBase) !void {
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
 
     kutility.freeForTests(ub);
-    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 

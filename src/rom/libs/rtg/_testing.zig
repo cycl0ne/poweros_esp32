@@ -54,6 +54,7 @@ pub const load = @import("load/_load.zig");
 pub const kexec = @import("../exec/exec.zig");
 
 pub const kutility = @import("../utility/utility.zig");
+pub const kunicode = @import("../unicode/unicode.zig");
 
 /// graphics.library's pen packing, which the pointer's conversion is held
 /// to.
@@ -256,6 +257,7 @@ pub const Sleep = struct {
 /// library could read for drivers.
 pub fn setUp() !*RtgBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     try FakeTimer.add();
     const made = kexec.InitResident(kexec.SysBase, &rtg_library_tag, null) orelse return error.NoRtg;

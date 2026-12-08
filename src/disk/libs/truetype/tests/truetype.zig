@@ -339,9 +339,10 @@ test "a TrueType file rendered: squares full, a curve smooth, a composite moved,
     try testing.expectEqual(@as(u32, 2), image.range_count);
     try testing.expectEqual(@as(u32, 4), image.glyph_count);
     try testing.expect(fontimage.find(image, 'z') == null);
-    try testing.expectEqual(@as(u16, 0), fontimage.glyphFor(image, 'z').width);
-    try testing.expectEqual(@as(u16, 0), fontimage.glyphFor(image, 300).width);
-    try testing.expectEqual(a, fontimage.glyphFor(image, 0x100));
+    const letters = try host.unicode.makeForTests();
+    try testing.expectEqual(@as(u16, 0), fontimage.glyphFor(letters, image, 'z').width);
+    try testing.expectEqual(@as(u16, 0), fontimage.glyphFor(letters, image, 300).width);
+    try testing.expectEqual(a, fontimage.glyphFor(letters, image, 0x100));
 
     sys.FreeVec(image);
     tb.CloseOutline(outline);

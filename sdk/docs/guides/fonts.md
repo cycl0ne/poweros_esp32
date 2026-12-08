@@ -63,7 +63,7 @@ The header's measures:
 font may start and stop anywhere and leave gaps. A code in no range that
 is a Latin, Greek or Cyrillic letter with marks is drawn as its base
 letter when the font has that - `Ā` as `A`, `Ǻ` as `Å` or else `A`, `ἀ`
-as `α` (`utility.unicode.base`) - and anything else as `default_char`,
+as `α` (unicode.library's `BaseLetter`) - and anything else as `default_char`,
 which every image must have. A font whose stand-in is no character of
 its own, a box or the outline's missing glyph, gives it the code
 `fontimage.MISSING`, one past the last code point, so no text names it.
@@ -97,8 +97,8 @@ nothing of it is the pen's.
 table inside it, ranges sorted, the default character there);
 `fontimage.sound(block, size)` whether its checksum is right.
 `fontimage.find` looks a code up, `glyphFor` the glyph it is drawn with
-(its own, a base letter's, or the default); `pixelsOf` finds a glyph's
-rows.
+(its own, a base letter's by the unicode.library it is given, or the
+default); `pixelsOf` finds a glyph's rows.
 
 ## Drawing text
 

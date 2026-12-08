@@ -1097,9 +1097,10 @@ test "scroller.gadget: an arrow's triangle sits in the middle of its button" {
     }
 }
 
-/// The key that works a gadget, typed.
+/// The key that works a gadget, typed, and folded as the window folds
+/// it (the tests type ASCII).
 fn keyed(typed: u32, qualifier: u32, termination: *i32) gc.GpKey {
-    return .{ .key = typed, .qualifier = qualifier, .termination = termination };
+    return .{ .key = typed, .folded = if (typed < 0x80) std.ascii.toLower(@intCast(typed)) else typed, .qualifier = qualifier, .termination = termination };
 }
 
 test "gadget classes: the key that works each one, and the Shift that turns it round" {
@@ -1938,7 +1939,7 @@ test "roller.gadget: rows by position, a tap turns to its row, the key a row at 
     _ = ib.SendMessage(wheel, @ptrCast(&up));
     try testing.expectEqual(@as(usize, 3), attr(ib, wheel, ro.ROLLER_Selected));
     // The key: down a row, and held at the end without wrapping.
-    var typed = gc.GpKey{ .gadget_info = null, .key = 'd', .qualifier = 0, .termination = &termination };
+    var typed = gc.GpKey{ .gadget_info = null, .key = 'd', .folded = 'd', .qualifier = 0, .termination = &termination };
     try testing.expectEqual(gc.GMKR_VERIFY, ib.SendMessage(wheel, @ptrCast(&typed)));
     try testing.expectEqual(@as(usize, 4), attr(ib, wheel, ro.ROLLER_Selected));
     try testing.expectEqual(gc.GMKR_DONE, ib.SendMessage(wheel, @ptrCast(&typed)));
@@ -1968,7 +1969,7 @@ test "calendar.gadget: the month a day is in, the weeks from the first weekday, 
     }).?;
     try testing.expectEqual(@as(usize, 17834), attr(ib, picker, ca.CALENDAR_Day));
     // 30 October, the key once: 31; and again: 1 November.
-    var typed = gc.GpKey{ .gadget_info = null, .key = 'c', .qualifier = 0, .termination = &termination };
+    var typed = gc.GpKey{ .gadget_info = null, .key = 'c', .folded = 'c', .qualifier = 0, .termination = &termination };
     try testing.expectEqual(gc.GMKR_VERIFY, ib.SendMessage(picker, @ptrCast(&typed)));
     try testing.expectEqual(@as(?usize, 17835), heard.value);
     _ = ib.SendMessage(picker, @ptrCast(&typed));
@@ -3485,7 +3486,7 @@ test "toolbutton.gadget: a push button's code is 0; a toggle turns over, tells i
     try testing.expect(ib.SendMessage(bold, @ptrCast(&up)) & gc.GMR_VERIFY != 0);
     try testing.expectEqual(@as(i32, 1), termination);
     // Its key, from the label's `_`, turns it off again.
-    var typed = gc.GpKey{ .key = 'B', .termination = &termination };
+    var typed = gc.GpKey{ .key = 'B', .folded = 'b', .termination = &termination };
     try testing.expect(ib.SendMessage(bold, @ptrCast(&typed)) & gc.GMKR_VERIFY != 0);
     try testing.expectEqual(@as(i32, 0), termination);
     try testing.expectEqual(@as(?usize, 0), heard.value);

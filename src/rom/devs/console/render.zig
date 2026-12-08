@@ -685,8 +685,8 @@ fn countIn(surface: *const sdk.rtg.Surface, y: u32, from: u32, to: u32, colour: 
 test "a fallback font's character of another width stands in the middle of its cell, over its neighbours" {
     try kexec.setUp();
     defer kexec.deinit();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const ub = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     const gb: *GraphicsBase = @ptrCast(@alignCast(made));
@@ -810,8 +810,8 @@ fn tightShape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopaque
 test "a font that shapes its text: a run that would leave its cells is drawn a cell at a time" {
     try kexec.setUp();
     defer kexec.deinit();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const ub = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     const gb: *GraphicsBase = @ptrCast(@alignCast(made));
@@ -937,8 +937,8 @@ fn selectorShape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopa
 test "a cell one wide draws its character's text form: no picture's selector, no keycap's mark" {
     try kexec.setUp();
     defer kexec.deinit();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const ub = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     const gb: *GraphicsBase = @ptrCast(@alignCast(made));
@@ -1016,8 +1016,8 @@ test "a flag's two letters are one flag: which cells of a row begin one" {
 test "a cell's marks are drawn with its character, where the font's shaping puts them" {
     try kexec.setUp();
     defer kexec.deinit();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const ub = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     const gb: *GraphicsBase = @ptrCast(@alignCast(made));

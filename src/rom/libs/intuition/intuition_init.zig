@@ -384,7 +384,9 @@ pub const LIBRARY_VERSION = 1;
 /// whose SetGadgetAttrsTagList disposed of the object, waiting for that
 /// layout, with the screens held.
 /// 126: a string gadget's clusters asked of unicode.library.
-pub const LIBRARY_REVISION = 126;
+/// 127: a key typed in a window folded by unicode.library before the
+/// gadgets are asked (GpKey's `folded`), a label's key with it.
+pub const LIBRARY_REVISION = 127;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

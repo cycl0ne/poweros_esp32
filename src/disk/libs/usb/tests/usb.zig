@@ -593,6 +593,7 @@ const BusRig = struct {
     /// the library as StartUSB opens it, and the board's list of parts
     /// that AddBoardPart adds to.
     fn withParts(rig: *BusRig) !*sdk.interface.expansion.ExpansionBase {
+        _ = try host_rom.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
         rig.utility = @fieldParentPtr("lib", @as(*sdk.exec.Library, @ptrCast(@alignCast(utility_made))));
         const expansion_made = kexec.InitResident(kexec.SysBase, &kexpansion.expansion_library_tag, null) orelse return error.NoExpansion;

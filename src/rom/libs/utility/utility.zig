@@ -55,6 +55,7 @@ const interface = sdk.interface.utility;
 const FreeNamedObject = @import("namedobjects/freenamedobject.zig").FreeNamedObject;
 /// The kernel's exec, to set up and tear down around the library.
 const kexec = @import("../exec/exec.zig");
+const kunicode = @import("../unicode/unicode.zig");
 
 test {
     _ = utility_base;
@@ -134,9 +135,11 @@ test {
     _ = @import("pattern/setwildstar.zig");
 }
 
-/// exec on its test RAM, and utility.library made from its ROM tag.
+/// exec on its test RAM, and unicode.library and utility.library made
+/// from their ROM tags.
 pub fn setUp() !*UtilityBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     const made = kexec.InitResident(kexec.SysBase, &utility_library_tag, null) orelse return error.NoUtility;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
 }
@@ -149,11 +152,13 @@ pub fn tearDown(ub: *UtilityBase) !void {
 }
 
 /// Host tests, also those of the libraries that open it (dos.library):
-/// take the library off the list and free it and its root name space.
+/// take the library off the list and free it and its root name space,
+/// and unicode.library with it.
 pub fn freeForTests(ub: *UtilityBase) void {
     FreeNamedObject(ub, ub.master_space);
     kexec.Remove(kexec.SysBase, &ub.lib.node);
     kexec.freeLibraryMemory(kexec.SysBase, &ub.lib);
+    kunicode.freeForTests();
 }
 
 fn ReturnOf(comptime name: []const u8) type {
@@ -171,7 +176,7 @@ test "utility.library: made from its ROM tag, opened by name, never expunged" {
     defer kexec.deinit();
     try testing.expectEqual(&ub.lib, kexec.OpenLibrary(kexec.SysBase, LIBRARY_NAME, 1).?);
     try testing.expectEqual(@as(u16, 1), ub.lib.version);
-    try testing.expectEqual(@as(u16, 9), ub.lib.revision);
+    try testing.expectEqual(@as(u16, 10), ub.lib.revision);
     try testing.expect(kexec.OpenLibrary(kexec.SysBase, LIBRARY_NAME, 2) == null);
     kexec.CloseLibrary(kexec.SysBase, &ub.lib);
     _ = kexec.RemLibrary(kexec.SysBase, &ub.lib);

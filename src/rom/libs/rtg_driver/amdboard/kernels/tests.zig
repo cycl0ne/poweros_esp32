@@ -42,8 +42,8 @@ const compute = @import("../../../../resources/amdgpu/compute/_compute.zig");
 /// tags, the order a cold start takes them in.
 fn setUp() !*kgraphics.GraphicsBase {
     try kexec.setUp();
-    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = try kunicode.makeForTests();
+    _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
@@ -68,7 +68,6 @@ fn tearDown(gb: *kgraphics.GraphicsBase) !void {
     kexec.Remove(kexec.SysBase, &rb.lib.node);
     kexec.freeLibraryMemory(kexec.SysBase, &rb.lib);
     kutility.freeForTests(ub);
-    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 
