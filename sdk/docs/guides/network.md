@@ -866,7 +866,7 @@ once by deleting the pool.
 | Request | Does |
 |---|---|
 | `S2_GETNETWORKS` | scans; answers an array of tag lists, one per network: `S2INFO_SSID`, `S2INFO_BSSID`, `S2INFO_Channel`, `S2INFO_Signal` (dBm), `S2INFO_Encryption`, `S2INFO_AuthMode` |
-| `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Bands` the bands it may be on (`S2BANDF_2GHZ`, `S2BANDF_5GHZ`; every one when not given or 0), `S2INFO_Disassociate` leaves; `S2INFO_Bands` alone changes the bands of the network asked for, and a station on another band joins it again on one of them; bands that hold none of the radio's are refused |
+| `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Bands` the bands it may be on (`S2BANDF_2GHZ`, `S2BANDF_5GHZ`, `S2BANDF_6GHZ`; every one when not given or 0), `S2INFO_Disassociate` leaves; `S2INFO_Bands` alone changes the bands of the network asked for, and a station on another band joins it again on one of them; bands that hold none of the radio's are refused |
 | `S2_GETNETWORKINFO` | the network joined, as a tag list |
 | `S2_GETRADIOBANDS` | the bands the radio has: a tag list with `S2INFO_Bands` |
 | `S2_GETSIGNALQUALITY` | the signal and noise now |
@@ -910,11 +910,14 @@ rules open 6 GHz opens its channels there to be listened on: after 2.4
 and 5 GHz a scan listens on the preferred scanning channels (5, 21, 37
 ... 229) and on those the access points' neighbour reports name, in a
 pass of its own - a 6 GHz channel it probed would be left before an
-access point's beacon is sure to have come. A 6 GHz network is listed;
-a join takes an access point on 2.4 or 5 GHz. It joins a network by itself - the firmware keeps the
+access point's beacon is sure to have come. A card with 6 GHz has the
+band (`S2_GETRADIOBANDS`), and a join asked for on it scans first, which
+learns the country that opens its channels. It joins a network by itself - the firmware keeps the
 channel, the device authenticates and associates with the access point
 (HT, and HE with MCS 0 to 11 on both streams, on 20 MHz, and QoS,
-when the network has them; awake, not saving power) and turns the chip's
+when the network has them - on 6 GHz HE alone, with its 6 GHz band
+capabilities, and the power type the access point says it sends at
+told to the card with the country's rules; awake, not saving power) and turns the chip's
 802.11 frames into Ethernet ones and back - and joins WPA2-Personal
 and WPA3-Personal networks with wpa.library, as below, the card
 encrypting and decrypting with the keys the handshake hands over (CCMP,
@@ -925,10 +928,12 @@ card too, the station's leave and its answers to action frames go out
 protected, and from the access point only what the card decrypted
 counts - a leave to every station not at all, the beacons' loss ending
 such a join instead. A passphrase given as the key's 64 hex digits joins
-with the pre-shared key alone. An access point's offer of block acknowledgement is
+with the pre-shared key alone. A network that offers OWE - an open one
+on 6 GHz does - is joined without a passphrase: the two public keys go
+in the association, and the key handshake follows as with WPA2. An access point's offer of block acknowledgement is
 declined. Of a network's access points on the bands asked for it joins
-the strongest, one on 5 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
-the faster band, and the one a network on both steers its stations to -
+the strongest, one on 5 or 6 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
+the faster bands, and the ones a network on several steers its stations to -
 and one that refused it or did not answer is passed over at the next
 try while the network has another. A scan stays a beacon interval on
 each channel, so that a channel only listened on hears every access

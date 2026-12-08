@@ -54,7 +54,8 @@ A network that sends no name is left out, since a station joins by name.
   -67, fair from -75, weak below.
 - **Band** - 2.4 GHz for channels 1 to 14, 5 GHz above.
 - **Security** - open, WEP, WPA, WPA2, WPA3, the mixed modes as WPA/WPA2
-  and WPA2/WPA3, or enterprise.
+  and WPA2/WPA3, enterprise, or OWE: open, its traffic encrypted with a
+  key the radio and the access point make between them.
 - **State** - on it (the line is drawn bold as well), joining, known when
   a passphrase is kept for it, and at start for the one the radio joins as
   the machine starts.
@@ -64,7 +65,7 @@ asks again. A scan takes a few seconds and the window goes on working
 while it runs.
 
 **Join**, or a double-click on a line, joins the network picked. An open
-network is joined at once, a protected one with the passphrase kept for
+network, OWE's too, is joined at once, a protected one with the passphrase kept for
 it; without one, a window asks for it. The passphrase is 8 to 63
 characters, or the key itself as 64 hex digits. **Keep the passphrase**
 keeps it for the next time - it is written only once the station is on

@@ -10,13 +10,14 @@
 //! passphrase kept for it in ENVARC:Sys/net/networks/<name> - and waits
 //! up to 15 seconds for the station to be on it, then says which access
 //! point it took, on which channel and how strong. BAND says which bands
-//! that access point may be on: `2.4`, `5`, both as `2.4,5`, or `ALL`
-//! (what a join without it takes); given without JOIN, it changes them for
+//! that access point may be on: `2.4`, `5`, `6`, a list of them such as
+//! `2.4,5`, or `ALL` (what a join without it takes); given without JOIN, it changes them for
 //! the network the radio was asked to join, which a station on another
 //! band leaves for one on them. SCAN - what it does when given nothing
 //! else - asks the radio for the networks in range and prints one line
 //! each: the name, the access point's address, the channel, the signal in
-//! dBm, and how a station joins it.
+//! dBm, and how a station joins it (`OWE`: open, its traffic encrypted
+//! with a key made for it, no passphrase).
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -30,7 +31,7 @@ const UtilityBase = sdk.interface.utility.UtilityBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Wireless";
-const VERSION_STRING = "\x00$VER: Wireless 1.3 (07.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Wireless 1.4 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "DEVICE/K,UNIT/K/N,SCAN/S,JOIN/K,PASSPHRASE/K,BAND/K,LEAVE/S";
@@ -60,7 +61,7 @@ const MSG_LEFT = "Left the network\n";
 const MSG_JOINING = "Joining %s...\n";
 const MSG_JOINED = "On %s through %s, channel %lu, %ld dBm\n";
 const MSG_NOLINK = "Not on %s after 15 seconds\n";
-const MSG_BAND = "BAND is 2.4, 5, 2.4,5 or ALL, not '%s'\n";
+const MSG_BAND = "BAND is 2.4, 5, 6, a list of them such as 2.4,5, or ALL, not '%s'\n";
 const MSG_BANDS = "The bands changed\n";
 
 /// The device's copy calls: nothing is read or written here, but the
@@ -93,12 +94,13 @@ fn authText(mode: usize) [*:0]const u8 {
         wireless.S2AUTH_WPA3_PSK => "WPA3",
         wireless.S2AUTH_WPA2_WPA3_PSK => "WPA2/WPA3",
         wireless.S2AUTH_ENTERPRISE => "enterprise",
+        wireless.S2AUTH_OWE => "OWE",
         else => "other",
     };
 }
 
-/// The bands BAND names (S2BANDF_*): `2.4` and `5`, each with `GHz`
-/// after it or not, one or both with a comma between, or `ALL` - 0, any
+/// The bands BAND names (S2BANDF_*): `2.4`, `5` and `6`, each with `GHz`
+/// after it or not, one or more with a comma between, or `ALL` - 0, any
 /// band. Null for anything else.
 fn bandsOf(text: [*:0]const u8) ?u32 {
     var length: usize = 0;
@@ -114,6 +116,8 @@ fn bandsOf(text: [*:0]const u8) ?u32 {
             bands |= wireless.S2BANDF_2GHZ;
         } else if (sameWord(item, "5") or sameWord(item, "5GHZ")) {
             bands |= wireless.S2BANDF_5GHZ;
+        } else if (sameWord(item, "6") or sameWord(item, "6GHZ")) {
+            bands |= wireless.S2BANDF_6GHZ;
         } else return null;
         start = at + 1;
     }

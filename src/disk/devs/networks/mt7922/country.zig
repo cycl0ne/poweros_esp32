@@ -27,6 +27,12 @@
 //! then, after each scan while no network is joined, the one the
 //! strongest access point heard names in its Country element. The
 //! firmware is told only when that is another.
+//!
+//! **The 6 GHz power type** goes with the rules: the one the access point
+//! joined on 6 GHz says in its HE operation - low power indoors, standard
+//! power, very low power - set before the station authenticates, and
+//! unset again once it has left (`powerFor`); the rules are sent again
+//! whenever it changes.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -48,6 +54,12 @@ const ENV_OUTDOOR = 2;
 
 /// The world's rules.
 pub const world = "00".*;
+/// The 6 GHz power types the firmware takes: unset, low power indoors,
+/// standard power, very low power.
+const POWER_UNSET = 0;
+const POWER_LPI = 2;
+const POWER_SP = 3;
+const POWER_VLP = 4;
 
 const entry_header = 16;
 const rule_header = 6;
@@ -169,7 +181,7 @@ fn sendCountry(work: *Work, code: [2]u8, env: u8, parts: *u8) mcu.Error!usize {
         payload[5] = env;
         payload[7] = if (answered) 1 else 0;
         @memcpy(payload[8..12], rule[0..4]);
-        payload[12] = 0;
+        payload[12] = work.power_type;
         // No machine's own country list: the firmware's for 6 GHz.
         payload[13] = 0xff;
         @memcpy(payload[set_clc_header..], data);
@@ -181,6 +193,31 @@ fn sendCountry(work: *Work, code: [2]u8, env: u8, parts: *u8) mcu.Error!usize {
         sent += 1;
     }
     return sent;
+}
+
+/// The power type of a 6 GHz operation's regulatory info: low power
+/// indoors (also where an indoor one enabled it), standard power (also an
+/// indoor one's), very low power; unset for any other, and for none.
+pub fn powerOf(regulatory: ?u8) u8 {
+    return switch (regulatory orelse return POWER_UNSET) {
+        0, 3 => POWER_LPI,
+        1, 4, 8 => POWER_SP,
+        2 => POWER_VLP,
+        else => POWER_UNSET,
+    };
+}
+
+/// The 6 GHz power type set for the access point `target` the station
+/// joins (unset for one on another band, and with null once it has
+/// left), and the country's rules sent again where it changed.
+pub fn powerFor(work: *Work, target: ?*const scan.Network) void {
+    var wanted: u8 = POWER_UNSET;
+    if (target) |joined| {
+        if (joined.band == scan.BAND_6G) wanted = powerOf(joined.six_power);
+    }
+    if (wanted == work.power_type) return;
+    work.power_type = wanted;
+    tell(work) catch say(work.sys, "the country's rules could not be sent again", .{});
 }
 
 /// The parts of 6 GHz the firmware's answer opens (a bit each, UNII-5 in
@@ -272,4 +309,14 @@ test "the 6 GHz channels the parts open" {
     // UNII-7 and 8 shut: 185 (6875 MHz) sits on their border and is shut.
     const low = sixOpen(0b111);
     try testing.expectEqual(@as(u8, 113), scan.sixChannel(63 - @clz(low)));
+}
+
+test "the 6 GHz power type of an access point's regulatory info" {
+    try testing.expectEqual(@as(u8, POWER_LPI), powerOf(0));
+    try testing.expectEqual(@as(u8, POWER_LPI), powerOf(3));
+    try testing.expectEqual(@as(u8, POWER_SP), powerOf(1));
+    try testing.expectEqual(@as(u8, POWER_SP), powerOf(8));
+    try testing.expectEqual(@as(u8, POWER_VLP), powerOf(2));
+    try testing.expectEqual(@as(u8, POWER_UNSET), powerOf(7));
+    try testing.expectEqual(@as(u8, POWER_UNSET), powerOf(null));
 }

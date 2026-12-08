@@ -12,7 +12,8 @@
 //! network and what it can do as far as the network does it too: the
 //! access point's own rates, HT if the access point does HT, QoS if it
 //! does QoS, and the RSN element wpa.library made for a protected one -
-//! with H2E's RSN extension element after HT's.
+//! with H2E's RSN extension element after HT's, and OWE's public key
+//! after that.
 //!
 //! **Protected management frames.** Once a network that agreed on them
 //! has the pairwise key in, the station's leave and its action frames go
@@ -33,7 +34,10 @@
 //! beamformee, uplink MU, 1024-QAM in a part of the channel - with no
 //! wider channel, the largest part a DCM frame of its takes 242 tones,
 //! and the padding after a frame the nominal 16 us rather than
-//! thresholds. The element goes after the RSN extension element. VHT is
+//! thresholds. The element goes after the RSN extension element. On
+//! 6 GHz, where there is no HT, HE comes alone, with the HE 6 GHz band
+//! capabilities element after HE's saying what HT's would: the aggregate
+//! and the streams' power save as on the other bands. VHT is
 //! not offered: its frames are 80 MHz wide at the least, and the station
 //! listens on 20, so nothing reaches it wider than that.
 //!
@@ -112,6 +116,13 @@ const MCS_TX_DEFINED: u8 = 0x01;
 
 const EID_EXTENSION = 255;
 const EXT_HE_CAPABILITIES = 35;
+const EXT_HE_6GHZ_CAPABILITIES = 59;
+/// The station's HE 6 GHz band capabilities, as its HT ones are on the
+/// other bands: no spacing needed between an aggregate's frames,
+/// aggregates up to 64 KiB, MPDUs up to 3895 bytes, no power save of the
+/// streams, and the antenna pattern the same from one frame to the next
+/// both ways.
+pub const he_6ghz_capabilities: u16 = (3 << 3) | (3 << 9) | 0x1000 | 0x2000;
 /// The station's HE MAC capabilities: HE's HT control field, padding of
 /// 16 us after a trigger frame, operating mode control, the longest
 /// aggregate (2^23 bytes), A-MSDUs inside A-MPDUs.
@@ -170,6 +181,9 @@ pub const Asked = struct {
     /// The elements wpa.library put after it - H2E's RSN extension
     /// element - which go after HT's.
     extension: []const u8 = &.{},
+    /// What the key management adds after those (AssociationElements):
+    /// OWE's public key.
+    more: []const u8 = &.{},
     /// HT, with this many streams.
     ht: bool = false,
     streams: u8 = 1,
@@ -181,11 +195,11 @@ pub const Asked = struct {
 /// The association request for `target`: its length, 0 if it does not
 /// fit `into`.
 pub fn associationRequest(into: []u8, target: *const scan.Network, own: *const [6]u8, asked: Asked) usize {
-    if (into.len < 256 + asked.element.len + asked.extension.len) return 0;
+    if (into.len < 256 + asked.element.len + asked.extension.len + asked.more.len) return 0;
     header(into, FC_ASSOC_REQUEST, &target.bssid, own);
     var capability: u16 = CAPABILITY_ESS;
     if (target.privacy) capability |= CAPABILITY_PRIVACY;
-    if (!target.onFive()) capability |= target.capability & (CAPABILITY_SHORT_PREAMBLE | CAPABILITY_SHORT_SLOT);
+    if (target.onTwo()) capability |= target.capability & (CAPABILITY_SHORT_PREAMBLE | CAPABILITY_SHORT_SLOT);
     mcu.put16(into.ptr, header_bytes, capability);
     mcu.put16(into.ptr, header_bytes + 2, listen_interval);
     var at: usize = header_bytes + 4;
@@ -207,7 +221,14 @@ pub fn associationRequest(into: []u8, target: *const scan.Network, own: *const [
     }
     @memcpy(into[at..][0..asked.extension.len], asked.extension);
     at += asked.extension.len;
-    if (asked.he) at += heCapabilities(into[at..][0..he_element_bytes], target.onFive(), asked.streams);
+    @memcpy(into[at..][0..asked.more.len], asked.more);
+    at += asked.more.len;
+    if (asked.he) at += heCapabilities(into[at..][0..he_element_bytes], !target.onTwo(), asked.streams);
+    if (asked.he and target.band == scan.BAND_6G) {
+        var six = [3]u8{ EXT_HE_6GHZ_CAPABILITIES, 0, 0 };
+        mcu.put16(&six, 1, he_6ghz_capabilities);
+        at = element(into, at, EID_EXTENSION, &six);
+    }
     // The WMM information element: version 1, no power save of its own.
     if (asked.qos) at = element(into, at, EID_VENDOR, &[_]u8{ 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 });
     return at;
@@ -412,7 +433,7 @@ const RATE_MODE_OFDM: u16 = 1 << 6;
 /// The network's rates as bits over its band's rates; only the ones
 /// every station must have, with `basic`.
 pub fn rateBits(target: *const scan.Network, basic: bool) u16 {
-    const table: []const u8 = if (target.onFive()) &rates_5g else &rates_2g4;
+    const table: []const u8 = if (target.onTwo()) &rates_2g4 else &rates_5g;
     var bits: u16 = 0;
     for (target.rateList()) |rate| {
         if (basic and rate & 0x80 == 0) continue;
@@ -428,7 +449,7 @@ pub fn rateBits(target: *const scan.Network, basic: bool) u16 {
 pub fn managementRate(target: *const scan.Network) u16 {
     const basic = rateBits(target, true);
     const lowest: u16 = if (basic == 0) 0 else @ctz(basic);
-    if (target.onFive()) return RATE_MODE_OFDM | ofdm_index[@min(lowest, ofdm_index.len - 1)];
+    if (!target.onTwo()) return RATE_MODE_OFDM | ofdm_index[@min(lowest, ofdm_index.len - 1)];
     if (lowest < 4) return lowest;
     return RATE_MODE_OFDM | ofdm_index[lowest - 4];
 }
@@ -555,6 +576,38 @@ test "the association request: name, rates split, the RSN element, HT, H2E's ext
     try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&out, at + 20));
     try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&out, at + 22));
     try testing.expectEqual(EID_VENDOR, out[at + he_element_bytes]);
+
+    // OWE's public key after the extension.
+    const owe = [_]u8{ 255, 3, 32, 19, 0 };
+    const with_owe = associationRequest(&out, &network, &test_own, .{ .element = &rsn, .extension = &extension, .more = &owe, .ht = true, .streams = 2, .qos = true });
+    try testing.expectEqual(length + owe.len, with_owe);
+    try testing.expectEqualSlices(u8, &(extension ++ owe), out[at - 3 ..][0..8]);
+    try testing.expectEqual(EID_VENDOR, out[at + owe.len]);
+}
+
+test "the association request on 6 GHz: OFDM's rates, no HT, HE and its 6 GHz band capabilities" {
+    var network = testNetwork(37);
+    network.band = scan.BAND_6G;
+    network.capability |= CAPABILITY_SHORT_PREAMBLE;
+    const rsn = [_]u8{ 48, 2, 1, 0 };
+    var out: [512]u8 = undefined;
+    const length = associationRequest(&out, &network, &test_own, .{ .element = &rsn, .streams = 2, .qos = true, .he = true });
+    try testing.expect(mcu.get16(&out, header_bytes) & CAPABILITY_SHORT_PREAMBLE == 0);
+    var at: usize = header_bytes + 4 + 6;
+    try testing.expectEqual(EID_RATES, out[at]);
+    try testing.expectEqual(@as(u8, 8), out[at + 1]);
+    at += 10;
+    try testing.expectEqualSlices(u8, &rsn, out[at..][0..4]);
+    at += 4;
+    try testing.expectEqualSlices(u8, &.{ EID_EXTENSION, 22, EXT_HE_CAPABILITIES }, out[at..][0..3]);
+    try testing.expectEqual(@as(u8, HE_RU_MAPPING_5G), out[at + 9]);
+    at += he_element_bytes;
+    try testing.expectEqualSlices(u8, &.{ EID_EXTENSION, 3, EXT_HE_6GHZ_CAPABILITIES, 0x18, 0x36 }, out[at..][0..5]);
+    at += 5;
+    try testing.expectEqual(EID_VENDOR, out[at]);
+    try testing.expectEqual(at + 9, length);
+    // Its management frames at 6 Mbit/s, OFDM.
+    try testing.expectEqual(RATE_MODE_OFDM | 11, managementRate(&network));
 }
 
 test "the HE MCS map: MCS 0 to 11 on each stream there is" {

@@ -46,8 +46,8 @@
 //! management a network asks for, and a list of networks is little use
 //! without it. S2INFO_Bands is this system's too: S2INFO_Band names a
 //! radio mode (S2BAND_*), not the part of the spectrum a station may join
-//! on, which is what a choice between a network's 2.4 and 5 GHz access
-//! points needs.
+//! on, which is what a choice between a network's 2.4, 5 and 6 GHz
+//! access points needs.
 
 const tagitem = @import("../libs/utility/tagitem.zig");
 const TAG_USER = tagitem.TAG_USER;
@@ -179,10 +179,11 @@ pub const S2BAND_B: u32 = 1;
 pub const S2BAND_G: u32 = 2;
 pub const S2BAND_N: u32 = 3;
 
-// Bands of the spectrum, for S2INFO_Bands: 2.4 GHz (channels 1 to 14)
-// and 5 GHz.
+// Bands of the spectrum, for S2INFO_Bands: 2.4 GHz (channels 1 to 14),
+// 5 GHz and 6 GHz.
 pub const S2BANDF_2GHZ: u32 = 1 << 0;
 pub const S2BANDF_5GHZ: u32 = 1 << 1;
+pub const S2BANDF_6GHZ: u32 = 1 << 2;
 
 // Network topologies.
 pub const S2PORT_MANAGED: u32 = 7;
@@ -200,6 +201,9 @@ pub const S2AUTH_WPA2_WPA3_PSK: u32 = 6;
 pub const S2AUTH_ENTERPRISE: u32 = 7;
 /// Anything else.
 pub const S2AUTH_OTHER: u32 = 8;
+/// Open, but with a key the station and the access point make between
+/// them, which encrypts the traffic (OWE, Enhanced Open): no passphrase.
+pub const S2AUTH_OWE: u32 = 9;
 
 /// struct Sana2SignalQuality: in dBm.
 pub const Sana2SignalQuality = extern struct {

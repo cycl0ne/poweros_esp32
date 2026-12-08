@@ -10,13 +10,17 @@
 //! and QoS, and the signal it was heard at; and it is ended when the
 //! station leaves. With HE the firmware is given the access point's HE
 //! capabilities twice, as the firmware's own bits and as the element's
-//! bytes, with the MCS it takes on up to 80 MHz. Every entry is a station record: a header, then records of
+//! bytes, with the MCS it takes on up to 80 MHz. On 6 GHz, where there is
+//! no HT, its HE 6 GHz band capabilities stand for HT's: a record of their
+//! own beside HE's, and the table entry's HT and VHT parts - the
+//! aggregate's length and spacing - made from them. Every entry is a station record: a header, then records of
 //! their own (TLVs, each a tag and a length that counts its header), the
 //! last of them the chip's table entry with records of its own inside.
 //! Its table entry has data frames' headers made Ethernet ones both ways.
 //!
 //! **The network** is told the firmware once the station is associated:
-//! the access point's address, how often it beacons, QoS, with HE the
+//! the access point's address, how often it beacons, its band's modes
+//! (6 GHz's are 5 GHz's and a bit of their own), QoS, with HE the
 //! padding after a triggered frame, the duration above which RTS goes
 //! first, the station's MCS and the network's BSS colour, the channel -
 //! and that the firmware is to watch its beacons, drop every other
@@ -60,7 +64,8 @@ pub const WCID_STATION: u16 = station.WCID_STATION;
 pub const Facts = struct {
     bssid: [6]u8 = @splat(0),
     channel: u8 = 0,
-    five: bool = false,
+    /// Its band (scan.BAND_*).
+    band: u8 = scan.BAND_2G4,
     /// The station's number in the network: 0 until it is associated.
     aid: u16 = 0,
     qos: bool = false,
@@ -89,6 +94,9 @@ pub const Facts = struct {
     he_rts: u16 = 0,
     color: u8 = 0,
     color_on: bool = false,
+    /// On 6 GHz, its HE 6 GHz band capabilities, which stand for HT's
+    /// there: the aggregate's spacing and length, its streams' power save.
+    six_cap: u16 = 0,
     beacon_interval: u16 = 100,
     dtim: u8 = 1,
     /// The signal it was heard at, as the chip counts it: half a dB a
@@ -97,12 +105,13 @@ pub const Facts = struct {
 };
 
 /// The facts a network heard gives; its HT ones as far as the station
-/// does them, and HE where it has HT and QoS too.
+/// does them, and HE where it has HT and QoS too - on 6 GHz, which has
+/// no HT, QoS alone.
 pub fn factsOf(target: *const scan.Network, streams: u8) Facts {
     var facts = Facts{
         .bssid = target.bssid,
         .channel = target.channel,
-        .five = target.onFive(),
+        .band = target.band,
         .qos = target.wmm,
         .rates = frames.rateBits(target, false),
         .basic = frames.rateBits(target, true),
@@ -115,8 +124,10 @@ pub fn factsOf(target: *const scan.Network, streams: u8) Facts {
         facts.ampdu = target.ht_cap[2] & 0x1f;
         for (0..@min(streams, 4)) |stream| facts.mcs[stream] = target.ht_cap[3 + stream];
     }
-    if (facts.ht and target.doesHe()) {
+    const six = target.band == scan.BAND_6G;
+    if ((facts.ht or (six and target.wmm)) and target.doesHe()) {
         facts.he = true;
+        if (six) facts.six_cap = target.six_cap;
         @memcpy(&facts.he_mac, target.he_cap[0..6]);
         @memcpy(&facts.he_phy, target.he_cap[6..17]);
         facts.he_mcs = mcu.get16(&target.he_cap, 17);
@@ -151,10 +162,12 @@ const STA_REC_HT = 9;
 const STA_REC_WTBL = 13;
 const STA_REC_HE = 14;
 const STA_REC_PHY = 0x15;
+const STA_REC_HE_6G = 0x17;
 const STA_REC_HE_V2 = 0x19;
 const WTBL_GENERIC = 0;
 const WTBL_RX = 1;
 const WTBL_HT = 2;
+const WTBL_VHT = 3;
 const WTBL_HDR_TRANS = 6;
 const WTBL_SMPS = 13;
 const WTBL_RESET_AND_SET = 1;
@@ -188,6 +201,14 @@ const PHY_TYPE_OFDM: u8 = 1 << 3;
 const PHY_TYPE_HT: u8 = 1 << 4;
 const PHY_TYPE_VHT: u8 = 1 << 5;
 const PHY_TYPE_HE: u8 = 1 << 6;
+
+/// The HE 6 GHz band capabilities' fields: the least spacing between an
+/// aggregate's frames, the largest aggregate's exponent, the streams'
+/// power save (1: dynamic).
+const SIX_MIN_SPACING: u16 = 0x0007;
+const SIX_AMPDU_EXPONENT: u16 = 0x0038;
+const SIX_SM_POWER_SAVE: u16 = 0x0600;
+const SIX_SM_DYNAMIC: u16 = 0x0200;
 
 /// A station record being made in the worker's scratch.
 const Record = struct {
@@ -391,13 +412,19 @@ fn accessPointRecord(work: *Work, facts: *const Facts, state: u8) Error!void {
     }
     const he = facts.he and state == STATE_ASSOC;
     if (he) heRecords(&record, facts);
+    const six = he and facts.band == scan.BAND_6G;
+    if (six) {
+        const capabilities = record.add(STA_REC_HE_6G, 8);
+        mcu.put16(capabilities.ptr, 4, facts.six_cap);
+    }
+    const two = facts.band == scan.BAND_2G4;
     const phy = record.add(STA_REC_PHY, 12);
     mcu.put16(phy.ptr, 4, facts.basic);
-    phy[6] = (if (facts.five) PHY_TYPE_OFDM else PHY_TYPE_HR_DSSS | PHY_TYPE_ERP) | (if (ht) PHY_TYPE_HT else 0) | if (he) PHY_TYPE_HE else 0;
+    phy[6] = (if (two) PHY_TYPE_HR_DSSS | PHY_TYPE_ERP else PHY_TYPE_OFDM) | (if (ht) PHY_TYPE_HT else 0) | if (he) PHY_TYPE_HE else 0;
     if (ht) phy[7] = facts.ampdu;
     phy[9] = facts.rcpi;
     const rates = record.add(STA_REC_RA, 16);
-    const legacy: u16 = if (facts.five) facts.rates << 6 else (facts.rates & 0xf) | (facts.rates >> 4) << 6;
+    const legacy: u16 = if (two) (facts.rates & 0xf) | (facts.rates >> 4) << 6 else facts.rates << 6;
     mcu.put16(rates.ptr, 4, legacy);
     if (ht) @memcpy(rates[6..16], &facts.mcs);
     const status = record.add(STA_REC_STATE, 12);
@@ -421,8 +448,18 @@ fn accessPointRecord(work: *Work, facts: *const Facts, state: u8) Error!void {
         entry_ht[6] = facts.ampdu & 0x03;
         entry_ht[7] = (facts.ampdu >> 2) & 0x07;
     }
+    if (six) {
+        // HT's part from the 6 GHz band capabilities, and VHT's on.
+        const entry_ht = record.addInEntry(WTBL_HT, 12);
+        entry_ht[4] = 1;
+        entry_ht[6] = @intCast((facts.six_cap & SIX_AMPDU_EXPONENT) >> 3);
+        entry_ht[7] = @intCast(facts.six_cap & SIX_MIN_SPACING);
+        const entry_vht = record.addInEntry(WTBL_VHT, 12);
+        entry_vht[6] = 1;
+    }
     const smps = record.addInEntry(WTBL_SMPS, 8);
-    smps[4] = @intFromBool(ht and frames.dynamicPowerSave(facts.ht_info));
+    const dynamic = if (six) facts.six_cap & SIX_SM_POWER_SAVE == SIX_SM_DYNAMIC else ht and frames.dynamicPowerSave(facts.ht_info);
+    smps[4] = @intFromBool(dynamic);
     try record.send(work);
 }
 
@@ -533,11 +570,24 @@ const BSS_INFO_PS = 21;
 const PS_AWAKE = 0;
 const BSS_INFO_BCNFT = 22;
 /// The modes the band's radio has, and the kinds of transmission it
-/// knows outside HT, as the firmware numbers them.
+/// knows outside HT, as the firmware numbers them: 6 GHz's modes are 5
+/// GHz's and the extension's 6 GHz bit, and it has neither HT nor VHT.
 const PHY_MODE_2G4: u8 = 0x4e;
 const PHY_MODE_5G: u8 = 0xb1;
+const PHY_MODE_EXT_6G: u8 = 0x01;
 const NONHT_2G4: u16 = PHY_TYPE_HR_DSSS | PHY_TYPE_ERP | PHY_TYPE_HT | PHY_TYPE_HE;
 const NONHT_5G: u16 = PHY_TYPE_OFDM | PHY_TYPE_HT | PHY_TYPE_VHT | PHY_TYPE_HE;
+const NONHT_6G: u16 = PHY_TYPE_OFDM | PHY_TYPE_HE;
+
+/// The band as the network's channel record numbers it: 2.4 GHz 0, 5 GHz
+/// 1, 6 GHz 3.
+fn channelBand(band: u8) u8 {
+    return switch (band) {
+        scan.BAND_6G => 3,
+        scan.BAND_5G => 1,
+        else => 0,
+    };
+}
 
 /// The network told the firmware, or that the station is off it; then
 /// the channel it is on.
@@ -552,9 +602,14 @@ fn network(work: *Work, facts: *const Facts, on: bool) Error!void {
     mcu.put16(&basic, 24, WCID_STATION);
     mcu.put16(&basic, 26, facts.beacon_interval);
     basic[28] = facts.dtim;
-    basic[29] = if (facts.five) PHY_MODE_5G else PHY_MODE_2G4;
+    basic[29] = if (facts.band == scan.BAND_2G4) PHY_MODE_2G4 else PHY_MODE_5G;
     mcu.put16(&basic, 30, WCID_STATION);
-    mcu.put16(&basic, 32, if (facts.five) NONHT_5G else NONHT_2G4);
+    mcu.put16(&basic, 32, switch (facts.band) {
+        scan.BAND_6G => NONHT_6G,
+        scan.BAND_5G => NONHT_5G,
+        else => NONHT_2G4,
+    });
+    if (facts.band == scan.BAND_6G) basic[34] = PHY_MODE_EXT_6G;
     mcu.put16(&basic, 36, BSS_INFO_QBSS);
     mcu.put16(&basic, 38, 8);
     basic[40] = @intFromBool(facts.qos);
@@ -589,7 +644,7 @@ fn network(work: *Work, facts: *const Facts, on: bool) Error!void {
     channel[12] = @popCount(station.chainMask(work));
     channel[13] = station.chainMask(work);
     channel[14] = 1; // short slot
-    channel[17] = @intFromBool(facts.five);
+    channel[17] = channelBand(facts.band);
     try station.uni(work, mcu.UNI_BSS_INFO_UPDATE, &channel);
 }
 
@@ -622,7 +677,8 @@ pub fn requestChannel(work: *Work, facts: *const Facts, token: u8, ms: u32) Erro
     mcu.put16(&payload, 6, 24);
     payload[9] = token;
     payload[10] = facts.channel;
-    payload[12] = if (facts.five) scan.BAND_5G else scan.BAND_2G4;
+    // The channel request numbers the bands as the scan does.
+    payload[12] = facts.band;
     payload[14] = facts.channel;
     payload[17] = facts.channel;
     payload[19] = ROC_JOIN;
@@ -676,7 +732,7 @@ test "the access point's facts: HT only with QoS, its MCS per stream" {
     target.ht_cap[2] = 0x17;
     @memset(target.ht_cap[3..5], 0xff);
     const facts = factsOf(&target, 2);
-    try testing.expect(facts.five and facts.ht and facts.qos);
+    try testing.expect(facts.band == scan.BAND_5G and facts.ht and facts.qos);
     try testing.expectEqual(@as(u8, 0x17), facts.ampdu);
     try testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0 }, facts.mcs[0..3]);
     target.wmm = false;
@@ -723,4 +779,19 @@ test "the access point's HE: with HT and QoS, its operation's padding, RTS and c
     try testing.expectEqual(@as(u8, 0x22), scratch[36 + 10]);
     try testing.expectEqual(@as(u8, HE_PACKET_EXTENSION_16US), scratch[36 + 21]);
     try testing.expectEqual(@as(u16, 0xfffa), mcu.get16(&scratch, 36 + 22));
+}
+
+test "the access point's facts on 6 GHz: HE with QoS and no HT, its 6 GHz band capabilities" {
+    var target = scan.Network{ .band = scan.BAND_6G, .channel = 37, .wmm = true, .six_cap = 0x3618 };
+    target.he_cap_len = 6 + 11 + 4;
+    target.he_oper_seen = true;
+    const facts = factsOf(&target, 2);
+    try testing.expect(facts.he and !facts.ht);
+    try testing.expectEqual(scan.BAND_6G, facts.band);
+    try testing.expectEqual(@as(u16, 0x3618), facts.six_cap);
+    target.wmm = false;
+    try testing.expect(!factsOf(&target, 2).he);
+    try testing.expectEqual(@as(u8, 3), channelBand(scan.BAND_6G));
+    try testing.expectEqual(@as(u8, 1), channelBand(scan.BAND_5G));
+    try testing.expectEqual(@as(u8, 0), channelBand(scan.BAND_2G4));
 }

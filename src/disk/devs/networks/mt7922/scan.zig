@@ -42,13 +42,14 @@
 //! it is in, the 6 GHz channels its neighbour report names, and
 //! the RSN element whole, which says how it is protected and which
 //! joining it needs - and what a join asks of it: its rates, its HT
-//! capabilities, its HE capabilities and operation, whether it does QoS,
-//! how often it beacons. `Heard` keeps each access
+//! capabilities, its HE capabilities and operation, on 6 GHz its HE 6 GHz
+//! band capabilities and the power its operation says it sends at,
+//! whether it does QoS, how often it beacons. `Heard` keeps each access
 //! point once, at the strongest it was heard, and picks a network's best
-//! for a join among those on the bands asked for: the strongest, a 5 GHz
-//! one counted `five_bonus_db` stronger while it is heard well - it is the
-//! faster band, and the one a network with both steers its stations to.
-//! A 6 GHz access point is listed, not joined.
+//! for a join among those on the bands asked for: the strongest, one on
+//! 5 or 6 GHz counted `fast_bonus_db` stronger while it is heard well -
+//! they are the faster bands, and the ones a network on several steers
+//! its stations to.
 
 const sdk = @import("sdk");
 const wireless = sdk.devices.wireless;
@@ -273,13 +274,23 @@ pub const Network = struct {
     /// The start of its HE operation element's body, if it sends one.
     he_oper: [he_oper_bytes]u8 = @splat(0),
     he_oper_seen: bool = false,
+    /// Its HE 6 GHz band capabilities, on 6 GHz, where it sends no HT
+    /// capabilities: the spacing and the largest aggregate it takes, its
+    /// streams' power save; 0 for none.
+    six_cap: u16 = 0,
+    /// How its 6 GHz operation says it may send - the regulatory info: 0
+    /// low power indoors, 1 standard power, 2 very low power, ... - null
+    /// where it says nothing.
+    six_power: ?u8 = null,
 
     pub fn name(heard: *const Network) []const u8 {
         return heard.ssid[0..heard.ssid_len];
     }
 
-    pub fn onFive(heard: *const Network) bool {
-        return heard.band == BAND_5G;
+    /// Whether it is on 2.4 GHz: DSSS's rates beside OFDM's, the short
+    /// preamble and slot. On 5 and 6 GHz, OFDM's rates alone.
+    pub fn onTwo(heard: *const Network) bool {
+        return heard.band == BAND_2G4;
     }
 
     /// Whether it does HE: both its HE elements were heard.
@@ -287,11 +298,13 @@ pub const Network = struct {
         return heard.he_cap_len != 0 and heard.he_oper_seen;
     }
 
-    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any): a 6 GHz
-    /// one is on none.
+    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any).
     pub fn onBands(heard: *const Network, bands: u32) bool {
-        if (heard.band == BAND_6G) return false;
-        const band = if (heard.onFive()) wireless.S2BANDF_5GHZ else wireless.S2BANDF_2GHZ;
+        const band = switch (heard.band) {
+            BAND_6G => wireless.S2BANDF_6GHZ,
+            BAND_5G => wireless.S2BANDF_5GHZ,
+            else => wireless.S2BANDF_2GHZ,
+        };
         return bands == 0 or bands & band != 0;
     }
 
@@ -321,6 +334,7 @@ pub const Network = struct {
         if (psk and sae) return wireless.S2AUTH_WPA2_WPA3_PSK;
         if (sae) return wireless.S2AUTH_WPA3_PSK;
         if (psk) return if (heard.wpa) wireless.S2AUTH_WPA_WPA2_PSK else wireless.S2AUTH_WPA2_PSK;
+        if (offered.managements & wpa.WPA_AKM_OWE != 0) return wireless.S2AUTH_OWE;
         if (offered.managements & (wpa.WPA_AKM_IEEE8021X | wpa.WPA_AKM_IEEE8021X_SHA256 | wpa.WPA_AKM_FT_IEEE8021X) != 0) return wireless.S2AUTH_ENTERPRISE;
         return wireless.S2AUTH_OTHER;
     }
@@ -363,6 +377,9 @@ const EID_RSNXE = 244;
 const EID_EXTENSION = 255;
 const EXT_HE_CAPABILITIES = 35;
 const EXT_HE_OPERATION = 36;
+const EXT_HE_6GHZ_CAPABILITIES = 59;
+/// The regulatory info in a 6 GHz operation's control byte.
+const SIX_CONTROL_REGULATORY: u8 = 0x78;
 /// The shortest HE capabilities body: MAC and PHY capabilities and the
 /// MCS maps for up to 80 MHz.
 const he_cap_least = 6 + 11 + 4;
@@ -458,7 +475,13 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
                 EXT_HE_OPERATION => if (size - 1 >= he_oper_bytes) {
                     @memcpy(&found.he_oper, body[1..][0..he_oper_bytes]);
                     found.he_oper_seen = true;
-                    if (named_channel == 0) named_channel = sixPrimary(body[1..]);
+                    if (sixOperation(body[1..])) |six| {
+                        if (named_channel == 0) named_channel = six[0];
+                        found.six_power = (six[1] & SIX_CONTROL_REGULATORY) >> 3;
+                    }
+                },
+                EXT_HE_6GHZ_CAPABILITIES => if (size - 1 >= 2) {
+                    found.six_cap = mcu.get16(body, 1);
                 },
                 else => {},
             },
@@ -476,16 +499,18 @@ pub fn readElements(found: *Network, elements: []const u8) u8 {
     return named_channel;
 }
 
-/// The primary channel of a 6 GHz access point's HE operation `oper`
-/// (after its extension number); 0 when it says none.
-fn sixPrimary(oper: []const u8) u8 {
+/// The 6 GHz operation information of an access point's HE operation
+/// `oper` (after its extension number): its primary channel, its control
+/// byte, its channel's centre segments and its least rate; null when it
+/// has none.
+fn sixOperation(oper: []const u8) ?*const [5]u8 {
     const params = @as(u32, oper[0]) | @as(u32, oper[1]) << 8 | @as(u32, oper[2]) << 16;
-    if (params & HE_OPER_6GHZ_INFO == 0) return 0;
+    if (params & HE_OPER_6GHZ_INFO == 0) return null;
     var at: usize = he_oper_bytes;
     if (params & HE_OPER_VHT_INFO != 0) at += 3;
     if (params & HE_OPER_CO_HOSTED != 0) at += 1;
-    if (at + 5 > oper.len) return 0;
-    return oper[at];
+    if (at + 5 > oper.len) return null;
+    return oper[at..][0..5];
 }
 
 /// The 6 GHz channels a reduced neighbour report names access points on,
@@ -588,15 +613,15 @@ pub const Heard = struct {
     }
 
     fn rank(known: *const Network) i32 {
-        const bonus: i32 = if (known.onFive() and known.signal >= five_well_dbm) five_bonus_db else 0;
+        const bonus: i32 = if (!known.onTwo() and known.signal >= fast_well_dbm) fast_bonus_db else 0;
         return @as(i32, known.signal) + bonus;
     }
 };
 
-/// How much stronger a 5 GHz access point counts, while it is heard at
-/// least this well.
-const five_bonus_db = 10;
-const five_well_dbm = -70;
+/// How much stronger a 5 or 6 GHz access point counts, while it is heard
+/// at least this well.
+const fast_bonus_db = 10;
+const fast_well_dbm = -70;
 
 fn isLetter(char: u8) bool {
     return char >= 'A' and char <= 'Z';
@@ -714,9 +739,20 @@ test "a 6 GHz beacon's elements: its country, its channel from the HE operation;
     try testing.expectEqualSlices(u8, "DE", &found.country);
     try testing.expectEqual(@as(u8, 0x04), found.country_env);
     // With the VHT operation and the co-hosted BSS before it.
-    const he_oper_more = [_]u8{ EID_EXTENSION, 1 + 6 + 3 + 1 + 5, EXT_HE_OPERATION, 0x00, 0xc0, 0x02, 0, 0, 0, 1, 2, 3, 9, 21, 0, 0, 0, 0 };
+    // Its power: low power indoors (0) in the control byte 0x03.
+    try testing.expectEqual(@as(?u8, 0), found.six_power);
+    // With the VHT operation and the co-hosted BSS before it, standard
+    // power; the HE 6 GHz band capabilities after it.
+    const he_oper_more = [_]u8{ EID_EXTENSION, 1 + 6 + 3 + 1 + 5, EXT_HE_OPERATION, 0x00, 0xc0, 0x02, 0, 0, 0, 1, 2, 3, 9, 21, 0x08, 0, 0, 0 };
+    const six_cap = [_]u8{ EID_EXTENSION, 3, EXT_HE_6GHZ_CAPABILITIES, 0x18, 0x36 };
     var other = Network{};
-    try testing.expectEqual(@as(u8, 21), readElements(&other, &he_oper_more));
+    try testing.expectEqual(@as(u8, 21), readElements(&other, &(he_oper_more ++ six_cap)));
+    try testing.expectEqual(@as(?u8, 1), other.six_power);
+    try testing.expectEqual(@as(u16, 0x3618), other.six_cap);
+    // A 5 GHz HE operation says no power.
+    var plain = Network{};
+    _ = readElements(&plain, &[_]u8{ EID_EXTENSION, 1 + 6, EXT_HE_OPERATION, 0, 0, 0, 0, 0, 0 });
+    try testing.expectEqual(@as(?u8, null), plain.six_power);
     // A 5 GHz access point's report: two on 5 GHz (class 128), one on
     // 6 GHz channel 37 (class 131) and three on 69 (class 134).
     const rnr = [_]u8{ EID_RNR, 4 + 2 * 13 + 4 + 13 + 4 + 3 * 13 } ++
@@ -742,9 +778,10 @@ test "a 6 GHz beacon's elements: its country, its channel from the HE operation;
     heard.add(weaker);
     try testing.expectEqual(five.six_named, heard.six_named);
     try testing.expectEqualSlices(u8, "DE", &heard.countryNamer().?.country);
-    // A 6 GHz access point is on no band a join asks for.
+    // A 6 GHz access point: on 6 GHz's band, and on any.
     found.band = BAND_6G;
-    try testing.expect(!found.onBands(0));
+    try testing.expect(found.onBands(0) and found.onBands(wireless.S2BANDF_6GHZ));
+    try testing.expect(!found.onBands(wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ));
 }
 
 test "the strongest access point of a network, or the one asked for" {
@@ -810,4 +847,19 @@ test "an access point only on the bands asked for" {
     try testing.expect(heard.strongest("net", wireless.S2BANDF_5GHZ, &wanted, null) == null);
     const refused = [6]u8{ 0, 0, 0, 0, 0, 1 };
     try testing.expectEqual(@as(u8, 36), heard.strongest("net", wireless.S2BANDF_5GHZ, null, &refused).?.channel);
+}
+
+test "a 6 GHz access point: joined on its band or any, counted stronger as a 5 GHz one is" {
+    var heard = Heard{};
+    for ([_]i8{ -50, -58 }, [_]u8{ BAND_2G4, BAND_6G }, 0..) |signal, band, index| {
+        var found = Network{ .signal = signal, .band = band, .channel = 5 };
+        found.bssid[5] = @intCast(index);
+        @memcpy(found.ssid[0..3], "net");
+        found.ssid_len = 3;
+        heard.add(found);
+    }
+    try testing.expectEqual(BAND_6G, heard.strongest("net", 0, null, null).?.band);
+    try testing.expectEqual(BAND_6G, heard.strongest("net", wireless.S2BANDF_6GHZ, null, null).?.band);
+    try testing.expectEqual(BAND_2G4, heard.strongest("net", wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ, null, null).?.band);
+    try testing.expect(heard.strongest("net", wireless.S2BANDF_5GHZ, null, null) == null);
 }

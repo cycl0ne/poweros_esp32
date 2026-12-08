@@ -186,6 +186,7 @@ pub fn authName(mode: usize) [*:0]const u8 {
         wireless.S2AUTH_WPA3_PSK => "WPA3",
         wireless.S2AUTH_WPA2_WPA3_PSK => "WPA2/WPA3",
         wireless.S2AUTH_ENTERPRISE => "enterprise",
+        wireless.S2AUTH_OWE => "OWE",
         else => "other",
     };
 }
@@ -241,8 +242,9 @@ pub const Network = struct {
         return text.untilNul(&network.ssid);
     }
 
+    /// Whether it is joined without a passphrase: open, or OWE.
     pub fn open(network: *const Network) bool {
-        return network.auth == wireless.S2AUTH_OPEN;
+        return network.auth == wireless.S2AUTH_OPEN or network.auth == wireless.S2AUTH_OWE;
     }
 };
 

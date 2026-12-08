@@ -267,6 +267,9 @@ pub const Work = struct {
     country: [2:0]u8 = "00".*,
     country_env: u8 = 0,
     six_open: u64 = 0,
+    /// The 6 GHz power type of the access point joined, as the country's
+    /// rules are sent with it (country.zig's `POWER_*`).
+    power_type: u8 = 0,
 
     /// A scan: whether one runs, its number, when it is given up, whether
     /// the firmware said it is done; the name it asks for; the 6 GHz
