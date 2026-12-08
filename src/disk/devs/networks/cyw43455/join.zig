@@ -99,7 +99,9 @@ pub fn scb(value: u32, address: *const [6]u8) [scb_bytes]u8 {
     return into;
 }
 
-/// A key's ciphers, as the firmware names them.
+/// A key's ciphers, as the firmware names them; none, with no key bytes,
+/// takes the key out.
+pub const ALGO_OFF: u32 = 0;
 pub const ALGO_TKIP: u32 = 2;
 pub const ALGO_AES_CCM: u32 = 4;
 

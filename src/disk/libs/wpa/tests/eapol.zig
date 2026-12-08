@@ -409,6 +409,62 @@ test "a forged replay counter does not stall the handshake" {
     try joined.rig.deinit();
 }
 
+test "message 1 sent again before message 3 keeps the station's nonce" {
+    var joined: Joined = undefined;
+    try upToMessage2(&joined);
+    const ap = &joined.ap;
+
+    // Message 2 was late: the access point sends message 1 again, with a
+    // newer replay counter. The station answers with the same nonce, so a
+    // message 3 made from either message 2 is under the same key.
+    const first = ap.snonce_given;
+    ap.snonce_given = @splat(0x6E);
+    var msg: [rx_max]u8 = undefined;
+    var length = apFrame(ap, &msg, message1_info, false, &.{});
+    joined.hs.rx(msg[0..length]);
+    try checkReply(&joined, 14 + header_bytes + ap.sta_rsn_len);
+    try testing.expectEqualSlices(u8, &first, ap.last[14 + off_nonce ..][0..32]);
+    joined.hs.confirmSent();
+
+    // The access point goes on with the first message 2's key.
+    ap.snonce_given = first;
+    length = try joined.message3(&msg, &.{});
+    joined.hs.rx(msg[0..length]);
+    joined.hs.confirmSent();
+    try testing.expectEqualSlices(u8, &ap.ptk.tk, &ap.installed_ptk.?);
+    try testing.expect(ap.is_authorized);
+    try joined.rig.deinit();
+}
+
+test "a handshake started afresh with the replay counter at 1 is answered" {
+    var joined: Joined = undefined;
+    try upToMessage2(&joined);
+    const ap = &joined.ap;
+    var msg: [rx_max]u8 = undefined;
+    var length = try joined.message3(&msg, &.{});
+    joined.hs.rx(msg[0..length]);
+    joined.hs.confirmSent();
+    try testing.expect(ap.is_authorized);
+
+    // The access point takes the station for newly associated and starts
+    // again from counter 1, with a fresh nonce of its own.
+    ap.replay = 0;
+    ap.anonce = @splat(0xA1);
+    ap.snonce_given = @splat(0x4F);
+    ap.installed_ptk = null;
+    try testing.expect(keys.pairwiseTransient(ap.cb, &ap.pmk_key, &ap.aa, &ap.spa, &ap.anonce, &ap.snonce_given, &ap.ptk));
+    ap.last_len = 0;
+    length = apFrame(ap, &msg, message1_info, false, &.{});
+    joined.hs.rx(msg[0..length]);
+    try checkReply(&joined, 14 + header_bytes + ap.sta_rsn_len);
+    joined.hs.confirmSent();
+    length = try joined.message3(&msg, &.{});
+    joined.hs.rx(msg[0..length]);
+    joined.hs.confirmSent();
+    try testing.expectEqualSlices(u8, &ap.ptk.tk, &ap.installed_ptk.?);
+    try joined.rig.deinit();
+}
+
 test "a handshake started over does not install the abandoned group key" {
     var joined: Joined = undefined;
     try upToMessage2(&joined);

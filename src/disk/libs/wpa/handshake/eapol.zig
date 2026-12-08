@@ -18,7 +18,9 @@
 //! installs it and answers.
 //!
 //! A frame is dropped, and the access point sends it again or gives up,
-//! when its replay counter is not newer than the last accepted, its MIC
+//! when its replay counter is not newer than the last accepted - message
+//! 1 aside, which has no MIC and starts the handshake over from its own
+//! counter - its MIC
 //! does not match, or it uses a key descriptor other than the one
 //! WPA2-Personal defines (HMAC-SHA1 for the MIC, AES key wrap for the key
 //! data). A message 3 whose RSN element differs from the beacon's is a
@@ -167,6 +169,15 @@ pub fn Handshake(comptime Env: type) type {
         ptk_set: bool = false,
         /// The station's nonce, for the MIC of message 2 and message 4.
         snonce: [nonce_bytes]u8 = @splat(0),
+        /// Whether the next message 1 takes a fresh nonce: the first of a
+        /// join, and the first after a message 3 has been answered. A
+        /// message 1 sent again before that - the access point had no
+        /// message 2 in time, or had it late - keeps the nonce, as
+        /// wpa_supplicant keeps it (its renew_snonce): the access point
+        /// may go on with the message 2 it did get, and message 3 would
+        /// then be under a key the station no longer has, dropped until
+        /// the access point gives up with reason 15.
+        renew_snonce: bool = true,
         /// The last replay counter accepted, big-endian.
         replay: [8]u8 = @splat(0),
         have_replay: bool = false,
@@ -276,13 +287,24 @@ pub fn Handshake(comptime Env: type) type {
         }
 
         fn onMessage1(self: *Self, frame: []const u8) void {
-            if (!self.replayFresh(frame)) return;
+            // Taken whatever its replay counter: an access point that
+            // starts the handshake afresh - for a station it takes for
+            // newly associated, after the firmware associated again by
+            // itself - counts from 1 again, and a message 1 dropped for
+            // that is sent again and dropped until the access point gives
+            // up with reason 15. It carries no MIC, so the counter proves
+            // nothing of it; what it starts ends only with a message 3
+            // under the pairwise master key, and its counter becomes the
+            // last taken, which that message 3's must pass.
             // The access point is starting the handshake over: the keys an
             // earlier attempt left waiting belong to a pairwise key that
             // is about to be replaced, and must not be installed.
             self.pending = null;
             self.ptk_set = false;
-            Env.nonce(self.env, &self.snonce);
+            if (self.renew_snonce) {
+                Env.nonce(self.env, &self.snonce);
+                self.renew_snonce = false;
+            }
             const anonce = frame[off_nonce .. off_nonce + nonce_bytes];
             if (!keys.pairwiseTransient(Env.crypto(self.env), Env.pmk(self.env), Env.authenticator(self.env), Env.supplicant(self.env), anonce[0..nonce_bytes], &self.snonce, &self.ptk)) {
                 return Env.leave(self.env, reason_unspecified);
@@ -315,6 +337,9 @@ pub fn Handshake(comptime Env: type) type {
             var pending: Pending = .{ .gtk = @splat(0), .gtk_len = gtk.key.len, .gtk_index = gtk.index, .gtk_tx = gtk.tx, .rsc = frame[off_rsc .. off_rsc + 6][0..6].* };
             @memcpy(pending.gtk[0..gtk.key.len], gtk.key);
             self.pending = pending;
+            // The next handshake - a rekey, or this one started over -
+            // takes a fresh nonce.
+            self.renew_snonce = true;
             self.sendMessage4();
         }
 
