@@ -243,6 +243,12 @@ const Writer = struct {
 /// computed-value time. `depth` is how deep `text` itself stands: 0 for
 /// a declaration's value.
 pub fn substitute(memory: Memory, text: []const u8, resolver: Resolver, out: *List(u8), depth: u32) Error!bool {
+    if (!mayName(text)) {
+        // Nothing to put in: the text as it is.
+        var w = Writer{ .memory = memory, .out = out };
+        try w.bytes(text);
+        return !w.too_long;
+    }
     var values = syntax.read(memory, text, .{}) catch return error.OutOfMemory;
     defer values.deinit(memory);
     var w = Writer{ .memory = memory, .out = out };
@@ -272,6 +278,19 @@ fn substituteRange(values: *const syntax.Values, range: syntax.Range, from: u32,
     }
     try copyText(values, at, to, w);
     return true;
+}
+
+/// Whether `text` may hold a `var()` or `env()`: a function token is its
+/// name and a `(` after it, so one of them is `var(` or `env(` written
+/// out in any case, or its name has an escape in it.
+fn mayName(text: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, text, '\\') != null) return true;
+    var at: usize = 3;
+    while (std.mem.indexOfScalarPos(u8, text, at, '(')) |paren| : (at = paren + 1) {
+        const name = text[paren - 3 .. paren];
+        if (std.ascii.eqlIgnoreCase(name, "var") or std.ascii.eqlIgnoreCase(name, "env")) return true;
+    }
+    return false;
 }
 
 fn isSubstitution(name: []const u8) bool {

@@ -1306,3 +1306,49 @@ test "a walk begun again (1.14): RestartCascade keeps the styles, the same style
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+test "custom properties styled again: the same values in the group they were in, and with a sheet added that registers one, its initial value too" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "html { --a: 1px; --b: var(--a) x } p { --c: y }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p", .flags = .{ .empty = true } };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    const p_style = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqualStrings("1px x", customOf(p_style, "--b").?);
+    try testing.expectEqualStrings("y", customOf(p_style, "--c").?);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // Styled again, each one's custom properties worked out anew: the
+    // groups they were in.
+    cb.RestartCascade(cascade);
+    try testing.expect(cb.StyleElement(cascade, &html).?.custom == root.custom);
+    try testing.expect(cb.StyleElement(cascade, &p).?.custom == p_style.custom);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // A sheet that registers --d: the same values, with its initial
+    // value, in new groups.
+    const more = "@property --d { syntax: '<length>'; inherits: true; initial-value: 3px }";
+    const registers = cb.ParseSheetTagList(more, more.len, null).?;
+    try testing.expect(cb.AddSheet(cascade, registers));
+    cb.RestartCascade(cascade);
+    const again = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqualStrings("3px", customOf(again, "--d").?);
+    try testing.expectEqualStrings("1px x", customOf(again, "--b").?);
+    const p_again = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqualStrings("3px", customOf(p_again, "--d").?);
+    try testing.expectEqualStrings("y", customOf(p_again, "--c").?);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(registers);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}

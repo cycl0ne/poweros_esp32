@@ -41,7 +41,17 @@
 //! html.library 1.16) Of the thirty links, where each damaged - only
 //! what changed, where only what is drawn changed -: how large that was
 //! on average, how long it took to draw it again into the view, and how
-//! long the view drawn whole there. With each the time, and
+//! long the view drawn whole there. (1.5, with html.library 1.20) A
+//! page that moves: sixty frames of its animations (`AnimatePage`), and
+//! where each damaged, drawn as html.datatype 2.9 drew it - the rows of
+//! tiles it touches drawn again - and, where it moved only the boxes that
+//! move (`MovedPart`), as 2.10 does: those (`HDPL_MOVING`) and what is
+//! bound drawn over the tiles as they are; each view of the wheel put
+//! together from tiles held against it drawn whole, pixel by pixel; and
+//! each of the thirty links hovered again, the view before drawn whole
+//! and where it damaged drawn again over it, held against the view after
+//! drawn whole.
+//! With each the time, and
 //! what the page keeps:
 //! the memory free before it was made less the memory free after - its
 //! sheets, styles, boxes, display list, fonts and pictures - and,
@@ -70,7 +80,7 @@ const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLTime";
-const VERSION_STRING = "\x00$VER: HTMLTime 1.4 (07.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLTime 1.5 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/M/A,ROUNDS/K/N,XML/S,PAGE/S,WIDTH/K/N,HEIGHT/K/N";
@@ -111,11 +121,14 @@ const MSG_HOVER = "  a link hovered and left: in %lu and %lu us\n";
 const MSG_LINKS = "  %lu links hovered one after another: %lu changed nothing drawn, %lu drawn again; %lu us on average, %lu at most\n";
 const MSG_NOLINK = "  no link to hover\n";
 const MSG_REDRAWN = "    where they damaged: %lu by %lu pixels on average, drawn again in %lu us; the view drawn whole there in %lu us\n";
+const MSG_HOVER_UNLIKE = "    drawn again where they damaged against drawn whole: %lu pixels unlike, in %lu of %lu\n";
 const MSG_WHEEL = "  the wheel down the page, %lu notches: drawn whole %lu us a notch, %lu at most\n";
 const MSG_TILED = "    in tiles: %lu us a notch, %lu at most; %lu tiles drawn, %lu KB\n";
+const MSG_UNLIKE = "    put together against drawn whole: %lu pixels unlike, in %lu of %lu views\n";
 const MSG_NOTILES = "    not in tiles: the page may not be drawn in parts\n";
 const MSG_NOTILEROOM = "    not in tiles: no room for them\n";
 const MSG_GONE = "  disposed of: %lu KB not given back\n";
+const MSG_FRAMES = "  its animations, %lu frames: %lu us a frame; %lu drew again, the rows of tiles they touch in %lu us; %lu moved only the boxes that move, those drawn over the tiles in %lu us\n";
 
 /// Microseconds of timer.device's E-clock.
 fn now(tb: *TimerBase) u64 {
@@ -168,6 +181,13 @@ fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, st
     var nothing: u64 = 0;
     var total: u64 = 0;
     var most: u64 = 0;
+    // Each hover again, untimed: the view before it drawn whole, the
+    // damage drawn again over it, held against the view after it drawn
+    // whole.
+    const check = Stage.make(show.gb, show);
+    defer if (check) |c| c.free(show.gb);
+    var unlike: u64 = 0;
+    var unlike_hovers: u64 = 0;
     for (links[0..@min(count, links.len)]) |link| {
         var damage: graphics.Rect = .{};
         const start = now(tb);
@@ -191,6 +211,19 @@ fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, st
         part_us += now(tb) - at;
         across += @intCast(damage.width());
         down += @intCast(damage.height());
+        if (check) |c| {
+            var again: graphics.Rect = .{};
+            _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, 0, &again);
+            drawView(hb, show, stage, page, y, 0, view);
+            again = .{};
+            _ = hb.SetNodeState(page, link, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, &again);
+            const redo = graphics.Rect{ .min_x = @max(again.min_x, 0), .min_y = @max(again.min_y, y), .max_x = @min(again.max_x, width), .max_y = @min(again.max_y, y + view) };
+            if (redo.max_x > redo.min_x and redo.max_y > redo.min_y) hb.DrawPage(page, stage.rp, 0, -y, &redo);
+            drawView(hb, show, c, page, y, 0, view);
+            const differ = unlikePixels(stage.surface, c.surface);
+            unlike += differ;
+            if (differ > 0) unlike_hovers += 1;
+        }
     }
     var damage: graphics.Rect = .{};
     _ = hb.SetNodeState(page, links[@min(count, links.len) - 1], html.HTMLSTATE_HOVER, 0, &damage);
@@ -198,7 +231,58 @@ fn hoverLinks(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, st
     _ = Printf(dl, MSG_LINKS, .{ hovered, nothing, hovered - nothing, total / hovered, most });
     const drawn = hovered - nothing;
     if (drawn > 0) _ = Printf(dl, MSG_REDRAWN, .{ across / drawn, down / drawn, part_us / drawn, whole_us / drawn });
+    if (drawn > 0 and check != null) _ = Printf(dl, MSG_HOVER_UNLIKE, .{ unlike, unlike_hovers, drawn });
 }
+
+/// Whether html.library draws the boxes that move apart (1.20).
+fn moves(hb: *HTMLBase) bool {
+    return hb.lib().revision >= 20 or hb.lib().version > html.HTML_VERSION;
+}
+
+/// The page's animations, `frame_count` frames of them as html.datatype
+/// shows them: each frame's time; where it damaged, the rows of tiles it
+/// touches drawn again, as 2.9 drew them; and where it moved only the
+/// boxes that move, those and what is bound drawn over the tiles as they
+/// are, as 2.10 does. Nothing said of a page that does not move.
+fn timeFrames(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, stage: Stage, page: *html.Page) void {
+    var damage: graphics.Rect = .{};
+    if (hb.AnimatePage(page, &damage) == 0) return;
+    const width: i32 = @intCast(show.width);
+    var frames: u64 = 0;
+    var frame_us: u64 = 0;
+    var drawn: u64 = 0;
+    var rows_us: u64 = 0;
+    var moved: u64 = 0;
+    var moving_us: u64 = 0;
+    while (frames < frame_count) {
+        damage = .{};
+        var start = now(tb);
+        const next = hb.AnimatePage(page, &damage);
+        frame_us += now(tb) - start;
+        frames += 1;
+        if (next == 0) break;
+        if (damage.width() <= 0 or damage.height() <= 0) continue;
+        drawn += 1;
+        const top: i32 = @divFloor(@max(damage.min_y, 0), tile_side) * tile_side;
+        const bottom: i32 = (@divFloor(@max(damage.max_y - 1, 0), tile_side) + 1) * tile_side;
+        const rows = graphics.Rect{ .min_y = top, .max_x = width, .max_y = bottom };
+        start = now(tb);
+        hb.DrawPage(page, stage.rp, 0, -top, &rows);
+        rows_us += now(tb) - start;
+        var part: graphics.Rect = .{};
+        if (moves(hb) and hb.MovedPart(page, &part)) {
+            moved += 1;
+            start = now(tb);
+            _ = hb.DrawPageTagList(page, stage.rp, 0, -part.min_y, &part, &moving_part);
+            _ = hb.DrawPageTagList(page, stage.rp, 0, -part.min_y, &part, &viewport_part);
+            moving_us += now(tb) - start;
+        }
+    }
+    _ = Printf(dl, MSG_FRAMES, .{ frames, frame_us / frames, drawn, rows_us / @max(drawn, 1), moved, moving_us / @max(moved, 1) });
+}
+
+/// How many frames of a page's animations are timed.
+const frame_count = 60;
 
 /// The file's bytes in memory of their own, given back with FreeVec;
 /// null, said why, where it cannot be read.
@@ -423,6 +507,7 @@ const most_down = 12;
 
 const page_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_PAGE }, .{} };
 const viewport_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_VIEWPORT }, .{} };
+const moving_part = [_]TagItem{ .{ .tag = html.HDPA_Layer, .data = html.HDPL_MOVING }, .{} };
 
 /// The wheel down the page, `wheel_step` pixels a notch: each view
 /// drawn whole, then put together from tiles, as html.datatype 2.5 and
@@ -474,6 +559,11 @@ fn timeWheel(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, sta
         };
     };
     const ground = [_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = show.screen.ground }, .{} };
+    // Each view put together held against it drawn whole, untimed.
+    const check = Stage.make(gb, show);
+    defer if (check) |c| c.free(gb);
+    var unlike: u64 = 0;
+    var unlike_views: u64 = 0;
     var drawn: u64 = 0;
     total = 0;
     longest = 0;
@@ -507,14 +597,41 @@ fn timeWheel(hb: *HTMLBase, dl: *DosBase, tb: *TimerBase, show: *const Show, sta
             }
         }
         const area = graphics.Rect{ .min_y = at, .max_x = width, .max_y = at + view };
+        if (moves(hb)) _ = hb.DrawPageTagList(page, stage.rp, 0, -at, &area, &moving_part);
         _ = hb.DrawPageTagList(page, stage.rp, 0, -at, &area, &viewport_part);
         const took = now(tb) - start;
         total += took;
         longest = @max(longest, took);
+        if (check) |c| {
+            drawView(hb, show, c, page, at, 0, view);
+            const differ = unlikePixels(stage.surface, c.surface);
+            unlike += differ;
+            if (differ > 0) unlike_views += 1;
+        }
         if (at == most) break;
     }
     const bytes: u64 = @as(u64, across * down) * @as(u64, @intCast(band)) * tile_side * 4;
     _ = Printf(dl, MSG_TILED, .{ total / notches, longest, drawn, bytes / 1024 });
+    if (check != null) _ = Printf(dl, MSG_UNLIKE, .{ unlike, unlike_views, notches });
+}
+
+/// How many pixels two pictures of a size and a format differ in.
+fn unlikePixels(a: *const rtg.Surface, b: *const rtg.Surface) u64 {
+    const size: usize = switch (a.format) {
+        .rgba32, .bgra32 => 4,
+        .rgb24, .bgr24 => 3,
+        .rgb565, .argb1555 => 2,
+        else => 1,
+    };
+    var count: u64 = 0;
+    for (0..a.height) |row| {
+        const x = a.pixels.? + row * a.pitch;
+        const z = b.pixels.? + row * b.pitch;
+        for (0..a.width) |col| {
+            if (!std.mem.eql(u8, x[col * size ..][0..size], z[col * size ..][0..size])) count += 1;
+        }
+    }
+    return count;
 }
 
 fn kb(before: usize, after: usize) u64 {
@@ -635,6 +752,7 @@ fn timePage(sys: *ExecBase, dl: *DosBase, hb: *HTMLBase, tb: *TimerBase, documen
     } else {
         _ = Printf(dl, MSG_NOLINK, .{});
     }
+    if (hb.lib().revision >= 12 or hb.lib().version > html.HTML_VERSION) timeFrames(hb, dl, tb, show, stage, page);
 
     stage.free(show.gb);
     staged = false;

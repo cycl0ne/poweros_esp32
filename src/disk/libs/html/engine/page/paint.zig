@@ -270,11 +270,18 @@ pub const Layers = struct {
     /// over it (`above`), in the list's order. What is drawn after what
     /// is bound is either nowhere it may be, at any scroll, or drawn with
     /// it; what is bound is in no group of the page's part but a bare one
-    /// (`fx.isBare`); and nothing on the page blends or reads what is
-    /// under it (`fx.Store.backdrops`) - in the viewport's part it would
-    /// read a layer of its own, not the pieces under it, and near a
-    /// piece's edge it would read past it.
+    /// (`fx.drawnBare`) - on a page that blends or reads what is under a
+    /// box (`fx.Store.backdrops`), not one that holds what does, a layer
+    /// of its own there -;
+    /// and what blends or reads what is under it is in the page's part:
+    /// in the viewport's it would read a layer of its own, not the pieces
+    /// under it.
     apart: bool = true,
+    /// How far round itself what reads what is under it reads, in pixels,
+    /// at most (`fx.backdropReach`): the page's part is drawn as far round
+    /// each piece, so that near the piece's edge it reads what the page
+    /// drawn whole has there.
+    reach: i32 = 0,
     /// Where the viewport's part may start in the list: its first bound
     /// shift, where nothing is open before it - no shift, clip or group;
     /// 0 else.
@@ -285,8 +292,46 @@ pub const Layers = struct {
     /// a group is in one whole.
     above: [most_above][2]u32 = undefined,
     above_count: u32 = 0,
+    /// The stretches of the list - from, to - that are groups that move
+    /// (`fx.Group.moving`), each whole: drawn apart from both parts, in
+    /// the moving part (`DrawPageTagList`'s `HDPL_MOVING`), over the
+    /// page's and under the viewport's. In order. Each is in no shift
+    /// and no group that does something, where nothing bound, or drawn
+    /// over it, may be; what is drawn after it where it may be is drawn
+    /// over it, in the viewport's part (`above`).
+    moving: [most_moving][2]u32 = undefined,
+    moving_count: u32 = 0,
 
     pub const most_above = 64;
+    pub const most_moving = 16;
+    /// The most pixels the groups that move hold in all.
+    pub const most_moving_pixels: u64 = 4 << 20;
+
+    /// Whether `l` draws the same in each of its parts as `other`: the
+    /// same stretches above what is bound and moving, from the same
+    /// place.
+    pub fn sameParts(l: *const Layers, other: *const Layers) bool {
+        return l.bound == other.bound and l.apart == other.apart and l.from == other.from and
+            l.above_count == other.above_count and l.moving_count == other.moving_count and
+            std.mem.eql([2]u32, l.above[0..l.above_count], other.above[0..other.above_count]) and
+            std.mem.eql([2]u32, l.moving[0..l.moving_count], other.moving[0..other.moving_count]);
+    }
+
+    /// Whether `l` draws what scrolls with the page as `other` does: the
+    /// same stretches above what is bound, in a page drawn in parts the
+    /// same way.
+    pub fn sameAbove(l: *const Layers, other: *const Layers) bool {
+        return l.bound == other.bound and l.apart == other.apart and l.above_count == other.above_count and
+            std.mem.eql([2]u32, l.above[0..l.above_count], other.above[0..other.above_count]);
+    }
+
+    /// Whether a group that moves starts at `index`.
+    pub fn movesAt(l: *const Layers, index: usize) bool {
+        for (l.moving[0..l.moving_count]) |s| {
+            if (s[0] == index) return true;
+        }
+        return false;
+    }
 
     /// Whether a stretch from `from` goes on from the last.
     fn joins(l: *const Layers, from: usize) bool {
@@ -314,6 +359,18 @@ pub const AboveWalk = struct {
     pub fn holds(w: *AboveWalk, index: usize) bool {
         while (w.at < w.layers.above_count and w.layers.above[w.at][1] <= index) w.at += 1;
         return w.at < w.layers.above_count and w.layers.above[w.at][0] <= index;
+    }
+};
+
+/// The groups that move, `Layers.moving`, taken in order of the list:
+/// whether each item is in one.
+pub const MovingWalk = struct {
+    layers: *const Layers,
+    at: u32 = 0,
+
+    pub fn holds(w: *MovingWalk, index: usize) bool {
+        while (w.at < w.layers.moving_count and w.layers.moving[w.at][1] <= index) w.at += 1;
+        return w.at < w.layers.moving_count and w.layers.moving[w.at][0] <= index;
     }
 };
 
@@ -424,12 +481,12 @@ const Rects = struct {
 };
 
 /// Where a group lands, at `item`, moved within `range` and within
-/// `clip`: what it holds from its corner (`fx.Group.ink`), transformed;
+/// `clip`: what it holds from its corner (`fx.Group.ink`), transformed -
+/// and as far as it landed before, where it moves (`fx.Group.swept`);
 /// null where not known.
 fn landingOf(g: fx_mod.Group, item: *const Item, range: ?[4]i32, clip: Reach) Reach {
-    const ink = g.ink orelse return null;
-    var at = ink;
-    if (g.matrix) |m| at = fx_mod.outward(fx_mod.transformedBounds(m, @floatFromInt(ink[0]), @floatFromInt(ink[1]), @floatFromInt(ink[2] - ink[0]), @floatFromInt(ink[3] - ink[1])));
+    var at = fx_mod.landed(g) orelse return null;
+    if (g.swept) |s| at = .{ @min(at[0], s[0]), @min(at[1], s[1]), @max(at[2], s[2]), @max(at[3], s[3]) };
     const cx = fx_mod.pixels(item.x);
     const cy = fx_mod.pixels(item.y);
     const r = [4]i32{ (cx +| at[0]) *| seam.unit, (cy +| at[1]) *| seam.unit, (cx +| at[2]) *| seam.unit, (cy +| at[3]) *| seam.unit };
@@ -471,6 +528,13 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
     var bound = Rects{};
     var above = Rects{};
     var first_bound = true;
+    // The groups that move: where each may be, and how deep in one the
+    // list is - what it holds goes with it, whole -, where it began.
+    var moving = Rects{};
+    var moving_depth: usize = 0;
+    var moving_from: usize = 0;
+    var moving_lands: Reach = null;
+    var moving_pixels: u64 = 0;
     for (items, 0..) |*item, index| {
         const level = levels[depth];
         switch (item.kind) {
@@ -484,7 +548,9 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     bound.begin();
                     if (first_bound) {
                         first_bound = false;
-                        if (depth == 0 and beyond == 0 and clip_depth == 0 and clip_beyond == 0 and group_depth == 0 and group_beyond == 0)
+                        // What is drawn over a group that moves before it
+                        // is in the viewport's part too: from the start.
+                        if (depth == 0 and beyond == 0 and clip_depth == 0 and clip_beyond == 0 and group_depth == 0 and group_beyond == 0 and layers.moving_count == 0)
                             layers.from = @intCast(index);
                     }
                 }
@@ -530,12 +596,17 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     else => .{ .ink = null, .opacity = 0 },
                 };
                 const spreading = g.matrix != null or g.filters[1] > 0;
+                // One that blends with what is under it, or filters that:
+                // in the page's part alone, as far round as it reads.
+                const reads = g.blend != vector.BLEND_NORMAL or g.backdrop[1] > 0;
+                if (reads) layers.reach = @max(layers.reach, fx_mod.backdropReach(fx, g));
                 // In what is bound, a group that moves or filters what it
                 // holds - the bound box's own transform, a blurred
                 // shadow - draws past the items in it: what is bound may
                 // then be anywhere.
                 if (level.bound) {
                     if (spreading) bound.anywhere = true;
+                    if (reads) layers.apart = false;
                     continue;
                 }
                 if (group_depth == most_shifts) {
@@ -544,14 +615,43 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                     group_beyond += 1;
                     continue;
                 }
-                const doing = !fx_mod.isBare(g);
+                // On a page that blends, a group that holds what blends
+                // is a layer of its own: that blends with what it holds
+                // alone.
+                const doing = !fx_mod.drawnBare(g, fx.backdrops);
                 var open = Open{ .doing = doing, .above = false, .lands = null };
-                // After what is bound, one that does something is above
-                // it whole where it lands where that, or what is above
-                // it, may be.
-                if (above_depth == 0 and held == 0 and doing and !first_bound) {
+                // In one that moves: with it.
+                if (moving_depth > 0) {
+                    group_stack[group_depth] = open;
+                    group_depth += 1;
+                    moving_depth += 1;
+                    continue;
+                }
+                // After what is bound, or what moves, one that does
+                // something is above it whole where it lands where that,
+                // or what is above it, may be.
+                if (above_depth == 0 and held == 0 and doing and (!first_bound or layers.moving_count > 0)) {
                     open.lands = landingOf(g, item, level.range, clips[clip_depth]);
-                    open.above = bound.meets(open.lands) or above.meets(open.lands);
+                    open.above = bound.meets(open.lands) or above.meets(open.lands) or moving.meets(open.lands);
+                }
+                // One that reads what is under it, drawn over what is
+                // bound: in the viewport's part, it would read that alone.
+                if (reads and (open.above or above_depth > 0)) layers.apart = false;
+                // One that moves, where nothing it would be drawn under
+                // is in another part: drawn apart, whole.
+                if (g.moving and !reads and !open.above and above_depth == 0 and held == 0 and depth == 0 and beyond == 0 and layers.moving_count < Layers.most_moving) moves: {
+                    const lands = landingOf(g, item, level.range, clips[clip_depth]) orelse break :moves;
+                    if (bound.meets(lands) or above.meets(lands)) break :moves;
+                    const ink = g.ink orelse break :moves;
+                    const area = @as(u64, @intCast(ink[2] - ink[0])) * @as(u64, @intCast(ink[3] - ink[1]));
+                    if (moving_pixels + area > Layers.most_moving_pixels) break :moves;
+                    moving_pixels += area;
+                    group_stack[group_depth] = open;
+                    group_depth += 1;
+                    moving_depth = 1;
+                    moving_from = index;
+                    moving_lands = lands;
+                    continue;
                 }
                 group_stack[group_depth] = open;
                 group_depth += 1;
@@ -570,7 +670,15 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
                 if (group_depth == 0) continue;
                 group_depth -= 1;
                 const open = group_stack[group_depth];
-                if (above_depth > 0) {
+                if (moving_depth > 0) {
+                    moving_depth -= 1;
+                    if (moving_depth == 0) {
+                        moving.begin();
+                        moving.add(moving_lands);
+                        layers.moving[layers.moving_count] = .{ @intCast(moving_from), @intCast(index + 1) };
+                        layers.moving_count += 1;
+                    }
+                } else if (above_depth > 0) {
                     above_depth -= 1;
                     if (above_depth == 0) {
                         if (!layers.joins(above_from)) above.begin();
@@ -581,17 +689,18 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
             },
             else => {
                 if (!draws(item.kind)) continue;
+                // Before what is bound or moves, in a group above it, in
+                // one of the page's part that lands nowhere it may be, or
+                // in one that moves.
+                if (!level.bound and ((first_bound and layers.moving_count == 0) or above_depth > 0 or held > 0 or moving_depth > 0)) continue;
                 const reach = meet(movedBy(inkOf(item), level.range), clips[clip_depth]);
                 if (level.bound) {
                     bound.add(reach);
                     continue;
                 }
-                // Before what is bound, in a group above it, or in one of
-                // the page's part that lands nowhere it may be.
-                if (first_bound or above_depth > 0 or held > 0) continue;
-                // Drawn after what is bound and where it, or what is
-                // drawn over it, may be: over it too.
-                if (bound.meets(reach) or above.meets(reach)) {
+                // Drawn after what is bound or moves and where it, or
+                // what is drawn over it, may be: over it too.
+                if (bound.meets(reach) or above.meets(reach) or moving.meets(reach)) {
                     if (!layers.joins(index)) above.begin();
                     above.add(reach);
                     if (!layers.addAbove(index, index + 1)) layers.apart = false;
@@ -599,13 +708,10 @@ pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port
             },
         }
     }
-    // A page that blends, or reads what is under a box (GitHub's): drawn
-    // on a layer of its own (`drawpage.Whole`), a part of it would read
-    // that, not the pieces under it.
-    if (fx.backdrops) layers.apart = false;
     if (!layers.apart) {
         layers.from = 0;
         layers.above_count = 0;
+        layers.moving_count = 0;
     }
     return layers;
 }
@@ -932,6 +1038,12 @@ fn toPx(v: i32) f32 {
     return @as(f32, @floatFromInt(v)) / seam.unit;
 }
 
+/// Whether a length-percentage is nothing, whatever it is a percentage
+/// of: no length and no percentage, not worked out.
+fn isNothing(v: css.LengthPercentage) bool {
+    return v.kind != .expression and v.px == 0 and v.percent == 0;
+}
+
 /// How a border, an outline or a rule of `style` is drawn: in dashes,
 /// in dots, else whole (since html.library 1.14).
 fn lineStroke(style: anytype) fx_mod.Stroke {
@@ -1011,11 +1123,38 @@ pub const Painter = struct {
     /// The caret in the text field with the focus, and what is marked in
     /// it; none.
     caret: ?Caret = null,
+    /// The boxes above a text whose decorating boxes, up to the flow
+    /// root they are in, name no lines on a first formatted line or on
+    /// another (`first`), as `decorations` last found them: a text in
+    /// one has none drawn.
+    bare: [4]?Bare = @splat(null),
+    bare_next: usize = 0,
+    /// The spacing of the style a text was last painted in
+    /// (`spacingIn`).
+    spaced: ?Spaced = null,
+
+    /// The boxes the walk for floats (`collectFloats`) finds something
+    /// in - a float, or a box whose clip it puts on the walk -, as the
+    /// walks for layers (`collect`), which go everywhere it goes, came
+    /// upon them: it need not look into any other.
+    floating: memory_mod.PointerMap(void) = .{},
+    /// The blocks whose lines hold an inline box painted as a layer of
+    /// its own, as the walks for layers came upon them: the others' are
+    /// painted whole (`ownersOf`).
+    layered: memory_mod.PointerMap(void) = .{},
+    /// A walk for layers came upon a box whose contents are skipped, and
+    /// did not look into it: neither `floating` nor `layered` is known.
+    met_skipped: bool = false,
+
+    const Bare = struct { box: *const Box, first: bool };
+    const Spaced = struct { style: *const css.Style, spacing: seam.Spacing };
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
         p.walk.deinit(p.memory);
         p.outlines.deinit(p.memory);
+        p.floating.deinit(p.memory);
+        p.layered.deinit(p.memory);
     }
 
     fn add(p: *Painter, item: Item) Error!void {
@@ -1155,11 +1294,11 @@ pub const Painter = struct {
     /// says (`-webkit-text-stroke`), the stroke under the fill where
     /// `paint-order` puts it first. As coverage, the glyphs alone.
     fn addText(p: *Painter, st: *const css.Style, text: Item) Error!void {
-        const stroke = if (p.coverage == null) strokeOf(st, text) else null;
+        const stroke = (if (p.coverage == null) strokeOf(st, text) else null) orelse return p.add(text);
         const first = strokeFirst(st);
-        if (stroke) |s| if (first) try p.add(s);
+        if (first) try p.add(stroke);
         try p.add(text);
-        if (stroke) |s| if (!first) try p.add(s);
+        if (!first) try p.add(stroke);
     }
 
     fn textShadows(p: *Painter, b: *const Box, st: *const css.Style, text: Item, glyphs: bool, face: *const box_mod.Face, x: i32, baseline: i32, w: i32, first: bool) Error!void {
@@ -1349,13 +1488,15 @@ pub const Painter = struct {
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
         if (shadows) try p.boxShadows(box, st, own, sides, true);
         if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
+        // No border on any side: none to draw, square or round.
+        const b = box.border;
+        if (b[top] == 0 and b[right] == 0 and b[bottom] == 0 and b[left] == 0) return;
         // Dashes and dots are drawn as a border with rounded corners is.
         var dashes = false;
         for (0..4) |side| {
-            if (sides[side] and box.border[side] > 0 and lineStroke(st.edges.border_style[side]) != .solid) dashes = true;
+            if (sides[side] and b[side] > 0 and lineStroke(st.edges.border_style[side]) != .solid) dashes = true;
         }
         if (p.roundOf(box, st, own, sides, dashes)) |r| return p.roundBorders(box, st, r);
-        const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
@@ -1373,9 +1514,12 @@ pub const Painter = struct {
         var any = false;
         // The two sides each corner is between.
         const at = [4][2]usize{ .{ top, left }, .{ top, right }, .{ bottom, right }, .{ bottom, left } };
-        for (st.edges.radius, at, 0..) |r, between, i| {
+        for (&st.edges.radius, at, 0..) |*r, between, i| {
             radii[i] = .{ 0, 0 };
             if (!sides[between[0]] or !sides[between[1]]) continue;
+            // A corner with a radius of nothing either way is square
+            // whatever the box's size.
+            if (isNothing(r.horizontal) or isNothing(r.vertical)) continue;
             const across = toPx(p.layout.length(r.horizontal, own.width));
             const down = toPx(p.layout.length(r.vertical, own.height));
             if (across <= 0 or down <= 0) continue;
@@ -1523,7 +1667,7 @@ pub const Painter = struct {
         }
         if (backdrop[1] > 0 or blend != vector.BLEND_NORMAL) store.backdrops = true;
         if (blend != vector.BLEND_NORMAL) store.blending += 1;
-        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks } });
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks, .own = !@"inline", .backdrop_root = backdropRoot(st) } });
         try p.add(.{
             .kind = .group,
             .box = box,
@@ -1534,6 +1678,12 @@ pub const Painter = struct {
             .effect = index,
         });
         return true;
+    }
+
+    /// What a block's own group does as its style is now (`fx.Group.own`):
+    /// its opacity and its transform.
+    pub fn ownEffect(p: *Painter, box: *const Box) struct { opacity: f32, matrix: ?vector.Matrix } {
+        return .{ .opacity = std.math.clamp(box.style.box.opacity, 0, 1), .matrix = p.transformOf(box) };
     }
 
     /// A block put out of inline boxes (CSS 2's 9.2.1.1) seen through
@@ -1882,6 +2032,12 @@ pub const Painter = struct {
         const e = style.effects;
         const layers = @max(1, bg.image_count);
         const colour = colourOf(style, bg.color);
+        // No picture and a colour that does not show: nothing, but for
+        // a colour clipped to the text or `local` to a scroll container.
+        if (bg.image_count == 0 and colour >> 24 == 0 and p.tint == null and !p.coverage_lines and !p.textClipped(style, canvas, 0)) {
+            const local = canvas == null and box.flags.clips and box.flags.scrolls and box.scroll != null and attachmentOf(bg, 0) == .local;
+            if (!local) return;
+        }
         const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box);
         const rounded = if (canvas == null) p.roundOf(box, style, own, sides, false) else null;
         // Layers that blend (`background-blend-mode`) blend with those
@@ -2471,6 +2627,10 @@ pub const Painter = struct {
     }
 
     fn collectFloats(p: *Painter, out: *List(Layer), box: *const Box, ox: i32, oy: i32) Error!void {
+        // Nothing in it to find: the walks for layers came upon nothing
+        // there - but for coverage, which paints the stacking contexts
+        // in the flow, perhaps before their own walk.
+        if (p.coverage == null and !p.met_skipped and p.floating.get(box) == null) return;
         var child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or isLayer(c) or c.flags.clamped) continue;
@@ -2546,7 +2706,10 @@ pub const Painter = struct {
     /// those not around its containing block. `container` is the block
     /// whose border box `box`'s children are placed in, at (`ox`, `oy`).
     fn collect(p: *Painter, out: *List(Layer), box: *const Box, container: *const Box, ox: i32, oy: i32) Error!void {
-        if (box.flags.skipped) return;
+        if (box.flags.skipped) {
+            p.met_skipped = true;
+            return;
+        }
         // In a multi-column container's flow: shown where its pieces are.
         const entered = box.multicol != null and p.multicol_depth < most_multicols;
         if (entered) {
@@ -2559,6 +2722,7 @@ pub const Painter = struct {
         var child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or c.flags.clamped) continue;
+            if (c.out.floats() or (c.flags.clips and !c.flags.flow_root)) try p.markFloating(box);
             const inline_ = c.kind == .@"inline";
             const cx = if (inline_) ox else ox + c.x;
             const cy = if (inline_) oy else oy + c.y;
@@ -2572,6 +2736,7 @@ pub const Painter = struct {
             const base = p.walk.len;
             defer p.walk.len = base;
             if (isLayer(c)) {
+                if (inline_) try p.layered.put(p.memory, container, {});
                 // Its chain: the walk's, less what it escapes, and the
                 // viewport's scroll, or the sticky offset, it keeps to.
                 const start = p.links.len;
@@ -2636,6 +2801,16 @@ pub const Painter = struct {
             }
             if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
             try p.collect(out, c, if (inline_) container else c, cx, cy);
+        }
+    }
+
+    /// `from` and the boxes it is in held to have something the walk for
+    /// floats finds (`floating`).
+    fn markFloating(p: *Painter, from: *const Box) Error!void {
+        var at: ?*const Box = from;
+        while (at) |b| : (at = b.parent) {
+            if (p.floating.get(b) != null) return;
+            try p.floating.put(p.memory, b, {});
         }
     }
 
@@ -3332,7 +3507,12 @@ pub const Painter = struct {
         const was_block = p.line_block;
         p.line_block = .{ .box = block, .x = x, .y = y };
         defer p.line_block = was_block;
-        const owners = try ownersOf(p.memory, ls);
+        // Lines with no layer in them, as the walk for layers of the
+        // stacking context they are painted in found them - an inside
+        // marker is no box of theirs it walks -, are painted whole.
+        const whole = only == null and p.coverage == null and !p.met_skipped and
+            (block.marker == null or block.flags.marker_outside) and p.layered.get(block) == null;
+        const owners = if (whole) null else try ownersOf(p.memory, ls);
         defer if (owners) |o| p.memory.free(u32, o);
         if (only == null) {
             if (block.line) |line_style| {
@@ -3362,6 +3542,10 @@ pub const Painter = struct {
             const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
                 try p.openFaded(block, block.line.?, cx, ly);
             for (frags, ln.first..) |f, index| {
+                // The box of a fragment a few on asked of memory now, so
+                // that it is at hand when its turn comes: what a line
+                // does for one is more than the processor looks ahead.
+                if (index + ahead < ls.fragments.len) fetchAhead(ls.items[ls.fragments[index + ahead].item].box);
                 const own = if (owners) |o| o[f.item] else no_owner;
                 // As coverage, what is in an inline box painted as a
                 // layer of its own too: its glyphs are the block's.
@@ -3407,7 +3591,7 @@ pub const Painter = struct {
                         if (b.flags.hidden or textHidden(st)) continue;
                         const face = item.face.?;
                         const colour = textColourOf(st);
-                        var spacing = spacingOf(p.layout, st);
+                        var spacing = p.spacingIn(st);
                         spacing.word += f.word_spacing;
                         const text = Item{
                             .kind = .text,
@@ -3654,6 +3838,14 @@ pub const Painter = struct {
         try p.background(block, st, area, all_sides, area, null);
     }
 
+    /// The letter and word spacing of a text in `style` (`spacingOf`).
+    fn spacingIn(p: *Painter, style: *const css.Style) seam.Spacing {
+        if (p.spaced) |s| if (s.style == style) return s.spacing;
+        const spacing = spacingOf(p.layout, style);
+        p.spaced = .{ .style = style, .spacing = spacing };
+        return spacing;
+    }
+
     /// The lines its decorating boxes draw on a piece of text: each of
     /// its ancestors' `text-decoration-line` up to the flow root it is
     /// in, in that box's colour, at the place the text's font gives. On
@@ -3663,7 +3855,13 @@ pub const Painter = struct {
     /// colour of the line's own box - the innermost block's `line` -
     /// where theirs is `currentcolor`.
     fn decorations(p: *Painter, text_box: *const Box, face: *const box_mod.Face, x: i32, baseline: i32, w: i32, first: bool) Error!void {
-        var at: ?*const Box = text_box.parent;
+        const from = text_box.parent orelse return;
+        for (p.bare) |kept| {
+            const k = kept orelse continue;
+            if (k.box == from and k.first == first) return;
+        }
+        var named = false;
+        var at: ?*const Box = from;
         // The blocks walked are those whose first line this is.
         var chain = first;
         var line_style: ?*const css.Style = null;
@@ -3671,29 +3869,38 @@ pub const Painter = struct {
             if (b.kind == .@"inline") {
                 if (!b.flags.anonymous) {
                     const st = if (first) b.line orelse b.style else b.style;
-                    try p.decorationLines(b, st.box.text_decoration_line, colourOf(st, st.box.text_decoration_color), face, x, baseline, w);
+                    if (try p.decorationLines(b, st.box.text_decoration_line, colourOf(st, st.box.text_decoration_color), face, x, baseline, w)) named = true;
                 }
             } else {
                 if (chain and line_style == null) line_style = b.line;
                 const colours = if (chain) line_style orelse b.style else b.style;
-                if (!b.flags.anonymous) try p.decorationLines(b, b.style.box.text_decoration_line, colourOf(colours, b.style.box.text_decoration_color), face, x, baseline, w);
+                if (!b.flags.anonymous) {
+                    if (try p.decorationLines(b, b.style.box.text_decoration_line, colourOf(colours, b.style.box.text_decoration_color), face, x, baseline, w)) named = true;
+                }
                 if (chain and b.flags.first_line_rules) {
-                    if (b.line) |ln| try p.decorationLines(b, ln.box.text_decoration_line, colourOf(colours, ln.box.text_decoration_color), face, x, baseline, w);
+                    if (b.line) |ln| {
+                        if (try p.decorationLines(b, ln.box.text_decoration_line, colourOf(colours, ln.box.text_decoration_color), face, x, baseline, w)) named = true;
+                    }
                 }
                 chain = chain and (b.flags.continues_line or (b.flags.anonymous and b.line != null));
             }
             if (b.kind == .inline_block or b.flags.flow_root) break;
         }
+        if (named) return;
+        p.bare[p.bare_next] = .{ .box = from, .first = first };
+        p.bare_next = (p.bare_next + 1) % p.bare.len;
     }
 
-    /// The lines `lines_` names on a piece of text, in `colour`.
-    fn decorationLines(p: *Painter, b: *const Box, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!void {
-        if (!(lines_.underline or lines_.overline or lines_.line_through)) return;
+    /// The lines `lines_` names on a piece of text, in `colour`: whether
+    /// it names any.
+    fn decorationLines(p: *Painter, b: *const Box, lines_: css.DecorationLine, colour: u32, face: *const box_mod.Face, x: i32, baseline: i32, w: i32) Error!bool {
+        if (!(lines_.underline or lines_.overline or lines_.line_through)) return false;
         const m = face.metrics;
         const thickness = @max(seam.unit, seam.roundPixels(m.underline_thickness));
         if (lines_.underline) try p.rect(b, x, baseline + seam.roundPixels(m.underline_offset), w, thickness, colour);
         if (lines_.overline) try p.rect(b, x, baseline - m.ascent, w, thickness, colour);
         if (lines_.line_through) try p.rect(b, x, baseline - seam.roundPixels(m.strikeout_offset) - thickness, w, thickness, colour);
+        return true;
     }
 };
 
@@ -3824,6 +4031,16 @@ fn textHidden(st: *const css.Style) bool {
 }
 
 const no_owner = std.math.maxInt(u32);
+
+/// How many fragments on `lines` asks for a box before it paints it.
+const ahead = 4;
+
+/// The parts of a box that painting its text reads, asked of memory
+/// before they are needed: its flags and the box it is in.
+fn fetchAhead(b: *const Box) void {
+    @prefetch(&b.flags, .{});
+    @prefetch(&b.parent, .{});
+}
 
 /// For each item of a block's lines, the `open` item of the innermost
 /// inline box around it that is painted as a layer of its own - its

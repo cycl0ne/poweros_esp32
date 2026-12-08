@@ -16,6 +16,7 @@ const seam = @import("../page/seam.zig");
 const page_mod = @import("../page/page.zig");
 const box_mod = @import("../page/box.zig");
 const paint = @import("../page/paint.zig");
+const fx_mod = @import("../page/fx.zig");
 const pictures_mod = @import("../page/pictures.zig");
 const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
@@ -3776,4 +3777,233 @@ fn expectChanged(laid: *Laid, id: []const u8, across: [2]i32) !void {
             return e;
         };
     }
+}
+
+test "a page painted again (html.library 1.20): a state that changes an opacity or a transform alone sets the box's own group in the display list as it is, not painting the page - the list as a page laid out so paints it, what changed where the group landed and lands, in a group that does something as far as that lands" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #t { width: 40px; height: 20px; margin: 20px; background: #00AA00; transform: rotate(10deg) } #t:hover { transform: rotate(40deg) }
+        \\#o { height: 10px; background: #0000FF; opacity: 0.8 } #o:hover { opacity: 0.3 }
+        \\#w { opacity: 0.9 } #in { height: 10px; background: #FF0000; transform: translateX(5px) } #in:hover { transform: translateX(30px) scale(1.5) }</style>
+        \\<div id=t>A</div><div id=o>B</div><div id=w><div id=in>C</div></div><div style="height: 500px"></div>
+    , 100, 100);
+    defer laid.deinit();
+    for ([_][]const u8{ "t", "o", "in" }) |id| {
+        for ([_]u32{ state_bits.HTMLSTATE_HOVER, 0 }) |set| try expectSetInPlace(&laid, id, set);
+    }
+}
+
+test "a page painted again (html.library 1.20): a turn from none - no group of its own drawn before - and an opacity with a colour painted again; a frame of an animation that turns a box sets its group as it is" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #z { height: 10px; background: #00AA00; transform: rotate(0deg) } #z:hover { transform: rotate(30deg) }
+        \\#c { height: 10px; background: #0000FF; opacity: 0.8 } #c:hover { opacity: 0.3; background: #FF0000 }
+        \\@keyframes spin { to { transform: rotate(360deg) } } #s { width: 20px; height: 20px; background: #000000; animation: spin 1s linear infinite }</style>
+        \\<div id=z>A</div><div id=c>B</div><div id=s></div><div style="height: 500px"></div>
+    , 100, 100);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    for ([_][]const u8{ "z", "c" }) |id| {
+        try testing.expect(try laid.page.setState(byId(&laid, id), state_bits.HTMLSTATE_HOVER, state_bits.HTMLSTATE_HOVER));
+        try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+        try testing.expectEqual(@as(usize, 0), laid.page.moves.count);
+        try testing.expect(laid.page.changed == .part);
+    }
+    clock.t = 0.25;
+    try laid.page.layOut(100, 100);
+    clock.t = 0.5;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expectEqual(@as(usize, 1), laid.page.moves.count);
+    try testing.expect(laid.page.changed == .part);
+}
+
+/// `id` given `:hover` as `set` says: painted again with its own group
+/// set as it is, the display list as long as it was; the same list, item
+/// by item, and the same groups as the page laid out again whole draws;
+/// what changed a part.
+fn expectSetInPlace(laid: *Laid, id: []const u8, set: u32) !void {
+    const len = laid.page.display.len;
+    try testing.expect(try laid.page.setState(byId(laid, id), state_bits.HTMLSTATE_HOVER, set));
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    testing.expect(laid.page.moves.count > 0) catch |e| {
+        std.debug.print("#{s} hovered {d}: painted again\n", .{ id, set });
+        return e;
+    };
+    try testing.expectEqual(len, laid.page.display.len);
+    const changed = switch (laid.page.changed) {
+        .part => |p| p,
+        else => return error.TestUnexpectedResult,
+    };
+    try testing.expect(changed[3] > changed[1] and changed[3] - changed[1] < 200);
+    // What it set, kept, held against the page laid out again whole.
+    const Kept = struct { kind: paint.Kind, at: [4]i32, opacity: f32, matrix: ?vector.Matrix };
+    const kept = try testing.allocator.alloc(Kept, len);
+    defer testing.allocator.free(kept);
+    for (laid.page.display.items(), kept) |item, *k| {
+        k.* = .{ .kind = item.kind, .at = .{ item.x, item.y, item.width, item.height }, .opacity = 1, .matrix = null };
+        if (item.kind == .group) {
+            const g = laid.page.fx.effects.items()[item.effect].group;
+            k.opacity = g.opacity;
+            k.matrix = g.matrix;
+        }
+    }
+    try laid.page.layOut(100, 100);
+    try testing.expectEqual(len, laid.page.display.len);
+    for (laid.page.display.items(), kept, 0..) |item, k, i| {
+        testing.expect(item.kind == k.kind and std.meta.eql(k.at, [4]i32{ item.x, item.y, item.width, item.height })) catch |e| {
+            std.debug.print("#{s} hovered {d}: item {d} is {s}, laid out again {s}\n", .{ id, set, i, @tagName(k.kind), @tagName(item.kind) });
+            return e;
+        };
+        if (item.kind != .group) continue;
+        const g = laid.page.fx.effects.items()[item.effect].group;
+        testing.expect(g.opacity == k.opacity and std.meta.eql(g.matrix, k.matrix)) catch |e| {
+            std.debug.print("#{s} hovered {d}: group {d} set to {d} {any}, laid out again {d} {any}\n", .{ id, set, i, k.opacity, k.matrix, g.opacity, g.matrix });
+            return e;
+        };
+    }
+}
+
+test "a page drawn in parts (html.library 1.20): a box whose animation turns it is drawn apart, as a layer that moves (Layers.moving) - what is drawn after it where it lands over it, in the viewport's part -; a frame that turns it moves it alone (moved_apart); one in a box that scrolls, and one that holds one, are not" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#s { width: 20px; height: 20px; margin: 10px; background: #000000; animation: spin 1s linear infinite }
+        \\#over { position: relative; height: 10px; margin-top: -25px; background: #FF0000 } #far { height: 10px; margin-top: 60px; background: #00FF00 } #far:hover { background: #0000FF }</style>
+        \\<div id=s>A</div><div id=over></div><div id=far>B</div><div style="height: 500px"></div>
+    , 100, 100);
+    defer laid.deinit();
+    var clock = TestClock{};
+    laid.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    clock.t = 0.1;
+    try laid.page.layOut(100, 100);
+    // Two frames: the first finds it running, the next moves it alone.
+    for ([_]f64{ 0.2, 0.3, 0.4 }, 0..) |t, i| {
+        clock.t = t;
+        try testing.expect(try laid.page.animate() > 0);
+        try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+        if (i > 0) try testing.expect(laid.page.moved_apart);
+    }
+    const layers = &laid.page.layers;
+    try testing.expect(layers.apart);
+    try testing.expectEqual(@as(u32, 1), layers.moving_count);
+    const items = laid.page.display.items();
+    const s = layers.moving[0];
+    try testing.expectEqual(paint.Kind.group, items[s[0]].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[s[1] - 1].kind);
+    try testing.expect(items[s[0]].box.node == byId(&laid, "s"));
+    // What is drawn after it where it lands - the red strip over its
+    // corner - is drawn over it; the green one far below it is not.
+    var above = paint.AboveWalk{ .layers = layers };
+    var red = false;
+    var green = false;
+    for (items, 0..) |item, index| {
+        if (!paint.draws(item.kind) or item.box.node == null) continue;
+        const in_above = above.holds(index);
+        if (item.box.node == byId(&laid, "over")) red = in_above;
+        if (item.box.node == byId(&laid, "far")) green = green or in_above;
+    }
+    try testing.expect(red);
+    try testing.expect(!green);
+    // A hover elsewhere that paints the page again: not moved alone.
+    try testing.expect(try laid.page.setState(byId(&laid, "far"), state_bits.HTMLSTATE_HOVER, state_bits.HTMLSTATE_HOVER));
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+    try testing.expect(!laid.page.moved_apart);
+
+    // In a box that scrolls, and holding one: in the page's part,
+    // and a frame that turns them moves what is not drawn apart.
+    var other: Laid = undefined;
+    try other.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } @keyframes spin { from { transform: rotate(10deg) } to { transform: rotate(370deg) } }
+        \\#box { height: 40px; overflow: auto } #in { width: 10px; height: 10px; animation: spin 1s linear infinite }
+        \\#holds { width: 10px; height: 10px; animation: spin 1s linear infinite } #scrolls { height: 10px; overflow: auto }</style>
+        \\<div id=box><div id=in></div><div style="height: 100px"></div></div>
+        \\<div id=holds><div id=scrolls><div style="height: 50px"></div></div></div><div style="height: 500px"></div>
+    , 100, 100);
+    defer other.deinit();
+    other.page.options.seconds = .{ .context = &clock, .now = TestClock.now };
+    clock.t = 0.1;
+    try other.page.layOut(100, 100);
+    for ([_]f64{ 0.2, 0.3 }) |t| {
+        clock.t = t;
+        try testing.expect(try other.page.animate() > 0);
+        try testing.expectEqual(page_mod.Redrawn.painted, other.page.redrawn);
+        try testing.expect(!other.page.moved_apart);
+        try testing.expectEqual(@as(u32, 0), other.page.layers.moving_count);
+    }
+}
+
+/// The group a box's own effects open in the display list.
+fn groupOf(laid: *Laid, id: []const u8) ?fx_mod.Group {
+    const node = byId(laid, id);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .group and item.box.node == node) return laid.page.fx.effects.items()[item.effect].group;
+    }
+    return null;
+}
+
+test "a page drawn in parts (html.library 1.20): a page that filters what is under a box in what scrolls - GitHub's buttons of frosted glass - is drawn in parts, its page's part as far round as the filter reads (Layers.reach); a group that keeps a blend to itself is a layer of its own (fx.Group.isolates), one around what is bound that keeps nothing is none; what reads in what is bound draws the page whole" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #wrap { isolation: isolate } #head { position: fixed; top: 0; width: 100px; height: 10px; background: #FFFFFF }
+        \\#glass { width: 20px; height: 20px; margin-top: 20px; backdrop-filter: blur(4px) } #iso { isolation: isolate } #mix { width: 10px; height: 10px; background: #FF0000; mix-blend-mode: multiply }</style>
+        \\<div id=wrap><div id=glass></div><div id=iso><div id=mix></div></div><div style="height: 500px"></div><div id=head></div></div>
+    , 100, 100);
+    defer laid.deinit();
+    try testing.expect(laid.page.fx.backdrops);
+    const layers = &laid.page.layers;
+    try testing.expect(layers.apart);
+    try testing.expect(layers.bound);
+    try testing.expect(layers.reach >= 4);
+    const wrap = groupOf(&laid, "wrap").?;
+    try testing.expect(!wrap.isolates);
+    try testing.expect(fx_mod.drawnBare(wrap, true));
+    const iso = groupOf(&laid, "iso").?;
+    try testing.expect(iso.isolates);
+    try testing.expect(!fx_mod.drawnBare(iso, true));
+
+    var held: Laid = undefined;
+    try held.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #head { position: fixed; top: 0; width: 100px; height: 30px; background: #FFFFFF }
+        \\#glass { width: 20px; height: 20px; backdrop-filter: blur(4px) }</style>
+        \\<div id=head><div id=glass></div></div><div style="height: 500px"></div>
+    , 100, 100);
+    defer held.deinit();
+    try testing.expect(held.page.fx.backdrops);
+    try testing.expect(!held.page.layers.apart);
+}
+
+test "states styled again (E50): an element's boxes and items of lines found without walking every box - a link over lines, a list item's marker, an inline box a block splits; found again after each layout, a first line's style laid out" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } .n { width: 80px } a:hover { color: red; background: yellow } li:hover::marker { color: green }
+        \\#sp { color: blue } #sp:hover { color: red; outline: 1px solid } .fl::first-line { color: black } .fl:hover { background: yellow }
+        \\</style>
+        \\<p class=n>Some <a id=a href=#>link that goes over lines</a> text</p>
+        \\<ul><li id=li>item</li></ul>
+        \\<span id=sp>A<div>block</div>C</span>
+        \\<p class=fl id=fl>first line</p>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    const hover = state_bits.HTMLSTATE_HOVER;
+    try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
+    try testing.expect(laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "li", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "sp", hover, hover, .painted);
+    // An element whose first line has a style of its own: laid out
+    // again as it is hovered and as it is left, what was found of the
+    // boxes given back each time; found again by the next restyle.
+    try expectRestyled(&laid, &whole, "fl", hover, hover, .laid_out);
+    try testing.expect(!laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "a", hover, hover, .laid_out);
+    try testing.expect(!laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "li", hover, hover, .painted);
+    try testing.expect(laid.page.owned.made);
+    try expectRestyled(&laid, &whole, "a", hover, hover, .painted);
+    try expectRestyled(&laid, &whole, "a", hover, 0, .painted);
 }
