@@ -215,19 +215,21 @@ fn boxIn(context: *anyopaque, glyph: u32, box: *shaping.shape.Box) bool {
 }
 
 /// A glyph's measures in a column, as truetype.library's
-/// `GlyphVerticalMetrics` answers them.
+/// `GlyphVerticalMetrics` answers them: its box read only where the
+/// font needs it (truetype 1.20, `needsBox`) - a glyph of cubic curves
+/// is run for its box.
 fn columnIn(context: *anyopaque, glyph: u32) truetype.VerticalMetrics {
     const font = fontIn(context);
     if (glyph >= font.glyph_count) return .{};
-    const b = tt.outline.boxOf(font, glyph);
-    const box: truetype.GlyphMetrics = .{
-        .advance = tt.outline.advanceOf(font, glyph),
-        .left_bearing = tt.outline.leftBearingOf(font, glyph),
-        .x_min = b[0],
-        .y_min = b[1],
-        .x_max = b[2],
-        .y_max = b[3],
-    };
+    var box: truetype.GlyphMetrics = .{ .advance = tt.outline.advanceOf(font, glyph) };
+    if (tt.vertical.needsBox(font)) {
+        const b = tt.outline.boxOf(font, glyph);
+        box.left_bearing = tt.outline.leftBearingOf(font, glyph);
+        box.x_min = b[0];
+        box.y_min = b[1];
+        box.x_max = b[2];
+        box.y_max = b[3];
+    }
     const measures: truetype.FontMetrics = .{ .units_per_em = font.units_per_em, .ascender = font.ascender, .descender = font.descender };
     return tt.vertical.measure(font, glyph, &box, &measures);
 }

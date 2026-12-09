@@ -305,3 +305,90 @@ test "a table's work on a run is bounded" {
         try run.expectGlyphs(&expected);
     }
 }
+
+test "a lookup of many subtables applies at the glyphs their first coverages list, and nowhere else" {
+    // Ten chained contexts of one glyph each, 20 to 28 and a list out of
+    // order - 40 before 3 -, which a search finds 3 in and not 40; glyphs
+    // outside them all are passed over (since 1.15).
+    var single: File = .{};
+    subtables.singleDelta(&single, &.{ 3, 20, 21, 22, 23, 24, 25, 26, 27, 28, 40 }, 10);
+    const add_ten: layout.Lookup = .{ .kind = 1, .subtables = &.{single.written()} };
+    var made: [10]File = undefined;
+    var parts: [10][]const u8 = undefined;
+    for (&made, &parts, 0..) |*file, *part, index| {
+        file.* = .{};
+        const listed: []const u16 = if (index == 9) &.{ 40, 3 } else &.{20 + @as(u16, @intCast(index))};
+        subtables.chain3(file, &.{}, &.{listed}, &.{}, &.{.{ .at = 0, .lookup = 1 }});
+        part.* = file.written();
+    }
+    var file: File = .{};
+    layout.table(&file, &.{.{ .tag = "test", .lookups = &.{0} }}, &.{ .{ .kind = 6, .subtables = &parts }, add_ten });
+    try shape(.{ .gsub = file.written() }, &.{ 3, 5, 20, 28, 29, 40, 31, 24, 2, 41 }, .{}).expectGlyphs(&.{ 13, 5, 30, 38, 29, 40, 31, 34, 2, 41 });
+
+    // Single substitutions, one of them of ranges of glyphs.
+    var ranges: File = .{};
+    ranges.word(1);
+    ranges.word(6);
+    ranges.signed(1);
+    layout.coverageRanges(&ranges, &.{ .{ 100, 103 }, .{ 108, 110 } });
+    var each: [8]File = undefined;
+    var singles: [8][]const u8 = undefined;
+    for (&each, &singles, 0..) |*one, *part, index| {
+        one.* = .{};
+        subtables.singleDelta(one, &.{50 + @as(u16, @intCast(index))}, 1);
+        part.* = one.written();
+    }
+    singles[3] = ranges.written();
+    var second: File = .{};
+    layout.tableOfOne(&second, &.{.{ .kind = 1, .subtables = &singles }});
+    try shape(.{ .gsub = second.written() }, &.{ 49, 99, 100, 105, 110, 111, 52, 53, 57 }, .{}).expectGlyphs(&.{ 49, 99, 101, 105, 111, 111, 53, 53, 58 });
+}
+
+/// Puts `value` at `at` in `bytes` as a big-endian word, and moves `at`
+/// on.
+fn putWord(bytes: []u8, at: *usize, value: u32) void {
+    bytes[at.*] = @intCast(value >> 8);
+    bytes[at.* + 1] = @intCast(value & 0xFF);
+    at.* += 2;
+}
+
+test "a lookup of many subtables passed over spends what looking at each of them does" {
+    // A glyph none of 30000 subtables lists costs the table's work as
+    // looking at each of them would (since 1.15): 17 such lookups leave
+    // enough of a run of two glyphs' work for the last, which makes 6 of
+    // 5; 18 spend it all.
+    const subtable_count = 30000;
+    const bytes = try std.testing.allocator.alloc(u8, 2 * subtable_count + 512);
+    defer std.testing.allocator.free(bytes);
+    for ([_]u32{ 17, 18 }, [_]u32{ 6, 5 }) |passed, expected| {
+        const lookup_count = passed + 1;
+        var at: usize = 0;
+        // The header: the scripts at 10, the feature at 30, the lookups
+        // behind it.
+        for ([_]u32{ 1, 0, 10, 30, 38 + 4 + lookup_count * 2 }) |word| putWord(bytes, &at, word);
+        // One script, DFLT, its default language of feature 0.
+        putWord(bytes, &at, 1);
+        @memcpy(bytes[at..][0..4], "DFLT");
+        at += 4;
+        for ([_]u32{ 8, 4, 0, 0, 0xFFFF, 1, 0 }) |word| putWord(bytes, &at, word);
+        // The feature `test`, of every lookup.
+        putWord(bytes, &at, 1);
+        @memcpy(bytes[at..][0..4], "test");
+        at += 4;
+        for ([_]u32{ 8, 0, lookup_count }) |word| putWord(bytes, &at, word);
+        for (0..lookup_count) |index| putWord(bytes, &at, @intCast(index));
+        // The lookups: each but the last the one of many subtables, the
+        // last 5 made 6, its lookup, subtable and coverage written first.
+        putWord(bytes, &at, lookup_count);
+        const single_at = 2 + lookup_count * 2;
+        for (0..passed) |_| putWord(bytes, &at, single_at + 20);
+        putWord(bytes, &at, single_at);
+        for ([_]u32{ 1, 0, 1, 8, 1, 6, 1, 1, 1, 5 }) |word| putWord(bytes, &at, word);
+        // The lookup of many subtables, each the one chained context
+        // behind its list: of glyph 99, with nothing to do.
+        for ([_]u32{ 6, 0, subtable_count }) |word| putWord(bytes, &at, word);
+        for (0..subtable_count) |_| putWord(bytes, &at, 6 + subtable_count * 2);
+        for ([_]u32{ 3, 0, 1, 12, 0, 0, 1, 1, 99 }) |word| putWord(bytes, &at, word);
+        try shape(.{ .gsub = bytes[0..at] }, &.{ 5, 5 }, .{}).expectGlyphs(&.{ expected, expected });
+    }
+}

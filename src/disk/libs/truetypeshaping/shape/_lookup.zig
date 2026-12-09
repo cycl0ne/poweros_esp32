@@ -113,6 +113,89 @@ pub fn nested(apply: *Apply, index: u32, at: u32) bool {
     return applied;
 }
 
+/// The glyphs a lookup's subtables may apply at (since 1.15): from the
+/// least to the most of the glyphs their first coverages list. Every
+/// kind of subtable asks the coverage it starts from about the glyph it
+/// is applied at before it does or counts anything - that of the first
+/// glyph of a context's sequence, the subtable's own for the others -
+/// and does nothing where the glyph is not there; a glyph outside the
+/// reach is in none of them. Each entry of a coverage is read, not only
+/// its ends, as a list out of order is still searched.
+///
+/// Read for a lookup of `reach_least` subtables or more, and only while
+/// there is less to read than looking at each subtable for each of
+/// `glyphs` glyphs would be; else every glyph is within reach. Noto Sans
+/// CJK's `ccmp` has 268 subtables, each of one glyph that no kana or
+/// kanji is.
+const Reach = struct {
+    least: u32 = 0,
+    most: u32 = 0xFFFF_FFFF,
+
+    fn has(reach: Reach, glyph: u32) bool {
+        return glyph >= reach.least and glyph <= reach.most;
+    }
+
+    fn of(apply: *const Apply, lookup: Lookup, glyphs: u32) Reach {
+        if (lookup.subtables < reach_least) return .{};
+        var room = @as(u64, lookup.subtables) * glyphs;
+        var reach: Reach = .{ .least = 0xFFFF_FFFF, .most = 0 };
+        for (0..lookup.subtables) |index| {
+            const sub = subtable(apply, lookup, @intCast(index));
+            if (sub.table.empty()) continue;
+            const listed = firstCoverage(apply, sub);
+            switch (listed.word(0)) {
+                1 => {
+                    const count = listed.count(2, 4, 2);
+                    if (count >= room) return .{};
+                    room -= count + 1;
+                    for (0..count) |entry| reach.widen(listed.word(4 + @as(u32, @intCast(entry)) * 2), null);
+                },
+                2 => {
+                    const count = listed.count(2, 4, 6);
+                    if (count >= room) return .{};
+                    room -= count + 1;
+                    for (0..count) |entry| {
+                        const range = 4 + @as(u32, @intCast(entry)) * 6;
+                        reach.widen(listed.word(range), listed.word(range + 2));
+                    }
+                },
+                // A coverage of no format it reads lists no glyph.
+                else => {},
+            }
+        }
+        return reach;
+    }
+
+    /// The reach grown to `first`, and to `last` where given.
+    fn widen(reach: *Reach, first: u32, last: ?u32) void {
+        reach.least = @min(reach.least, first);
+        reach.most = @max(reach.most, last orelse first);
+    }
+};
+
+/// How many subtables a lookup has at least for its reach to be read.
+const reach_least = 8;
+
+/// The coverage a subtable asks first about the glyph it is applied at.
+/// Nothing for a format no subtable of its kind reads.
+fn firstCoverage(apply: *const Apply, sub: Subtable) Table {
+    const contextual: u32 = if (apply.kind == .substitute) GSUB_CONTEXT else GPOS_CONTEXT;
+    const chained: u32 = if (apply.kind == .substitute) GSUB_CHAINED else GPOS_CHAINED;
+    const table = sub.table;
+    if (sub.kind == contextual) return switch (table.word(0)) {
+        1, 2 => table.partAt(2),
+        3 => table.partAt(6),
+        else => Table.none,
+    };
+    if (sub.kind == chained) return switch (table.word(0)) {
+        1, 2 => table.partAt(2),
+        // Behind the coverages of what stands before.
+        3 => table.partAt(6 + table.word(2) * 2),
+        else => Table.none,
+    };
+    return table.partAt(2);
+}
+
 /// Whether `lookup` goes through the run from its end.
 fn reverses(apply: *const Apply, lookup: Lookup) bool {
     if (apply.kind != .substitute or lookup.subtables == 0) return false;
@@ -144,6 +227,7 @@ pub fn run(apply: *Apply, index: u32, mask: u32, value: u32) void {
         }
         return;
     }
+    var reach: ?Reach = null;
     var at: u32 = 0;
     while (at < buffer.len and !buffer.failed) {
         if (!apply.spend()) return;
@@ -151,6 +235,14 @@ pub fn run(apply: *Apply, index: u32, mask: u32, value: u32) void {
         if ((item.mask & mask != 0 or item.forms & apply.forms != 0) and !apply.skips(item)) {
             const length = buffer.len;
             apply.startAt(item);
+            // A glyph none of the subtables lists first: none applies,
+            // and what looking at each costs is spent (since 1.15).
+            if (reach == null) reach = Reach.of(apply, lookup, buffer.len - at);
+            if (!reach.?.has(item.glyph)) {
+                apply.work -= @min(apply.work, lookup.subtables);
+                at += 1;
+                continue;
+            }
             if (applyAt(apply, lookup, at)) |next| {
                 // The place it names, as long as that gets the run on:
                 // further along, or the same place in a shorter run.

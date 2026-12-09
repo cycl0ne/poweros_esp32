@@ -214,9 +214,16 @@ pub fn chained(apply: *Apply, table: Table, at: u32) ?u32 {
             });
         },
         3 => {
+            // The sequence's first coverage, behind what stands before:
+            // asked first (since 1.15), as most glyphs are in none of a
+            // font's many such subtables (Noto Sans CJK's `ccmp` has 268,
+            // asked of every glyph of a text), and the rule is read only
+            // for one that is. It is where the rule read has it; a rule
+            // whose lists do not fit does not apply whatever stands
+            // there.
+            const before = table.word(2);
+            if (_tables.coverage(table.partAt(6 + before * 2), glyph) == null) return null;
             const rule = chainedRule(table, 2, true) orelse return null;
-            // The sequence's first coverage stands before the list read.
-            if (_tables.coverage(table.partAt(rule.input.at - 2), glyph) == null) return null;
             const by_coverage: Matcher = .{ .by = .coverage, .table = table };
             return applyRule(apply, at, rule, .{ by_coverage, by_coverage, by_coverage });
         },

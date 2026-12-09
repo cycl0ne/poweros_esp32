@@ -1178,6 +1178,11 @@ A variable font away from its default has the advance and the top
 side bearing its `VVAR` table moves them to, and the box its deltas
 make.
 
+The glyph's box is read only where its origin needs it (since 1.20):
+a font with `VORG` has every origin there, and a glyph of cubic
+curves - most fonts of Chinese, Japanese and Korean - is not run
+for its box, which takes as long as drawing it.
+
 **CONTEXT**
 
 - Waits: no.

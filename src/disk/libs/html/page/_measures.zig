@@ -19,6 +19,14 @@
 //! lives. The texts are copied in, so what they were cut from may go.
 //! At `most_entries` texts, or `most_text` bytes of them, all are let
 //! go and the keeping begins again.
+//!
+//! Since 1.40 a text of a line's length is kept - a line across a page,
+//! or down a column of vertical text - not only a word's: a layout
+//! measures each line it sets, and the next layout, at the same width,
+//! the same lines again. Down a column each is shaped in its fonts
+//! upright and turned: Kokoro set `vertical-rl` was laid out again in
+//! QEMU's q35 in three quarters of the first layout's time, 17.5 s of
+//! 22.8, with words alone kept.
 
 const std = @import("std");
 const engine = @import("html");
@@ -26,8 +34,9 @@ const engine = @import("html");
 const Memory = engine.memory.Memory;
 const Spacing = engine.page_seam.Spacing;
 
-/// The longest text kept, in bytes: a word, or a run of a few.
-pub const most_bytes = 64;
+/// The longest text kept, in bytes: a line's (since 1.40; 64 before,
+/// a word's or a run of a few).
+pub const most_bytes = 512;
 /// How many texts are kept at most, and how many bytes of them.
 const most_entries = 1 << 16;
 const most_text = 1 << 21;
@@ -47,7 +56,7 @@ const Entry = struct {
     hash: u32 = 0,
     /// Where its bytes are in `text`, and how many.
     at: u32 = 0,
-    length: u8 = 0,
+    length: u16 = 0,
     /// Which way it is read (`way`).
     way: u8 = 0,
     letter: i32 = 0,
@@ -198,4 +207,35 @@ test "measures kept: found again by face, spacing, direction and bytes; let go a
     const long = "x" ** (most_bytes + 1);
     m.put(memory, &a, long, .{}, way(false, 0), 1);
     try testing.expectEqual(@as(?i32, null), m.get(&a, long, .{}, way(false, 0)));
+}
+
+test "measures kept: a line's text, past a byte's length, found again whole (1.40)" {
+    const testing = std.testing;
+    const T = struct {
+        fn alloc(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+            const block = testing.allocator.alignedAlloc(u8, .@"8", bytes) catch return null;
+            return block.ptr;
+        }
+        fn free(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+            testing.allocator.free(block[0..bytes]);
+        }
+    };
+    const memory = Memory{ .allocFn = T.alloc, .freeFn = T.free };
+    var m = Measures{};
+    defer m.deinit(memory);
+    var a: u8 = 0;
+    // A column's line of kanji and kana: three bytes a character.
+    const line = "私はその人を常に先生と呼んでいた。" ** 6;
+    try testing.expect(line.len > 256 and line.len <= most_bytes);
+    var other = line.*;
+    other[other.len - 1] ^= 1;
+    m.put(memory, &a, line, .{}, way(false, 1), 9600);
+    m.put(memory, &a, &other, .{}, way(false, 1), 9601);
+    const longest = "y" ** most_bytes;
+    m.put(memory, &a, longest, .{}, way(false, 0), 4096);
+    try testing.expectEqual(@as(?i32, 9600), m.get(&a, line, .{}, way(false, 1)));
+    try testing.expectEqual(@as(?i32, 9601), m.get(&a, &other, .{}, way(false, 1)));
+    try testing.expectEqual(@as(?i32, null), m.get(&a, line[0 .. line.len - 3], .{}, way(false, 1)));
+    try testing.expectEqual(@as(?i32, null), m.get(&a, line, .{}, way(false, 0)));
+    try testing.expectEqual(@as(?i32, 4096), m.get(&a, longest, .{}, way(false, 0)));
 }
