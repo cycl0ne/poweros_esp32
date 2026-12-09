@@ -75,7 +75,12 @@
 //! along that axis, its own sizes there not looked at, and its lines are
 //! the grid's moved in by the same (`Frame`) - a track less than none
 //! where they cross, as Blink places them; its columns numbered from the
-//! other side where its direction is not the grid's.
+//! other side where its direction is not the grid's. One whose writing
+//! mode crosses the grid's takes the tracks along the axis of its own
+//! that lies along theirs - its rows the grid's columns, its columns the
+//! grid's rows -, numbered from the side its own run from; its items
+//! stand in there by their sizes in its own frame, its baselines its
+//! own (since 1.38).
 //!
 //! In the flow's own directions: the columns run from the start side of
 //! the container's direction, the rows down - writing modes wait for
@@ -89,6 +94,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
+const frame_mod = @import("frame.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -264,11 +270,11 @@ const Item = struct {
 };
 
 /// What a subgrid takes from the grid it is in along the axes it is a
-/// subgrid in (`on`): how many tracks, its lines' names in its own
-/// numbering, its tracks' sizes and where they start in its content box
-/// where they are `known` - the grid's, less its margin, border and
-/// padding at its edges and half the difference of the gaps within -,
-/// and the grid's gaps, for its own `normal` ones.
+/// subgrid in (`on`), by its own axes: how many tracks, its lines' names
+/// in its own numbering, its tracks' sizes and where they start in its
+/// content box where they are `known` - the grid's, less its margin,
+/// border and padding at its edges and half the difference of the gaps
+/// within -, and the grid's gaps, for its own `normal` ones.
 pub const Frame = struct {
     box: *const Box,
     on: [2]bool = .{ false, false },
@@ -281,24 +287,36 @@ pub const Frame = struct {
     shims: List(i32) = .{},
     known: [2]bool = .{ false, false },
     gap: [2]i32 = .{ 0, 0 },
+    /// Its writing mode crosses the grid's: its rows' baselines are its
+    /// own (since 1.38).
+    crossed: bool = false,
 };
 
 /// A subgrid of the grid's: its item, its own grid as it is placed and
 /// measured, what it takes from the grid, and its margin, border and
-/// padding at the grid's start and end sides along each axis; `flip`:
-/// its direction is not the grid's, its columns numbered from the other
-/// side.
+/// padding at the grid's start and end sides along each axis. By the
+/// grid's axes: `own`, the axis of its own along each - the other where
+/// its writing mode crosses the grid's (`cross`) -, and `flip`, whether
+/// that runs the other way, its tracks numbered from the other side: its
+/// direction not the grid's, its blocks the other way round.
 const Sub = struct {
     item: u32,
     grid: *Grid,
     frame: Frame,
     edges: [2][2]i32 = .{ .{ 0, 0 }, .{ 0, 0 } },
-    flip: bool = false,
+    own: [2]usize = .{ column, row },
+    flip: [2]bool = .{ false, false },
+    cross: bool = false,
 
     /// The track of the grid's, from the subgrid's first, that a span of
     /// the subgrid's from `start`, `span` long, starts at along `a`.
     fn outer(sub: *const Sub, a: usize, n: i32, start: i32, span: i32) i32 {
-        return if (a == column and sub.flip) n - start - span else start;
+        return if (sub.flip[a]) n - start - span else start;
+    }
+
+    /// Whether its tracks along the grid's axis `a` are the grid's.
+    fn shares(sub: *const Sub, a: usize) bool {
+        return sub.frame.on[sub.own[a]];
     }
 };
 
@@ -954,7 +972,8 @@ fn place(g: *Grid) Error!void {
             if (it.sub[a] and !s.definite) {
                 const ends = if (a == column) [2]css.GridLine{ gs.column_start, gs.column_end } else [2]css.GridLine{ gs.row_start, gs.row_end };
                 if (ends[0].kind == .auto and ends[1].kind == .auto) {
-                    const list = if (a == column) gs.template_columns else gs.template_rows;
+                    const own_columns = (a == column) != crossesGrid(g.box, it.box);
+                    const list = if (own_columns) gs.template_columns else gs.template_rows;
                     span = std.math.clamp(namedLines(list) - 1, 1, most_lines);
                 }
             }
@@ -1012,15 +1031,21 @@ fn place(g: *Grid) Error!void {
     }
 }
 
-/// The axes a grid item of `grid` is a subgrid along: a grid whose
-/// columns or rows are `subgrid` - but one whose writing mode crosses
-/// the grid's, which is laid out as a grid of its own (its tracks are
-/// not taken across yet).
+/// The axes of `grid`'s a grid item of it is a subgrid along: a grid
+/// whose columns or rows are `subgrid` - its rows along the grid's
+/// columns, its columns along its rows, where its writing mode crosses
+/// the grid's (since 1.38).
 fn subgridAxes(grid: *const Box, c: *const Box) [2]bool {
     if (c.flags.anonymous or !box_mod.isGridContainer(c)) return .{ false, false };
-    if (c.frame.vertical() != grid.frame.vertical()) return .{ false, false };
     const gs = c.style.grid;
-    return .{ gs.template_columns.kind == .subgrid, gs.template_rows.kind == .subgrid };
+    const own = [2]bool{ gs.template_columns.kind == .subgrid, gs.template_rows.kind == .subgrid };
+    if (crossesGrid(grid, c)) return .{ own[row], own[column] };
+    return own;
+}
+
+/// Whether a box's writing mode crosses that of the grid it is in.
+fn crossesGrid(grid: *const Box, c: *const Box) bool {
+    return c.frame.vertical() != grid.frame.vertical();
 }
 
 /// How many lines a subgrid's list names, `repeat()`s written out -
@@ -1167,19 +1192,28 @@ fn addSub(g: *Grid, index: usize) Error!void {
         return error.OutOfMemory;
     };
     sg.* = .{ .l = g.l, .box = c, .st = st, .rtl = st.text.direction == .rtl };
-    sub.* = .{ .item = @intCast(index), .grid = sg, .frame = .{ .box = c, .on = it.sub } };
+    sub.* = .{ .item = @intCast(index), .grid = sg, .frame = .{ .box = c } };
     g.subs.append(memory, sub) catch |e| {
         memory.destroy(Grid, sg);
         memory.destroy(Sub, sub);
         return e;
     };
     sg.frame = &sub.frame;
-    sub.flip = sg.rtl != g.rtl;
+    // Its axes along the grid's, in the frames they lay out in: each from
+    // its start side - a column's that of its direction.
+    for (0..2) |a| {
+        const lie = frame_mod.axisFrom(c.frame, g.box.frame, a);
+        sub.own[a] = lie.axis;
+        sub.flip[a] = (lie.flipped != (a == column and g.rtl)) != (lie.axis == column and sg.rtl);
+        sub.frame.on[lie.axis] = it.sub[a];
+    }
+    sub.cross = sub.own[column] != column;
+    sub.frame.crossed = sub.cross;
     sub.edges = .{ if (g.rtl) edgesOf(st, right, left) else edgesOf(st, left, right), edgesOf(st, top, bottom) };
     for (0..2) |a| {
         if (!it.sub[a]) continue;
-        sub.frame.count[a] = it.span[a];
-        sub.frame.gap[a] = g.axes[a].gap;
+        sub.frame.count[sub.own[a]] = it.span[a];
+        sub.frame.gap[sub.own[a]] = g.axes[a].gap;
         try subNames(g, sub, a);
     }
     sg.axes[column].gap = gapFor(sg, column, 0);
@@ -1197,21 +1231,22 @@ fn addSub(g: *Grid, index: usize) Error!void {
     for (0..2) |a| {
         if (!it.sub[a]) continue;
         const n = it.span[a];
+        const oa = sub.own[a];
         var at_start = false;
         var at_end = false;
         for (sg.items.items(), 0..) |child, k| {
-            if (!child.sizes(a)) continue;
+            if (!child.sizes(oa)) continue;
             var v = Item{ .box = child.box, .order = 0, .index = 0, .placed = true };
             v.virtual = a;
             v.sub_index = sub_index;
             v.inner = @intCast(k);
             v.start = it.start;
             v.span = it.span;
-            const from = sub.outer(a, n, child.start[a], child.span[a]);
+            const from = sub.outer(a, n, child.start[oa], child.span[oa]);
             v.start[a] = it.start[a] + from;
-            v.span[a] = child.span[a];
+            v.span[a] = child.span[oa];
             if (from == 0) at_start = true;
-            if (from + child.span[a] == n) at_end = true;
+            if (from + child.span[oa] == n) at_end = true;
             try g.items.append(memory, v);
         }
         if (!at_start) try addEmpty(g, it, sub_index, a, it.start[a]);
@@ -1249,8 +1284,8 @@ fn subNames(g: *Grid, sub: *Sub, a: usize) Error!void {
     const memory = g.l.memory;
     const it = g.items.items()[sub.item];
     const n = it.span[a];
-    const names = &sub.frame.names[a];
-    const list = if (a == column) it.box.style.grid.template_columns else it.box.style.grid.template_rows;
+    const names = &sub.frame.names[sub.own[a]];
+    const list = if (sub.own[a] == column) it.box.style.grid.template_columns else it.box.style.grid.template_rows;
     if (list.kind == .subgrid and list.count > 0) {
         const items = list.items.?[0..list.count];
         // `auto-fill`'s names as many times as fill the lines the others
@@ -1309,7 +1344,7 @@ fn subNames(g: *Grid, sub: *Sub, a: usize) Error!void {
     for (ax.names.items()) |nm| {
         if (nm.line < first or nm.line > first + n) continue;
         const line = nm.line - first + 1;
-        try names.append(memory, .{ .name = nm.name, .suffix = nm.suffix, .line = if (a == column and sub.flip) n + 2 - line else line });
+        try names.append(memory, .{ .name = nm.name, .suffix = nm.suffix, .line = if (sub.flip[a]) n + 2 - line else line });
     }
 }
 
@@ -1327,11 +1362,11 @@ fn halfGap(gap: ?i32, t: Track) i32 {
     return @divTrunc(v - t.gap_after, 2);
 }
 
-/// A subgrid's own gap along an axis, of `basis`; null where it is
-/// `normal`.
+/// A subgrid's own gap along the grid's axis `a`, of `basis`; null where
+/// it is `normal`.
 fn subGap(sub: *const Sub, a: usize, basis: i32) ?i32 {
     const st = sub.grid.st;
-    const gap = if (a == column) st.layout.column_gap else st.layout.row_gap;
+    const gap = if (sub.own[a] == column) st.layout.column_gap else st.layout.row_gap;
     if (gap.normal) return null;
     return gapOf(sub.grid.l, gap, basis);
 }
@@ -1344,12 +1379,13 @@ fn subSizes(g: *Grid, sub: *Sub, a: usize) Error!void {
     const memory = g.l.memory;
     const it = g.items.items()[sub.item];
     const tracks = g.axes[a].tracks.items()[@intCast(it.start[a])..][0..@intCast(it.span[a])];
-    const sizes = &sub.frame.sizes[a];
-    const at = &sub.frame.at[a];
+    const oa = sub.own[a];
+    const sizes = &sub.frame.sizes[oa];
+    const at = &sub.frame.at[oa];
     sizes.len = 0;
     at.len = 0;
     // Its gap as it is laid out: a percentage of its content box there.
-    sub.frame.gap[a] = g.axes[a].gap;
+    sub.frame.gap[oa] = g.axes[a].gap;
     const content = g.axes[a].spanned(it.start[a], it.span[a]) - sub.edges[a][0] - sub.edges[a][1];
     const gap = subGap(sub, a, @max(0, content));
     const origin = tracks[0].at + sub.edges[a][0];
@@ -1364,11 +1400,11 @@ fn subSizes(g: *Grid, sub: *Sub, a: usize) Error!void {
         const to = if (i + 1 == tracks.len) far else t.at + t.base - halfGap(gap, t);
         // Its own, from its start side - less than none where its gaps or
         // edges take more than the track has (as Blink places its lines).
-        const k: usize = if (a == column and sub.flip) tracks.len - 1 - i else i;
+        const k: usize = if (sub.flip[a]) tracks.len - 1 - i else i;
         sizes.items()[k] = to - from;
-        at.items()[k] = if (a == column and sub.flip) far - to else from - origin;
+        at.items()[k] = if (sub.flip[a]) far - to else from - origin;
     }
-    sub.frame.known[a] = true;
+    sub.frame.known[oa] = true;
 }
 
 /// A subgrid's rows fixed where this grid's that it spans are, before
@@ -1432,7 +1468,7 @@ fn virtualContribution(g: *const Grid, v: *const Item, a: usize) Contribution {
     if (to == it.span[a]) {
         extra += sub.edges[a][1];
     } else if (!empty) extra += halfGap(subGap(sub, a, 0), tracks[@intCast(v.end(a) - 1)]);
-    var k = if (v.inner == Item.none) Contribution{ .definite = true } else sub.grid.items.items()[v.inner].contribution[a];
+    var k = if (v.inner == Item.none) Contribution{ .definite = true } else sub.grid.items.items()[v.inner].contribution[sub.own[a]];
     k.min += extra;
     k.max += extra;
     k.content += extra;
@@ -1554,8 +1590,12 @@ fn columnContributions(g: *Grid) Error!void {
     // A subgrid's items' first, which stand in for them here - its rows
     // fixed where this grid's are.
     for (g.subs.items()) |sub| {
-        if (!sub.frame.on[column]) continue;
-        if (sub.frame.on[row]) fixSubRows(g, sub);
+        if (!sub.shares(column)) continue;
+        if (sub.cross) {
+            try crossRows(g, sub);
+            continue;
+        }
+        if (sub.shares(row)) fixSubRows(g, sub);
         try columnContributions(sub.grid);
     }
     for (g.items.items(), 0..) |*it, index| {
@@ -1619,7 +1659,7 @@ fn remeasure(g: *Grid) Error!bool {
     var changed = false;
     // A subgrid's items in its rows, which are this grid's.
     for (g.subs.items()) |sub| {
-        if (!sub.frame.on[column] or !sub.frame.on[row]) continue;
+        if (sub.cross or !sub.shares(column) or !sub.shares(row)) continue;
         if (!try remeasureSub(g, sub)) continue;
         changed = true;
         for (g.items.items()) |*it| {
@@ -1738,7 +1778,8 @@ fn rowContributions(g: *Grid) Error!void {
     // A subgrid's items' first, laid out in its columns, which stand in
     // for them here.
     for (g.subs.items()) |sub| {
-        if (sub.frame.on[row]) try subRows(g, sub);
+        if (!sub.shares(row)) continue;
+        if (sub.cross) try crossColumns(g, sub) else try subRows(g, sub);
     }
     for (g.items.items(), 0..) |*it, index| {
         if (it.virtual != null) continue;
@@ -1751,7 +1792,7 @@ fn rowContributions(g: *Grid) Error!void {
         if (it.sub[row]) continue;
         const sub = g.subOf(index);
         if (sub) |sb| {
-            if (sb.frame.on[column]) try subSizes(g, sb, column);
+            if (sb.shares(column)) try subSizes(g, sb, column);
         }
         const kept_frame = g.l.subgrid;
         defer g.l.subgrid = kept_frame;
@@ -1821,6 +1862,9 @@ fn virtualBaselines(g: *const Grid, v: *Item) void {
     v.descent = 0;
     if (v.inner == Item.none) return;
     const sub = g.subs.items()[v.sub_index];
+    // One whose writing mode crosses the grid's has no baselines along
+    // its rows (since 1.38).
+    if (sub.cross) return;
     const it = g.items.items()[sub.item];
     const inner = sub.grid.items.items()[v.inner];
     const tracks = g.axes[row].tracks.items();
@@ -1849,7 +1893,7 @@ fn subRows(g: *Grid, sub: *Sub) Error!void {
     const area_w = g.axes[column].spanned(it.start[column], it.span[column]);
     it.align_x = alignOf(g, c, column);
     subAlign(it);
-    if (sub.frame.on[column]) try subSizes(g, sub, column);
+    if (sub.shares(column)) try subSizes(g, sub, column);
     const kept_frame = g.l.subgrid;
     defer g.l.subgrid = kept_frame;
     g.l.subgrid = &sub.frame;
@@ -1857,11 +1901,40 @@ fn subRows(g: *Grid, sub: *Sub) Error!void {
     const inner_w = @max(0, w - c.border[left] - c.border[right] - c.padding[left] - c.padding[right]);
     sg.axes[column].gap = gapFor(sg, column, inner_w);
     try buildTracks(sg, column, inner_w);
-    if (!sub.frame.on[column]) try columnContributions(sg);
+    if (!sub.shares(column)) try columnContributions(sg);
     try sizeTracks(sg, column, inner_w, .layout, 0, null);
     alignTracks(sg, column, inner_w);
     g.l.subgrid = null;
     try rowContributions(sg);
+}
+
+/// A subgrid whose writing mode crosses the grid's, its rows along this
+/// grid's columns: its items' heights in its own frame, which stand in
+/// for them here - its columns, along this grid's rows not sized yet,
+/// sized as its content asks (since 1.38).
+fn crossRows(g: *Grid, sub: *Sub) Error!void {
+    const sg = sub.grid;
+    const kept_frame = g.l.subgrid;
+    defer g.l.subgrid = kept_frame;
+    g.l.subgrid = null;
+    try buildTracks(sg, column, null);
+    try columnContributions(sg);
+    try sizeTracks(sg, column, null, .layout, 0, null);
+    alignTracks(sg, column, sg.axes[column].total());
+    try rowContributions(sg);
+}
+
+/// A subgrid whose writing mode crosses the grid's, its columns along
+/// this grid's rows: its items' widths in its own frame, which stand in
+/// for them here - its rows this grid's columns, sized, where they are
+/// (since 1.38).
+fn crossColumns(g: *Grid, sub: *Sub) Error!void {
+    const sg = sub.grid;
+    if (sub.shares(column)) {
+        try subSizes(g, sub, column);
+        try buildTracks(sg, row, null);
+    }
+    try columnContributions(sg);
 }
 
 fn shimBaselines(g: *Grid) void {
@@ -1869,7 +1942,7 @@ fn shimBaselines(g: *Grid) void {
     // A subgrid's rows are the grid's: the grid shares its items'
     // baselines.
     if (g.frame) |f| {
-        if (f.on[row]) {
+        if (f.on[row] and !f.crossed) {
             const given = f.shims.items();
             for (items, 0..) |*it, i| it.shim = if (i < given.len) given[i] else 0;
             return;
@@ -2571,9 +2644,9 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
     const y0 = box.border[top] + box.padding[top];
     for (g.subs.items()) |sub| {
         for (0..2) |a| {
-            if (sub.frame.on[a]) try subSizes(g, sub, a);
+            if (sub.shares(a)) try subSizes(g, sub, a);
         }
-        if (sub.frame.on[row]) try subShims(g, sub);
+        if (sub.shares(row) and !sub.cross) try subShims(g, sub);
     }
     for (g.items.items(), 0..) |*it, index| {
         if (it.virtual != null) continue;

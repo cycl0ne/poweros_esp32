@@ -5453,3 +5453,51 @@ test "a table cell with content but no line on its row's baseline at the bottom 
     try expectRect(&laid, "a3", .{ 60, 110, 10, 40 });
     try expectRect(&laid, "b3", .{ 60, 150, 40, 40 });
 }
+
+test "orthogonal subgrids (row 17's leftovers, 1.38): a vertical-rl subgrid's rows the grid's columns from the right, its columns the grid's rows; a vertical-lr one's rows named as its list names them, from the left; one in a vertical-rl grid from the left, a sideways-lr one's columns from the bottom" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .g { display: grid; grid-template-columns: 80px 120px 60px; grid-template-rows: 40px 70px 50px; gap: 6px; width: max-content }
+        \\.s { grid-column: 1 / 4; grid-row: 2 / 4; display: grid; writing-mode: vertical-rl; grid-template-columns: subgrid; grid-template-rows: subgrid; padding-right: 4px }
+        \\#l { display: grid; grid-template-columns: 30px 50px auto; grid-auto-rows: 20px; width: 200px }
+        \\#lr { grid-column: 2 / 4; grid-row: 1 / 3; display: grid; writing-mode: vertical-lr; grid-template-rows: subgrid [a] [b]; grid-auto-columns: 10px; grid-auto-flow: column }</style>
+        \\<body><div class=g><div class=s><div id=i1></div><div id=i2></div><div id=i3></div><div id=i4></div><div id=i5></div><div id=i6></div></div></div>
+        \\<div id=l><div id=lr><div id=j1 style="grid-row: b"></div><div id=j2 style="width: 70px"></div></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // Its first row the grid's last column, less its padding at the
+    // right; its columns down the grid's rows.
+    try expectRect(&laid, "i1", .{ 212, 46, 56, 70 });
+    try expectRect(&laid, "i2", .{ 212, 122, 56, 50 });
+    try expectRect(&laid, "i3", .{ 86, 46, 120, 70 });
+    try expectRect(&laid, "i4", .{ 86, 122, 120, 50 });
+    try expectRect(&laid, "i5", .{ 0, 46, 80, 70 });
+    try expectRect(&laid, "i6", .{ 0, 122, 80, 50 });
+    // Its rows the grid's second and third columns, the line named `b`
+    // between them; its columns its own, 10 high.
+    try expectRect(&laid, "lr", .{ 30, 172, 170, 40 });
+    try expectRect(&laid, "j1", .{ 80, 172, 120, 10 });
+    try expectRect(&laid, "j2", .{ 30, 182, 70, 10 });
+
+    var turned: Laid = undefined;
+    try turned.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .g { display: grid; writing-mode: vertical-rl; grid-template-columns: 40px 60px; grid-template-rows: 30px 50px 70px; height: max-content }
+        \\.s { grid-row: 1 / 4; grid-column: 1 / 3; display: grid; writing-mode: vertical-lr; grid-template-rows: subgrid; grid-template-columns: subgrid }
+        \\#u { display: grid; grid-template-columns: 50px 80px; grid-template-rows: 30px 40px }
+        \\#us { grid-column: 1 / 3; grid-row: 1 / 3; display: grid; writing-mode: sideways-lr; grid-template-rows: subgrid; grid-template-columns: subgrid }</style>
+        \\<body><div class=g><div class=s><div id=k1></div><div id=k2></div><div id=k3></div><div id=k4></div></div></div>
+        \\<div id=u><div id=us><div id=m1></div><div id=m2></div><div id=m3></div></div></div></body>
+    , 400, 300);
+    defer turned.deinit();
+    // vertical-lr in vertical-rl: its first row the grid's last, at the
+    // left.
+    try expectRect(&turned, "k1", .{ 0, 0, 70, 40 });
+    try expectRect(&turned, "k2", .{ 0, 40, 70, 60 });
+    try expectRect(&turned, "k3", .{ 70, 0, 50, 40 });
+    try expectRect(&turned, "k4", .{ 70, 40, 50, 60 });
+    // sideways-lr in a horizontal grid: its columns up the grid's rows,
+    // its rows the grid's columns from the left.
+    try expectRect(&turned, "m1", .{ 0, 130, 50, 40 });
+    try expectRect(&turned, "m2", .{ 0, 100, 50, 30 });
+    try expectRect(&turned, "m3", .{ 50, 130, 80, 40 });
+}

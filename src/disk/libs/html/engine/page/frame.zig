@@ -628,7 +628,8 @@ pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
     // in as it is measured.
     const known: ?i32 = if (l.crossing.box == b) l.crossing.room else if (measure.box == b) measure.own_basis else null;
     l.measure = .{};
-    l.subgrid = null;
+    // A subgrid measured in the tracks its grid gives it (since 1.38).
+    l.subgrid = if (subgrid) |f| (if (f.box == b) f else null) else null;
     l.spans = null;
     const seen = b.style;
     b.style = try l.frames.turn(l.memory, seen, b.frame);
