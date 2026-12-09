@@ -21,6 +21,9 @@ pub const LVO = struct {
     pub const Fault = libraries.lvo(8);
     pub const MatchRegExp = libraries.lvo(9);
     pub const FindRegExpGroup = libraries.lvo(10);
+    pub const SubstituteRegExp = libraries.lvo(11);
+    pub const ReplaceRegExp = libraries.lvo(12);
+    pub const EscapeRegExp = libraries.lvo(13);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -33,6 +36,9 @@ pub const Fn = struct {
     pub const Fault = *const fn (*RegExpBase, i32, ?[*:0]const u8, [*]u8, u32) callconv(.c) i32;
     pub const MatchRegExp = *const fn (*RegExpBase, *const regexp.RegExp, [*]const u8, usize, usize, ?[*]regexp.Capture, u32) callconv(.c) i32;
     pub const FindRegExpGroup = *const fn (*RegExpBase, *const regexp.RegExp, [*:0]const u8, ?[*]const regexp.Capture) callconv(.c) i32;
+    pub const SubstituteRegExp = *const fn (*RegExpBase, *const regexp.RegExp, [*]const u8, usize, [*]const regexp.Capture, [*:0]const u8, ?[*]u8, usize) callconv(.c) usize;
+    pub const ReplaceRegExp = *const fn (*RegExpBase, *const regexp.RegExp, [*]const u8, usize, [*:0]const u8, u32, ?*usize) callconv(.c) ?[*:0]u8;
+    pub const EscapeRegExp = *const fn (*RegExpBase, [*]const u8, usize, ?[*]u8, usize) callconv(.c) usize;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -76,5 +82,20 @@ pub const RegExpBase = opaque {
     /// The group called `name`; with `captures`, of several so called the one that took part; -1 for none.
     pub fn FindRegExpGroup(self: *RegExpBase, re: *const regexp.RegExp, name: [*:0]const u8, captures: ?[*]const regexp.Capture) i32 {
         return libraries.call(self, LVO.FindRegExpGroup, Fn.FindRegExpGroup, .{ re, name, captures });
+    }
+
+    /// One match's replacement, its `$` forms written out, into `into` cut to `size` with a NUL; the length the whole takes.
+    pub fn SubstituteRegExp(self: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, captures: [*]const regexp.Capture, replacement: [*:0]const u8, into: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.SubstituteRegExp, Fn.SubstituteRegExp, .{ re, text, length, captures, replacement, into, size });
+    }
+
+    /// A new text with the first match, or with REGEXPRF_ALL every match, replaced (FreeVec); null without memory or at a Ctrl-C.
+    pub fn ReplaceRegExp(self: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, replacement: [*:0]const u8, flags: u32, result_length: ?*usize) ?[*:0]u8 {
+        return libraries.call(self, LVO.ReplaceRegExp, Fn.ReplaceRegExp, .{ re, text, length, replacement, flags, result_length });
+    }
+
+    /// A text made a pattern that matches it alone, into `into` cut to `size` with a NUL; the length the whole takes.
+    pub fn EscapeRegExp(self: *RegExpBase, text: [*]const u8, length: usize, into: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.EscapeRegExp, Fn.EscapeRegExp, .{ text, length, into, size });
     }
 };

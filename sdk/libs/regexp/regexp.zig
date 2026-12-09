@@ -47,6 +47,11 @@ pub const REGEXPF_STICKY: u32 = 1 << 5;
 /// Every byte of the text is the character of its value, not UTF-8.
 pub const REGEXPMF_LATIN1: u32 = 1 << 0;
 
+// --- how text is replaced --------------------------------------------------
+
+/// `ReplaceRegExp`: every match replaced, not the first alone.
+pub const REGEXPRF_ALL: u32 = 1 << 16;
+
 /// A group's place when it took no part in the match.
 pub const REGEXP_UNSET: usize = ~@as(usize, 0);
 

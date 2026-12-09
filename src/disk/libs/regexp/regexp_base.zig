@@ -20,3 +20,9 @@ pub const RegExpBase = extern struct {
 pub fn regexpBase(lib: *exec.Library) *RegExpBase {
     return @fieldParentPtr("lib", lib);
 }
+
+/// The library's own jump table, for a call that uses another of its
+/// calls: those go through the table like anyone's.
+pub fn iface(base: *RegExpBase) *sdk.interface.regexp.RegExpBase {
+    return @ptrCast(base);
+}

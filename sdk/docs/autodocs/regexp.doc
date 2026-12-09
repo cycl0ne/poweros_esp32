@@ -2,11 +2,14 @@ TABLE OF CONTENTS
 
 regexp.library/CompileRegExp
 regexp.library/CountRegExpGroups
+regexp.library/EscapeRegExp
 regexp.library/Fault
 regexp.library/FindRegExpGroup
 regexp.library/FreeRegExp
 regexp.library/GetRegExpGroupName
 regexp.library/MatchRegExp
+regexp.library/ReplaceRegExp
+regexp.library/SubstituteRegExp
 regexp.library/CompileRegExp                      regexp.library/CompileRegExp
 
    NAME
@@ -125,6 +128,70 @@ regexp.library/MatchRegExp
 
    EXAMPLES
 	    const groups = rb.CountRegExpGroups(re); // 3 for "(a)(?<b>b)"
+regexp.library/EscapeRegExp                        regexp.library/EscapeRegExp
+
+   NAME
+	EscapeRegExp -- Makes a text into a pattern that matches that text alone.
+
+   SYNOPSIS
+	    fn EscapeRegExp(base: *RegExpBase, text: [*]const u8, length: usize, into: ?[*]u8, size: usize) usize
+
+   SINCE
+	1.2. LVO -56.
+
+   INPUTS
+	- `text`, `length`: the text, UTF-8; it needs no NUL at its end.
+	- `into`: where the pattern goes; null to ask only its length.
+	- `size`: the room at `into` in bytes, the NUL included.
+
+   RESULT
+	The length in bytes the whole pattern takes, the NUL not counted. It
+	fitted where that is below `size`.
+
+   BEHAVIOR
+	The text is escaped as ECMAScript's `RegExp.escape` escapes it, so
+	that the pattern matches it with any flags, and also put inside a
+	larger pattern - after `\1`, in a class of `REGEXPF_UNICODESETS`:
+
+	- `^ $ \ . * + ? ( ) [ ] { } |` and `/` get a `\` before them.
+	- Tab, line feed, line tabulation, form feed and carriage return are
+	  written `\t \n \v \f \r`.
+	- `, - = < > # & ! % : ; @ ~ ' "` and the backtick, the other white
+	  space and line terminators, and a byte that starts no whole UTF-8
+	  sequence are written by their number: `\x2c` up to U+00FF,
+	  `　` above it, `\udcff` for the byte 0xFF.
+	- A digit or a letter of ASCII first in the text is written by its
+	  number too: `\x31` for `1`.
+	- Everything else is copied as it is.
+
+	As much as fits in `size - 1` bytes is written into `into`, cut
+	before a character rather than inside it, and a NUL after it.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes - it allocates nothing.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Everything is the caller's; nothing is kept.
+
+   NOTES
+	A text a user typed to be found as it is - a search that is not for a
+	pattern - goes through this call before `CompileRegExp`.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`CompileRegExp`, `ReplaceRegExp`
+
+   EXAMPLES
+	    // "1+1=2" becomes "\x31\+1\x3d2"
+	    var pattern: [256]u8 = undefined;
+	    const len = rb.EscapeRegExp(word.ptr, word.len, &pattern, pattern.len);
+	    if (len >= pattern.len) return; // too long for the room
+	    const re = rb.CompileRegExp(&pattern, len, regexp.REGEXPF_IGNORECASE, null);
 regexp.library/Fault                                      regexp.library/Fault
 
    NAME
@@ -408,3 +475,130 @@ regexp.library/MatchRegExp
 	        start = if (groups[0].end > groups[0].start) groups[0].end else groups[0].end + 1;
 	        if (start > text.len) break;
 	    }
+regexp.library/ReplaceRegExp                      regexp.library/ReplaceRegExp
+
+   NAME
+	ReplaceRegExp -- Makes a new text with a pattern's first match, or every match, replaced.
+
+   SYNOPSIS
+	    fn ReplaceRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, replacement: [*:0]const u8, flags: u32, result_length: ?*usize) ?[*:0]u8
+
+   SINCE
+	1.2. LVO -52.
+
+   INPUTS
+	- `re`: a compiled pattern.
+	- `text`, `length`: the text, UTF-8; it needs no NUL at its end.
+	- `replacement`: the template each match is replaced by, its `$`
+	  forms written out as `SubstituteRegExp` writes them.
+	- `flags`: `REGEXPRF_ALL` for every match rather than the first;
+	  `REGEXPMF_LATIN1` for a text of Latin-1.
+	- `result_length`: where the new text's length goes, the NUL not
+	  counted; null when it is not wanted.
+
+   RESULT
+	The new text, with a NUL after it; the same as the text where
+	nothing matched. Null where there was no memory, or the task was
+	sent a Ctrl-C.
+
+   BEHAVIOR
+	The matches are found as `MatchRegExp` finds them, the first from
+	byte 0, each next from the end of the one before - a character on
+	where that one was empty, so an empty match is not found twice. A
+	pattern compiled with `REGEXPF_STICKY` matches only where the one
+	before it ended: its matches stop at the first gap. The text between
+	the matches is copied as it is.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no - it allocates.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The new text is the caller's, given back with exec's `FreeVec`. The
+	pattern, the text and the template stay the caller's.
+
+   NOTES
+	A Ctrl-C stays set, as `MatchRegExp` leaves it: after a null, a
+	caller tells it from a lack of memory by its signals.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`SubstituteRegExp`, `MatchRegExp`, `EscapeRegExp`
+
+   EXAMPLES
+	    // every run of white space made one space
+	    const re = rb.CompileRegExp("\\s+", 3, 0, null) orelse return;
+	    defer rb.FreeRegExp(re);
+	    const tidy = rb.ReplaceRegExp(re, line.ptr, line.len, " ", regexp.REGEXPRF_ALL, null) orelse return;
+	    defer sys.FreeVec(tidy);
+regexp.library/SubstituteRegExp                regexp.library/SubstituteRegExp
+
+   NAME
+	SubstituteRegExp -- Writes out the replacement of one match.
+
+   SYNOPSIS
+	    fn SubstituteRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, captures: [*]const regexp.Capture, replacement: [*:0]const u8, into: ?[*]u8, size: usize) usize
+
+   SINCE
+	1.2. LVO -48.
+
+   INPUTS
+	- `re`: the pattern that matched.
+	- `text`, `length`: the text it matched in.
+	- `captures`: the groups `MatchRegExp` answered for the match.
+	- `replacement`: the template, UTF-8.
+	- `into`: where the replacement goes; null to ask only its length.
+	- `size`: the room at `into` in bytes, the NUL included.
+
+   RESULT
+	The length in bytes the whole replacement takes, the NUL not counted.
+	It fitted where that is below `size`.
+
+   BEHAVIOR
+	The template is copied, its `$` forms replaced as ECMAScript's
+	`String.prototype.replace` replaces them:
+
+	- `$$`: a `$`.
+	- `$&`: the match.
+	- `` $` ``: the text before the match; `$'` the text after it.
+	- `$1` to `$99`: the group, empty where it took no part. Two digits
+	  are read where they name a group, else one and the second digit is
+	  copied; `$0`, `$00` and a group past the last are copied as they
+	  are.
+	- `$<name>`: the group so called - of several, the one that took
+	  part - empty where none took part or no group has the name. Where
+	  the pattern names no group, or no `>` follows, `$<` is copied.
+	- A `$` before anything else is copied.
+
+	As much as fits in `size - 1` bytes is written into `into`, cut
+	before a character rather than inside it, and a NUL after it.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Everything is the caller's; nothing is kept.
+
+   NOTES
+	`ReplaceRegExp` replaces the matches of a whole text with this call.
+	A text made into a template that copies it as it is wants each `$`
+	doubled.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`ReplaceRegExp`, `MatchRegExp`, `FindRegExpGroup`
+
+   EXAMPLES
+	    // "2026-12-09" by (?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d): "09.12.2026"
+	    var line: [64]u8 = undefined;
+	    const len = rb.SubstituteRegExp(re, text.ptr, text.len, &groups, "$<d>.$<m>.$<y>", &line, line.len);
+	    if (len < line.len) _ = dos.PutStr(dl, @ptrCast(&line));

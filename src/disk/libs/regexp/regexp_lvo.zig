@@ -19,6 +19,9 @@ const GetRegExpGroupName = @import("groups/getregexpgroupname.zig").GetRegExpGro
 const Fault = @import("fault/fault.zig").Fault;
 const MatchRegExp = @import("match/matchregexp.zig").MatchRegExp;
 const FindRegExpGroup = @import("groups/findregexpgroup.zig").FindRegExpGroup;
+const SubstituteRegExp = @import("replace/substituteregexp.zig").SubstituteRegExp;
+const ReplaceRegExp = @import("replace/replaceregexp.zig").ReplaceRegExp;
+const EscapeRegExp = @import("replace/escaperegexp.zig").EscapeRegExp;
 
 /// regexp.library's interface, as the SDK generates it from
 /// sdk/fd/regexp_lib.fd.
@@ -50,6 +53,9 @@ const contract_files = [_][]const u8{
     @embedFile("fault/fault.zig"),
     @embedFile("match/matchregexp.zig"),
     @embedFile("groups/findregexpgroup.zig"),
+    @embedFile("replace/substituteregexp.zig"),
+    @embedFile("replace/replaceregexp.zig"),
+    @embedFile("replace/escaperegexp.zig"),
 };
 
 fn lvoCompileRegExp(base: *RegExpBase, pattern: [*]const u8, length: usize, flags: u32, report: ?*regexp.Error) callconv(.c) ?*regexp.RegExp {
@@ -73,6 +79,15 @@ fn lvoMatchRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8
 fn lvoFindRegExpGroup(base: *RegExpBase, re: *const regexp.RegExp, name: [*:0]const u8, captures: ?[*]const regexp.Capture) callconv(.c) i32 {
     return FindRegExpGroup(base, re, name, captures);
 }
+fn lvoSubstituteRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, captures: [*]const regexp.Capture, replacement: [*:0]const u8, into: ?[*]u8, size: usize) callconv(.c) usize {
+    return SubstituteRegExp(base, re, text, length, captures, replacement, into, size);
+}
+fn lvoReplaceRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, replacement: [*:0]const u8, flags: u32, result_length: ?*usize) callconv(.c) ?[*:0]u8 {
+    return ReplaceRegExp(base, re, text, length, replacement, flags, result_length);
+}
+fn lvoEscapeRegExp(base: *RegExpBase, text: [*]const u8, length: usize, into: ?[*]u8, size: usize) callconv(.c) usize {
+    return EscapeRegExp(base, text, length, into, size);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -88,6 +103,9 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoFault),
     vec(lvoMatchRegExp),
     vec(lvoFindRegExpGroup),
+    vec(lvoSubstituteRegExp),
+    vec(lvoReplaceRegExp),
+    vec(lvoEscapeRegExp),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
