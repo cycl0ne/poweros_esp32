@@ -197,7 +197,9 @@ pub const Page = struct {
     unit_links: List(paint.Link) = .{},
     /// Where its boxes that scroll were scrolled to, by their elements:
     /// kept across layouts, each held to how far its box may be scrolled
-    /// in the next (`scrollNode`).
+    /// in the next (`scrollNode`) - across from its scroll origin, which
+    /// is at the right of a `vertical-rl` one (`box.Scroll.lead`, since
+    /// 1.38).
     kept: List(Kept) = .{},
     /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
     /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
@@ -1313,7 +1315,7 @@ pub const Page = struct {
                     if (k.node != n) continue;
                     const port = box.scrollport();
                     const most = s.most(port[2], port[3]);
-                    s.x = if (s.along_x) std.math.clamp(k.x, 0, most[0]) else 0;
+                    s.x = if (s.along_x) std.math.clamp(k.x +| s.lead, 0, most[0]) else 0;
                     s.y = if (s.along_y) std.math.clamp(k.y, 0, most[1]) else 0;
                     break;
                 }
@@ -1364,7 +1366,7 @@ pub const Page = struct {
         if (to[0] == s.x and to[1] == s.y) return null;
         s.x = to[0];
         s.y = to[1];
-        try page.keepScroll(n, to[0], to[1]);
+        try page.keepScroll(n, to[0] - s.lead, to[1]);
         if (page.lazy and !page.stale) page.stale = page.anyNear(null);
         if (timelines.follow(page)) page.timelines_moved = true;
         return page.drawnArea(box);
@@ -1857,7 +1859,8 @@ pub const Moves = struct {
     pub const Was = struct { index: usize, opacity: f32, matrix: ?vector.Matrix, seen: ?vector.Projective = null, turned_away: bool = false };
 };
 
-/// Where an element's box that scrolls was scrolled to, in 64ths.
+/// Where an element's box that scrolls was scrolled to, in 64ths: `x`
+/// from its scroll origin (`Page.kept`).
 pub const Kept = struct { node: *const Node, x: i32, y: i32 };
 
 /// Where a box that scrolls, or the viewport, is scrolled to and how far

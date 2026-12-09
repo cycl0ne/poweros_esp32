@@ -5379,3 +5379,50 @@ test "columns down a vertical-rl page (row 17's leftovers, 1.38): the flow acros
         try testing.expectEqual(@as(usize, 4), rules);
     }
 }
+
+test "a vertical-rl scroller laid out again (row 17's leftovers, 1.38): where it was scrolled to kept, what it holds where it was, as far as it may scroll as it was" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } #s { writing-mode: vertical-rl; overflow: auto; width: 100px; height: 100px }</style>
+        \\<body><div id=s>a1<br>a2<br>a3<br>a4<br>a5<br>a6<br>a7<br>a8<br>a9<br>a10</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    const first = laid.page.nodeScroll(s).?;
+    const a1 = drawnItem(&laid, "a1").?;
+    // At its scroll origin, its right end.
+    try testing.expectEqual(first.most_x, first.x);
+    try testing.expect(first.most_x > 0);
+    for (0..3) |round| {
+        if (round == 1) _ = try laid.page.scrollNode(s, first.x - 30 * 64, 0);
+        if (round > 0) try laid.page.layOutAsked(@intCast(400 - 10 * round), 300);
+        const now = laid.page.nodeScroll(s).?;
+        try testing.expectEqual(if (round == 0) first.x else first.x - 30 * 64, now.x);
+        try testing.expectEqual(first.most_x, now.most_x);
+        try testing.expectEqual(first.width, now.width);
+        try testing.expectEqual(a1.x, drawnItem(&laid, "a1").?.x);
+        try testing.expectEqual(a1.y, drawnItem(&laid, "a1").?.y);
+    }
+}
+
+test "a vertical-rl scroller laid out again at another size (row 17's leftovers, 1.38): as far from its scroll origin, its right end, as it was scrolled, as a browser keeps it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } #s { writing-mode: vertical-rl; overflow: auto; width: 50%; height: 100px }</style>
+        \\<body><div id=s>a1<br>a2<br>a3<br>a4<br>a5<br>a6<br>a7<br>a8<br>a9<br>a10<br>a11<br>a12<br>a13<br>a14<br>a15<br>a16<br>a17<br>a18<br>a19<br>a20</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    const first = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(first.most_x, first.x);
+    _ = try laid.page.scrollNode(s, first.x - 30 * 64, 0);
+    try laid.page.layOutAsked(300, 300);
+    const now = laid.page.nodeScroll(s).?;
+    try testing.expect(now.most_x > first.most_x);
+    try testing.expectEqual(now.most_x - 30 * 64, now.x);
+    // Scrolled back to its origin, kept there.
+    _ = try laid.page.scrollNode(s, now.most_x, 0);
+    try laid.page.layOutAsked(400, 300);
+    const back = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(back.most_x, back.x);
+}

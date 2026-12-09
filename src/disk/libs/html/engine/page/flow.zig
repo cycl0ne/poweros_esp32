@@ -1763,6 +1763,7 @@ fn keepScroll(l: *Layout, box: *Box, bars: Bars, reach: [2]i32, overflow: [2]css
     s.bar_left = rtl;
     s.along_x = box_mod.scrollsAlong(overflow[0]);
     s.along_y = box_mod.scrollsAlong(overflow[1]);
+    s.lead = 0;
 }
 
 /// How far what a box holds reaches from the top left of its

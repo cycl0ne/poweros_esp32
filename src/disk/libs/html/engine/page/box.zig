@@ -393,6 +393,11 @@ pub const Scroll = struct {
     /// there.
     along_x: bool = false,
     along_y: bool = false,
+    /// How far what it holds was moved right for its scroll origin to be
+    /// at its right, a `vertical-rl` scroller's (`frame.scrollBack`):
+    /// where it was scrolled to is kept from there across layouts
+    /// (`Page.kept`, since 1.38).
+    lead: i32 = 0,
 
     /// The most it may be scrolled to, its padding box `width` by
     /// `height` less its bars.

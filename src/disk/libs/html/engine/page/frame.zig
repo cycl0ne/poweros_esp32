@@ -812,12 +812,14 @@ fn scrollBack(b: *Box, s: *box_mod.Scroll, f: Frame) void {
     s.along_y = t.along_x;
     s.x = 0;
     s.y = 0;
+    s.lead = 0;
     if (f != .rl) return;
     const port = b.scrollport();
     const lead_by = s.width - port[2];
     if (lead_by <= 0) return;
     moveContent(b, b, lead_by);
     s.x = lead_by;
+    s.lead = lead_by;
 }
 
 /// What `container` holds and scrolls moved right by `dx`: its lines'
