@@ -404,10 +404,16 @@ pub const Scroll = struct {
     along_x: bool = false,
     along_y: bool = false,
     /// How far what it holds was moved right for its scroll origin to be
-    /// at its right, a `vertical-rl` scroller's (`frame.scrollBack`):
+    /// at its right, a `vertical-rl` scroller's (`frame.scrollBack`) or
+    /// a horizontal one's reading right to left (since 1.49):
     /// where it was scrolled to is kept from there across layouts
     /// (`Page.kept`, since 1.38).
     lead: i32 = 0,
+    /// The part of its bars under the pointer and the one pressed
+    /// (`HTMLHP_*`, `SetBarState`, since 1.49); 0 for none. Its arrows
+    /// and its thumb are drawn as the one pressed is (`paint.drawBar`).
+    hovered: u32 = 0,
+    pressed: u32 = 0,
 
     /// The most it may be scrolled to, its padding box `width` by
     /// `height` less its bars.
@@ -860,6 +866,12 @@ pub const Fragment = struct {
     /// The hyphen a line broken at a soft hyphen ends with, its text
     /// after the block's own: of its item, but no part of its source.
     hyphen: bool = false,
+    /// Spaces and tabs kept that hang at the end of a line (`pre-wrap`):
+    /// drawn past its end, its inline boxes round them, but not counted
+    /// in how far it reaches, nor in what it overflows, nor spread by a
+    /// justified line (CSS Text 3's 4.1.3, as Chrome has it; since
+    /// 1.49).
+    hangs: bool = false,
     /// On the block's first formatted line, its boxes in their `line`
     /// styles.
     first_line: bool = false,

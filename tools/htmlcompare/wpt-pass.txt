@@ -696,6 +696,7 @@ css/CSS2/generated-content/content-159.xht
 css/CSS2/generated-content/content-171.xht
 css/CSS2/generated-content/content-172.xht
 css/CSS2/generated-content/content-173.xht
+css/CSS2/generated-content/content-175.xht
 css/CSS2/generated-content/content-attr-001.xht
 css/CSS2/generated-content/content-attr-case-002.xht
 css/CSS2/generated-content/content-auto-reset-001.xht
@@ -8568,6 +8569,7 @@ css/css-overflow/text-overflow-004.html
 css/css-overflow/text-overflow-007.html
 css/css-overflow/text-overflow-008.html
 css/css-overflow/text-overflow-009.html
+css/css-overflow/text-overflow-010.html
 css/css-overflow/text-overflow-011.html
 css/css-overflow/text-overflow-013.html
 css/css-overflow/text-overflow-014.html
@@ -8676,6 +8678,7 @@ css/css-position/sticky/position-sticky-table-pixel-rounding.html
 css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
 css/css-position/sticky/position-sticky-top-002.html
 css/css-position/sticky/position-sticky-top-003.html
+css/css-position/sticky/position-sticky-top-and-bottom-003.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/file-selector-button-001.html
 css/css-pseudo/file-selector-button-float.html
@@ -8832,6 +8835,7 @@ css/css-ruby/ruby-with-floats-003.html
 css/css-ruby/whitespace-ruby-beside-float.html
 css/css-scroll-snap/large-scroll-margin-001.html
 css/css-scroll-snap/scroll-snap-root-003.html
+css/css-scroll-snap/snap-after-initial-layout/direction-rtl.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-initial-layout-000.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-horizontal-tb.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-lr.html
@@ -10006,6 +10010,8 @@ css/css-text/line-break/line-break-anywhere-and-white-space-002.html
 css/css-text/line-break/line-break-anywhere-and-white-space-003.html
 css/css-text/line-break/line-break-anywhere-and-white-space-004.html
 css/css-text/line-break/line-break-anywhere-and-white-space-005.html
+css/css-text/line-break/line-break-anywhere-and-white-space-006.html
+css/css-text/line-break/line-break-anywhere-and-white-space-007.html
 css/css-text/line-break/line-break-anywhere-and-white-space-008.html
 css/css-text/line-break/line-break-anywhere-and-white-space-009.html
 css/css-text/line-break/line-break-anywhere-overrides-uax-behavior-001.html
@@ -10493,6 +10499,7 @@ css/css-text/white-space/object-replacement-2.html
 css/css-text/white-space/pre-float-001.html
 css/css-text/white-space/pre-line-051.html
 css/css-text/white-space/pre-line-052.html
+css/css-text/white-space/pre-tab-001.html
 css/css-text/white-space/pre-wrap-001.html
 css/css-text/white-space/pre-wrap-002.html
 css/css-text/white-space/pre-wrap-003.html
@@ -10617,7 +10624,9 @@ css/css-text/white-space/trailing-other-space-separators-break-spaces-012.html
 css/css-text/white-space/trailing-other-space-separators-break-spaces-013.html
 css/css-text/white-space/trailing-other-space-separators-break-spaces-014.html
 css/css-text/white-space/trailing-other-space-separators-break-spaces-015.html
+css/css-text/white-space/trailing-space-align-start.tentative.html
 css/css-text/white-space/trailing-space-and-text-alignment-001.html
+css/css-text/white-space/trailing-space-and-text-alignment-002.html
 css/css-text/white-space/trailing-space-and-text-alignment-003.html
 css/css-text/white-space/trailing-space-and-text-alignment-004.html
 css/css-text/white-space/trailing-space-and-text-alignment-005.html
@@ -10635,6 +10644,8 @@ css/css-text/white-space/white-space-intrinsic-size-004.html
 css/css-text/white-space/white-space-intrinsic-size-005.html
 css/css-text/white-space/white-space-intrinsic-size-006.html
 css/css-text/white-space/white-space-intrinsic-size-014.html
+css/css-text/white-space/white-space-intrinsic-size-015.html
+css/css-text/white-space/white-space-intrinsic-size-016.html
 css/css-text/white-space/white-space-intrinsic-size-017.html
 css/css-text/white-space/white-space-intrinsic-size-018.html
 css/css-text/white-space/white-space-intrinsic-size-019.html
@@ -12982,6 +12993,7 @@ html/rendering/replaced-elements/the-select-element/customizable-select/min-size
 html/rendering/replaced-elements/the-select-element/customizable-select/min-size-empty-002-ref2.html
 html/rendering/replaced-elements/the-select-element/customizable-select/min-width-in-flex.html
 html/rendering/replaced-elements/the-select-element/select-1-block-size-001-ref.html
+html/rendering/replaced-elements/the-select-element/select-1-block-size-001.html
 html/rendering/replaced-elements/the-select-element/select-1-block-size.html
 html/rendering/replaced-elements/the-select-element/select-button-min-height-001.html
 html/rendering/replaced-elements/the-select-element/select-display-inline.html

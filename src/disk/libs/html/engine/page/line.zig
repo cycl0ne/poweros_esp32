@@ -28,7 +28,8 @@
 //! as far as they go: a unit that does not fit goes to the next line
 //! with what follows it, unless nothing before it on the line could be
 //! broken from it, when it overflows. A space at the end of a line hangs
-//! and is not counted. A soft hyphen is a place a line may break, unless
+//! and is not counted - but where spaces are kept and lines do not wrap
+//! (`pre`), or kept to break (`break-spaces`). A soft hyphen is a place a line may break, unless
 //! `hyphens` is `none`; a line broken there ends with a hyphen in the
 //! soft hyphen's style, `hyphenate-character`'s - `auto` is `-`: the
 //! browsers take U+2010 where the font has one, which the Go fonts do
@@ -1343,7 +1344,20 @@ fn tabOf(c: *const Content, style: *const css.Style, face: *const Face) Tab {
         break :blk seam.fromPx(ts.value * @as(f32, @floatFromInt(space)) / @as(f32, @floatFromInt(seam.unit)));
     };
     const zero = if (face.metrics.zero > 0) face.metrics.zero else face.metrics.space;
-    return .{ .size = size, .min = @divTrunc(zero, 2), .hangs = style.text.white_space_collapse != .break_spaces };
+    return .{ .size = size, .min = @divTrunc(zero, 2), .hangs = spacesHang(style) };
+}
+
+/// Whether the spaces and tabs at the end of a line in `style` hang:
+/// not where they are kept as they are - `break-spaces`, and `pre`,
+/// whose lines do not wrap and which overflow with them, as Chrome has
+/// it (CSS Text 3's 4.1.3; since 1.49).
+fn spacesHang(style: *const css.Style) bool {
+    const t = style.text;
+    return switch (t.white_space_collapse) {
+        .break_spaces => false,
+        .preserve => t.text_wrap_mode == .wrap,
+        else => true,
+    };
 }
 
 /// A unit's width where it begins `x` from the start of the block's
@@ -1663,7 +1677,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     u.end = end;
                     // Its trailing spaces hang.
                     var word_end = end;
-                    const hangs = item.style.text.white_space_collapse != .break_spaces and !c.combined(item);
+                    const hangs = spacesHang(item.style) and !c.combined(item);
                     if (hangs) {
                         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
                     }
@@ -2498,6 +2512,8 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
         try fragments.append(m, .{ .kind = .box, .item = k, .x = x, .has_start = false, .left_edge = false });
         try starts.append(m, .{ .item = k, .fragment = @intCast(fragments.len - 1) });
     }
+    // How wide what hangs at its end is (`Fragment.hangs`).
+    var hung: i32 = 0;
     // The last unit of text, whose trailing spaces go at the line's end.
     var last_text: usize = units.len;
     for (units, 0..) |u, i| {
@@ -2565,17 +2581,20 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 while (j + 1 < units.len and units[j + 1].item == u.item and c.levelAt(units[j + 1].start) == level) j += 1;
                 const start = u.start;
                 var end = units[j].end;
+                // White space kept that hangs: drawn past the line's end.
+                var hang_end = end;
                 if (j == last_text) {
                     // White space at the end of the line hangs.
-                    if (item.style.text.white_space_collapse != .break_spaces and !c.combined(item)) {
+                    if (spacesHang(item.style) and !c.combined(item)) {
                         while (end > start and (text[end - 1] == ' ' or text[end - 1] == '\t')) end -= 1;
                     }
+                    if (item.style.text.white_space_collapse != .preserve) hang_end = end;
                 }
                 const face = item.face.?;
                 const spacing = spacingOf(l, item.style);
                 // A run of nothing but what hangs keeps a place in the
                 // line, for a place found there.
-                if (start == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end, .level = level });
+                if (start == end and hang_end == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end, .level = level });
                 var piece = start;
                 while (piece < end) {
                     const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
@@ -2588,6 +2607,23 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     const w = tabOf(c, item.style, face).width(x);
                     try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true, .level = c.levelAt(tab_at) });
                     x += w;
+                    piece = tab_at + 1;
+                }
+                // What hangs after it, its spaces and tabs as they are.
+                piece = end;
+                while (piece < hang_end) {
+                    const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..hang_end], piece, '\t')) |t| @intCast(t) else hang_end;
+                    if (tab_at > piece) {
+                        const w = c.widthOf(item, piece, tab_at, spacing);
+                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .hangs = true });
+                        x += w;
+                        hung += w;
+                    }
+                    if (tab_at == hang_end) break;
+                    const w = tabOf(c, item.style, face).width(x);
+                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true, .level = c.levelAt(tab_at), .hangs = true });
+                    x += w;
+                    hung += w;
                     piece = tab_at + 1;
                 }
                 // The line broken at a soft hyphen: its hyphen, in the
@@ -2612,10 +2648,16 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
         try ranges.append(m, .{ .box = s.fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
     }
     const at = if (units.len > 0) units[0].item else 0;
-    const used = if (c.bidi) try reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, c.paragraphLevel(at)) else x;
+    const para = c.paragraphLevel(at);
+    const used = if (c.bidi) try reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, para) else x;
     // Ruby: each column's base and annotations spread across it.
     if (c.ruby) try ruby.spread(l, text, items, c.least.items(), fragments, line_first);
-    return used;
+    // What hangs at its end past it: at its left where it reads from
+    // right to left, where it is put in order (L1).
+    if (hung > 0 and c.bidi and para & 1 != 0) {
+        for (fragments.items()[line_first..]) |*f| f.x -= hung;
+    }
+    return used - hung;
 }
 
 /// An inline box's part on a line being built: its fragment, and the
@@ -2921,7 +2963,7 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     const text = c.text.items();
     var spaces: i32 = 0;
     for (frags) |f| {
-        if (f.kind != .text or f.hyphen or c.combined(c.items.items()[f.item])) continue;
+        if (f.kind != .text or f.hyphen or f.hangs or c.combined(c.items.items()[f.item])) continue;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') spaces += 1;
         }
@@ -2935,7 +2977,7 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     var moved: i32 = 0;
     for (frags) |*f| {
         f.x += moved;
-        if (f.kind != .text or f.hyphen or c.combined(c.items.items()[f.item])) continue;
+        if (f.kind != .text or f.hyphen or f.hangs or c.combined(c.items.items()[f.item])) continue;
         var own: i32 = 0;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') own += 1;
@@ -2967,7 +3009,7 @@ fn justifyDrawn(l: *Layout, c: *Content, frags: []box_mod.Fragment, each: i32) v
     const within = room[2 * n ..];
     for (frags, grown) |*f, *g| {
         g.* = 0;
-        if (f.kind != .text or f.hyphen or c.combined(c.items.items()[f.item])) continue;
+        if (f.kind != .text or f.hyphen or f.hangs or c.combined(c.items.items()[f.item])) continue;
         var own: i32 = 0;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') own += 1;

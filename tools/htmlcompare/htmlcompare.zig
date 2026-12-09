@@ -780,22 +780,33 @@ const Fonts = struct {
     const Loaded = struct { key: u64, bytes: ?[]const u8 };
     const Made = struct { key: u64, face: *Face };
 
-    /// Every TrueType and OpenType file in `dir`.
+    /// Every TrueType and OpenType file in `dir`: one not read the end
+    /// of the run, said why - not a page laid out without its fonts,
+    /// each face it asks for missing.
     fn addDirectory(f: *Fonts, io: Io, dir_path: []const u8) void {
-        var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+        var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |e| fatal("{s}: {t}", .{ dir_path, e });
         defer dir.close(io);
         var it = dir.iterate();
-        while (it.next(io) catch null) |entry| {
+        const had = f.files.items.len;
+        var seen: usize = 0;
+        defer if (f.files.items.len == had) fatal("{s}: no fonts among its {d} entries", .{ dir_path, seen });
+        while (it.next(io) catch |e| fatal("{s}: {t}", .{ dir_path, e })) |entry| {
+            seen += 1;
             if (entry.kind != .file) continue;
             if (!mem.endsWith(u8, entry.name, ".ttf") and !mem.endsWith(u8, entry.name, ".otf")) continue;
-            const bytes = dir.readFileAlloc(io, entry.name, gpa, .limited(32 << 20)) catch continue;
-            f.add(bytes);
+            const bytes = dir.readFileAlloc(io, entry.name, gpa, .limited(32 << 20)) catch |e| fatal("{s}/{s}: {t}", .{ dir_path, entry.name, e });
+            f.add(bytes) catch |e| fatal("{s}/{s} ({d} bytes): {t}", .{ dir_path, entry.name, bytes.len, e });
         }
     }
 
+    /// The font at `path`, where there is one: a checkout without Ahem
+    /// is read without it.
     fn addFile(f: *Fonts, io: Io, path: []const u8) void {
-        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch return;
-        f.add(bytes);
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch |e| switch (e) {
+            error.FileNotFound => return,
+            else => fatal("{s}: {t}", .{ path, e }),
+        };
+        f.add(bytes) catch |e| fatal("{s} ({d} bytes): {t}", .{ path, bytes.len, e });
     }
 
     /// The fallback font: the first font of the file at `path` - of a
@@ -828,16 +839,17 @@ const Fonts = struct {
         return made;
     }
 
-    fn add(f: *Fonts, bytes: []const u8) void {
-        const file = gpa.create(FontFile) catch return;
-        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) return;
-        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse return;
+    /// A font file's first font, among the fonts the pages ask for.
+    fn add(f: *Fonts, bytes: []const u8) error{ OutOfMemory, NotAFont, Unnamed }!void {
+        const file = try gpa.create(FontFile);
+        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) return error.NotAFont;
+        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse return error.Unnamed;
         file.full = nameOf(&file.font, truetype.TTNAME_FULL) orelse "";
         file.postscript = nameOf(&file.font, truetype.TTNAME_POSTSCRIPT) orelse "";
         file.weight = file.font.weight;
         file.stretch = file.font.stretch;
         file.italic = file.font.style & graphics.FSF_ITALIC != 0;
-        f.files.append(gpa, file) catch return;
+        try f.files.append(gpa, file);
         f.roomFor(&file.font);
     }
 
@@ -2582,8 +2594,13 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         item.tile.x +|= dx;
         item.tile.y +|= dy;
         if (item.kind == .thumb) {
-            const a = paint.thumbOf(&item_in) orelse continue;
-            r.fillRect(pixels(a.x + dx), pixels(a.y + dy), pixels(a.x + dx + a.width), pixels(a.y + dy + a.height), item.colour);
+            // A bar's arrows and thumb, as DrawPage draws them.
+            const Bar = struct {
+                fn fill(raster: *Raster, x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+                    raster.fillRect(x0, y0, x1, y1, colour);
+                }
+            };
+            paint.drawBar(&item_in, pixels(item.x), pixels(item.y), r, Bar.fill);
             continue;
         }
         const left = pixels(item.x);

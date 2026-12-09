@@ -57,6 +57,7 @@ const std = @import("std");
 const mem = std.mem;
 const css = @import("sdk").css;
 const vector = @import("sdk").vector;
+const sdk_html = @import("sdk").html;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -126,10 +127,11 @@ pub const Kind = enum(u8) {
     sticky,
     /// The last `scroll`, `fixed` or `sticky` not ended ends.
     unshift,
-    /// A scroll bar's thumb, in `colour`: `x`, `y`, `width` and `height`
-    /// its track, `box` its scroll container, `vertical` which of its
-    /// bars; put in the track as far along as the box is scrolled, as
-    /// long as its scrollport is of its content (`thumbOf`).
+    /// A scroll bar's arrows and thumb, in `colour` - the one pressed in
+    /// its pressed colour (`pressedColour`) -: `x`, `y`, `width` and
+    /// `height` the bar, `box` its scroll container, `vertical` which of
+    /// its bars; the thumb put on the track as far along as the box is
+    /// scrolled, as the box is when drawn (`barParts`, `drawBar`).
     thumb,
     /// What the page's effects (`fx`) hold at `effect`: a box's rounded
     /// background or border, its shadow, a background's gradient. Its
@@ -951,25 +953,394 @@ pub fn shiftOf(kind: Kind, box: *const Box, viewport: [4]i32) [2]i32 {
     };
 }
 
-/// Where a scroll bar's thumb is in its track, `item` a `thumb`: as
-/// long as the track is, by the scrollport over the content, but no
-/// less than a little; as far along it as the box is scrolled of the
-/// most it may be. Null where the content fits: no thumb.
-pub fn thumbOf(item: *const Item) ?Area {
-    const box = item.box;
-    const s = box.scroll orelse return null;
+/// A scroll bar's parts, as Chrome draws its own (Blink's
+/// `ScrollbarThemeFluent`, html.library 1.49), in 64ths from the bar's
+/// start: an arrow button at each end, 18 pixels long - 12 on a thin
+/// bar -, each half the bar where it is shorter than two; the track
+/// between them; on it the thumb, as long of the track as what is seen
+/// is of all the box holds, rounded, but no shorter than 17 pixels - 11
+/// thin - nor longer than the track, and as far along it as the box is
+/// scrolled of the most it may be, a pixel at least once it is
+/// scrolled at all (cc's `CalculateScrollbarThumbLength`, Blink's
+/// `ThumbPosition`). `thumb` 0 where the box holds no more than is seen:
+/// Blink's bar disabled, its arrows and no thumb. Across the bar the
+/// thumb is drawn 9 pixels thick in its middle - 6 on a thin one -,
+/// but found under the pointer the whole bar across, as in Chrome.
+pub const BarParts = struct {
+    button: i32 = 0,
+    track_at: i32 = 0,
+    track: i32 = 0,
+    thumb_at: i32 = 0,
+    thumb: i32 = 0,
+    /// Where the thumb is drawn across the bar, and how thick.
+    across_at: i32 = 0,
+    across: i32 = 0,
+};
+
+/// The parts of `box`'s vertical bar (`vertical`) or horizontal one,
+/// `length` long and `thickness` thick, in 64ths, as it is scrolled now.
+pub fn barParts(box: *const Box, vertical: bool, length: i32, thickness: i32) BarParts {
+    const u = seam.unit;
+    // Blink's `Proportion`: a thin bar two thirds of one's size.
+    const proportion: f32 = if (box.style.layout.scrollbar_width == .thin) 2.0 / 3.0 else 1.0;
+    const long = @divTrunc(length, u);
+    const thick = @divTrunc(thickness, u);
+    const wanted: i32 = @intFromFloat(@round(18 * proportion));
+    const button = if (long < 2 * wanted) @divTrunc(long, 2) else wanted;
+    const track = if (long <= 2 * button) 0 else long - 2 * button;
+    // `ThumbThickness`: as much thinner than the bar on either side.
+    const thumb_wanted: i32 = @intFromFloat(@round(9 * proportion));
+    const across = thumb_wanted - @rem(thick - thumb_wanted, 2);
+    var out = BarParts{
+        .button = button * u,
+        .track_at = button * u,
+        .track = track * u,
+        .across_at = @divTrunc(thick - across, 2) * u,
+        .across = across * u,
+    };
+    const s = box.scroll orelse return out;
     const port = box.scrollport();
-    const track = if (item.vertical) item.height else item.width;
-    const seen = if (item.vertical) port[3] else port[2];
-    const whole = if (item.vertical) s.height else s.width;
-    const at = if (item.vertical) s.y else s.x;
+    const seen: f32 = @floatFromInt(if (vertical) port[3] else port[2]);
+    const whole: f32 = @floatFromInt(if (vertical) s.height else s.width);
+    const at: f32 = @floatFromInt(if (vertical) s.y else s.x);
     const most = whole - seen;
-    if (most <= 0 or whole <= 0 or track <= 0) return null;
-    const least = @min(track, 18 * seam.unit);
-    const length = @max(least, @as(i32, @intCast(@divTrunc(@as(i64, track) * seen, whole))));
-    const moved = @as(i32, @intCast(@divTrunc(@as(i64, track - length) * std.math.clamp(at, 0, most), most)));
-    if (item.vertical) return .{ .x = item.x, .y = item.y + moved, .width = item.width, .height = length };
-    return .{ .x = item.x + moved, .y = item.y, .width = length, .height = item.height };
+    if (most <= 0 or whole <= 0 or track <= 0) return out;
+    const least: i32 = @intFromFloat(17 * proportion);
+    const proportional: i32 = @intFromFloat(@round(seen / whole * @as(f32, @floatFromInt(track))));
+    const length_of = @min(@max(proportional, least), track);
+    const place = @max(0, at) * @as(f32, @floatFromInt(track - length_of)) / most;
+    const moved: i32 = if (place > 0 and place < 1) 1 else @intFromFloat(@min(place, @as(f32, @floatFromInt(track))));
+    out.thumb_at = (button + moved) * u;
+    out.thumb = length_of * u;
+    return out;
+}
+
+/// Where a scroll bar's thumb is, `item` a `thumb` - its bar -, the bar
+/// across: what a press finds it at. Null where the content fits: no
+/// thumb.
+pub fn thumbOf(item: *const Item) ?Area {
+    const parts = barParts(item.box, item.vertical, if (item.vertical) item.height else item.width, if (item.vertical) item.width else item.height);
+    if (parts.thumb <= 0) return null;
+    if (item.vertical) return .{ .x = item.x, .y = item.y + parts.thumb_at, .width = item.width, .height = parts.thumb };
+    return .{ .x = item.x + parts.thumb_at, .y = item.y, .width = parts.thumb, .height = item.height };
+}
+
+/// A scroll bar's colours (`scrollbar-color`): its track's - its arrow
+/// buttons' and its corner's too - and its thumb's - its arrows' too -;
+/// Chrome's own where it is `auto`, the light scheme's or the dark's.
+pub const BarColours = struct { track: u32, thumb: u32 };
+
+pub fn barColours(box: *const Box, prefers_dark: bool) BarColours {
+    const st = box.style.layout;
+    if (!st.scrollbar_color_auto) return .{ .track = colourOf(box.style, st.scrollbar_track), .thumb = colourOf(box.style, st.scrollbar_thumb) };
+    // css.library's used scheme: dark where only dark is named, or both
+    // are and the user prefers it.
+    const scheme = box.style.text.color_scheme;
+    const dark = scheme.dark and (!scheme.light or prefers_dark);
+    if (dark) return .{ .track = bar_dark_track, .thumb = bar_dark_thumb };
+    return .{ .track = bar_light_track, .thumb = bar_light_thumb };
+}
+
+/// Chrome's own bars' colours, as its headless shell draws them.
+const bar_light_track: u32 = 0xFFFCFCFC;
+const bar_light_thumb: u32 = 0xFF8B8B8B;
+const bar_light_pressed: u32 = 0xFF636363;
+const bar_dark_track: u32 = 0xFF2C2C2C;
+const bar_dark_thumb: u32 = 0xFF9F9F9F;
+const bar_dark_pressed: u32 = 0xFFD1D1D1;
+
+/// A bar's thumb's or arrow's colour while it is pressed
+/// (`SetBarState`): Chrome's own darker - lighter in the dark scheme -;
+/// a page's own `scrollbar-color` blended towards white where it is
+/// dark, towards Chrome's darkest grey (#202124) where not, until the
+/// two stand 1.8 to 1 apart in contrast (ui's `BlendForMinContrast`).
+pub fn pressedColour(box: *const Box, colour: u32) u32 {
+    if (box.style.layout.scrollbar_color_auto) {
+        if (colour == bar_light_thumb) return bar_light_pressed;
+        if (colour == bar_dark_thumb) return bar_dark_pressed;
+    }
+    const dark = luminance(colour) < 0.211692036;
+    const target: u32 = if (dark) 0xFFFFFF else 0x202124;
+    // The least share of the target, of 255, that stands far enough
+    // apart, as ui's search for it finds it.
+    var low: u32 = 0;
+    var high: u32 = 256;
+    var best: u32 = target;
+    while (low < high) {
+        const share = (low + high) / 2;
+        const mixed = mixedBy(target, colour, share);
+        if (contrast(mixed, colour) < 1.8) {
+            low = share + 1;
+        } else {
+            best = mixed;
+            high = share;
+        }
+    }
+    return (colour & 0xFF000000) | (best & 0xFFFFFF);
+}
+
+/// `share` of 255 of `over` laid on `under`, each channel rounded.
+fn mixedBy(over: u32, under: u32, share: u32) u32 {
+    const a: f32 = @as(f32, @floatFromInt(share)) / 255;
+    var out: u32 = 0;
+    var shift: u5 = 0;
+    while (shift < 24) : (shift += 8) {
+        const f: f32 = @floatFromInt((over >> shift) & 0xFF);
+        const b: f32 = @floatFromInt((under >> shift) & 0xFF);
+        out |= @as(u32, @intFromFloat(f * a + b * (1 - a) + 0.5)) << shift;
+    }
+    return out;
+}
+
+/// A colour's relative luminance (WCAG 2's).
+fn luminance(colour: u32) f32 {
+    const Channel = struct {
+        fn linear(v: u32) f32 {
+            const c: f32 = @as(f32, @floatFromInt(v & 0xFF)) / 255;
+            return if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4);
+        }
+    };
+    return 0.2126 * Channel.linear(colour >> 16) + 0.7152 * Channel.linear(colour >> 8) + 0.0722 * Channel.linear(colour);
+}
+
+/// How far apart two colours stand in contrast (WCAG 2's ratio).
+fn contrast(a: u32, b: u32) f32 {
+    const la = luminance(a);
+    const lb = luminance(b);
+    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
+}
+
+/// The coverage of a thumb's rounded ends, of 255, as Skia smooths the
+/// 9-pixel thumb of a 15-pixel bar and the 6 of a thin one, measured on
+/// Chrome's headless shell: by row from the end - the top's and the
+/// bottom's of a vertical thumb, the left's and the right's of a
+/// horizontal one -, each across the thumb.
+const Ends = struct { rows: usize, across: usize, first: [5][9]u8, last: [5][9]u8 };
+const ends_v = Ends{ .rows = 5, .across = 9, .first = .{
+    .{ 0, 9, 144, 219, 248, 219, 142, 9, 0 },
+    .{ 56, 217, 255, 255, 255, 255, 255, 214, 50 },
+    .{ 129, 255, 255, 255, 255, 255, 255, 255, 129 },
+    .{ 217, 255, 255, 255, 255, 255, 255, 255, 199 },
+    .{ 248, 255, 255, 255, 255, 255, 255, 255, 241 },
+}, .last = .{
+    .{ 0, 9, 142, 219, 248, 219, 142, 9, 0 },
+    .{ 7, 205, 255, 255, 255, 255, 255, 208, 7 },
+    .{ 129, 255, 255, 255, 255, 255, 255, 255, 126 },
+    .{ 217, 255, 255, 255, 255, 255, 255, 255, 199 },
+    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+} };
+const ends_h = Ends{ .rows = 5, .across = 9, .first = .{
+    .{ 0, 56, 129, 217, 248, 217, 129, 7, 0 },
+    .{ 9, 217, 255, 255, 255, 255, 255, 205, 9 },
+    .{ 144, 255, 255, 255, 255, 255, 255, 255, 142 },
+    .{ 219, 255, 255, 255, 255, 255, 255, 255, 219 },
+    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+}, .last = .{
+    .{ 0, 50, 129, 199, 241, 199, 126, 7, 0 },
+    .{ 9, 214, 255, 255, 255, 255, 255, 208, 9 },
+    .{ 142, 255, 255, 255, 255, 255, 255, 255, 142 },
+    .{ 219, 255, 255, 255, 255, 255, 255, 255, 219 },
+    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+} };
+const ends_thin_v = Ends{ .rows = 3, .across = 6, .first = .{
+    .{ 25, 162, 232, 232, 162, 25, 0, 0, 0 },
+    .{ 167, 255, 255, 255, 255, 167, 0, 0, 0 },
+    .{ 241, 255, 255, 255, 255, 241, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+}, .last = .{
+    .{ 25, 162, 232, 232, 162, 25, 0, 0, 0 },
+    .{ 167, 255, 255, 255, 255, 167, 0, 0, 0 },
+    .{ 241, 255, 255, 255, 255, 241, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+} };
+const ends_thin_h = Ends{ .rows = 3, .across = 6, .first = .{
+    .{ 25, 167, 241, 241, 167, 25, 0, 0, 0 },
+    .{ 162, 255, 255, 255, 255, 162, 0, 0, 0 },
+    .{ 232, 255, 255, 255, 255, 232, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+}, .last = .{
+    .{ 25, 167, 241, 241, 167, 25, 0, 0, 0 },
+    .{ 162, 255, 255, 255, 255, 162, 0, 0, 0 },
+    .{ 232, 255, 255, 255, 255, 232, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    .{ 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+} };
+
+/// A bar item (`thumb`) drawn as Chrome draws its bar over the track
+/// painted under it: its two arrows and its thumb, each in its pressed
+/// colour where it is the part pressed (`SetBarState`); in whole
+/// pixels, (`bar_x`, `bar_y`) the bar's top left, by `fill(context, x0,
+/// y0, x1, y1, colour)` - a colour with less than full alpha laid over
+/// what is there.
+pub fn drawBar(item: *const Item, bar_x: i32, bar_y: i32, context: anytype, comptime fill: fn (@TypeOf(context), i32, i32, i32, i32, u32) void) void {
+    const u = seam.unit;
+    const box = item.box;
+    const vertical = item.vertical;
+    const long = @divTrunc(if (vertical) item.height else item.width, u);
+    const thick = @divTrunc(if (vertical) item.width else item.height, u);
+    const parts = barParts(box, vertical, if (vertical) item.height else item.width, if (vertical) item.width else item.height);
+    const pressed: u32 = if (box.scroll) |s| s.pressed else 0;
+    const button = @divTrunc(parts.button, u);
+    if (button > 0) {
+        const back: u32 = if (vertical) sdk_html.HTMLHP_ARROW_UP else sdk_html.HTMLHP_ARROW_LEFT;
+        const forth: u32 = if (vertical) sdk_html.HTMLHP_ARROW_DOWN else sdk_html.HTMLHP_ARROW_RIGHT;
+        for ([2]u32{ back, forth }) |part| {
+            const start = if (part == back) 0 else long - button;
+            const x0 = if (vertical) bar_x else bar_x + start;
+            const y0 = if (vertical) bar_y + start else bar_y;
+            const w = if (vertical) thick else button;
+            const h = if (vertical) button else thick;
+            const down = pressed == part;
+            drawArrow(x0, y0, w, h, part, down, if (down) pressedColour(box, item.colour) else item.colour, context, fill);
+        }
+    }
+    if (parts.thumb <= 0) return;
+    const thumb_pressed = pressed == (if (vertical) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_THUMB_H);
+    const colour = if (thumb_pressed) pressedColour(box, item.colour) else item.colour;
+    const thumb_from = @divTrunc(parts.thumb_at, u);
+    const length = @divTrunc(parts.thumb, u);
+    const across_at = @divTrunc(parts.across_at, u);
+    const across = @divTrunc(parts.across, u);
+    const ends: ?*const Ends = if (across == 9 and length >= 10)
+        (if (vertical) &ends_v else &ends_h)
+    else if (across == 6 and length >= 6)
+        (if (vertical) &ends_thin_v else &ends_thin_h)
+    else
+        null;
+    // In the thumb's own frame: `a` along the bar, `c` across it.
+    const Thumb = struct {
+        x: i32,
+        y: i32,
+        vertical: bool,
+        fn put(t: @This(), ctx: @TypeOf(context), a0: i32, c0: i32, a1: i32, c1: i32, col: u32) void {
+            if (t.vertical) fill(ctx, t.x + c0, t.y + a0, t.x + c1, t.y + a1, col) else fill(ctx, t.x + a0, t.y + c0, t.x + a1, t.y + c1, col);
+        }
+    };
+    const t = Thumb{ .x = if (vertical) bar_x + across_at else bar_x + thumb_from, .y = if (vertical) bar_y + thumb_from else bar_y + across_at, .vertical = vertical };
+    if (ends) |e| {
+        const rows: i32 = @intCast(e.rows);
+        t.put(context, rows, 0, length - rows, across, colour);
+        for (0..e.rows) |r| {
+            const ri: i32 = @intCast(r);
+            putRow(t, context, ri, &e.first[r], e.across, colour);
+            putRow(t, context, length - 1 - ri, &e.last[r], e.across, colour);
+        }
+        return;
+    }
+    // Short of its ends' rows - a track shorter than the least thumb -:
+    // a rounded rectangle as round as it is thin, each pixel covered as
+    // much as 16 points in it are.
+    const radius: f32 = @as(f32, @floatFromInt(@min(length, across))) / 2;
+    var a: i32 = 0;
+    while (a < length) : (a += 1) {
+        var c: i32 = 0;
+        while (c < across) : (c += 1) {
+            var count: u32 = 0;
+            for (0..4) |i| {
+                for (0..4) |j| {
+                    const pa = @as(f32, @floatFromInt(a)) + (@as(f32, @floatFromInt(i)) + 0.5) / 4;
+                    const pc = @as(f32, @floatFromInt(c)) + (@as(f32, @floatFromInt(j)) + 0.5) / 4;
+                    if (inRounded(pa, pc, @floatFromInt(length), @floatFromInt(across), radius)) count += 1;
+                }
+            }
+            if (count > 0) t.put(context, a, c, a + 1, c + 1, shareOf(colour, @intCast(count * 255 / 16)));
+        }
+    }
+}
+
+/// One row of a thumb's end across it, from `table`'s shares, each run
+/// of one share as one rectangle.
+fn putRow(t: anytype, context: anytype, a: i32, row: *const [9]u8, across: usize, colour: u32) void {
+    var c: usize = 0;
+    while (c < across) {
+        var end = c + 1;
+        while (end < across and row[end] == row[c]) end += 1;
+        if (row[c] > 0) t.put(context, a, @intCast(c), a + 1, @intCast(end), if (row[c] == 255) colour else shareOf(colour, row[c]));
+        c = end;
+    }
+}
+
+/// Whether a point is in a `w` by `h` rectangle at 0, 0 with every
+/// corner rounded by `r`.
+fn inRounded(x: f32, y: f32, w: f32, h: f32, r: f32) bool {
+    const cx = std.math.clamp(x, r, w - r);
+    const cy = std.math.clamp(y, r, h - r);
+    const dx = x - cx;
+    const dy = y - cy;
+    return dx * dx + dy * dy <= r * r;
+}
+
+/// A bar's arrow, in its button `w` by `h` at (`x0`, `y0`), as Chrome
+/// draws one where it has no font of arrows (Fluent's `GetArrowRect`,
+/// the base theme's `PathForArrow`): a triangle 9 pixels on its side -
+/// 7 while pressed - as the button is to 18 pixels, centred in it and a
+/// pixel towards its end, filled unsmoothed - each pixel whose middle it
+/// holds.
+fn drawArrow(x0: i32, y0: i32, w: i32, h: i32, part: u32, pressed: bool, colour: u32, context: anytype, comptime fill: fn (@TypeOf(context), i32, i32, i32, i32, u32) void) void {
+    if (w <= 0 or h <= 0) return;
+    const least = @min(w, h);
+    const scale: f32 = @as(f32, @floatFromInt(@max(w, h))) / 18;
+    const unscaled: f32 = if (pressed) 7 else 9;
+    var side: i32 = @intFromFloat(@ceil(unscaled * scale));
+    side += @rem(least - side, 2);
+    const aw: f32 = @floatFromInt(@min(w, side));
+    const ah: f32 = @floatFromInt(@min(h, side));
+    var ax: f32 = @floor((@as(f32, @floatFromInt(w)) - aw) / 2);
+    var ay: f32 = @floor((@as(f32, @floatFromInt(h)) - ah) / 2);
+    const back = part == sdk_html.HTMLHP_ARROW_UP or part == sdk_html.HTMLHP_ARROW_LEFT;
+    const offset = @round((if (back) @as(f32, -1) else 1) * scale);
+    const up_down = part == sdk_html.HTMLHP_ARROW_UP or part == sdk_html.HTMLHP_ARROW_DOWN;
+    if (up_down) ay += offset else ax += offset;
+    var pts: [3][2]f32 = undefined;
+    if (up_down) {
+        const rise: i32 = @divTrunc(@as(i32, @intFromFloat(@round(ah))), 2) + 1;
+        const base_y = ay + ah - @as(f32, @floatFromInt(@divTrunc(rise, 2))) + 1;
+        pts = .{ .{ ax, base_y }, .{ ax + aw, base_y }, .{ ax + aw / 2, base_y - @as(f32, @floatFromInt(rise)) } };
+        if (part == sdk_html.HTMLHP_ARROW_DOWN) {
+            const cy = ay + ah / 2;
+            for (&pts) |*q| q[1] = 2 * cy - q[1];
+        }
+    } else {
+        const run: i32 = @divTrunc(@as(i32, @intFromFloat(@round(aw))), 2) + 1;
+        const base_x = ax + @as(f32, @floatFromInt(@divTrunc(run, 2)));
+        pts = .{ .{ base_x, ay }, .{ base_x, ay + ah }, .{ base_x + @as(f32, @floatFromInt(run)), ay + ah / 2 } };
+        if (part == sdk_html.HTMLHP_ARROW_LEFT) {
+            const cx = ax + aw / 2;
+            for (&pts) |*q| q[0] = 2 * cx - q[0];
+        }
+    }
+    var y: i32 = 0;
+    while (y < h) : (y += 1) {
+        var x: i32 = 0;
+        while (x < w) {
+            if (!inTriangle(pts, @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5)) {
+                x += 1;
+                continue;
+            }
+            var end = x + 1;
+            while (end < w and inTriangle(pts, @as(f32, @floatFromInt(end)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5)) end += 1;
+            fill(context, x0 + x, y0 + y, x0 + end, y0 + y + 1, colour);
+            x = end;
+        }
+    }
+}
+
+/// Whether a point is in a triangle or on its edge.
+fn inTriangle(pts: [3][2]f32, x: f32, y: f32) bool {
+    const Side = struct {
+        fn of(a: [2]f32, b: [2]f32, px: f32, py: f32) f32 {
+            return (px - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (py - b[1]);
+        }
+    };
+    const d1 = Side.of(pts[0], pts[1], x, y);
+    const d2 = Side.of(pts[1], pts[2], x, y);
+    const d3 = Side.of(pts[2], pts[0], x, y);
+    const negative = d1 < 0 or d2 < 0 or d3 < 0;
+    const positive = d1 > 0 or d2 > 0 or d3 > 0;
+    return !(negative and positive);
 }
 
 /// Where a scroll container's bars are, from its border box's corner,
@@ -1484,6 +1855,9 @@ pub const Painter = struct {
     /// shadows, groups. None, and it paints none of them - a box with
     /// rounded corners square, a gradient not at all.
     fx: ?*fx_mod.Store = null,
+    /// The user prefers a dark scheme: the bars of a box whose
+    /// `color-scheme` has both in the dark one's colours (`barColours`).
+    dark: bool = false,
     /// While a text's shadow is drawn: how far its lines are moved, and
     /// their colour.
     tint: ?Tint = null,
@@ -3716,9 +4090,11 @@ pub const Painter = struct {
         }
     }
 
-    /// A scroll container's bars, where it shows them: each its track
-    /// and its thumb, in `scrollbar-color`'s or the system's colours,
-    /// and the corner where the two meet; then its resizer (`grip`).
+    /// A scroll container's bars, where it shows them: each its track -
+    /// its arrow buttons' ground -, then its arrows and its thumb as it
+    /// is scrolled when drawn (`thumb`), in `scrollbar-color`'s or
+    /// Chrome's colours (`barColours`), and the corner where the two
+    /// meet; then its resizer (`grip`).
     fn bars(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const s = box.scroll orelse return;
         if (box.flags.hidden) return;
@@ -3728,9 +4104,9 @@ pub const Painter = struct {
     }
 
     fn barsOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
-        const st = box.style.layout;
-        const track: u32 = if (st.scrollbar_color_auto) 0xFFF1F1F1 else colourOf(box.style, st.scrollbar_track);
-        const thumb: u32 = if (st.scrollbar_color_auto) 0xFFC1C1C1 else colourOf(box.style, st.scrollbar_thumb);
+        const colours = barColours(box, p.dark);
+        const track = colours.track;
+        const thumb = colours.thumb;
         const places = barPlaces(box);
         if (places.v) |v| {
             try p.rect(box, x + v.x, y + v.y, v.width, v.height, track);
@@ -4914,14 +5290,18 @@ pub const Painter = struct {
         const mark_width = p.layout.fonts.lengthIn(face.font, mark, spacing, column, false);
         const edge = if (column != null) block.contentHeight() else block.contentWidth();
         const far = std.math.maxInt(i32) / 4;
-        const cut = Cut{ .at = 0, .x = 0, .text = mark, .face = face, .width = mark_width, .rtl = rtl };
+        // Its lines moved right by as far as they reach left past its
+        // scrollport, for it to be scrolled back to (`Scroll.lead`,
+        // since 1.49): measured from where they were.
+        const shift: i32 = if (column == null) (if (block.scroll) |s| s.lead else 0) else 0;
+        const cut = Cut{ .at = 0, .x = 0, .text = mark, .face = face, .width = mark_width, .rtl = rtl, .shift = shift };
         // Each fragment measured from the line's start side's edge - the
         // left, or the right where the line reads from right to left -:
         // how far the content reaches.
         var reach: i32 = 0;
         for (frags) |f| {
-            if (f.kind == .out) continue;
-            reach = @max(reach, if (rtl) edge - f.x else f.x + f.width);
+            if (f.kind == .out or f.hangs) continue;
+            reach = @max(reach, if (rtl) edge - (f.x - shift) else (f.x - shift) + f.width);
         }
         if (overflows and reach <= edge) return null;
         const limit = edge - mark_width;
@@ -4929,7 +5309,7 @@ pub const Painter = struct {
         // What fits before the mark.
         var shown: i32 = 0;
         for (frags) |f| {
-            const near = if (rtl) edge - (f.x + f.width) else f.x;
+            const near = if (rtl) edge - ((f.x - shift) + f.width) else (f.x - shift);
             const far_end = near + f.width;
             switch (f.kind) {
                 .out, .box => {},
@@ -4958,7 +5338,7 @@ pub const Painter = struct {
                 .out, .box => {},
                 .atomic, .text => {
                     if (f.kind == .text and f.end == f.start) continue;
-                    const near = if (rtl) edge - (f.x + f.width) else f.x;
+                    const near = if (rtl) edge - ((f.x - shift) + f.width) else (f.x - shift);
                     if (near < first_near) {
                         first = f;
                         first_near = near;
@@ -5220,14 +5600,17 @@ const Cut = struct {
     face: *const box_mod.Face,
     width: i32,
     rtl: bool = false,
+    /// How far right the line was moved after it was laid out
+    /// (`Scroll.lead`).
+    shift: i32 = 0,
 
     /// The cut at `at` with the mark from `x`, both measured from the
     /// line's start side's edge of a content box `edge` wide, put from
-    /// its left.
+    /// its left, `shift` to the right.
     fn place(c: Cut, at: i32, x: i32, edge: i32) Cut {
         var placed = c;
-        placed.at = if (c.rtl) edge - at else at;
-        placed.x = if (c.rtl) edge - x - c.width else x;
+        placed.at = (if (c.rtl) edge - at else at) + c.shift;
+        placed.x = (if (c.rtl) edge - x - c.width else x) + c.shift;
         return placed;
     }
 };

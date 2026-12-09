@@ -88,6 +88,16 @@
 //! resizer's corner beside a bar alone shortens (`Scroll.track_v`,
 //! `track_h`).
 //!
+//! **Chrome's bars** (since 2.19, with html.library 1.49). A box's bars
+//! have an arrow button at each end: a press on one goes a line - 40
+//! pixels - its way, then again after 250 milliseconds and every 50
+//! after that while it is held and the pointer on it, as Chrome's do,
+//! counted by the ticks' times; a press on a track goes a page towards
+//! it, again in the same beat until the thumb is under the pointer. The
+//! thumb and the track are where the page says they are
+//! (`Scroll.thumb_v`, `track_v_at` and the others), and the thumb or the
+//! arrow held is drawn pressed (`SetBarState`) until it is let go.
+//!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
 //! layout process (`DoAsyncLayout`), which tells the program what to
@@ -292,7 +302,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 18,
+    .revision = 19,
     .date = "09.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -356,6 +366,9 @@ const FIELD_CLIP_REVISION = 37;
 /// The first that says which element has the focus (`FocusNode`): the
 /// text field Tab took it to keeps Amiga-C, X and V.
 const FOCUS_REVISION = 41;
+/// html.library 1.49: Chrome's bars - arrows, the thumbs told,
+/// `SetBarState`.
+const BARS_REVISION = 49;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -462,10 +475,16 @@ pub const Data = extern struct {
     /// node), in pixels: the view's place when it was drawn last.
     view_x: i32 = unknown_view,
     view_y: i32 = 0,
-    /// A box's thumb held: the box, along which side, where the pointer
-    /// and the box were at the press, and how far the box goes for how
-    /// far the thumb may.
+    /// A box's bar held: the box, the part (`HTMLHP_*`), along which
+    /// side, where the pointer and the box were at the press, and how
+    /// far the box goes for how far the thumb may; an arrow's or a
+    /// track's way, whether the pointer is still on it and how many
+    /// steps it went again since the press (since 2.19).
     held: ?*const html.Node = null,
+    held_part: u32 = 0,
+    held_back: bool = false,
+    held_over: bool = false,
+    held_steps: u32 = 0,
     held_vertical: bool = false,
     held_from: i32 = 0,
     held_at: i32 = 0,
@@ -529,6 +548,9 @@ pub const Data = extern struct {
     field_clip: bool = false,
     /// Whether it says which element has the focus (1.41).
     focus_told: bool = false,
+    /// html.library 1.49's bars: arrow buttons, the thumbs it tells
+    /// (`Scroll.thumb_v`), `SetBarState` (since 2.19).
+    bars: bool = false,
     /// The press was on a text field, done as it went down: the pointer
     /// moved with the button held marks the field's text, and nothing
     /// more is done where it is let go (since 2.15).
@@ -599,7 +621,7 @@ pub const Data = extern struct {
 /// thumb dragged, a press let go being done, the keyboard kept; a press
 /// made while the page was laid out, held until it can be asked
 /// (`deferredInput`); a box's resizer held (since 2.18).
-const Mode = enum(u8) { none, pressing, thumb, waiting, keys, deferred, resize };
+const Mode = enum(u8) { none, pressing, thumb, waiting, keys, deferred, resize, repeat };
 
 /// What the reader did that html.library does on a Process - a press, a
 /// key, `:hover` and `:active` -, handed by the input task to the layout
@@ -699,6 +721,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.field_marks = hb.lib().revision >= FIELD_MARK_REVISION or hb.lib().version > html.HTML_VERSION;
     own.field_clip = hb.lib().revision >= FIELD_CLIP_REVISION or hb.lib().version > html.HTML_VERSION;
     own.focus_told = hb.lib().revision >= FOCUS_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.bars = hb.lib().revision >= BARS_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -2440,11 +2463,16 @@ const ScrollJob = struct {
     y: i32 = 0,
     scroll: html.Scroll = .{},
     damage: graphics.Rect = .{},
+    /// `SetBarState`'s `part` given `state` in place of a scroll.
+    bar: bool = false,
+    part: u32 = 0,
+    state: u32 = 0,
 };
 
 fn scrollOn(arg: ?*anyopaque) callconv(.c) i32 {
     const job: *ScrollJob = @ptrCast(@alignCast(arg.?));
     if (job.ask) return @intFromBool(job.hb.NodeScroll(job.page, job.node, &job.scroll));
+    if (job.bar) return @intFromBool(job.hb.SetBarState(job.page, job.node, job.part, job.state, &job.damage));
     return @intFromBool(job.hb.ScrollNode(job.page, job.node, job.x, job.y, &job.damage));
 }
 
@@ -2477,24 +2505,33 @@ fn scrollTo(base: *Base, own: *Data, node: *const html.Node, x: i32, y: i32) boo
     return true;
 }
 
-/// A box's thumb along one of its bars, in pixels, as html.library
-/// draws it: as long against the track (`trackOf`) as what shows is
-/// against all it holds, 18 pixels at least, and as far along it as the
-/// box is scrolled; how far it may go.
+/// A box's thumb along one of its bars, in pixels: where it is on its
+/// track and how far it may go. With html.library 1.49 as the page says
+/// (`Scroll.thumb_v` and the others: Chrome's bars, arrow buttons at
+/// their ends); before, worked out as it drew them - as long against the
+/// track (`trackOf`) as what shows is against all the box holds, 18
+/// pixels at least.
 const Thumb = struct { at: i32, travel: i32 };
 
 /// How long a bar's track is: what shows of the box, shorter by a
 /// resizer's corner beside a bar alone (html.library 1.44's
-/// `Scroll.track_v`, `track_h`; 0 before).
+/// `Scroll.track_v`, `track_h`; 0 before), between its arrow buttons
+/// since 1.49.
 fn trackOf(s: html.Scroll, vertical: bool) i64 {
     const told: i64 = if (vertical) s.track_v else s.track_h;
     if (told > 0) return told;
     return if (vertical) s.view_height else s.view_width;
 }
 
-fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
-    const seen: i64 = if (vertical) s.view_height else s.view_width;
+fn thumbOf(own: *const Data, s: html.Scroll, vertical: bool) Thumb {
     const track: i64 = trackOf(s, vertical);
+    if (own.bars) {
+        const length: i64 = if (vertical) s.thumb_v else s.thumb_h;
+        if (length == 0) return .{ .at = 0, .travel = 0 };
+        const at: i64 = @as(i64, if (vertical) s.thumb_v_at else s.thumb_h_at) - @as(i64, if (vertical) s.track_v_at else s.track_h_at);
+        return .{ .at = @intCast(at), .travel = @intCast(@max(0, track - length)) };
+    }
+    const seen: i64 = if (vertical) s.view_height else s.view_width;
     const whole: i64 = if (vertical) s.height else s.width;
     const most: i64 = if (vertical) s.most_y else s.most_x;
     const at: i64 = if (vertical) s.y else s.x;
@@ -2504,41 +2541,110 @@ fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
     return .{ .at = @intCast(@divTrunc(travel * std.math.clamp(at, 0, most), most)), .travel = @intCast(travel) };
 }
 
+/// How far an arrow goes a step, as Chrome's: a line, 40 pixels.
+const arrow_step = 40;
+/// Chrome's bar held on an arrow or its track: a step at the press, the
+/// next after 250 milliseconds, then one every 50 (Blink's autoscroll).
+const repeat_first_ms = 250;
+const repeat_ms = 50;
+
 /// A press on a scroll bar of a box in the page (`part`): its thumb
-/// held, to be dragged; on its track a page towards the press, as a
-/// browser's bar goes - seven eighths of what shows -; nothing on the
-/// corner between two bars.
+/// held, to be dragged; an arrow (html.library 1.49) a line its way, a
+/// track a page towards the press - seven eighths of what shows -, each
+/// again while held, as Chrome's bar goes; nothing on the corner
+/// between two bars. The part held drawn pressed (`SetBarState`).
 fn pressBar(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit: html.Hit, x: i32, y: i32) u32 {
     const scroller = hit.scroller orelse return gc.GMR_NOREUSE;
     if (hit.part == html.HTMLHP_CORNER) return gc.GMR_NOREUSE;
     const s = scrollOf(base, own, scroller) orelse return gc.GMR_NOREUSE;
-    const vertical = hit.part == html.HTMLHP_THUMB_V or hit.part == html.HTMLHP_TRACK_V;
-    const thumb = thumbOf(s, vertical);
+    const vertical = switch (hit.part) {
+        html.HTMLHP_THUMB_V, html.HTMLHP_TRACK_V, html.HTMLHP_ARROW_UP, html.HTMLHP_ARROW_DOWN => true,
+        else => false,
+    };
+    const thumb = thumbOf(own, s, vertical);
+    own.held = scroller;
+    own.held_part = hit.part;
+    own.held_vertical = vertical;
+    own.held_over = true;
+    own.held_steps = 0;
     if (hit.part == html.HTMLHP_THUMB_V or hit.part == html.HTMLHP_THUMB_H) {
-        own.held = scroller;
-        own.held_vertical = vertical;
         own.held_from = if (vertical) y else x;
         own.held_at = if (vertical) s.y else s.x;
         own.held_most = if (vertical) s.most_y else s.most_x;
         own.held_travel = thumb.travel;
+        barState(base, o, own, info, scroller, hit.part, html.HTMLBS_PRESSED);
         return gc.GMR_MEACTIVE;
     }
-    const seen: i32 = @intCast(if (vertical) s.view_height else s.view_width);
-    const step: i32 = @max(@divTrunc(seen * 7, 8), 1);
-    var start = if (vertical) s.view_y else s.view_x;
-    // A horizontal bar a resizer's corner shortens on its left - right
-    // to left - starts past it (since 2.18).
-    const short: i32 = @intCast(@as(i64, s.view_width) - trackOf(s, false));
-    if (!vertical and short > 0) {
-        if (hitAt(base, own, s.view_x, y, false)) |left| {
-            if (left.part == html.HTMLHP_RESIZER) start += short;
+    if (hit.part == html.HTMLHP_TRACK_V or hit.part == html.HTMLHP_TRACK_H) {
+        // Towards the press: before the thumb or after it.
+        var start = if (vertical) s.view_y else s.view_x;
+        if (own.bars) {
+            start += @intCast(if (vertical) s.track_v_at else s.track_h_at);
+        } else {
+            // A horizontal bar a resizer's corner shortens on its left -
+            // right to left - starts past it (since 2.18).
+            const short: i32 = @intCast(@as(i64, s.view_width) - trackOf(s, false));
+            if (!vertical and short > 0) {
+                if (hitAt(base, own, s.view_x, y, false)) |left| {
+                    if (left.part == html.HTMLHP_RESIZER) start += short;
+                }
+            }
+        }
+        own.held_back = (if (vertical) y else x) < start + thumb.at;
+        own.held_from = if (vertical) y else x;
+    } else {
+        own.held_back = hit.part == html.HTMLHP_ARROW_UP or hit.part == html.HTMLHP_ARROW_LEFT;
+        barState(base, o, own, info, scroller, hit.part, html.HTMLBS_PRESSED);
+    }
+    if (stepBar(base, own)) support.redraw(base.intuition_base, o, info);
+    // Before html.library 1.49 a track went a page a press.
+    if (!own.bars) {
+        own.held = null;
+        return gc.GMR_NOREUSE;
+    }
+    return gc.GMR_MEACTIVE;
+}
+
+/// The arrow or the track held gone a step its way: a line for an
+/// arrow, a page - seven eighths of what shows - for a track, which
+/// stops once its thumb is under the pointer, as Blink's does. Whether
+/// the box moved.
+fn stepBar(base: *Base, own: *Data) bool {
+    const held = own.held orelse return false;
+    const s = scrollOf(base, own, held) orelse return false;
+    const vertical = own.held_vertical;
+    const track = own.held_part == html.HTMLHP_TRACK_V or own.held_part == html.HTMLHP_TRACK_H;
+    var by: i32 = arrow_step;
+    if (track) {
+        const seen: i32 = @intCast(if (vertical) s.view_height else s.view_width);
+        by = @max(@divTrunc(seen * 7, 8), 1);
+        if (own.bars and own.held_steps > 0) {
+            // Past the thumb now: the track's press is done.
+            const thumb = thumbOf(own, s, vertical);
+            const start = (if (vertical) s.view_y else s.view_x) + @as(i32, @intCast(if (vertical) s.track_v_at else s.track_h_at));
+            const length: i32 = @intCast(if (vertical) s.thumb_v else s.thumb_h);
+            const before = own.held_from < start + thumb.at;
+            const after = own.held_from >= start + thumb.at + length;
+            if ((own.held_back and !before) or (!own.held_back and !after)) return false;
         }
     }
-    const before = (if (vertical) y else x) < start + thumb.at;
-    const by: i32 = if (before) -step else step;
-    const moved = if (vertical) scrollTo(base, own, scroller, s.x, s.y + by) else scrollTo(base, own, scroller, s.x + by, s.y);
-    if (moved) support.redraw(base.intuition_base, o, info);
-    return gc.GMR_NOREUSE;
+    if (own.held_back) by = -by;
+    return if (vertical) scrollTo(base, own, held, s.x, s.y + by) else scrollTo(base, own, held, s.x + by, s.y);
+}
+
+/// The part held drawn as `state` (`SetBarState`, html.library 1.49).
+fn barState(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, node: *const html.Node, part: u32, state: u32) void {
+    if (!own.bars) return;
+    const sys = base.sys_base;
+    if (!sys.AttemptSemaphore(&own.lock)) return;
+    defer sys.ReleaseSemaphore(&own.lock);
+    const page = own.page orelse return;
+    const stack = own.input_stack orelse return;
+    if (own.laid_width == 0) return;
+    var job = ScrollJob{ .hb = htmlOf(base), .page = page, .node = node, .bar = true, .part = part, .state = state };
+    if (sys.StackRun(&scrollOn, &job, stack, input_stack_size) != 1) return;
+    own.painted +%= 1;
+    support.redraw(base.intuition_base, o, info);
 }
 
 /// The thumb held dragged to where the pointer is: the box as far along
@@ -2722,7 +2828,7 @@ fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit:
     }
     if (hit.part != html.HTMLHP_CONTENT) {
         const answer = pressBar(base, o, own, info, hit, x, y);
-        if (answer == gc.GMR_MEACTIVE) own.mode = .thumb;
+        if (answer == gc.GMR_MEACTIVE) own.mode = if (hit.part == html.HTMLHP_THUMB_V or hit.part == html.HTMLHP_THUMB_H) .thumb else .repeat;
         return answer;
     }
     own.press = hit.place;
@@ -2780,6 +2886,7 @@ fn handleInput(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
     const event = input.event orelse return gc.GMR_MEACTIVE;
     return switch (own.mode) {
         .thumb => thumbInput(base, cl, o, own, input, info, event),
+        .repeat => repeatInput(base, cl, o, own, input, info, event),
         .pressing => pressInput(base, cl, o, own, input, info, event),
         .waiting, .keys => keysInput(base, cl, o, own, input, info, event),
         .deferred => deferredInput(base, cl, o, own, input, info, event),
@@ -2851,14 +2958,52 @@ fn resizeInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInp
 fn thumbInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
     if (!isPointer(event)) return gc.GMR_MEACTIVE;
     if (event.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) {
-        own.held = null;
-        own.mode = .none;
+        letGo(base, o, own, info);
         input.termination.* = 0;
         return gc.GMR_NOREUSE;
     }
     const at = placeIn(base, cl, o, input.mouse);
     dragThumb(base, o, own, info, at.x, at.y);
     return gc.GMR_MEACTIVE;
+}
+
+/// An arrow or a track held (since 2.19): a step its way again after
+/// 250 milliseconds and every 50 after that - counted from the press by
+/// the ticks' times, ten a second, so as far as Chrome's goes - while
+/// the pointer is on it, until the button is let go.
+fn repeatInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (isPointer(event)) {
+        if (event.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) {
+            letGo(base, o, own, info);
+            input.termination.* = 0;
+            return gc.GMR_NOREUSE;
+        }
+        const at = placeIn(base, cl, o, input.mouse);
+        const hit = hitAt(base, own, at.x, at.y, false);
+        own.held_over = hit != null and hit.?.scroller == own.held and hit.?.part == own.held_part;
+        if (own.held_part == html.HTMLHP_TRACK_V or own.held_part == html.HTMLHP_TRACK_H) {
+            if (own.held_over) own.held_from = if (own.held_vertical) at.y else at.x;
+        }
+        return gc.GMR_MEACTIVE;
+    }
+    if (event.class != ie.IECLASS_TIMER or !own.held_over) return gc.GMR_MEACTIVE;
+    const seconds: i64 = @as(i64, event.time.secs) - own.press_seconds;
+    const ms = seconds * 1000 + @divTrunc(@as(i64, event.time.micro) - own.press_micros, 1000);
+    if (ms < repeat_first_ms) return gc.GMR_MEACTIVE;
+    const due: u32 = @intCast(@min(@divTrunc(ms - repeat_first_ms, repeat_ms) + 1, 1000));
+    var moved = false;
+    while (own.held_steps < due) : (own.held_steps += 1) {
+        if (stepBar(base, own)) moved = true;
+    }
+    if (moved) support.redraw(base.intuition_base, o, info);
+    return gc.GMR_MEACTIVE;
+}
+
+/// The bar held let go: its part drawn as by itself again.
+fn letGo(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo) void {
+    if (own.held) |held| barState(base, o, own, info, held, html.HTMLHP_CONTENT, html.HTMLBS_NONE);
+    own.held = null;
+    own.mode = .none;
 }
 
 /// The button held on the page: the text marked where it is dragged; let
@@ -3288,6 +3433,9 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const own = classes.instData(Data, cl, o.?);
             const gone: *gc.GpGoInactive = @ptrCast(@alignCast(msg));
             if (own.mode == .pressing and own.work.active != null) askActive(base, o.?, own, null, gone.gadget_info);
+            if (gone.gadget_info) |gi| {
+                if (own.held != null) letGo(base, o.?, own, gi);
+            }
             own.mode = .none;
             own.held = null;
             return ib.SendSuperMessage(cl, o, msg);

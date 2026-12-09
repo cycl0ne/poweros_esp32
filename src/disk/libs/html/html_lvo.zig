@@ -58,6 +58,7 @@ const FieldMarkText = @import("page/fieldmarktext.zig").FieldMarkText;
 const InsertFieldText = @import("page/insertfieldtext.zig").InsertFieldText;
 const FocusNode = @import("page/focusnode.zig").FocusNode;
 const ResizeNode = @import("page/resizenode.zig").ResizeNode;
+const SetBarState = @import("page/setbarstate.zig").SetBarState;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -126,6 +127,7 @@ const contract_files = [_][]const u8{
     @embedFile("page/insertfieldtext.zig"),
     @embedFile("page/focusnode.zig"),
     @embedFile("page/resizenode.zig"),
+    @embedFile("page/setbarstate.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -279,6 +281,10 @@ fn lvoResizeNode(base: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, da
     return ResizeNode(base, page, x, y, how, damage);
 }
 
+fn lvoSetBarState(base: *HTMLBase, page: *html.Page, node: ?*const html.Node, part: u32, state: u32, damage: *graphics.Rect) callconv(.c) bool {
+    return SetBarState(base, page, node, part, state, damage);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -330,6 +336,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoInsertFieldText),
     vec(lvoFocusNode),
     vec(lvoResizeNode),
+    vec(lvoSetBarState),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

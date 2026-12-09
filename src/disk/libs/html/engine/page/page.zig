@@ -899,6 +899,7 @@ pub const Page = struct {
             .memory = page.memory,
             .layout = &page.layout,
             .list = &page.display,
+            .dark = page.options.settings.dark,
             .viewport_width = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit,
             .viewport_height = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit,
             .paths = page.options.paths,
@@ -1060,6 +1061,7 @@ pub const Page = struct {
             .memory = page.memory,
             .layout = &page.layout,
             .list = &page.display,
+            .dark = page.options.settings.dark,
             .pictures = &page.pictures,
             .viewport_width = w,
             .viewport_height = h,
@@ -1412,7 +1414,7 @@ pub const Page = struct {
         const most = s.most(port[2], port[3]);
         const at = page.drawnPort(box);
         const places = paint.barPlaces(box);
-        return .{
+        var out = ScrollState{
             .x = s.x,
             .y = s.y,
             .most_x = if (s.along_x) most[0] else 0,
@@ -1423,9 +1425,95 @@ pub const Page = struct {
             .height = @max(port[3], s.height),
             .view_x = if (at) |a| a[0] else 0,
             .view_y = if (at) |a| a[1] else 0,
-            .track_v = if (places.v) |v| v.height else port[3],
-            .track_h = if (places.h) |h| h.width else port[2],
+            .track_v = port[3],
+            .track_h = port[2],
         };
+        if (places.v) |v| {
+            const parts = paint.barParts(box, true, v.height, v.width);
+            const from = v.y - port[1];
+            out.track_v = parts.track;
+            out.track_v_at = from + parts.track_at;
+            if (parts.thumb > 0) {
+                out.thumb_v_at = from + parts.thumb_at;
+                out.thumb_v = parts.thumb;
+            }
+        }
+        if (places.h) |h| {
+            const parts = paint.barParts(box, false, h.width, h.height);
+            const from = h.x - port[0];
+            out.track_h = parts.track;
+            out.track_h_at = from + parts.track_at;
+            if (parts.thumb > 0) {
+                out.thumb_h_at = from + parts.thumb_at;
+                out.thumb_h = parts.thumb;
+            }
+        }
+        return out;
+    }
+
+    /// The state (`HTMLBS_*`) of `part` (`HTMLHP_*`) of the bars of
+    /// `node`'s box that scrolls (`SetBarState`): under the pointer or
+    /// pressed, one part of its bars each; `HTMLHP_CONTENT` with
+    /// `HTMLBS_NONE` none of them. The pixels on the page, in 64ths, of
+    /// the bar - or the two - whose look changed, a part pressed or let
+    /// go; null
+    /// where none did, or `node` makes no box that scrolls with bars.
+    pub fn setBarState(page: *Page, node: ?*const Node, part: u32, state: u32) ?Rect {
+        if (!page.laid) return null;
+        const n = node orelse return null;
+        const root = page.root orelse return null;
+        const box = scrollerOf(root, n) orelse return null;
+        const s = box.scroll.?;
+        const was = s.pressed;
+        if (part == sdk_html.HTMLHP_CONTENT) {
+            if (state != sdk_html.HTMLBS_NONE) return null;
+            s.hovered = 0;
+            s.pressed = 0;
+        } else {
+            switch (state) {
+                sdk_html.HTMLBS_NONE => {
+                    if (s.hovered == part) s.hovered = 0;
+                    if (s.pressed == part) s.pressed = 0;
+                },
+                sdk_html.HTMLBS_HOVER => {
+                    s.hovered = part;
+                    if (s.pressed == part) s.pressed = 0;
+                },
+                sdk_html.HTMLBS_PRESSED => s.pressed = part,
+                else => return null,
+            }
+        }
+        // Only the thumb and the arrows are drawn pressed.
+        const drawn = struct {
+            fn of(p: u32) u32 {
+                return switch (p) {
+                    sdk_html.HTMLHP_THUMB_V, sdk_html.HTMLHP_THUMB_H, sdk_html.HTMLHP_ARROW_UP, sdk_html.HTMLHP_ARROW_DOWN, sdk_html.HTMLHP_ARROW_LEFT, sdk_html.HTMLHP_ARROW_RIGHT => p,
+                    else => 0,
+                };
+            }
+        };
+        if (drawn.of(was) == drawn.of(s.pressed)) return null;
+        // The bars of the parts pressed and let go, where they are drawn
+        // now.
+        const Along = struct {
+            fn vertical(p: u32) bool {
+                return p == sdk_html.HTMLHP_THUMB_V or p == sdk_html.HTMLHP_ARROW_UP or p == sdk_html.HTMLHP_ARROW_DOWN;
+            }
+        };
+        const changed = [2]u32{ drawn.of(was), drawn.of(s.pressed) };
+        var shifts = paint.Shifts{ .viewport = page.viewportRect() };
+        var area: ?Rect = null;
+        for (page.display.items()) |*item| {
+            if (shifts.take(item)) continue;
+            if (item.kind != .thumb or item.box != box) continue;
+            const of_it = for (changed) |c| {
+                if (c != 0 and Along.vertical(c) == item.vertical) break true;
+            } else false;
+            if (!of_it) continue;
+            const r = Rect{ .x = item.x + shifts.x, .y = item.y + shifts.y, .width = item.width, .height = item.height };
+            area = if (area) |a| join(a, r) else r;
+        }
+        return area;
     }
 
     /// Where `n` was scrolled to, kept for the layouts to come.
@@ -1903,9 +1991,18 @@ pub const ScrollState = struct {
     view_x: i32,
     view_y: i32,
     /// How long its bars' tracks are: as what is seen, shorter beside a
-    /// resizer's corner (since 1.44).
+    /// resizer's corner (since 1.44); since 1.49 between its arrow
+    /// buttons.
     track_v: i32,
     track_h: i32,
+    /// Where its tracks and its thumbs start from its scrollport's top
+    /// and left, and how long the thumbs are; 0 for none (since 1.49).
+    track_v_at: i32 = 0,
+    track_h_at: i32 = 0,
+    thumb_v_at: i32 = 0,
+    thumb_v: i32 = 0,
+    thumb_h_at: i32 = 0,
+    thumb_h: i32 = 0,
 };
 
 /// A resizer held (`Page.resizing`).
@@ -2322,14 +2419,26 @@ const Hitter = struct {
             h.part = if (places.resizer) sdk_html.HTMLHP_RESIZER else sdk_html.HTMLHP_CORNER;
         } else if (places.v != null and h.inside(x + places.v.?.x, y + places.v.?.y, places.v.?.width, places.v.?.height)) {
             const v = places.v.?;
+            const parts = paint.barParts(box, true, v.height, v.width);
+            const along = h.y - (y + v.y);
             const track = paint.Item{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .vertical = true };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
-            h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
+            h.part = if (along < parts.button)
+                sdk_html.HTMLHP_ARROW_UP
+            else if (along >= v.height - parts.button)
+                sdk_html.HTMLHP_ARROW_DOWN
+            else if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
         } else if (places.h != null and h.inside(x + places.h.?.x, y + places.h.?.y, places.h.?.width, places.h.?.height)) {
             const b = places.h.?;
+            const parts = paint.barParts(box, false, b.width, b.height);
+            const along = h.x - (x + b.x);
             const track = paint.Item{ .kind = .thumb, .box = box, .x = x + b.x, .y = y + b.y, .width = b.width, .height = b.height };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
-            h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_H else sdk_html.HTMLHP_TRACK_H;
+            h.part = if (along < parts.button)
+                sdk_html.HTMLHP_ARROW_LEFT
+            else if (along >= b.width - parts.button)
+                sdk_html.HTMLHP_ARROW_RIGHT
+            else if (on_thumb) sdk_html.HTMLHP_THUMB_H else sdk_html.HTMLHP_TRACK_H;
         } else return false;
         h.scroller = box;
         return true;

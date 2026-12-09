@@ -124,3 +124,7 @@ u32 InsertFieldText(*html.Page page, [*]const u8 text, usize length, *graphics.R
 // A box resized by its resizer (since 1.44)
 /// A box's resizer pressed (HTMLRS_START, where HitPage finds HTMLHP_RESIZER) or dragged (HTMLRS_DRAG): the box made as large as the pointer is from the press, as Blink makes it - width and height in pixels in its style attribute -, the page laid out again; whether one was pressed or the box resized.
 bool ResizeNode(*html.Page page, i32 x, i32 y, u32 how, *graphics.Rect damage)
+
+// A part of a box's scroll bars pressed (since 1.49)
+/// The state (HTMLBS_*) of `part` (HTMLHP_*) of the bars of `node`'s box that scrolls - pressed: its thumb or arrow drawn as Chrome draws it held -; HTMLHP_CONTENT with HTMLBS_NONE takes every state from them. What must be drawn again into `damage`; false where nothing drawn changed.
+bool SetBarState(*html.Page page, ?*const html.Node node, u32 part, u32 state, *graphics.Rect damage)

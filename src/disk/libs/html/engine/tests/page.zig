@@ -2181,13 +2181,18 @@ test "what is under a point: the box on top, one passed through, a scroll box's 
     try testing.expectEqual(id(doc, "one"), hit.node);
     try testing.expectEqual(@as(?*const Node, s), hit.scroller);
     try testing.expectEqual(sdk_html.HTMLHP_CONTENT, hit.part);
-    // The thumb at the top - 18 pixels, the least -, the track below
-    // it, the corner between the bars.
+    // Its vertical bar 35 pixels long, less than two buttons of 18:
+    // each half of it, 17, the thumb the pixel of track between (1.49,
+    // as Chrome's); the horizontal one's arrows at its ends, its track
+    // between; the corner between the bars.
     hit = laid.page.hit(92 * 64, 21 * 64).?;
-    try testing.expectEqual(sdk_html.HTMLHP_THUMB_V, hit.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_UP, hit.part);
     try testing.expectEqual(@as(?*const Node, s), hit.scroller);
-    try testing.expectEqual(sdk_html.HTMLHP_TRACK_V, laid.page.hit(92 * 64, 46 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_THUMB_V, laid.page.hit(92 * 64, 33 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_DOWN, laid.page.hit(92 * 64, 46 * 64).?.part);
     try testing.expectEqual(sdk_html.HTMLHP_TRACK_H, laid.page.hit(40 * 64, 60 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_LEFT, laid.page.hit(5 * 64, 60 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_RIGHT, laid.page.hit(80 * 64, 60 * 64).?.part);
     try testing.expectEqual(sdk_html.HTMLHP_CORNER, laid.page.hit(92 * 64, 58 * 64).?.part);
     // Outside it: no scroller.
     try testing.expectEqual(@as(?*const Node, null), laid.page.hit(10 * 64, 8 * 64).?.scroller);
@@ -2882,7 +2887,9 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
         if (item.kind == .thumb and item.box.node == byId(&laid, "v")) try testing.expectEqual(@as(i32, 45), px(item.height));
     }
     const vs = laid.page.nodeScroll(byId(&laid, "v")).?;
-    try testing.expectEqual(@as(i32, 45), px(vs.track_v));
+    // Its track between its arrows (1.49).
+    try testing.expectEqual(@as(i32, 45 - 2 * 18), px(vs.track_v));
+    try testing.expectEqual(@as(i32, 18), px(vs.track_v_at));
     try testing.expectEqual(@as(i32, 60), px(vs.view_height));
     // Over a layer in it - a box with will-change: transform -, painted
     // after it, as Blink reorders it (wpt css-ui/resize-child-will-change-transform).
@@ -2938,6 +2945,229 @@ test "forms used: a button's and a colour's frame (1.47) as Chrome's theme's Pai
     try testing.expectEqual(@as(usize, 0), seen[3].rounds);
 }
 
+test "scroll bars (1.49) as Chrome draws its own: an arrow button at each end, 18 pixels long - 12 on a thin bar, 10 thick -, the thumb on the track between as long of it as what is seen of all, 17 at least, as far along as scrolled, found the bar across; pressed darker, a page's own colour until 1.8 to 1 apart" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div.s { overflow-y: scroll; overflow-x: hidden; width: 100px; height: 150px; float: left }</style>
+        \\<div class=s id=v><div style="height: 600px"></div></div><div class=s id=m><div style="height: 450px"></div></div>
+        \\<div class=s id=t style="scrollbar-width: thin"><div style="height: 600px"></div></div>
+        \\<div class=s id=l style="height: 300px"><div style="height: 30000px"></div></div>
+        \\<div class=s id=c style="scrollbar-color: #c00000 #ffff80"><div style="height: 600px"></div></div>
+        \\<div class=s id=d style="color-scheme: dark"><div style="height: 600px"></div></div>
+        \\<div class=s id=e><div style="height: 10px"></div></div>
+        \\<div class=s id=r style="direction: rtl; overflow: scroll; width: 120px; height: 120px"><div style="width: 400px; height: 400px"></div></div>
+    , 800, 400);
+    defer laid.deinit();
+    const page = laid.page;
+    // 150 pixels of bar: arrows of 18, a track of 114, the thumb a
+    // quarter of it, 28.5 rounded.
+    var v = page.nodeScroll(byId(&laid, "v")).?;
+    try testing.expectEqual(@as(i32, 85), px(v.view_width));
+    try testing.expectEqual(@as(i32, 114), px(v.track_v));
+    try testing.expectEqual(@as(i32, 18), px(v.track_v_at));
+    try testing.expectEqual(@as(i32, 29), px(v.thumb_v));
+    try testing.expectEqual(@as(i32, 18), px(v.thumb_v_at));
+    try testing.expectEqual(@as(i32, 0), v.thumb_h);
+    // Scrolled half way: 38 long, 38 along (Chrome: rows 257 to 294 of
+    // its track from 219).
+    _ = try page.scrollNode(byId(&laid, "m"), 0, 150 * 64);
+    const m = page.nodeScroll(byId(&laid, "m")).?;
+    try testing.expectEqual(@as(i32, 38), px(m.thumb_v));
+    try testing.expectEqual(@as(i32, 18 + 38), px(m.thumb_v_at));
+    // Thin: 10 thick, arrows of 12, a thumb of 31.5 rounded up.
+    const t = page.nodeScroll(byId(&laid, "t")).?;
+    try testing.expectEqual(@as(i32, 90), px(t.view_width));
+    try testing.expectEqual(@as(i32, 12), px(t.track_v_at));
+    try testing.expectEqual(@as(i32, 126), px(t.track_v));
+    try testing.expectEqual(@as(i32, 32), px(t.thumb_v));
+    // A long one's no shorter than 17; nothing to scroll, none.
+    try testing.expectEqual(@as(i32, 17), px(page.nodeScroll(byId(&laid, "l")).?.thumb_v));
+    try testing.expectEqual(@as(i32, 0), page.nodeScroll(byId(&laid, "e")).?.thumb_v);
+    // Found: the arrows, the thumb the bar across, the track.
+    try testing.expectEqual(html_api.HTMLHP_ARROW_UP, page.hit(u(92), u(17)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_THUMB_V, page.hit(u(85), u(30)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_THUMB_V, page.hit(u(99), u(46)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(u(92), u(47)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_ARROW_DOWN, page.hit(u(92), u(132)).?.part);
+    // Drawn: the up arrow a triangle of rows 1, 3, 5, 7 and 9 pixels
+    // from its 6th row, each about the bar's middle; the thumb 9 across
+    // from 3 in, its ends smoothed as Chrome's.
+    const Seen = struct {
+        pixels: [150][15]u32 = @splat(@splat(0)),
+        fn fill(seen: *@This(), x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+            var y = y0;
+            while (y < y1) : (y += 1) {
+                var x = x0;
+                while (x < x1) : (x += 1) {
+                    if (x >= 0 and x < 15 and y >= 0 and y < 150) seen.pixels[@intCast(y)][@intCast(x)] = colour;
+                }
+            }
+        }
+        fn of(laid_: *Laid, id_: []const u8) !*const paint.Item {
+            for (laid_.page.display.items()) |*item| {
+                if (item.kind == .thumb and item.box.node == byId(laid_, id_) and item.vertical) return item;
+            }
+            return error.TestUnexpectedResult;
+        }
+    };
+    var seen = Seen{};
+    const bar = try Seen.of(&laid, "v");
+    paint.drawBar(bar, 0, 0, &seen, Seen.fill);
+    const widths = [_]usize{ 1, 3, 5, 7, 9 };
+    for (widths, 6..) |w, row| {
+        var count: usize = 0;
+        for (seen.pixels[row]) |c| count += @intFromBool(c == 0xFF8B8B8B);
+        try testing.expectEqual(w, count);
+        try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[row][7]);
+    }
+    try testing.expectEqual(@as(u32, 0), seen.pixels[5][7]);
+    // The thumb: rows 18 to 46, its middle full from column 3 to 11.
+    try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[30][3]);
+    try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[30][11]);
+    try testing.expectEqual(@as(u32, 0), seen.pixels[30][2]);
+    try testing.expectEqual(@as(u32, 0xF88B8B8B), seen.pixels[18][7]);
+    try testing.expectEqual(@as(u32, 0), seen.pixels[18][3]);
+    try testing.expectEqual(@as(u32, 0), seen.pixels[47][7]);
+    // Pressed: the thumb #636363, drawn again where the bar is; again
+    // nothing; let go, as it was.
+    const area = page.setBarState(byId(&laid, "v"), html_api.HTMLHP_THUMB_V, html_api.HTMLBS_PRESSED).?;
+    try testing.expectEqual(@as(i32, 150), px(area.height));
+    try testing.expectEqual(@as(i32, 15), px(area.width));
+    try testing.expectEqual(@as(?page_mod.Rect, null), page.setBarState(byId(&laid, "v"), html_api.HTMLHP_THUMB_V, html_api.HTMLBS_PRESSED));
+    seen = .{};
+    paint.drawBar(bar, 0, 0, &seen, Seen.fill);
+    try testing.expectEqual(@as(u32, 0xFF636363), seen.pixels[30][7]);
+    try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[8][7]);
+    // Under the pointer: drawn as by itself.
+    try testing.expectEqual(@as(?page_mod.Rect, null), page.setBarState(byId(&laid, "v"), html_api.HTMLHP_ARROW_UP, html_api.HTMLBS_HOVER));
+    try testing.expect(page.setBarState(byId(&laid, "v"), html_api.HTMLHP_CONTENT, html_api.HTMLBS_NONE) != null);
+    // Pressed, a pressed arrow is 7 across: rows 7 to 10 of the down
+    // arrow, 7 to 1.
+    _ = page.setBarState(byId(&laid, "v"), html_api.HTMLHP_ARROW_DOWN, html_api.HTMLBS_PRESSED);
+    seen = .{};
+    paint.drawBar(bar, 0, 0, &seen, Seen.fill);
+    var pressed_rows: usize = 0;
+    for (seen.pixels[132..150]) |row| {
+        for (row) |c| {
+            if (c == 0xFF636363) {
+                pressed_rows += 1;
+                break;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 4), pressed_rows);
+    try testing.expectEqual(@as(u32, 0xFF636363), seen.pixels[132 + 7][4]);
+    // A page's own colours: arrows and thumb in its thumb's, the track
+    // in its track's; pressed #D86262, as Chrome blends #C00000. The
+    // dark scheme's own.
+    const c = try Seen.of(&laid, "c");
+    try testing.expectEqual(@as(u32, 0xFFC00000), c.colour);
+    try testing.expectEqual(@as(u32, 0xFFD86262), paint.pressedColour(c.box, c.colour));
+    const d = try Seen.of(&laid, "d");
+    try testing.expectEqual(@as(u32, 0xFF9F9F9F), d.colour);
+    try testing.expectEqual(@as(u32, 0xFFD1D1D1), paint.pressedColour(d.box, d.colour));
+    var track_c = false;
+    var track_d = false;
+    for (page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == byId(&laid, "c") and item.colour == 0xFFFFFF80) track_c = true;
+        if (item.kind == .rect and item.box.node == byId(&laid, "d") and item.colour == 0xFF2C2C2C) track_d = true;
+    }
+    try testing.expect(track_c and track_d);
+    v = page.nodeScroll(byId(&laid, "v")).?;
+    try testing.expectEqual(@as(i32, 29), px(v.thumb_v));
+    // Right to left: what reaches left past its scrollport to be
+    // scrolled back to, its start at the right seen first, the thumb at
+    // the end of its track (Chrome: columns 225 to 242 of its bar from
+    // 156); its vertical bar at its left.
+    const r = page.nodeScroll(byId(&laid, "r")).?;
+    try testing.expectEqual(@as(i32, 105), px(r.view_width));
+    try testing.expectEqual(@as(i32, 400), px(r.width));
+    try testing.expectEqual(@as(i32, 295), px(r.x));
+    try testing.expectEqual(@as(i32, 295), px(r.most_x));
+    try testing.expectEqual(@as(i32, 18), px(r.track_h_at));
+    try testing.expectEqual(@as(i32, 18), px(r.thumb_h));
+    try testing.expectEqual(@as(i32, 105 - 18 - 18), px(r.thumb_h_at));
+    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(r.view_x - u(7), r.view_y + u(60)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_THUMB_H, page.hit(r.view_x + u(80), r.view_y + u(110)).?.part);
+    _ = try page.scrollNode(byId(&laid, "r"), 0, 0);
+    try testing.expectEqual(@as(i32, 0), px(page.nodeScroll(byId(&laid, "r")).?.thumb_h_at - page.nodeScroll(byId(&laid, "r")).?.track_h_at));
+}
+
+test "spaces at a line's end (1.49): under pre they overflow with it, as Chrome has them; under pre-wrap they hang past its end, drawn, not counted; collapsible ones gone" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 40px }</style>
+        \\<div id=p style="white-space: pre; overflow-x: auto; scrollbar-width: none">abc   </div>
+        \\<div style="white-space: pre-wrap; text-align: right"><span id=s style="background: red">abc   </span></div>
+        \\<div style="white-space: pre-wrap; text-align: justify; text-align-last: justify">a bc   </div>
+        \\<div>abc   </div>
+    , 400, 300);
+    defer laid.deinit();
+    // Six letters' room, 48 pixels: past its 40, to be scrolled to.
+    const pre = linesOf(&laid, 0);
+    try testing.expectEqual(@as(usize, 1), pre.fragments.len);
+    try testing.expectEqualStrings("abc   ", textOf(pre, 0));
+    try testing.expectEqual(@as(i32, 48), px(pre.fragments[0].width));
+    try testing.expectEqual(@as(i32, 48), px(laid.page.nodeScroll(byId(&laid, "p")).?.width));
+    // At its right: the letters against it, the spaces past it, the
+    // span's background round both.
+    const right_ = linesOf(&laid, 1);
+    var hanging: ?box_mod.Fragment = null;
+    var letters: ?box_mod.Fragment = null;
+    var span: ?box_mod.Fragment = null;
+    for (right_.fragments) |f| {
+        if (f.kind == .box) span = f;
+        if (f.kind == .text and f.hangs) hanging = f;
+        if (f.kind == .text and !f.hangs) letters = f;
+    }
+    try testing.expectEqual(@as(i32, 16), px(letters.?.x));
+    try testing.expectEqual(@as(i32, 40), px(hanging.?.x));
+    try testing.expectEqual(@as(i32, 24), px(hanging.?.width));
+    try testing.expectEqual(@as(i32, 16), px(span.?.x));
+    try testing.expectEqual(@as(i32, 48), px(span.?.width));
+    // Right to left they hang past its left (L1 puts them at the
+    // paragraph's level): wpt's eol-spaces-bidi-002, whose text has
+    // levels; these tests' has none.
+    // Justified: the space between its words takes the room, those that
+    // hang none.
+    const justified = linesOf(&laid, 2);
+    for (justified.fragments) |f| {
+        if (f.hangs) {
+            try testing.expectEqual(@as(i32, 0), f.word_spacing);
+            try testing.expectEqual(@as(i32, 40), px(f.x));
+        } else try testing.expectEqual(@as(i32, 8), px(f.word_spacing));
+    }
+    // Collapsible: none left.
+    const normal = linesOf(&laid, 3);
+    try testing.expectEqual(@as(usize, 1), normal.fragments.len);
+    try testing.expectEqualStrings("abc", textOf(normal, 0));
+}
+
+test "scrollable overflow (1.49): a flex or grid container's items with their margins, right to left too; a sticky box whose containing block scrolls held as far as that scrolls" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .f { display: flex; overflow: auto; width: 100px; height: 50px; scrollbar-width: none }
+        \\.f > div { width: 150px; flex-shrink: 0; margin: 0 10px 0 5px }</style>
+        \\<div class=f id=l><div></div></div><div class=f id=r dir=rtl><div></div></div>
+        \\<div class=g id=g style="display: grid; grid-template-columns: 150px; overflow: auto; width: 100px; scrollbar-width: none"><div style="width: 150px; margin-right: 20px"></div></div>
+        \\<div id=s style="overflow: auto; height: 100px; scrollbar-width: none"><div id=st style="position: sticky; top: 0; height: 20px"></div><div style="height: 500px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    const page = laid.page;
+    // 5 + 150 + 10.
+    try testing.expectEqual(@as(i32, 165), px(page.nodeScroll(byId(&laid, "l")).?.width));
+    // Mirrored: its item's left margin, 10, past 150 at its right.
+    const r = page.nodeScroll(byId(&laid, "r")).?;
+    try testing.expectEqual(@as(i32, 165), px(r.width));
+    try testing.expectEqual(@as(i32, 65), px(r.x));
+    try testing.expectEqual(@as(i32, 170), px(page.nodeScroll(byId(&laid, "g")).?.width));
+    // Scrolled 300 down: the sticky box at the top of what is seen, not
+    // stopped where the scroller's own content box ends.
+    const before = (try laid.rectOf("st"))[1];
+    _ = try page.scrollNode(byId(&laid, "s"), 0, 300 * 64);
+    try testing.expectEqual(before, (try laid.rectOf("st"))[1]);
+}
+
 test "forms used: a list (1.47) scrolling down always, as Chrome's sheet has it - no room for a bar under overflow: hidden -, its options as high as its font's ascent and descent and a pixel without one, as Blink's ListBoxDefaultItemHeight" {
     var laid: Laid = undefined;
     try laid.init(
@@ -2948,7 +3178,7 @@ test "forms used: a list (1.47) scrolling down always, as Chrome's sheet has it 
     // Its bar's track drawn with nothing to scroll.
     var track = false;
     for (laid.page.display.items()) |item| {
-        if (item.kind == .rect and item.colour == 0xFFF1F1F1 and item.box.node == byId(&laid, "e")) track = true;
+        if (item.kind == .rect and item.colour == 0xFFFCFCFC and item.box.node == byId(&laid, "e")) track = true;
     }
     try testing.expect(track);
     // Two of 8 and 2 and 1, its borders.
@@ -3053,7 +3283,7 @@ test "forms used: a box resized by its resizer (1.44) as Chrome resizes it - fou
     // Beside a bar alone, the corner under it.
     const vh = page.hit(u(535), u(176)).?;
     try testing.expectEqual(html_api.HTMLHP_RESIZER, vh.part);
-    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(u(535), u(160)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_ARROW_DOWN, page.hit(u(535), u(160)).?.part);
     // Pressed and dragged 50 across, 30 down: a content-box textarea's
     // size less its border and padding, 3 pixels each side.
     try testing.expect(!try page.resizeNode(u(right - 3), u(bottom - 3), html_api.HTMLRS_DRAG));

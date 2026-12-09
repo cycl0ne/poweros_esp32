@@ -768,18 +768,26 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 current = clips[depth];
                 gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
             },
-            // A scroll bar's thumb, where its box is scrolled to.
+            // A scroll bar's arrows and thumb, where its box is scrolled
+            // to and as its parts are pressed (since 1.49).
             .thumb => {
-                const a = paint.thumbOf(listed) orelse continue;
-                const r = graphics.Rect{
-                    .min_x = ox + pixels(a.x + shifts.x),
-                    .min_y = oy + pixels(a.y + shifts.y),
-                    .max_x = ox + pixels(a.x + shifts.x + a.width),
-                    .max_y = oy + pixels(a.y + shifts.y + a.height),
+                if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
+                const Bar = struct {
+                    gb: *GraphicsBase,
+                    to: *graphics.RastPort,
+                    fn fill(b: @This(), x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+                        if (x1 <= x0 or y1 <= y0) return;
+                        const see_through = !graphics.penIsOpaque(colour);
+                        b.gb.SetRPAttrs(b.to, &[_]utility.TagItem{
+                            .{ .tag = graphics.RPTAG_APen, .data = colour },
+                            .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
+                            .{},
+                        });
+                        b.gb.RectFill(b.to, &graphics.Rect{ .min_x = x0, .min_y = y0, .max_x = x1, .max_y = y1 });
+                    }
                 };
-                if (r.max_x <= ox + cull.min_x or r.min_x >= ox + cull.max_x or r.max_y <= oy + cull.min_y or r.min_y >= oy + cull.max_y) continue;
-                gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = item.colour }, .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
-                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(to, &r);
+                paint.drawBar(listed, ox + left, oy + top, Bar{ .gb = gb, .to = to }, Bar.fill);
+                gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
             },
             // Since 1.4: an effect drawn by vector.library on a layer of
             // its own, as large as it is within the clip, laid over what

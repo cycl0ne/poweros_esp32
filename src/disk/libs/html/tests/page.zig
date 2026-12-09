@@ -487,40 +487,66 @@ test "html: a box that scrolls and the viewport scrolled, drawn with their bars 
     defer canvas.down(gb);
     const all = graphics.Rect{ .max_x = 100, .max_y = 100 };
     hb.DrawPage(page, canvas.rp, 0, 0, &all);
-    // The scrollport 35 pixels by 35 between bars of 15: what it holds
-    // at its top, the track and the thumb - 18 pixels, the least - at
-    // the top of the bar, the corner in the track's colour.
+    // The scrollport 35 pixels by 35 between bars of 15 (1.49, Chrome's
+    // own): what it holds at its top; each bar shorter than two arrow
+    // buttons of 18, each half of it, 17, the arrow 9 across and 5 down
+    // from 6 pixels into it - the up one's point at the top -, in
+    // #8B8B8B on #FCFCFC; the pixel of track between them the thumb's;
+    // the corner in the track's colour.
     try testing.expectEqual(@as(Pen, 0xFFFF0000), canvas.at(gb, 5, 5));
     try testing.expectEqual(@as(Pen, 0xFF0000FF), canvas.at(gb, 5, 32));
-    try testing.expectEqual(@as(Pen, 0xFFC1C1C1), canvas.at(gb, 42, 5));
-    try testing.expectEqual(@as(Pen, 0xFFF1F1F1), canvas.at(gb, 42, 30));
-    try testing.expectEqual(@as(Pen, 0xFFF1F1F1), canvas.at(gb, 42, 42));
+    try testing.expectEqual(@as(Pen, 0xFFFCFCFC), canvas.at(gb, 42, 5));
+    try testing.expectEqual(@as(Pen, 0xFF8B8B8B), canvas.at(gb, 42, 6));
+    try testing.expectEqual(@as(Pen, 0xFFFCFCFC), canvas.at(gb, 41, 6));
+    try testing.expectEqual(@as(Pen, 0xFF8B8B8B), canvas.at(gb, 38, 10));
+    try testing.expectEqual(@as(Pen, 0xFF8B8B8B), canvas.at(gb, 38, 24));
+    try testing.expectEqual(@as(Pen, 0xFF8B8B8B), canvas.at(gb, 42, 28));
+    try testing.expectEqual(@as(Pen, 0xFFFCFCFC), canvas.at(gb, 42, 30));
+    try testing.expectEqual(@as(Pen, 0xFFFCFCFC), canvas.at(gb, 42, 42));
     const s = hb.FindHTMLElement(document, "s").?;
     var scroll: html.Scroll = undefined;
     try testing.expect(hb.NodeScroll(page, s, &scroll));
-    try testing.expectEqual(html.Scroll{ .x = 0, .y = 0, .most_x = 0, .most_y = 55, .view_width = 35, .view_height = 35, .width = 35, .height = 90, .view_x = 0, .view_y = 0, .track_v = 35, .track_h = 35 }, scroll);
+    try testing.expectEqual(html.Scroll{ .x = 0, .y = 0, .most_x = 0, .most_y = 55, .view_width = 35, .view_height = 35, .width = 35, .height = 90, .view_x = 0, .view_y = 0, .track_v = 1, .track_h = 1, .track_v_at = 17, .track_h_at = 17, .thumb_v_at = 17, .thumb_v = 1 }, scroll);
     var hit: html.Hit = undefined;
     try testing.expect(hb.HitPage(page, 5, 5, &hit));
     try testing.expectEqual(@as(?*const html.Node, hb.FindHTMLElement(document, "a")), hit.node);
     try testing.expectEqual(@as(?*const html.Node, s), hit.scroller);
     try testing.expectEqual(html.HTMLHP_CONTENT, hit.part);
     try testing.expect(hb.HitPage(page, 42, 5, &hit));
+    try testing.expectEqual(html.HTMLHP_ARROW_UP, hit.part);
+    try testing.expect(hb.HitPage(page, 36, 17, &hit));
     try testing.expectEqual(html.HTMLHP_THUMB_V, hit.part);
     try testing.expect(hb.HitPage(page, 42, 30, &hit));
-    try testing.expectEqual(html.HTMLHP_TRACK_V, hit.part);
+    try testing.expectEqual(html.HTMLHP_ARROW_DOWN, hit.part);
+    try testing.expect(hb.HitPage(page, 10, 42, &hit));
+    try testing.expectEqual(html.HTMLHP_ARROW_LEFT, hit.part);
+    try testing.expect(hb.HitPage(page, 17, 42, &hit));
+    try testing.expectEqual(html.HTMLHP_TRACK_H, hit.part);
     try testing.expect(hb.HitPage(page, 42, 42, &hit));
     try testing.expectEqual(html.HTMLHP_CORNER, hit.part);
 
-    // Scrolled down 40 pixels: the box and its bars to be drawn again;
-    // the blue at the top, the green below it, the thumb moved down.
+    // The down arrow pressed (SetBarState): the bar to be drawn again,
+    // the arrow 7 across from its 7th row, #636363; let go, as it was;
+    // the viewport's bars none of the page's.
     var damage: graphics.Rect = .{};
+    try testing.expect(hb.SetBarState(page, s, html.HTMLHP_ARROW_DOWN, html.HTMLBS_PRESSED, &damage));
+    try testing.expectEqual(graphics.Rect{ .min_x = 35, .min_y = 0, .max_x = 50, .max_y = 35 }, damage);
+    try testing.expect(!hb.SetBarState(page, s, html.HTMLHP_ARROW_DOWN, html.HTMLBS_PRESSED, &damage));
+    hb.DrawPage(page, canvas.rp, 0, 0, &all);
+    try testing.expectEqual(@as(Pen, 0xFF636363), canvas.at(gb, 42, 25));
+    try testing.expectEqual(@as(Pen, 0xFFFCFCFC), canvas.at(gb, 38, 24));
+    try testing.expect(hb.SetBarState(page, s, html.HTMLHP_CONTENT, html.HTMLBS_NONE, &damage));
+    hb.DrawPage(page, canvas.rp, 0, 0, &all);
+    try testing.expectEqual(@as(Pen, 0xFF8B8B8B), canvas.at(gb, 38, 24));
+    try testing.expect(!hb.SetBarState(page, null, html.HTMLHP_THUMB_V, html.HTMLBS_PRESSED, &damage));
+
+    // Scrolled down 40 pixels: the box and its bars to be drawn again;
+    // the blue at the top, the green below it.
     try testing.expect(hb.ScrollNode(page, s, 0, 40, &damage));
     try testing.expectEqual(graphics.Rect{ .min_x = 0, .min_y = 0, .max_x = 50, .max_y = 50 }, damage);
     hb.DrawPage(page, canvas.rp, 0, 0, &all);
     try testing.expectEqual(@as(Pen, 0xFF0000FF), canvas.at(gb, 5, 5));
     try testing.expectEqual(@as(Pen, 0xFF00FF00), canvas.at(gb, 5, 25));
-    try testing.expectEqual(@as(Pen, 0xFFF1F1F1), canvas.at(gb, 42, 5));
-    try testing.expectEqual(@as(Pen, 0xFFC1C1C1), canvas.at(gb, 42, 20));
     try testing.expect(hb.HitPage(page, 5, 5, &hit));
     try testing.expectEqual(@as(?*const html.Node, hb.FindHTMLElement(document, "b")), hit.node);
     // As far as it goes, and no further; not again where it is.
