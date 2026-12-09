@@ -699,6 +699,19 @@ pub const HTMLKEYF_CONTROL: u32 = 1 << 25;
 /// Alt held: a character typed with it types nothing.
 pub const HTMLKEYF_ALT: u32 = 1 << 26;
 
+/// `MarkField`'s `how` (since 1.36): what the pointer marks in the text
+/// field with the focus. The caret taken to the place nearest the point,
+/// the other end of the mark kept where it is anchored - a drag with the
+/// button held, a press with Shift -; after a `HTMLMF_WORD` or a
+/// `HTMLMF_LINE`, until a key or a press moves the caret, the mark grown
+/// by whole words or paragraphs from the one those marked.
+pub const HTMLMF_EXTEND: u32 = 0;
+/// The word at the point marked: a second press.
+pub const HTMLMF_WORD: u32 = 1;
+/// All of a line of text marked, a textarea's paragraph at the point
+/// with its line break: a third press.
+pub const HTMLMF_LINE: u32 = 2;
+
 /// Where to scroll (`ScrollTarget`, `RevealNode`), which the program
 /// then does - with `ScrollNode`, at once or a little at a time. Since
 /// 1.6.

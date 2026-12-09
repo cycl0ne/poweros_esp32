@@ -118,6 +118,8 @@ const transform = @import("transform.zig");
 const wrap = @import("wrap.zig");
 const position = @import("position.zig");
 const ruby = @import("ruby.zig");
+const emphasis = @import("emphasis.zig");
+const tree = @import("../tree.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -274,6 +276,11 @@ const Content = struct {
     /// over side at the block's end (`flipped`, `flipLine`).
     column: bool = false,
     flipped: bool = false,
+    /// A text in a column is set across as one upright unit
+    /// (`text-combine-upright`, since 1.34): an em long however wide its
+    /// text is (`combinedLength`), no line broken inside it, its white
+    /// space hanging nowhere.
+    combines: bool = false,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -306,7 +313,7 @@ const Content = struct {
         c.flipped = c.block.frame == .lr;
         const st = c.styleOf(c.block);
         c.block_face = try c.l.face(st.font);
-        c.root = c.verticalIn(st, c.block_face);
+        c.root = c.verticalIn(st, c.block_face, c.block.node);
         c.root_first = c.root;
         if (c.block.marker) |marker| {
             if (!c.block.flags.marker_outside) try c.collectOne(marker);
@@ -489,6 +496,7 @@ const Content = struct {
     /// level's, moves the point, read in that level's direction: down
     /// its column in a block of columns.
     fn widthOf(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing) i32 {
+        if (c.combined(item)) return combinedLength(item, start, end);
         const rtl = c.levelAt(start) & 1 != 0;
         if (c.column) return c.l.fonts.lengthIn(item.face.?.font, c.text.items()[start..end], spacing, c.columnOf(item.style), rtl);
         return c.l.fonts.widthRead(item.face.?.font, c.text.items()[start..end], spacing, rtl);
@@ -501,6 +509,12 @@ const Content = struct {
         return c.l.fonts.widthRead(item.face.?.font, text, spacing, rtl);
     }
 
+    /// Whether text item `item` is set across as one upright unit
+    /// (`combinedIn`, since 1.34).
+    fn combined(c: *const Content, item: Item) bool {
+        return c.combines and item.kind == .text and combinedIn(c.block.style.text.writing_mode, item.style);
+    }
+
     /// How a text in `style` stands in the block's columns; null where
     /// its lines run across.
     fn columnOf(c: *const Content, style: *const css.Style) ?seam.Orientation {
@@ -511,11 +525,21 @@ const Content = struct {
     /// A box's ascent and descent with its leading (`verticalOf`): in a
     /// block of columns, its font's line split about the line its text
     /// stands on as its orientation splits it - the central baseline for
-    /// mixed and upright text (`seam.Orientation.sides`).
-    fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face) Vertical {
-        const o = c.columnOf(style) orelse return verticalOf(c.l, style, face);
-        const sides = o.sides(&face.metrics);
-        return verticalAbout(style, face, sides[0], sides[1]);
+    /// mixed and upright text (`seam.Orientation.sides`). Its emphasis
+    /// marks' band beside its font's line in it (`node` its box's), as
+    /// a ruby's annotation is (since 1.33).
+    fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face, node: ?*const tree.Node) Vertical {
+        var v = if (c.columnOf(style)) |o| blk: {
+            const sides = o.sides(&face.metrics);
+            break :blk verticalAbout(style, face, sides[0], sides[1]);
+        } else verticalOf(c.l, style, face);
+        if (emphasis.markOf(c.l.unicode_base, style) != null) {
+            const band = emphasis.room(style);
+            if (emphasis.overSide(style, c.block.style.text.writing_mode, node)) {
+                v.ascent = @max(v.ascent, v.font_ascent + band);
+            } else v.descent = @max(v.descent, v.font_descent + band);
+        }
+        return v;
     }
 
     /// The first line's content in: from here on the boxes' own styles,
@@ -526,13 +550,13 @@ const Content = struct {
         c.switched_item = @intCast(c.items.len);
         c.root_first = c.root;
         c.block_face = try c.l.face(c.block.style.font);
-        c.root = c.verticalIn(c.block.style, c.block_face);
+        c.root = c.verticalIn(c.block.style, c.block_face, c.block.node);
         for (c.stack.items(), 0..) |k, depth| {
             const b = c.items.items()[k].box;
             const face = try c.l.face(b.style.font);
             const parent: Vertical = if (depth == 0) c.root else c.later.items()[depth - 1].v;
             const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
-            var v = c.verticalIn(b.style, face);
+            var v = c.verticalIn(b.style, face, b.node);
             v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
             placeVertically(c.l, &v, b.style, &parent, parent_face);
             try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
@@ -607,7 +631,7 @@ const Content = struct {
                 flow.resolveEdges(c.l, b, c.inner.width);
                 const st = c.styleOf(b);
                 const face = try c.l.face(st.font);
-                const v = try c.boxVertical(st, face);
+                const v = try c.boxVertical(st, face, b.node);
                 const at: u32 = @intCast(c.text.len);
                 // Its start side is its right where it reads from right
                 // to left.
@@ -623,7 +647,7 @@ const Content = struct {
                 try c.reachSwitch();
                 const end_style = c.styleOf(b);
                 const end_face = if (end_style == st) face else try c.l.face(end_style.font);
-                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face);
+                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face, b.node);
                 const end_at: u32 = @intCast(c.text.len);
                 const end = b.margin[end_side] + b.border[end_side] + b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
@@ -665,14 +689,24 @@ const Content = struct {
                     // (`flipLine`): a baseline of its content is then as
                     // far from its over side as it was from its
                     // block-start side.
-                    v.ascent = if (baseline == outer and c.column and (c.columnOf(c.block.style) orelse seam.Orientation.sideways).central())
+                    const central = c.column and (c.columnOf(c.block.style) orelse seam.Orientation.sideways).central();
+                    v.ascent = if (baseline == outer and central)
                         outer - @divTrunc(outer, 2)
+                    else if (((b.field == .checkbox or b.field == .radio) and b.style.ui.appearance != .none) or (b.field == .range and !c.column))
+                        // A checkbox's or a radio button's drawn as the
+                        // system draws it, and a range's: its border
+                        // box's under side, as Blink has them - across
+                        // (since 1.35) and down a column read sideways
+                        // (since 1.32).
+                        (if (c.flipped) b.margin[bottom] else b.margin[top]) + b.height
                     else if (c.flipped and baseline != outer) outer - baseline else baseline;
                     v.descent = outer - v.ascent;
                     v.font_ascent = v.ascent;
                     v.font_descent = v.descent;
                     const parent = c.parentVertical().*;
                     placeVertically(c.l, &v, b.style, &parent, c.parentFace());
+                    // Ruby: an inter-character annotation beside its base.
+                    if (b.flags.ruby_inter and v.parent != none) v = ruby.interVertical(c.vertical.items(), v.parent, b, outer);
                 }
                 const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = @intCast(c.text.len), .width = width }, v);
                 c.least.items()[index] = least;
@@ -699,8 +733,17 @@ const Content = struct {
         } else {
             try flow.layoutAtomic(c.l, b, c.inner);
             if (!collapsed) width = b.margin[left] + b.width + b.margin[right];
-            const outer = if (collapsed) 0 else b.margin[top] + b.height + b.margin[bottom];
-            if (v.parent != none) v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, outer, c.styleOf(b).text.ruby_position == .under);
+            const outer = if (collapsed) 0 else ruby.outerOf(b);
+            if (v.parent != none) {
+                const under = c.styleOf(b).text.ruby_position == .under;
+                v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, b, outer, under);
+                // Flush with its level's in the ruby's other columns.
+                ruby.alignLevel(c.items.items(), c.vertical.items(), &v, b, under);
+                // The annotations of later levels in the bases it spans
+                // out past it, its base's emphasis marks on its side too.
+                ruby.stackOutside(c.items.items(), c.vertical.items(), v, b, under);
+                ruby.growForMarks(c.l.unicode_base, c.items.items(), c.vertical.items(), v, under, c.block.style.text.writing_mode);
+            }
         }
         const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = at }, v);
         c.least.items()[index] = width;
@@ -732,9 +775,9 @@ const Content = struct {
     }
 
     /// An inline box's measures in `st`, placed against the box it is in.
-    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face) Error!Vertical {
+    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face, node: ?*const tree.Node) Error!Vertical {
         const parent = c.parentVertical().*;
-        var v = c.verticalIn(st, face);
+        var v = c.verticalIn(st, face, node);
         v.parent = c.parentIndex();
         placeVertically(c.l, &v, st, &parent, c.parentFace());
         return v;
@@ -757,7 +800,11 @@ const Content = struct {
 
     /// A run of text, its white space collapsed and its characters
     /// transformed as its style says; a line feed kept is a forced break
-    /// between two runs.
+    /// between two runs. A text combined (`combinedIn`, since 1.34) is
+    /// one run: its white space that collapses goes at either end - in an
+    /// inline box, one space kept where nothing else is, the unit an em
+    /// long still, as Blink keeps it -, and a line feed or a tab kept is
+    /// a space in it.
     fn addText(c: *Content, b: *Box) Error!void {
         const m = c.l.memory;
         var st = c.styleOf(b);
@@ -768,6 +815,10 @@ const Content = struct {
         var v = c.textVertical();
         v.parent = c.parentIndex();
         var start: u32 = @intCast(c.text.len);
+        const combining = c.column and combinedIn(c.block.style.text.writing_mode, st);
+        const trims = combining and (collapse == .collapse or collapse == .preserve_breaks);
+        if (combining) c.combines = true;
+        if (trims) c.after_space = true;
         var run = Run{ .source = b.text_from, .after_space = c.after_space };
         const text = b.text;
         c.settleSigma(text[b.text_from..]);
@@ -824,6 +875,12 @@ const Content = struct {
                     c.after_space = true;
                 },
                 .preserve_breaks => {
+                    if (ch == '\n' and combining) {
+                        if (c.after_space) continue;
+                        try c.putFeedSpace(i - 1);
+                        c.after_space = true;
+                        continue;
+                    }
                     if (ch == '\n') {
                         // The spaces before a kept break go.
                         while (c.text.len > start and c.text.items()[c.text.len - 1] == ' ') c.text.len -= 1;
@@ -841,6 +898,11 @@ const Content = struct {
                     c.after_space = true;
                 },
                 .preserve, .break_spaces => {
+                    if (combining) {
+                        if (ch == '\n') try c.putFeedSpace(i - 1) else try c.putKept(t, ' ', i - 1);
+                        c.after_space = false;
+                        continue;
+                    }
                     if (ch == '\n') {
                         try c.endRun(b, st, face, v, start, run);
                         const at: u32 = @intCast(c.text.len);
@@ -860,7 +922,24 @@ const Content = struct {
                 },
             }
         }
+        if (trims) {
+            while (c.text.len > start and c.text.items()[c.text.len - 1] == ' ') c.text.len -= 1;
+            const in_inline = if (b.parent) |up| up.kind == .@"inline" else false;
+            if (c.text.len == start and b.text_from < text.len and in_inline) try c.text.append(m, ' ');
+        }
+        // What follows a text combined collapses on its own.
+        if (combining) c.after_space = false;
         try c.endRun(b, st, face, v, start, run);
+    }
+
+    /// A line feed kept in a text combined, at `source` in its box's
+    /// text: a space, an anchor holding where it came from (`Walk` ends a
+    /// run at a line feed).
+    fn putFeedSpace(c: *Content, source: usize) Error!void {
+        const m = c.l.memory;
+        const at: u32 = @intCast(c.text.len);
+        try c.text.append(m, ' ');
+        try c.anchors.append(m, .{ .source = @intCast(source), .source_end = @intCast(source + 1), .start = at, .end = at + 1 });
     }
 
     /// For the least width: a text unit `u` whose clusters may each end a
@@ -1104,8 +1183,8 @@ fn verticalOf(l: *Layout, style: *const css.Style, face: *const Face) Vertical {
 /// `text-orientation` says, all of it turned in `sideways-rl` and
 /// `sideways-lr`. Since 1.29.
 pub fn orientationIn(mode: css.WritingMode, style: *const css.Style) seam.Orientation {
-    // `text-combine-upright` (row 17's part F) sets its text across
-    // here, as one upright unit.
+    // Text combined stands as one upright unit (since 1.34).
+    if (combinedIn(mode, style)) return .upright;
     return switch (mode) {
         .sideways_rl => .sideways,
         .sideways_lr => .sideways_left,
@@ -1115,6 +1194,34 @@ pub fn orientationIn(mode: css.WritingMode, style: *const css.Style) seam.Orient
             .sideways => .sideways,
         },
     };
+}
+
+/// Whether a text in `style` is set across as one upright unit an em
+/// long in a column of a block whose writing mode is `mode`
+/// (`text-combine-upright: all`, CSS Writing Modes 3's 9.1): in
+/// `vertical-rl` and `vertical-lr`; the sideways modes and lines across
+/// set no text so. Since 1.34.
+pub fn combinedIn(mode: css.WritingMode, style: *const css.Style) bool {
+    return style.text.text_combine_upright == .all and (mode == .vertical_rl or mode == .vertical_lr);
+}
+
+/// The length down its column of the text from `start` to `end` of a
+/// text item combined (`combinedIn`): the em for all of it, a part its
+/// share by bytes. Its letter and word spacing count for nothing, as
+/// the layout rules of CSS Writing Modes 3's 9.1 have it.
+fn combinedLength(item: Item, start: u32, end: u32) i32 {
+    const whole = item.end - item.start;
+    if (end <= start or whole == 0) return 0;
+    const em: i64 = item.face.?.size;
+    return @intCast(@divTrunc(em * (end - start), whole));
+}
+
+/// Whether a text fragment of `item` is a text combined (`combinedIn`)
+/// once its line is put back in its column (`frame.linesBack`): it
+/// stands upright, as a text that asks to be combined stands only where
+/// it is. Since 1.34.
+pub fn combinedFragment(item: *const Item, f: box_mod.Fragment) bool {
+    return f.column == @intFromEnum(seam.Orientation.upright) and item.style.text.text_combine_upright == .all;
 }
 
 /// `verticalOf` with the font's line split into `a` above the line its
@@ -1247,6 +1354,29 @@ pub fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
         .letter = if (t.letter_spacing.normal) 0 else l.length(t.letter_spacing.value, size),
         .word = l.length(t.word_spacing, size),
     };
+}
+
+/// The soft wrap opportunities `breaks` without those inside a text
+/// combined (`combinedIn`, since 1.34): a unit no line breaks in. Those
+/// at its ends are its characters', as Blink breaks lines there.
+fn keepCombined(c: *const Content, breaks: *List(u32)) void {
+    const items = c.items.items();
+    const found = breaks.items();
+    var kept: usize = 0;
+    // The first item that ends past the opportunity looked at.
+    var k: usize = 0;
+    for (found) |at| {
+        while (k < items.len and items[k].end <= at) k += 1;
+        var inside = false;
+        var j = k;
+        while (j < items.len and items[j].start < at) : (j += 1) {
+            if (c.combined(items[j])) inside = true;
+        }
+        if (inside) continue;
+        found[kept] = at;
+        kept += 1;
+    }
+    breaks.len = kept;
 }
 
 /// The soft wrap opportunities of the block's text, in order: each where
@@ -1391,6 +1521,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     var breaks: List(u32) = .{};
     defer breaks.deinit(m);
     try breaksOf(c, &breaks);
+    if (c.combines) keepCombined(c, &breaks);
     // Those inside text that does not wrap dropped: a line may break
     // between two characters only where both may wrap - an inline
     // block's by the box it is in.
@@ -1515,7 +1646,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     u.end = end;
                     // Its trailing spaces hang.
                     var word_end = end;
-                    const hangs = item.style.text.white_space_collapse != .break_spaces;
+                    const hangs = item.style.text.white_space_collapse != .break_spaces and !c.combined(item);
                     if (hangs) {
                         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
                     }
@@ -1688,7 +1819,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         const start_x = x;
         x += w;
         const item = items[u.item];
-        if (item.kind != .text or u.tab != null or wordBreakingOf(item.style) == .no) continue;
+        if (item.kind != .text or u.tab != null or wordBreakingOf(item.style) == .no or c.combined(item)) continue;
         // Its clusters, up to the spaces at its end.
         var word_end = u.end;
         while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
@@ -2006,7 +2137,7 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
             const on_first = styled_first and index == 0;
             if (on_first) {
                 for (frags) |*f| f.first_line = true;
-            }
+            } else if (styled_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
             const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first);
             if (taken) {
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
@@ -2287,6 +2418,8 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 f.x += shift;
                 if (on_first) f.first_line = true;
             }
+            // Ruby: annotations past the first line out of its style.
+            if (styled_first and !on_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
             if (taken) {
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;
@@ -2417,7 +2550,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 var end = units[j].end;
                 if (j == last_text) {
                     // White space at the end of the line hangs.
-                    if (item.style.text.white_space_collapse != .break_spaces) {
+                    if (item.style.text.white_space_collapse != .break_spaces and !c.combined(item)) {
                         while (end > start and (text[end - 1] == ' ' or text[end - 1] == '\t')) end -= 1;
                     }
                 }
@@ -2765,13 +2898,13 @@ fn alignLine(l: *Layout, c: *Content, block: *Box, frags: []box_mod.Fragment, wi
     for (frags) |*f| f.x += shift;
 }
 
-/// The room left on a line given to its spaces; false where it has
-/// none.
+/// The room left on a line given to its spaces - none to a text
+/// combined's (since 1.34) -; false where it has none.
 fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     const text = c.text.items();
     var spaces: i32 = 0;
     for (frags) |f| {
-        if (f.kind != .text or f.hyphen) continue;
+        if (f.kind != .text or f.hyphen or c.combined(c.items.items()[f.item])) continue;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') spaces += 1;
         }
@@ -2785,7 +2918,7 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     var moved: i32 = 0;
     for (frags) |*f| {
         f.x += moved;
-        if (f.kind != .text or f.hyphen) continue;
+        if (f.kind != .text or f.hyphen or c.combined(c.items.items()[f.item])) continue;
         var own: i32 = 0;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') own += 1;
@@ -2817,7 +2950,7 @@ fn justifyDrawn(l: *Layout, c: *Content, frags: []box_mod.Fragment, each: i32) v
     const within = room[2 * n ..];
     for (frags, grown) |*f, *g| {
         g.* = 0;
-        if (f.kind != .text or f.hyphen) continue;
+        if (f.kind != .text or f.hyphen or c.combined(c.items.items()[f.item])) continue;
         var own: i32 = 0;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') own += 1;
@@ -3026,7 +3159,7 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
         }
         run_hyphen = u.hyphen;
         const item = c.items.items()[u.item];
-        if (u.tab == null and item.kind == .text and wordBreakingOf(item.style) == .anywhere) {
+        if (u.tab == null and item.kind == .text and wordBreakingOf(item.style) == .anywhere and !c.combined(item)) {
             // Each of its clusters may end a line.
             run = c.leastOfClusters(u, run, &s.min);
             run_hang = u.hang;

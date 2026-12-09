@@ -26,7 +26,9 @@
 //! web; a link to a place on the page scrolls there (`DTM_GOTO`) - one
 //! that names the page itself as well, `/#faq` on `/`, too, as a
 //! browser does, without reading the page again (since 1.13) - and one
-//! to a place on another page shows that page there. Backspace goes back the
+//! to a place on another page shows that page there - and FILE with a
+//! place after a `#` too, the page shown there once it is laid out
+//! (since 1.14). Backspace goes back the
 //! way the links came, to where each page was left. A link that leads
 //! nowhere - no such file, no such page, no such place, or a kind of
 //! address this program does not go to - says so in a requester, with
@@ -126,10 +128,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.13";
+const VERSION = "1.14";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (06.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (09.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -486,10 +488,14 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         const name: [*:0]const u8 = @ptrFromInt(argv[arg_file]);
         var length: usize = 0;
         while (name[length] != 0) length += 1;
-        if (!session.next.take(name[0..length])) {
+        // A place on the page named after a `#` is gone to once it is
+        // laid out, as a link's is (since 1.14).
+        const named = shown.parted(name[0..length]);
+        if (!session.next.take(named.what)) {
             _ = Printf(dl, MSG_NOOBJECT, .{ name, "the name is too long" });
             return dos.RETURN_FAIL;
         }
+        session.arriveAt(named.place);
         object = shown.load(&session.next) orelse {
             if (session.next.web) {
                 _ = Printf(dl, MSG_NOOBJECT, .{ name, @as([*:0]const u8, @ptrCast(&session.web.why)) });
@@ -983,6 +989,30 @@ const Shown = struct {
         // Read against nowhere: as it is written.
         const nowhere: links.Location = .{};
         return shown.lead(object, window, address[0 .. prefix.len + text.len], &nowhere);
+    }
+
+    /// What FILE names, parted into what is opened and the place on it
+    /// to be gone to (since 1.14): an address on the web at its first
+    /// `#`, as a browser reads one; a file's name at its last `#`, where
+    /// no file is called by the whole of it - a name on a disk may have
+    /// a `#` in it. The place is empty where there is none.
+    fn parted(shown: *const Shown, text: []const u8) struct { what: []const u8, place: []const u8 } {
+        const at = (if (links.isWeb(text))
+            std.mem.indexOfScalar(u8, text, '#')
+        else if (shown.isFile(text)) null else std.mem.lastIndexOfScalar(u8, text, '#')) orelse
+            return .{ .what = text, .place = "" };
+        return .{ .what = text[0..at], .place = text[at + 1 ..] };
+    }
+
+    /// Whether a file or a drawer is called `text`.
+    fn isFile(shown: *const Shown, text: []const u8) bool {
+        var name: [links.location_most + 1]u8 = undefined;
+        if (text.len > links.location_most) return false;
+        @memcpy(name[0..text.len], text);
+        name[text.len] = 0;
+        const lock = shown.dl.Lock(@ptrCast(&name), dos.SHARED_LOCK) orelse return false;
+        shown.dl.UnLock(lock);
+        return true;
     }
 
     /// Whether `text` is a host's name and a path, with no scheme - its

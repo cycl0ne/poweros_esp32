@@ -638,6 +638,8 @@ pub const Found = struct {
         italic: usize,
         has: bool,
         metrics: truetype.FontMetrics,
+        /// Its average advance and its box's width (`outlineWidths`).
+        widths: [2]i32,
         /// It has glyphs in colour (`COLR`).
         colour: bool,
     };
@@ -678,13 +680,15 @@ pub const Found = struct {
     /// The measures of the outline `file` names at `tags`' weight, width
     /// and slant (given again as the key they are kept under); null for
     /// a face that is no outline.
-    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool) ?truetype.FontMetrics {
+    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool, widths: *[2]i32) ?truetype.FontMetrics {
         colour.* = false;
+        widths.* = .{ 0, 0 };
         const tb = h.tb orelse return null;
         const name = mem.span(file);
         for (found.outlines[0..found.outline_count]) |*o| {
             if (o.weight == weight and o.stretch == stretch and o.italic == italic and mem.eql(u8, o.file[0..o.file_len], name)) {
                 colour.* = o.colour;
+                widths.* = o.widths;
                 return if (o.has) o.metrics else null;
             }
         }
@@ -694,6 +698,7 @@ pub const Found = struct {
             defer h.db.CloseOutlineFont(opened);
             tb.FontMetrics(opened.outline, &fm);
             colour.* = hasColour(tb, opened.outline);
+            widths.* = outlineWidths(tb, opened.outline);
             has = true;
         }
         if (found.outline_count < most and name.len <= file_most) {
@@ -705,6 +710,7 @@ pub const Found = struct {
             o.italic = italic;
             o.has = has;
             o.metrics = fm;
+            o.widths = widths.*;
             o.colour = colour.*;
             found.outline_count += 1;
         }
@@ -907,7 +913,11 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     }
     // The outline's measures, at the em.
     var colour = false;
-    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour)) |fm| outlineMeasures(fm, em, metrics);
+    var widths: [2]i32 = undefined;
+    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour, &widths)) |fm| {
+        outlineMeasures(fm, em, metrics);
+        widthMeasures(fm, widths, metrics);
+    }
     face.colour = colour;
     metrics.space = measure(h, face, " ", .{}, false);
     metrics.zero = measure(h, face, "0", .{}, false);
@@ -944,6 +954,24 @@ pub fn softOf(h: *Held, tf: *const graphics.TextFont, allowed: graphics.FontStyl
 pub fn hasColour(tb: *TrueTypeBase, outline: *truetype.Outline) bool {
     var length: u32 = 0;
     return tb.FontTable(outline, truetype.tableTag("COLR"), &length) != null and length != 0;
+}
+
+/// What an outline's `OS/2` and `head` say of its widths, in its units:
+/// its average advance and its box's width (`seam.tableWidths`).
+pub fn outlineWidths(tb: *TrueTypeBase, outline: *truetype.Outline) [2]i32 {
+    var os2_length: u32 = 0;
+    var head_length: u32 = 0;
+    const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &os2_length);
+    const head = tb.FontTable(outline, truetype.tableTag("head"), &head_length);
+    return seam.tableWidths(if (os2) |t| t[0..os2_length] else &.{}, if (head) |t| t[0..head_length] else &.{});
+}
+
+/// An outline's widths (`outlineWidths`) into `metrics`, with the units
+/// of its em: what a field's `size` and `cols` count in (since 1.35).
+pub fn widthMeasures(fm: truetype.FontMetrics, widths: [2]i32, metrics: *seam.Metrics) void {
+    metrics.average = widths[0];
+    metrics.widest = widths[1];
+    metrics.units_per_em = @intCast(@min(fm.units_per_em, std.math.maxInt(i32)));
 }
 
 /// An outline's measures at an em of `em` 64ths into `metrics`: the gap

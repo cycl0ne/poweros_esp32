@@ -1008,6 +1008,53 @@ test "html: glyphs in colour (1.7) painted in the palette the page asks - the fo
     hb.DisposePage(page);
 }
 
+test "html: glyphs in colour painted down a column (1.38): turned with the line where they are set sideways, standing where they are set upright, in the palette's colour" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const vector_init = @import("../../vector/vector_init.zig");
+    const painter = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoVector;
+    const vector_lib: *exec.Library = @ptrCast(@alignCast(painter));
+    defer _ = Rig.sys().RemLibrary(vector_lib);
+    ColourFont.make();
+    ColourFont.asked = 0;
+
+    const address = [_]TagItem{ .{ .tag = html.HTMLA_Address, .data = @intFromPtr("http://example.com/page.html") }, .{} };
+    const hook = html.FetchHook{ .fetch = ColourFont.fetch, .release = ColourFont.release };
+    const tags = [_]TagItem{ .{ .tag = html.HPA_Fetch, .data = @intFromPtr(&hook) }, .{} };
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>
+        \\@font-face { font-family: Colour; src: url(colour.ttf) format(truetype) tech(color-COLRv0) }
+        \\html { writing-mode: vertical-rl } body { margin: 0; font: 20px Colour } span { display: inline-block } div { width: 30px }
+        \\</style>
+        \\<div><span id=turned>A</span></div>
+        \\<div><span id=upright style="text-orientation: upright">A</span></div>
+        \\<div><span id=lr style="writing-mode: vertical-lr">A</span></div>
+    , &address);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 160, 100));
+    var canvas: Canvas(160, 100) = .{};
+    try canvas.up(gb, 0xFFFFFFFF);
+    defer canvas.down(gb);
+    hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 160, .max_y = 100 });
+    try testing.expectEqual(@as(u32, 1), ColourFont.asked);
+    var box: graphics.Rect = .{};
+    for ([_][*:0]const u8{ "turned", "upright", "lr" }) |id| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, id).?, &box));
+        // Its square 10 by 14 in the palette's first colour, orange -
+        // 14 by 10 turned -, none of it in the pen.
+        testing.expectEqual(@as(u32, 10 * 14), canvas.count(gb, box.min_x - 4, box.min_y - 4, box.max_x + 4, box.max_y + 4, 0xFFFF8000)) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(id)});
+            return err;
+        };
+        try testing.expectEqual(@as(u32, 0), canvas.count(gb, box.min_x - 4, box.min_y - 4, box.max_x + 4, box.max_y + 4, 0xFF000000));
+    }
+    hb.DisposePage(page);
+}
+
 /// A variable font, made as truetype.library's tests make theirs: 'A'
 /// glyph 1, 600 units wide, 50 wider at the most weight (900).
 const VariableFont = struct {

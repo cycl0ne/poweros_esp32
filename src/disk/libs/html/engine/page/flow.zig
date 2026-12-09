@@ -84,6 +84,10 @@ pub const Layout = struct {
     /// The fonts opened, one for each font group the cascade made.
     faces: PointerMap(*Face) = .{},
     face_list: memory_mod.List(*Face) = .{},
+    /// The faces made of a font group's for what is drawn in it
+    /// otherwise (`variant`): its emphasis marks', its forms half, a
+    /// third and a quarter as wide. In `face_list` too.
+    variants: PointerMap(Variants) = .{},
     quirks: bool = false,
     /// The floats of the block formatting context being laid out.
     bfc: *float_mod.Context = undefined,
@@ -142,10 +146,12 @@ pub const Layout = struct {
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
             l.fonts.close(f.font);
+            if (f.features.len > 0) l.memory.free(css.FeatureSetting, f.features);
             l.memory.destroy(Face, f);
         }
         l.face_list.deinit(l.memory);
         l.faces.deinit(l.memory);
+        l.variants.deinit(l.memory);
         l.waiting.deinit(l.memory);
         l.frames.deinit(l.memory);
     }
@@ -160,15 +166,75 @@ pub const Layout = struct {
     /// The font of a font group, opened once.
     pub fn face(l: *Layout, font: *const css.Font) memory_mod.Error!*const Face {
         if (l.faces.get(font)) |f| return f.*;
+        const f = try l.opened(font);
+        try l.faces.put(l.memory, font, f);
+        return f;
+    }
+
+    /// What a font group's face is made for besides its own text
+    /// (`variant`).
+    pub const Variant = enum(u8) {
+        /// Emphasis marks (`emphasis.zig`): the font at half its size, as
+        /// CSS Text Decoration 3's 3.1 draws them. Since 1.33.
+        mark,
+        /// A text set across as one upright unit (`text-combine-upright`)
+        /// wider than an em: the font's forms half, a third and a quarter
+        /// as wide (OpenType's `hwid`, `twid` and `qwid`), as Blink tries
+        /// them. Since 1.34.
+        half_width,
+        third_width,
+        quarter_width,
+    };
+
+    pub const Variants = struct {
+        faces: [@typeInfo(Variant).@"enum".fields.len]?*Face = @splat(null),
+    };
+
+    /// A font group's face made for `which`, opened once.
+    pub fn variant(l: *Layout, font: *const css.Font, which: Variant) memory_mod.Error!*const Face {
+        const at = @intFromEnum(which);
+        var v: Variants = .{};
+        if (l.variants.get(font)) |kept| {
+            if (kept.faces[at]) |f| return f;
+            v = kept.*;
+        }
+        var made = font.*;
+        var features: []css.FeatureSetting = &.{};
+        switch (which) {
+            .mark => made.size = font.size * 0.5,
+            .half_width, .third_width, .quarter_width => {
+                // The font group's own after it, which win (`_look.zig`).
+                const own: []const css.FeatureSetting = if (font.features) |list| list[0..font.feature_count] else &.{};
+                features = l.memory.alloc(css.FeatureSetting, own.len + 1) orelse return error.OutOfMemory;
+                features[0] = .{ .tag = switch (which) {
+                    .half_width => "hwid".*,
+                    .third_width => "twid".*,
+                    else => "qwid".*,
+                } };
+                @memcpy(features[1..], own);
+                made.features = features.ptr;
+                made.feature_count = @intCast(features.len);
+            },
+        }
+        const f = l.opened(&made) catch |e| {
+            if (features.len > 0) l.memory.free(css.FeatureSetting, features);
+            return e;
+        };
+        f.features = features;
+        v.faces[at] = f;
+        try l.variants.put(l.memory, font, v);
+        return f;
+    }
+
+    /// `font` opened, its face in `face_list`, closed with the layout.
+    fn opened(l: *Layout, font: *const css.Font) memory_mod.Error!*Face {
         const f = l.memory.create(Face) orelse return error.OutOfMemory;
         errdefer l.memory.destroy(Face, f);
         var metrics: seam.Metrics = undefined;
-        const opened = l.fonts.open(font, &metrics) orelse return error.OutOfMemory;
-        errdefer l.fonts.close(opened);
-        f.* = .{ .font = opened, .metrics = metrics, .size = seam.fromPx(font.size) };
+        const handle = l.fonts.open(font, &metrics) orelse return error.OutOfMemory;
+        errdefer l.fonts.close(handle);
+        f.* = .{ .font = handle, .metrics = metrics, .size = seam.fromPx(font.size) };
         try l.face_list.append(l.memory, f);
-        errdefer l.face_list.len -= 1;
-        try l.faces.put(l.memory, font, f);
         return f;
     }
 
@@ -606,12 +672,19 @@ fn naturalOf(box: *const Box) Natural {
     } else if (box.field != .none) {
         // A checkbox's, a radio button's, a range's, a colour's
         // (`fields.zig`); none where `appearance: none` takes its
-        // drawing away. No ratio: stretched, it is as wide and as high
-        // as it is stretched to, as the browsers' fields are.
-        if (box.style.ui.appearance != .none) {
+        // drawing away - but a range's, which keeps its thumb and its
+        // room to slide in, as Blink's does (since 1.35). No ratio:
+        // stretched, it is as wide and as high as it is stretched to, as
+        // the browsers' fields are.
+        if (box.style.ui.appearance != .none or box.field == .range) {
             if (fields.naturalSize(box.field)) |size| {
-                n.width = size[0];
-                n.height = size[1];
+                // Along its own lines and across them - a range down
+                // its column in a vertical writing mode (since 1.32) -,
+                // seen in the frame it is laid out in.
+                const own = box_mod.Frame.of(box.style.text.writing_mode);
+                const across = own.vertical() != box.frame.vertical();
+                n.width = size[if (across) 1 else 0];
+                n.height = size[if (across) 0 else 1];
             }
         }
         const ar = box.style.box.aspect_ratio;
@@ -1690,6 +1763,7 @@ fn keepScroll(l: *Layout, box: *Box, bars: Bars, reach: [2]i32, overflow: [2]css
     s.bar_left = rtl;
     s.along_x = box_mod.scrollsAlong(overflow[0]);
     s.along_y = box_mod.scrollsAlong(overflow[1]);
+    s.lead = 0;
 }
 
 /// How far what a box holds reaches from the top left of its
@@ -1737,6 +1811,13 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
         var inner = [2]i32{ x, y };
         reachInside(box, x, y, &inner);
         for (m.pieces) |p| {
+            // Its flow across the page: its pieces' bands across it
+            // (since 1.38).
+            if (m.across) {
+                reach[0] = @max(reach[0], x +| p.bottom +| p.dx);
+                reach[1] = @max(reach[1], inner[1] +| p.dy);
+                continue;
+            }
             reach[0] = @max(reach[0], inner[0] +| p.dx);
             reach[1] = @max(reach[1], y +| p.bottom +| p.dy);
         }
@@ -1787,6 +1868,16 @@ pub fn leftmostOf(box: *const Box, x: i32, least: i32) i32 {
     if (box.flags.skipped or box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return most_left;
     if (box.flags.scrolls) return most_left;
     if (box.flags.clips and (box_mod.containOf(box) & css.CSSCN_PAINT != 0 or box.style.box.overflow_x == .clip)) return most_left;
+    // A multi-column container whose flow runs across the page: as far
+    // left as its pieces are shown, not as its flow is laid out (since
+    // 1.38).
+    if (box.multicol) |m| {
+        if (m.across) {
+            var shown = most_left;
+            for (m.pieces) |p| shown = @min(shown, x +| p.top +| p.dx);
+            return shown;
+        }
+    }
     return leftmostInside(box, x, most_left);
 }
 
@@ -2357,7 +2448,8 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
 
 /// A field's own width, its content box's (`fields.zig`): `size`
 /// characters of a line of text, `cols` of a text field of lines with
-/// room for a bar, 34 of a file field; a select's widest option with
+/// room for a bar - counted as Blink counts them since 1.35
+/// (`fields.fieldLength`) -, 34 of a file field; a select's widest option with
 /// the room for its arrow. Null for one as wide as what it holds - a
 /// button, a list (its options, with room for a bar), a field sized by
 /// its content (`field-sizing: content`).
@@ -2369,8 +2461,8 @@ fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
     const face = try l.face(st.font);
     const ch = fields.charWidth(face.metrics, face.size);
     return switch (box.field) {
-        .text => ch * @as(i32, @intCast(@min(fields.textSize(node), 4096))),
-        .textarea => ch * @as(i32, @intCast(@min(fields.sizeOf(node, "cols", 20), 4096))) + barRoom(st),
+        .text => fields.fieldLength(face.metrics, face.size, @min(fields.textSize(node), 4096), true),
+        .textarea => fields.fieldLength(face.metrics, face.size, @min(fields.sizeOf(node, "cols", 20), 4096), false) + barRoom(st),
         .file => ch * 34,
         .menu => try widestOption(l, node, face, st.text.text_transform) + fields.menu_start + fields.arrowRoom(face.size),
         else => null,
@@ -2610,6 +2702,10 @@ pub fn shiftContent(box: *Box, dy: i32) void {
     // A multi-column container's pieces and rules with its flow.
     if (box.multicol) |m| {
         for (m.pieces) |*p| {
+            if (m.across) {
+                p.left += dy;
+                continue;
+            }
             p.top += dy;
             p.bottom += dy;
         }

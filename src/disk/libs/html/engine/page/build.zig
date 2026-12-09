@@ -69,6 +69,7 @@ const sources = @import("sources.zig");
 const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const frame_mod = @import("frame.zig");
 const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
@@ -502,6 +503,11 @@ pub const Builder = struct {
             // A block in a ruby's context is an inline block (CSS Ruby
             // 1's 2.1, `ruby.zig`); one out of the flow a block again.
             if (box.kind == .block and display.internal == .none and parent != null and ruby.inContext(parent.?.into)) box.kind = .inline_block;
+            // An inline box of another writing mode than the box it is
+            // in is an inline block (CSS Writing Modes 3's 3.1, as Blink
+            // makes it), since 1.39.
+            if (box.kind == .@"inline" and display.internal == .none and display.inside == .flow and parent != null and
+                parent.?.into.style.text.writing_mode != style.text.writing_mode) box.kind = .inline_block;
             if (box.kind == .inline_block) box.flags.flow_root = true;
             if (box.kind == .block and establishesFlowRoot(style, parent == null, !to_viewport)) box.flags.flow_root = true;
             box.part = partOf(display);
@@ -1784,11 +1790,15 @@ pub const Builder = struct {
             edges.* = .{};
             const rtl = parent.text.direction == .rtl;
             const size = seam.fromPx(parent.font.size);
-            edges.padding[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
-            edges.padding[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrowRoom(size)) };
+            // Seen along its lines - down its column in a vertical
+            // writing mode (since 1.32) -, put onto the physical sides.
+            var room: [4]css.LengthPercentage = edges.padding;
+            room[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
+            room[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrowRoom(size)) };
             // And a pixel above and below (Blink's `PopupInternalPadding`).
-            edges.padding[0] = .{ .kind = .length, .px = 1 };
-            edges.padding[2] = .{ .kind = .length, .px = 1 };
+            room[0] = .{ .kind = .length, .px = 1 };
+            room[2] = .{ .kind = .length, .px = 1 };
+            edges.padding = frame_mod.physical(css.LengthPercentage, room, box_mod.Frame.of(parent.text.writing_mode));
             style.edges = edges;
         }
         return style;

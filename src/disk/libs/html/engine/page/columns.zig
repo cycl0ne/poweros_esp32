@@ -249,7 +249,7 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
     }
     box.multicol = kept;
     // Its last line's baseline where it is shown.
-    if (box.last_baseline) |b| box.last_baseline = b + box_mod.shiftOf(kept, b)[1];
+    if (box.last_baseline) |b| box.last_baseline = b + box_mod.shiftOf(kept, 0, b)[1];
     return .{ .height = shown - y0, .empty = false };
 }
 

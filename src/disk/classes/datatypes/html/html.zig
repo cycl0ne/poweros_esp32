@@ -37,7 +37,8 @@
 //! a field, a line of text or a list of choices, and gives the keys to
 //! the page (`PageKey`) - typing, Tab along the page's order, Enter
 //! sending the form - until a press beside the page, the menu button, a
-//! command key or Escape. A link followed or a form sent is told the
+//! command key - but Amiga-C, X and V in a text field (since 2.16) - or
+//! Escape. A link followed or a form sent is told the
 //! program as `DTA_Link` with the object's `GA_RelVerify` gadget-up: the
 //! address read against the page's own and its `<base>`, a GET's entries
 //! its query; a POST's with `DTA_LinkMethod` `"POST"`, `DTA_LinkBody`,
@@ -47,7 +48,33 @@
 //! (`SetFieldValue`). The object is made with `GA_HoverMoves` (intuition
 //! 1.124): the pointer over the page is the one its `cursor` asks for -
 //! the hand over a link, the I-beam over text -, and the link or the
-//! element under it has `:hover`, the one pressed `:active`.
+//! element under it has `:hover`, the one pressed `:active`. With
+//! intuition 1.129 that goes on while a field has the keys; where the
+//! button is let go the pointer is found before the page is busy taking
+//! `:active` away, so that intuition's question at once has it (since
+//! 2.14).
+//!
+//! **Text marked in a field by the pointer** (since 2.15, with
+//! html.library 1.36). A press on a text field is done as the button goes
+//! down, as Blink does it - the focus and the caret there -, and the
+//! pointer moved with the button held marks the field's text from the
+//! caret, not the page's (`MarkField`). The presses are counted as
+//! intuition's `DoubleClick` says, each near the one before: a second
+//! marks the word there, a third the line of text or the textarea's
+//! paragraph, a drag after either growing the mark by whole ones. A
+//! press with Shift in the field that has the focus takes the mark there.
+//!
+//! **Copy, cut and paste in a field** (since 2.16, with html.library
+//! 1.37). Control-C, X and V in the field that has the keys - and
+//! Amiga-C, X and V in a text field pressed, which keeps them from the
+//! menus, every other Amiga key still the window's - copy what is marked
+//! in it to the clipboard (`FieldMarkText`), cut it - copied, then taken
+//! out with Delete, nothing where the field is `readonly` -, or put the
+//! clipboard's text in place of it (`InsertFieldText`), as a browser
+//! takes a paste. They are done on the layout process in their order
+//! with the keys. A password's text is not copied. `DTM_COPY` copies
+//! what is marked in the field with the focus where something is, else
+//! the page's text marked.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -253,7 +280,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 13,
+    .revision = 16,
     .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -309,6 +336,11 @@ const MOVING_REVISION = 20;
 /// The first that lets several tasks draw a page's pieces at once
 /// (`DrawPageTagList`'s `HDPL_PAGE`): the tiles drawn at once.
 const SHARED_REVISION = 23;
+/// The first that marks text in a field by the pointer (`MarkField`).
+const FIELD_MARK_REVISION = 36;
+/// The first that reads what is marked in a field and puts text into
+/// one (`FieldMarkText`, `InsertFieldText`): copy, cut and paste.
+const FIELD_CLIP_REVISION = 37;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -358,7 +390,15 @@ const RAW_RIGHT = 0x4E;
 const RAW_LEFT = 0x4F;
 const RAW_HOME = 0x70;
 const RAW_END = 0x71;
+const RAW_LAMIGA = 0x66;
+const RAW_RAMIGA = 0x67;
 const COMMAND = ie.IEQUALIFIER_LCOMMAND | ie.IEQUALIFIER_RCOMMAND;
+/// Copy, cut and paste in a field, queued with the keys (since 2.16):
+/// codes no key `PageKey` takes has.
+const CLIP_KEY: u32 = 1 << 30;
+const CLIP_COPY = CLIP_KEY | 'c';
+const CLIP_CUT = CLIP_KEY | 'x';
+const CLIP_PASTE = CLIP_KEY | 'v';
 
 /// How large a window on a page looks right before it is laid out: a
 /// page as a browser's window shows one.
@@ -468,6 +508,33 @@ pub const Data = extern struct {
     field: bool = false,
     /// What was pressed, as `ActivateNode` takes it.
     press_node: ?*const html.Node = null,
+    /// Whether html.library marks text in a field by the pointer (1.36).
+    field_marks: bool = false,
+    /// Whether it copies a field's text out and puts text in (1.37).
+    field_clip: bool = false,
+    /// The press was on a text field, done as it went down: the pointer
+    /// moved with the button held marks the field's text, and nothing
+    /// more is done where it is let go (since 2.15).
+    in_field: bool = false,
+    /// Shift held at the press, and when it was (the event's time).
+    press_shift: bool = false,
+    press_seconds: u32 = 0,
+    press_micros: u32 = 0,
+    /// How many presses this one is of a row near enough in time and
+    /// place - 1, 2 or 3 -, and the last one's: where, when, and how many
+    /// of a row on a text field it was, 0 for one elsewhere.
+    press_clicks: u32 = 1,
+    click_x: i32 = 0,
+    click_y: i32 = 0,
+    click_seconds: u32 = 0,
+    click_micros: u32 = 0,
+    clicks: u32 = 0,
+    /// The text field a press gave the focus to last; null once Tab,
+    /// Escape or a press elsewhere moved it.
+    focus_field: ?*const html.Node = null,
+    /// Where the pointer was last asked to mark a field's text to.
+    extend_x: i32 = 0,
+    extend_y: i32 = 0,
     /// The pointer last shown over the page (`GM_HOVER`'s answer), for
     /// a move while the page is busy.
     pointer_type: u32 = 0,
@@ -537,7 +604,20 @@ const Work = extern struct {
     /// The keys typed, in order.
     keys: [key_most]u32 = @splat(0),
     key_count: u32 = 0,
-    /// The presses and keys given and not yet done.
+    /// Text marked in the field with the focus (`MarkField`, since 2.15):
+    /// a word or a line by a second or a third press, and the last place
+    /// the pointer dragged the mark to; each after the press, and after
+    /// as many of `keys` as were typed before it.
+    unit: bool = false,
+    unit_how: u32 = 0,
+    unit_x: i32 = 0,
+    unit_y: i32 = 0,
+    unit_after: u32 = 0,
+    extend: bool = false,
+    extend_x: i32 = 0,
+    extend_y: i32 = 0,
+    extend_after: u32 = 0,
+    /// The presses, keys and marks given and not yet done.
     pending: u32 = 0,
     /// What the last done that asks the program anything asked:
     /// `HTMLACT_SUBMIT` or `HTMLACT_LINK`, the link kept to be told;
@@ -584,6 +664,8 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.aborts = hb.lib().revision >= ABORT_REVISION or hb.lib().version > html.HTML_VERSION;
     own.moves = hb.lib().revision >= MOVING_REVISION or hb.lib().version > html.HTML_VERSION;
     own.shares = hb.lib().revision >= SHARED_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.field_marks = hb.lib().revision >= FIELD_MARK_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.field_clip = hb.lib().revision >= FIELD_CLIP_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -754,7 +836,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
         dl.Delay(frame_wait);
     }
-    var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own };
+    var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own, .ip = @ptrCast(base.opened[opened_iffparse]) };
     if (own.forms) takeWork(sys, own, &work);
     defer if (own.forms) workDone(sys, own, &work);
     sys.ObtainSemaphore(&own.lock);
@@ -1416,6 +1498,8 @@ const WorkJob = struct {
     hb: *HTMLBase,
     sys: *sdk.interface.exec.ExecBase,
     own: *Data,
+    /// iffparse.library, for the clipboard.
+    ip: ?*IFFParseBase = null,
     page: ?*html.Page = null,
     hover: ?*const html.Node = null,
     hover_new: bool = false,
@@ -1428,7 +1512,16 @@ const WorkJob = struct {
     press_y: i32 = 0,
     keys: [key_most]u32 = @splat(0),
     key_count: u32 = 0,
-    /// How many presses and keys it took, to be counted done.
+    unit: bool = false,
+    unit_how: u32 = 0,
+    unit_x: i32 = 0,
+    unit_y: i32 = 0,
+    unit_after: u32 = 0,
+    extend: bool = false,
+    extend_x: i32 = 0,
+    extend_y: i32 = 0,
+    extend_after: u32 = 0,
+    /// How many presses, keys and marks it took, to be counted done.
     took: u32 = 0,
     /// `HTMLACT_SUBMIT` or `HTMLACT_LINK` where one of them asked for
     /// it, the link kept; and a file field that wants files.
@@ -1446,7 +1539,44 @@ const WorkJob = struct {
     moved: bool = true,
 
     fn any(job: *const WorkJob) bool {
-        return job.hover_new or job.active_new or job.press or job.key_count > 0;
+        return job.hover_new or job.active_new or job.press or job.key_count > 0 or job.unit or job.extend;
+    }
+
+    /// The keys from `from` up to `to` given to the page, in order; where
+    /// it got to.
+    fn giveKeys(job: *WorkJob, page: *html.Page, from: u32, to: u32) u32 {
+        const end = @max(from, @min(to, job.key_count));
+        var damage: graphics.Rect = .{};
+        for (job.keys[from..end]) |k| {
+            if (k & CLIP_KEY != 0) job.clip(page, k) else acted(job, page, job.hb.PageKey(page, k, &damage));
+        }
+        return end;
+    }
+
+    /// Copy, cut or paste in the field with the focus (since 2.16): what
+    /// is marked in it to the clipboard - a cut's then taken out, and
+    /// told the clipboard only where it was, as Blink cuts nothing out
+    /// of a field `readonly` -, or the clipboard's text put in.
+    fn clip(job: *WorkJob, page: *html.Page, k: u32) void {
+        const ip = job.ip orelse return;
+        var damage: graphics.Rect = .{};
+        if (k == CLIP_PASTE) {
+            const text = iffparse.clip.readText(job.sys, ip) orelse return;
+            defer job.sys.FreeVec(text.ptr);
+            acted(job, page, job.hb.InsertFieldText(page, text.ptr, text.len, &damage));
+            return;
+        }
+        const text = markedInField(job.sys, job.hb, page) orelse return;
+        defer job.sys.FreeVec(text.ptr);
+        if (k == CLIP_CUT and job.hb.PageKey(page, html.HTMLKEY_DELETE, &damage) == html.HTMLACT_NONE) return;
+        _ = iffparse.clip.writeText(ip, text);
+    }
+
+    /// Text marked in the field with the focus: the page drawn again
+    /// where it moved.
+    fn mark(job: *WorkJob, page: *html.Page, x: i32, y: i32, how: u32) void {
+        var damage: graphics.Rect = .{};
+        if (job.hb.MarkField(page, x, y, how, &damage)) job.whole = true;
     }
 
     /// Whether the state just given, which drew otherwise in `damage`,
@@ -1475,11 +1605,22 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.press_y = work.press_y;
     job.keys = work.keys;
     job.key_count = work.key_count;
-    job.took = @as(u32, @intFromBool(work.press)) + work.key_count;
+    job.unit = work.unit;
+    job.unit_how = work.unit_how;
+    job.unit_x = work.unit_x;
+    job.unit_y = work.unit_y;
+    job.unit_after = work.unit_after;
+    job.extend = work.extend;
+    job.extend_x = work.extend_x;
+    job.extend_y = work.extend_y;
+    job.extend_after = work.extend_after;
+    job.took = @as(u32, @intFromBool(work.press)) + work.key_count + @intFromBool(work.unit) + @intFromBool(work.extend);
     work.hover_new = false;
     work.active_new = false;
     work.press = false;
     work.key_count = 0;
+    work.unit = false;
+    work.extend = false;
 }
 
 /// What the layout process took counted done, and what it came to kept
@@ -1538,7 +1679,17 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         }
         if (found) acted(job, page, hb.ActivateNode(page, pressed, job.press_x, job.press_y, &damage));
     }
-    for (job.keys[0..job.key_count]) |k| acted(job, page, hb.PageKey(page, k, &damage));
+    // The marks after the press and the keys typed before them.
+    var typed: u32 = 0;
+    if (job.unit) {
+        typed = job.giveKeys(page, typed, job.unit_after);
+        job.mark(page, job.unit_x, job.unit_y, job.unit_how);
+    }
+    if (job.extend) {
+        typed = job.giveKeys(page, typed, job.extend_after);
+        job.mark(page, job.extend_x, job.extend_y, html.HTMLMF_EXTEND);
+    }
+    _ = job.giveKeys(page, typed, job.key_count);
     return 0;
 }
 
@@ -1772,6 +1923,9 @@ fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, find: 
         work.found = false;
     }
     if (!work.press) work.pending += 1;
+    // Marks asked before it are of an earlier press, which this one
+    // undoes.
+    dropMarks(work);
     work.press = true;
     work.press_node = node;
     work.press_find = find;
@@ -1779,6 +1933,15 @@ fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, find: 
     work.press_y = y;
     sys.ReleaseSemaphore(&work.lock);
     kick(base, o, info);
+}
+
+/// What is marked in the field with the focus, in memory of its own for
+/// the caller to FreeVec; null where nothing is, or no memory.
+fn markedInField(sys: *sdk.interface.exec.ExecBase, hb: *HTMLBase, page: *html.Page) ?[]u8 {
+    const length = hb.FieldMarkText(page, null, 0);
+    if (length == 0) return null;
+    const memory: [*]u8 = @ptrCast(sys.AllocVec(length + 1, exec.MEMF_ANY) orelse return null);
+    return memory[0..@min(hb.FieldMarkText(page, memory, length + 1), length)];
 }
 
 /// A key typed, to be given; none past as many as wait.
@@ -1794,6 +1957,42 @@ fn askKey(base: *Base, o: *Object, own: *Data, k: u32, info: ?*classusr.GadgetIn
     }
     sys.ReleaseSemaphore(&work.lock);
     if (room) kick(base, o, info);
+}
+
+/// Text marked in the field with the focus (`MarkField`): after the
+/// press and the keys asked before it. A word or a line marked anew
+/// undoes a drag asked before it; a drag the one before.
+fn askMark(base: *Base, o: *Object, own: *Data, how: u32, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    if (how == html.HTMLMF_EXTEND) {
+        if (!work.extend) work.pending += 1;
+        work.extend = true;
+        work.extend_x = x;
+        work.extend_y = y;
+        work.extend_after = work.key_count;
+    } else {
+        if (work.extend) work.pending -|= 1;
+        work.extend = false;
+        if (!work.unit) work.pending += 1;
+        work.unit = true;
+        work.unit_how = how;
+        work.unit_x = x;
+        work.unit_y = y;
+        work.unit_after = work.key_count;
+    }
+    own.extend_x = x;
+    own.extend_y = y;
+    sys.ReleaseSemaphore(&work.lock);
+    kick(base, o, info);
+}
+
+/// The marks waiting taken away, under the work's lock.
+fn dropMarks(work: *Work) void {
+    work.pending -|= @as(u32, @intFromBool(work.unit)) + @intFromBool(work.extend);
+    work.unit = false;
+    work.extend = false;
 }
 
 /// What the work given came to, once all of it is done - `HTMLACT_NONE`
@@ -1839,6 +2038,27 @@ fn takesKeys(hb: *HTMLBase, node: ?*const html.Node) bool {
     return false;
 }
 
+/// The text field `node` is or is in - a textarea, an `<input>` of a
+/// line of text, whose caret a press places -; null for none.
+fn textField(hb: *HTMLBase, node: ?*const html.Node) ?*const html.Node {
+    var at = node;
+    var depth: u32 = 0;
+    while (at) |n| : (at = n.parent) {
+        if (isHtml(n, .textarea)) return n;
+        if (isHtml(n, .input)) {
+            const kind = std.mem.span(hb.GetHTMLAttribute(n, "type") orelse return n);
+            const without = [_][]const u8{ "checkbox", "radio", "submit", "reset", "button", "image", "file", "hidden", "color", "range", "date", "month", "week", "time", "datetime-local" };
+            for (without) |w| {
+                if (std.ascii.eqlIgnoreCase(kind, w)) return null;
+            }
+            return n;
+        }
+        depth += 1;
+        if (depth > 3) return null;
+    }
+    return null;
+}
+
 /// The key an event is, as `PageKey` takes it, with its qualifiers;
 /// null for none - a key let go, a control character.
 fn pageKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
@@ -1874,6 +2094,34 @@ fn pageKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
     if (char < 0x20 or char == 0x7F) return null;
     // Alt makes a character of its own: it is typed as made.
     return char | (flags & ~html.HTMLKEYF_ALT);
+}
+
+/// Copy, cut or paste (`CLIP_*`, since 2.16): C, X or V with Control
+/// in the field that has the keys, or with Amiga in a text field pressed
+/// - Amiga-C, X and V are the menus' elsewhere -; Shift with V alone, a
+/// paste of plain text, which is all a field takes. Null for any other
+/// key.
+fn clipKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
+    if (!own.field_clip or e.class != ie.IECLASS_RAWKEY or e.code & ie.IECODE_UP_PREFIX != 0) return null;
+    const q = e.qualifier;
+    if (q & (ie.IEQUALIFIER_LALT | ie.IEQUALIFIER_RALT) != 0) return null;
+    const by_command = q & COMMAND != 0 and own.focus_field != null;
+    if (q & ie.IEQUALIFIER_CONTROL == 0 and !by_command) return null;
+    // The letter the key is, by the keymap, without what is held.
+    const kb: *KeymapBase = @ptrCast(own.keymap orelse return null);
+    const shift = ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT;
+    var plain = e.*;
+    plain.qualifier = q & ~(COMMAND | ie.IEQUALIFIER_CONTROL | shift | ie.IEQUALIFIER_CAPSLOCK);
+    var mapped: [32]u8 = undefined;
+    const count = kb.MapRawKey(&plain, &mapped, mapped.len, null);
+    const char = km.character(&mapped, count) orelse return null;
+    const shifted = q & shift != 0;
+    return switch (char) {
+        'c' => if (shifted) null else CLIP_COPY,
+        'x' => if (shifted) null else CLIP_CUT,
+        'v' => CLIP_PASTE,
+        else => null,
+    };
 }
 
 /// The system's pointer a page's `cursor` asks for.
@@ -1955,9 +2203,22 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     const at = placeIn(base, cl, o, h.mouse);
     // The page busy: the pointer as it was.
     const hit = hitAt(base, own, at.x, at.y, false) orelse return own.pointer_type;
-    own.pointer_type = if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+    own.pointer_type = pointerOf(hit);
     askHover(base, o, own, if (hit.part == html.HTMLHP_CONTENT) hoverTarget(own, hit) else null, h.gadget_info);
     return own.pointer_type;
+}
+
+/// The pointer a hit asks for: its `cursor`'s on the content, the
+/// arrow over a scroll bar.
+fn pointerOf(hit: html.Hit) u32 {
+    return if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+}
+
+/// The pointer at (`x`, `y`) in the page kept for `GM_HOVER`'s answer,
+/// where the page can be asked at once.
+fn pointerAt(base: *Base, own: *Data, x: i32, y: i32) void {
+    const hit = hitAt(base, own, x, y, false) orelse return;
+    own.pointer_type = pointerOf(hit);
 }
 
 // --- what a reader does -------------------------------------------------------
@@ -2255,7 +2516,41 @@ fn goActive(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
     const info = input.gadget_info orelse return gc.GMR_NOREUSE;
     const own = classes.instData(Data, cl, o);
     if (!own.forms) own.link[0] = 0;
+    notePress(own, input.event);
     return press(base, cl, o, own, info, input.mouse);
+}
+
+/// Whether Shift was held at a press, and when it was made.
+fn notePress(own: *Data, event: ?*const ie.InputEvent) void {
+    const e = event orelse {
+        own.press_shift = false;
+        own.press_seconds = 0;
+        own.press_micros = 0;
+        // No time to count it by: the first of a row.
+        own.clicks = 0;
+        return;
+    };
+    own.press_shift = e.qualifier & (ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT) != 0;
+    own.press_seconds = e.time.secs;
+    own.press_micros = e.time.micro;
+}
+
+/// How many presses of a row this one at (`x`, `y`) is (since 2.15): one
+/// more than the last where that was on a text field, as near in time
+/// as intuition's `DoubleClick` says and no further off than the
+/// slack; three at most. Where the press is on a text field is told
+/// later (`pressField`).
+fn countPress(base: *Base, own: *Data, x: i32, y: i32) void {
+    const near = @abs(x - own.click_x) <= drag_slack and @abs(y - own.click_y) <= drag_slack;
+    const again = own.clicks > 0 and near and !own.press_shift and
+        base.intuition_base.DoubleClick(own.click_seconds, own.click_micros, own.press_seconds, own.press_micros);
+    own.press_clicks = if (again) @min(own.clicks + 1, 3) else 1;
+    own.click_x = x;
+    own.click_y = y;
+    own.click_seconds = own.press_seconds;
+    own.click_micros = own.press_micros;
+    // Where it is not found to be on a text field, none of a row.
+    own.clicks = 0;
 }
 
 /// A press on the page at `mouse` in the box: on a box's scroll bar, the
@@ -2269,6 +2564,8 @@ fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.Gadget
     own.mode = .none;
     own.press_x = at.x;
     own.press_y = at.y;
+    own.in_field = false;
+    if (own.field_marks) countPress(base, own, at.x, at.y);
     // With html.library 1.6 and on, a press while the page is laid out
     // is kept, not waited for: the input task holds every window.
     const hit = if (own.forms) switch (hitNow(base, own, at.x, at.y)) {
@@ -2277,6 +2574,9 @@ fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.Gadget
         .busy => {
             own.field = false;
             own.mode = .deferred;
+            // Taken to be on the text field the row's last was on, till
+            // it is found: the page is mostly busy with that one.
+            if (own.press_clicks > 1) own.clicks = own.press_clicks;
             return gc.GMR_MEACTIVE;
         },
     } else hitAt(base, own, at.x, at.y, true) orelse return gc.GMR_NOREUSE;
@@ -2300,7 +2600,37 @@ fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit:
     if (own.forms) {
         if (hoverTarget(own, hit)) |pressed| askActive(base, o, own, pressed, info);
     }
+    if (own.field_marks) pressField(base, o, own, info, hit.node, x, y);
     return gc.GMR_MEACTIVE;
+}
+
+/// A press on a text field (since 2.15, html.library 1.36): done at once
+/// - the focus and the caret there, as Blink does it as the button goes
+/// down -, the second of a row marking the word there, the third the
+/// line or the paragraph; with Shift held in the field that has the
+/// focus, the mark taken there. The press elsewhere is done where it is
+/// let go, as before.
+fn pressField(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, node: ?*const html.Node, x: i32, y: i32) void {
+    const field = textField(htmlOf(base), node) orelse {
+        own.clicks = 0;
+        own.focus_field = null;
+        return;
+    };
+    own.in_field = true;
+    own.extend_x = x;
+    own.extend_y = y;
+    if (own.press_shift and own.focus_field == field) {
+        own.clicks = 1;
+        askMark(base, o, own, html.HTMLMF_EXTEND, x, y, info);
+        return;
+    }
+    own.clicks = own.press_clicks;
+    own.focus_field = field;
+    switch (own.clicks) {
+        1 => askPress(base, o, own, node, false, x, y, info),
+        2 => askMark(base, o, own, html.HTMLMF_WORD, x, y, info),
+        else => askMark(base, o, own, html.HTMLMF_LINE, x, y, info),
+    }
 }
 
 fn isPointer(e: *const ie.InputEvent) bool {
@@ -2352,6 +2682,14 @@ fn deferredInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpI
         own.mode = .none;
         return gc.GMR_NOREUSE;
     }
+    // The second or the third press of a row on a text field (since
+    // 2.15): the word or the line marked where it was made.
+    if (own.field_marks and own.clicks > 1) {
+        askMark(base, o, own, if (own.clicks == 2) html.HTMLMF_WORD else html.HTMLMF_LINE, own.press_x, own.press_y, info);
+        own.field = true;
+        own.mode = .waiting;
+        return gc.GMR_MEACTIVE;
+    }
     askPress(base, o, own, null, true, own.press_x, own.press_y, info);
     own.mode = .waiting;
     return gc.GMR_MEACTIVE;
@@ -2393,7 +2731,19 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
             }
             return gc.GMR_NOREUSE;
         }
+        // The pointer of what it is let go over, taken before the layout
+        // process is handed `:active` to take away: intuition asks
+        // (`GM_HOVER`, intuition 1.129) at once, and the page busy then
+        // answers the pointer as it was - the I-beam a drag from a field
+        // began with (since 2.14).
+        pointerAt(base, own, at.x, at.y);
         if (own.work.active != null) askActive(base, o, own, null, info);
+        // A press on a text field was done as it went down (since 2.15):
+        // the keyboard kept once it is.
+        if (own.in_field) {
+            own.mode = .waiting;
+            return gc.GMR_MEACTIVE;
+        }
         if (own.dragging) return gc.GMR_NOREUSE;
         // Let go on something else than was pressed: nothing pressed.
         if (hitAt(base, own, at.x, at.y, false)) |hit| {
@@ -2401,6 +2751,12 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
         }
         askPress(base, o, own, own.press_node, false, at.x, at.y, info);
         own.mode = .waiting;
+        return gc.GMR_MEACTIVE;
+    }
+    // Dragged from a press on a text field: its text marked to the
+    // point, by the layout process after the press (since 2.15).
+    if (own.in_field) {
+        if (at.x != own.extend_x or at.y != own.extend_y) askMark(base, o, own, html.HTMLMF_EXTEND, at.x, at.y, info);
         return gc.GMR_MEACTIVE;
     }
     if (own.dragging) {
@@ -2423,7 +2779,10 @@ fn keysInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput
         if (event.code == ie.IECODE_LBUTTON) {
             const box = gc.boxFor(gc.gadget(o), info);
             const m = input.mouse;
-            if (m.x >= 0 and m.y >= 0 and m.x < box.width and m.y < box.height) return press(base, cl, o, own, info, m);
+            if (m.x >= 0 and m.y >= 0 and m.x < box.width and m.y < box.height) {
+                notePress(own, event);
+                return press(base, cl, o, own, info, m);
+            }
             own.mode = .none;
             return gc.GMR_REUSE;
         }
@@ -2432,12 +2791,26 @@ fn keysInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput
             return gc.GMR_REUSE;
         }
     } else if (own.field and (event.class == ie.IECLASS_RAWKEY or event.class == ie.IECLASS_CHARACTER)) {
-        if (event.class == ie.IECLASS_RAWKEY and event.qualifier & COMMAND != 0 and event.code & ie.IECODE_UP_PREFIX == 0) {
+        // Copy, cut and paste: the field's, in their order with the keys
+        // (since 2.16).
+        if (clipKeyOf(own, event)) |k| {
+            askKey(base, o, own, k, info);
+            return gc.GMR_MEACTIVE;
+        }
+        // An Amiga key with another gives the keyboard back, for the
+        // menus; held alone it is kept, as Shift and Control are, for
+        // the key that comes with it (since 2.16).
+        if (event.class == ie.IECLASS_RAWKEY and event.qualifier & COMMAND != 0 and event.code & ie.IECODE_UP_PREFIX == 0 and
+            event.code != RAW_LAMIGA and event.code != RAW_RAMIGA)
+        {
             own.mode = .none;
             return gc.GMR_REUSE;
         }
         if (pageKeyOf(own, event)) |k| {
             askKey(base, o, own, k, info);
+            // Tab and Escape take the focus from the field pressed.
+            const code = k & html.HTMLKEY_MASK;
+            if (code == html.HTMLKEY_TAB or code == html.HTMLKEY_ESCAPE) own.focus_field = null;
             // Escape gives the keyboard back, after the page had it.
             if (k & html.HTMLKEY_MASK == html.HTMLKEY_ESCAPE) {
                 own.mode = .none;
@@ -2490,16 +2863,23 @@ fn textOn(arg: ?*anyopaque) callconv(.c) i32 {
     return 0;
 }
 
-/// `DTM_COPY`: the text marked put on the clipboard, as the page reads.
-/// The page's text is walked on a stack of its own, as deep as the page
-/// is, which the caller's may not be.
+/// `DTM_COPY`: the text marked put on the clipboard - what is marked in
+/// the field with the focus, where something is (since 2.16), else the
+/// page's, as the page reads. The page's text is walked on a stack of
+/// its own, as deep as the page is, which the caller's may not be.
 fn copy(base: *Base, own: *Data) bool {
     const sys = base.sys_base;
     const ip: *IFFParseBase = @ptrCast(base.opened[opened_iffparse] orelse return false);
     sys.ObtainSemaphoreShared(&own.lock);
     defer sys.ReleaseSemaphore(&own.lock);
-    if (!own.marked) return false;
     const page = own.page orelse return false;
+    if (own.field_clip) {
+        if (markedInField(sys, htmlOf(base), page)) |text| {
+            defer sys.FreeVec(text.ptr);
+            return iffparse.clip.writeText(ip, text);
+        }
+    }
+    if (!own.marked) return false;
     var job = TextJob{ .hb = htmlOf(base), .page = page, .from = &own.press, .to = &own.now };
     if (sys.NewStackRun(&textOn, &job, layout_stack) != 0 or job.length == 0) return false;
     const length = job.length;

@@ -774,6 +774,8 @@ const Fonts = struct {
     /// The faces of the pages' own fonts and the faces with small
     /// capitals made, by what they were made for.
     made: std.ArrayList(Made) = .empty,
+    /// The texts measured down a column, kept (`columnLength`).
+    columns: ColumnMeasures = .{},
 
     const Loaded = struct { key: u64, bytes: ?[]const u8 };
     const Made = struct { key: u64, face: *Face };
@@ -961,11 +963,19 @@ const Fonts = struct {
 
     /// How far `text` moves the point along a column set as
     /// `orientation` says, as graphics.library 0.65 sets one: the
-    /// seam's `column` (`measureColumn`).
+    /// seam's `column` (`measureColumn`), kept by its face and how it is
+    /// set (`ColumnMeasures`) - as html.library 1.29 keeps a page's
+    /// measures on the machine.
     fn columnLength(context: *anyopaque, handle: *anyopaque, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) i32 {
-        _ = context;
+        const f: *Fonts = @ptrCast(@alignCast(context));
         const face: *const Face = @ptrCast(@alignCast(handle));
-        return measureColumn(face, text, spacing, orientationOf(orientation), rtl);
+        var room: [ColumnMeasures.most_key]u8 = undefined;
+        const key = ColumnMeasures.keyOf(&room, face, text, spacing, orientation, rtl) orelse
+            return measureColumn(face, text, spacing, orientationOf(orientation), rtl);
+        if (f.columns.get(key)) |length| return length;
+        const length = measureColumn(face, text, spacing, orientationOf(orientation), rtl);
+        f.columns.put(key, length);
+        return length;
     }
 
     /// The levels of a text as truetypeshaping.library's `BidiLevels`
@@ -1077,6 +1087,12 @@ const Fonts = struct {
             .strikeout_offset = scaled(font.strikeout_position, em, upem),
             .strikeout_thickness = scaled(font.strikeout_thickness, em, upem),
         };
+        // Its widths from its tables, as the machine reads them
+        // (`page/_page.zig`'s `outlineWidths`).
+        const widths = seam.tableWidths(tableOf(font, "OS/2"), tableOf(font, "head"));
+        face.metrics.average = widths[0];
+        face.metrics.widest = widths[1];
+        face.metrics.units_per_em = @intCast(@min(font.units_per_em, std.math.maxInt(i32)));
         face.metrics.space = measure(face, " ", .{});
         // Measured as the machine measures them, through its fallback
         // where the font has none.
@@ -1718,6 +1734,62 @@ fn measureColumn(face: *const Face, text: []const u8, spacing: seam.Spacing, ori
     eachRun(face, text, &setting);
     return setting.total;
 }
+
+/// What texts measured down a column came to (`Fonts.columnLength`),
+/// kept for the run: by the face - which lives as long, and always
+/// measures a text alike -, the spacing, the orientation, the direction
+/// and the text's bytes. A layout measures each character of a line
+/// down a column by itself, then the runs it is in, and each layout of
+/// the page measures them all again: an upright stretch is shaped down
+/// the column each time, with every lookup of the font's (Noto Sans
+/// CJK's) tried at each glyph, where a line across in a face that
+/// shapes nothing adds up advances. A text longer than `most_bytes` is
+/// measured each time; at `most_kept` bytes of keys the kept are let go
+/// and the keeping begins again.
+const ColumnMeasures = struct {
+    lengths: std.StringHashMapUnmanaged(i32) = .empty,
+    kept: usize = 0,
+
+    const most_bytes = 256;
+    const head = @sizeOf(usize) + 2 * @sizeOf(i32) + 2;
+    const most_key = head + most_bytes;
+    const most_kept = 16 << 20;
+
+    /// The key `text` is kept under, in `room`; null for a text too long.
+    fn keyOf(room: *[most_key]u8, face: *const Face, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) ?[]const u8 {
+        if (text.len > most_bytes) return null;
+        const at = @intFromPtr(face);
+        @memcpy(room[0..@sizeOf(usize)], mem.asBytes(&at));
+        @memcpy(room[@sizeOf(usize)..][0..4], mem.asBytes(&spacing.letter));
+        @memcpy(room[@sizeOf(usize) + 4 ..][0..4], mem.asBytes(&spacing.word));
+        room[head - 2] = @intFromEnum(orientation);
+        room[head - 1] = @intFromBool(rtl);
+        @memcpy(room[head..][0..text.len], text);
+        return room[0 .. head + text.len];
+    }
+
+    fn get(m: *const ColumnMeasures, key: []const u8) ?i32 {
+        return m.lengths.get(key);
+    }
+
+    /// `length` kept under a copy of `key`; nothing without the memory.
+    fn put(m: *ColumnMeasures, key: []const u8, length: i32) void {
+        if (m.kept + key.len > most_kept) m.clear();
+        const copy = gpa.dupe(u8, key) catch return;
+        m.lengths.put(gpa, copy, length) catch {
+            gpa.free(copy);
+            return;
+        };
+        m.kept += copy.len;
+    }
+
+    fn clear(m: *ColumnMeasures) void {
+        var keys = m.lengths.keyIterator();
+        while (keys.next()) |key| gpa.free(key.*);
+        m.lengths.clearRetainingCapacity();
+        m.kept = 0;
+    }
+};
 
 /// A text item set down a column (`paint.Item.column`), as DrawPage
 /// draws one: from its point (`paint.columnPoint`) down the column -

@@ -22,6 +22,7 @@ const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
 const data = @import("../data.zig");
 const unicode_tests = @import("_unicode.zig");
+const emphasis = @import("../page/emphasis.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -4260,7 +4261,7 @@ test "vertical-rl (row 17): a float at the line-left end is at the top, the bloc
     try expectRect(&laid, "t", .{ 310, 0, 20, 40 });
 }
 
-test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained root's; a column set is one column; a box of the other vertical mode starts at its own side" {
+test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained root's; a column set's columns down the page; a box of the other vertical mode starts at its own side" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { writing-mode: vertical-rl; margin: 0 } div { width: 50px }
@@ -4270,9 +4271,12 @@ test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained
     , 400, 300);
     defer laid.deinit();
     try expectRect(&laid, "a", .{ 350, 0, 50, 300 });
-    // One column as high as the set: its blocks one after the other.
-    try expectRect(&laid, "c1", .{ 340, 0, 10, 90 });
-    try expectRect(&laid, "c2", .{ 330, 0, 10, 90 });
+    // Three columns down the set, 19 1/3 high, balanced 6 2/3 wide as
+    // Chrome balances them (1.38; one column before): each block found
+    // where it begins, c2 in the second column, its right edge 3 1/3
+    // left of the set's.
+    try expectRect(&laid, "c1", .{ 340, 0, 10, 19 });
+    try expectRect(&laid, "c2", .{ 336, 35, 10, 19 });
     // vertical-lr in vertical-rl: its blocks from its left.
     try expectRect(&laid, "lr", .{ 200, 0, 100, 300 });
     try expectRect(&laid, "l1", .{ 200, 0, 30, 300 });
@@ -4670,4 +4674,970 @@ test "columns (row 17's C2): an underline beside a column - at the right in Japa
     try testing.expectEqual(@as(i32, 140), px(mark.baseline));
     try testing.expectEqual(@as(i32, 100), px(mark.y + mark.height));
     try testing.expectEqualStrings("abcdefghi", texts[texts.len - 2].text);
+}
+
+/// The widget drawn for the element `id`.
+fn widgetOf(laid: *Laid, id: []const u8) ?fx_mod.Widget {
+    const node = byId(laid, id);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .effect and item.box.node == node) {
+            switch (laid.page.fx.effects.items()[item.effect]) {
+                .widget => |w| return w,
+                else => {},
+            }
+        }
+    }
+    return null;
+}
+
+test "vertical fields (row 17's G): a line of text and a text field of lines down a column - as high as their size, as wide as their lines -, a range, a meter and a select's arrow turned" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, meter, select { margin: 0; vertical-align: top } .v { writing-mode: vertical-rl }</style>
+        \\<div style="height: 200px"><input id=t class=v size=10 style="font: 10px/1 monospace; padding: 0; border: 2px solid"><textarea id=a class=v rows=3 cols=4 style="font: 10px/1 monospace; padding: 0; border: 0; overflow: hidden"></textarea><input id=r class=v type=range><meter id=m class=v value=0.5></meter><select id=s class=v style="font: 10px/1 monospace; padding: 0; border: 0"><option>abc</select></div>
+        \\<input id=h type=range>
+    , 400, 400);
+    defer laid.deinit();
+    // As the horizontal ones turned: ten of its font's '0' of five
+    // pixels down, a line across; three lines across, four characters
+    // and the room of a bar down.
+    try expectRect(&laid, "t", .{ 0, 0, 14, 54 });
+    try expectRect(&laid, "a", .{ 14, 0, 30, 35 });
+    // 16 by 129; a meter 1em by 5em of the page's 16 pixels.
+    try expectRect(&laid, "r", .{ 44, 0, 16, 129 });
+    try expectRect(&laid, "m", .{ 60, 0, 16, 80 });
+    const r = widgetOf(&laid, "r").?;
+    try testing.expectEqual(fx_mod.Widget.Column.leftward, r.column);
+    try testing.expect(!r.rtl);
+    try testing.expectEqual(fx_mod.Widget.Column.leftward, widgetOf(&laid, "m").?.column);
+    try testing.expectEqual(fx_mod.Widget.Column.across, widgetOf(&laid, "h").?.column);
+    // The select as wide as its line and a pixel each side; its arrow
+    // at the foot of its column, as wide as its inner block.
+    const s = try laid.rectOf("s");
+    try testing.expectEqual(@as(i32, 10 + 2), s[2]);
+    const arrow = widgetOf(&laid, "s").?;
+    try testing.expectEqual(fx_mod.Widget.Kind.arrow, arrow.kind);
+    try testing.expectEqual(fx_mod.Widget.Column.leftward, arrow.column);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .effect and item.box.node == byId(&laid, "s")) {
+            try testing.expectEqual(s[1] + s[3], px(item.y + item.height));
+            try testing.expectEqual(s[2], px(item.width));
+        }
+    }
+}
+
+test "vertical fields (row 17's G): the arrows turned with a column - Up and Down along it, Left and Right from line to line, a list's options across -, a range stepped and pressed as Blink has it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, select { margin: 0 } .v { writing-mode: vertical-rl } .l { writing-mode: vertical-lr }</style>
+        \\<input id=q class=v value=abcd><textarea id=t class=v>ab
+        \\cd</textarea><textarea id=u class=l>ab
+        \\cd</textarea><input id=h value=abcd>
+        \\<input id=r class=v type=range min=0 max=10 value=5><input id=w type=range min=0 max=10 value=5 style="writing-mode: sideways-lr">
+        \\<select id=s class=v size=3><option>a<option selected>b<option>c</select>
+    , 400, 400);
+    defer laid.deinit();
+    // Down a line of text: Up back a character; Left nothing, as Up
+    // across.
+    _ = try pressOn(&laid, "q");
+    laid.page.forms.caret = 4;
+    laid.page.forms.anchor = 4;
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "q", "abXcd");
+    // Across, Up does nothing in a line of text.
+    _ = try pressOn(&laid, "h");
+    laid.page.forms.caret = 4;
+    laid.page.forms.anchor = 4;
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "h", "abcdX");
+    // In vertical-rl, Left to the next line, Down on along it.
+    _ = try pressOn(&laid, "t");
+    laid.page.forms.caret = 0;
+    laid.page.forms.anchor = 0;
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "t", "ab\ncXd");
+    // In vertical-lr, Right to the next line.
+    _ = try pressOn(&laid, "u");
+    laid.page.forms.caret = 1;
+    laid.page.forms.anchor = 1;
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try typeText(&laid, "X");
+    try expectValue(&laid, "u", "ab\ncXd");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(@as(u32, 2), laid.page.forms.caret);
+    // A range down vertical-rl: up toward its foot and its right side.
+    _ = try pressOn(&laid, "r");
+    try expectValue(&laid, "r", "5");
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try expectValue(&laid, "r", "7");
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "r", "4");
+    // Pressed at its top: its least; read up from its foot in
+    // sideways-lr, its most.
+    const rr = laid.page.nodeBox(byId(&laid, "r")).?;
+    _ = try laid.page.activate(byId(&laid, "r"), rr.x + seam.unit, rr.y);
+    try expectValue(&laid, "r", "0");
+    const wr = laid.page.nodeBox(byId(&laid, "w")).?;
+    _ = try laid.page.activate(byId(&laid, "w"), wr.x + seam.unit, wr.y);
+    try expectValue(&laid, "w", "10");
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try expectValue(&laid, "w", "9");
+    // A list's options from the right: Left chooses the next.
+    _ = try pressOn(&laid, "s");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "s", "c");
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try expectValue(&laid, "s", "a");
+}
+
+test "vertical fields (row 17's G): the caret and what is marked drawn across a column, a press finding its place down it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; caret-color: rgb(255, 0, 0); writing-mode: vertical-rl }</style>
+        \\<input id=q value=abc>
+    , 400, 300);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    // A press past its text: the caret at its end.
+    const r = laid.page.nodeBox(q).?;
+    _ = try laid.page.activate(q, r.x + seam.unit * 5, r.y + r.height - seam.unit * 3);
+    try testing.expectEqual(@as(u32, 3), laid.page.forms.caret);
+    var caret: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.height == seam.unit and item.colour == 0xFFFF0000) caret = item;
+    }
+    // After three characters of five pixels down, past its border; as
+    // wide as the column's text.
+    try testing.expectEqual(@as(i32, 17), px(caret.?.y));
+    try testing.expectEqual(@as(i32, 10), px(caret.?.width));
+    _ = try laid.page.key(html_api.HTMLKEY_UP | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_UP | html_api.HTMLKEYF_SHIFT);
+    var marked: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == q and item.height == 10 * seam.unit) marked = item;
+    }
+    try testing.expectEqual(@as(i32, 7), px(marked.?.y));
+    // A press on its second character, nearer its start: before it.
+    _ = try laid.page.activate(q, r.x + seam.unit * 5, r.y + 8 * seam.unit);
+    try testing.expectEqual(@as(u32, 1), laid.page.forms.caret);
+}
+
+test "emphasis marks (row 17's E): a mark half the size centred over each character but spaces, the line grown for its band; under; right of a column" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px x } div { width: 200px }</style>
+        \\<body><div id=o style="text-emphasis: dot">ab c</div><div id=u style="text-emphasis: dot; text-emphasis-position: under">ab</div>
+        \\<div id=v style="writing-mode: vertical-rl; width: auto; height: 100px; text-emphasis: sesame">ab</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The font's 16 over the baseline and 4 under it, a band of 10 for
+    // the marks over it: the line 30 high, its baseline at 26; under it,
+    // its baseline at 16.
+    try expectRect(&laid, "o", .{ 0, 0, 200, 30 });
+    try expectRect(&laid, "u", .{ 0, 30, 200, 30 });
+    var room: [16]paint.Item = undefined;
+    var marks: [8]paint.Item = undefined;
+    var n: usize = 0;
+    for (textItems(&laid, &room)) |t| {
+        if (t.lines != null) continue;
+        marks[n] = t;
+        n += 1;
+    }
+    // A, b and c each, the space none; a and b under; a and b down the
+    // column. The mark's 10-pixel font's line fills the band, its
+    // baseline 8 down it; each centred on its character, 5 wide.
+    try testing.expectEqual(@as(usize, 7), n);
+    try testing.expectEqualStrings("\u{2022}", marks[0].text);
+    try testing.expectEqual(@as(i32, 8 * 64), marks[0].baseline);
+    try testing.expectEqual([3]i32{ 160, 800, 2080 }, [3]i32{ marks[0].x, marks[1].x, marks[2].x });
+    try testing.expectEqual(@as(i32, (30 + 16 + 4 + 8) * 64), marks[3].baseline);
+    // Down the column, standing upright right of the text's strip, its
+    // middle line 5 into the band of 10 there.
+    try testing.expectEqualStrings("\u{FE45}", marks[5].text);
+    try testing.expectEqual(@as(u8, @intFromEnum(seam.Orientation.upright)), marks[5].column);
+    try testing.expectEqual(@as(i32, 25), px(marks[5].baseline));
+    try testing.expectEqual(@as(i32, 60 * 64 + 160), marks[5].y);
+    try expectRect(&laid, "v", .{ 0, 60, 30, 100 });
+}
+
+test "emphasis marks: the characters they go on" {
+    const unicode_base = unicode_tests.base();
+    try testing.expect(emphasis.marked(unicode_base, "\u{8A66}"));
+    try testing.expect(emphasis.marked(unicode_base, "a"));
+    try testing.expect(emphasis.marked(unicode_base, "%"));
+    try testing.expect(emphasis.marked(unicode_base, "\u{FF05}"));
+    try testing.expect(!emphasis.marked(unicode_base, " "));
+    try testing.expect(!emphasis.marked(unicode_base, "\u{3000}"));
+    try testing.expect(!emphasis.marked(unicode_base, "\u{3002}"));
+    try testing.expect(!emphasis.marked(unicode_base, "("));
+    try testing.expect(!emphasis.marked(unicode_base, "-"));
+    try testing.expect(!emphasis.marked(unicode_base, "\u{200B}"));
+    try testing.expect(emphasis.marked(unicode_base, " \u{301}"));
+}
+
+test "text combined (row 17's F): across as one upright unit an em long down its column, its middle on the column's, squeezed to the em where wider; no line broken inside it; one emphasis mark" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 40px; float: left }
+        \\.t { text-combine-upright: all }</style>
+        \\<body><div>a<span class=t id=s>12</span>b<span class=t id=w> 1234 </span>c</div><div style="height: 30px">ab <span class=t>1 2</span> cd</div>
+        \\<div style="text-emphasis: sesame"><span class=t>12</span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    var room: [16]paint.Item = undefined;
+    const texts = textItems(&laid, &room);
+    // Each character 10 down the column, a text combined 20 - the em -
+    // across the column's middle line at 20: "12" as wide as that, its
+    // font's line of 20 the unit's; "1234", its spaces gone, 40 wide,
+    // squeezed by half about the middle line.
+    try testing.expectEqualStrings("a", texts[0].text);
+    try testing.expectEqualStrings("12", texts[1].text);
+    try testing.expectEqual(@as(u8, 0), texts[1].column);
+    try testing.expectEqual([4]i32{ 10, 10, 20, 20 }, [4]i32{ px(texts[1].x), px(texts[1].y), px(texts[1].width), px(texts[1].height) });
+    try testing.expectEqual(@as(i32, 26), px(texts[1].baseline));
+    try testing.expectEqualStrings("b", texts[2].text);
+    try testing.expectEqual(@as(i32, 30), px(texts[2].y));
+    try testing.expectEqualStrings("1234", texts[3].text);
+    try testing.expectEqual([3]i32{ 0, 40, 56 }, [3]i32{ px(texts[3].x), px(texts[3].width), px(texts[3].baseline) });
+    const squeeze = groupMatrix(&laid, byId(&laid, "w").first.?).?;
+    try testing.expectEqual([3]f32{ 0.5, 1, 10 }, [3]f32{ squeeze.a, squeeze.d, squeeze.e });
+    try testing.expectEqual(@as(?vector.Matrix, null), groupMatrix(&laid, byId(&laid, "s").first.?));
+    try testing.expectEqualStrings("c", texts[4].text);
+    try testing.expectEqual(@as(i32, 60), px(texts[4].y));
+    // A line breaks round "1 2", not in it: one unit, its space kept.
+    var whole: usize = 0;
+    var marks: usize = 0;
+    for (texts) |t| {
+        if (mem.eql(u8, t.text, "1 2")) whole += 1;
+        if (mem.eql(u8, t.text, "\u{FE45}")) marks += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), whole);
+    // One mark on the unit, not one on each character.
+    try testing.expectEqual(@as(usize, 1), marks);
+    // A place in it: before it in its first half, after it in its second.
+    const s = byId(&laid, "s").first.?;
+    const before = laid.page.hit(15 * 64, 12 * 64).?;
+    try testing.expectEqual(@as(?*const Node, s), before.place.node);
+    try testing.expectEqual(@as(u32, 0), before.place.offset);
+    const after = laid.page.hit(15 * 64, 28 * 64).?;
+    try testing.expectEqual(@as(?*const Node, s), after.place.node);
+    try testing.expectEqual(@as(u32, 2), after.place.offset);
+}
+
+test "forms used (1.35): a range read right to left - a press at its right end its least, at its left its most; Left and Up step it up, Right and Down down" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0 }</style>
+        \\<input id=rg type=range min=0 max=10 value=5 dir=rtl>
+    , 400, 300);
+    defer laid.deinit();
+    const node = byId(&laid, "rg");
+    const r = laid.page.nodeBox(node).?;
+    _ = try laid.page.activate(node, r.x + r.width, r.y + seam.unit);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "rg", "1");
+    _ = try laid.page.key(html_api.HTMLKEY_UP);
+    try expectValue(&laid, "rg", "2");
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.activate(node, r.x, r.y + seam.unit);
+    try expectValue(&laid, "rg", "10");
+    // Drawn from its right, its thumb where the press put it.
+    const w = widgetOf(&laid, "rg").?;
+    try testing.expect(w.rtl);
+    try testing.expectEqual(@as(?f32, 1), w.value);
+}
+
+test "fields (1.35): a checkbox and a range on their border box's bottom, a radio button too; under appearance: none a checkbox on its margin box's, a range keeping its size, a progress bar drawn plain" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px x } .n { appearance: none }</style>
+        \\<div id=c>x<input type=checkbox></div><div id=r>x<input type=radio></div><div id=g>x<input type=range></div>
+        \\<div id=nc>x<input type=checkbox class=n></div><div id=ng>x<input id=ngr type=range class=n></div><progress id=p class=n value=0.25></progress>
+    , 400, 300);
+    defer laid.deinit();
+    // The font's 13 above its baseline and 3 below: the checkbox's 3
+    // and 13 above it, its bottom margin's 3 below; the range's 2 and
+    // 16 above, 2 below.
+    try testing.expectEqual(@as(i32, 19), (try laid.rectOf("c"))[3]);
+    try testing.expectEqual(@as(i32, 19), (try laid.rectOf("r"))[3]);
+    try testing.expectEqual(@as(i32, 21), (try laid.rectOf("g"))[3]);
+    // Unstyled, a checkbox has no size and a line's height; a range
+    // keeps its 129 by 16 and its baseline.
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("nc"))[3]);
+    try testing.expectEqual(@as(i32, 21), (try laid.rectOf("ng"))[3]);
+    try testing.expectEqual(@as(i32, 129), (try laid.rectOf("ngr"))[2]);
+    const g = widgetOf(&laid, "ngr").?;
+    try testing.expect(g.plain and g.kind == .range);
+    const p = widgetOf(&laid, "p").?;
+    try testing.expect(p.plain and p.kind == .progress);
+    try testing.expectEqual(@as(?f32, 0.25), p.value);
+}
+
+test "fields (1.35): a line of text and a text field of lines as long as Blink measures them - the font's average, rounded where that makes it larger, and its widest past one; a CJK font's 0" {
+    const fields_mod = @import("../page/fields.zig");
+    // Liberation Sans at 13.333 pixels - 853 64ths, as FreeType takes
+    // it -: an average of 7.72 counted as 8, its box 25 wide.
+    var sans = seam.Metrics{ .ascent = 0, .descent = 0, .zero = 7 * seam.unit, .average = 1187, .widest = 3780, .units_per_em = 2048 };
+    try testing.expectEqual(@as(i32, 177 * seam.unit), fields_mod.fieldLength(sans, 853, 20, true));
+    try testing.expectEqual(@as(i32, 25 * seam.unit), fields_mod.fieldLength(sans, 853, 1, true));
+    try testing.expectEqual(@as(i32, 160 * seam.unit), fields_mod.fieldLength(sans, 853, 20, false));
+    // At 16 an average of 9.27, as it is: 92.7 and 30 past one, up.
+    try testing.expectEqual(@as(i32, 114 * seam.unit), fields_mod.fieldLength(sans, 16 * seam.unit, 10, true));
+    try testing.expectEqual(@as(i32, 93 * seam.unit), fields_mod.fieldLength(sans, 16 * seam.unit, 10, false));
+    // No average: ten of its 0.
+    sans.average = 0;
+    try testing.expectEqual(@as(i32, 70 * seam.unit), fields_mod.fieldLength(sans, 853, 10, true));
+    // Noto Sans CJK's average as wide as an ideograph: its 0 of 7.4.
+    const cjk = seam.Metrics{ .ascent = 0, .descent = 0, .zero = 473, .ideograph = 853, .average = 979, .widest = 3930, .units_per_em = 1000 };
+    try testing.expectEqual(@as(i32, 74 * seam.unit), fields_mod.fieldLength(cjk, 853, 10, true));
+}
+
+/// Where a press lands a pixel into character `i` of a field drawn in a
+/// 10-pixel monospace font past a border of two: across it, or down it.
+fn charAt(r: page_mod.Rect, i: i32, down: bool) [2]i32 {
+    const along = (2 + 5 * i + 1) * seam.unit;
+    return if (down) .{ r.x + 5 * seam.unit, r.y + along } else .{ r.x + along, r.y + 5 * seam.unit };
+}
+
+fn expectMark(laid: *Laid, anchor: u32, caret: u32) !void {
+    try testing.expectEqual(anchor, laid.page.forms.anchor);
+    try testing.expectEqual(caret, laid.page.forms.caret);
+}
+
+test "text marked by the pointer (1.36): a drag from the press, past the field's end; a word by a second press - a colon and a full stop between letters ending one, between digits not -, grown by words; all of a line by a third; a key back to characters" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; width: 400px }</style>
+        \\<input id=q value="hello world, foo.bar 3.14 a:b">
+    , 600, 300);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    const r = laid.page.nodeBox(q).?;
+    // No field has the focus: nothing.
+    var at = charAt(r, 2, false);
+    try testing.expect(!try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD));
+    _ = try laid.page.activate(q, at[0], at[1]);
+    try expectMark(&laid, 2, 2);
+    // Dragged to the place before the ninth character, then past the
+    // field's end; again there, nothing moves.
+    at = charAt(r, 8, false);
+    try testing.expect(try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND));
+    try expectMark(&laid, 2, 8);
+    try testing.expect(try laid.page.markField(r.x + r.width + 50 * seam.unit, r.y + 40 * seam.unit, html_api.HTMLMF_EXTEND));
+    try expectMark(&laid, 2, 29);
+    try testing.expect(!try laid.page.markField(r.x + r.width + 50 * seam.unit, r.y + 40 * seam.unit, html_api.HTMLMF_EXTEND));
+    // A second press on "world"; dragged back into "hello", by words
+    // from its end; on into "foo" of "foo.bar".
+    at = charAt(r, 7, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 6, 11);
+    at = charAt(r, 1, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 11, 0);
+    at = charAt(r, 14, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 6, 16);
+    // "3.14" one word; "a:b" three.
+    at = charAt(r, 23, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 21, 25);
+    at = charAt(r, 26, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 26, 27);
+    at = charAt(r, 27, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 27, 28);
+    // The space after "hello" a word of its own.
+    at = charAt(r, 5, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 5, 6);
+    // A third press: all of it.
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
+    try expectMark(&laid, 0, 29);
+    // A key: the caret at the mark's end, a drag after it by characters.
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    at = charAt(r, 3, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 29, 3);
+    // A press: the caret there, the mark gone.
+    _ = try laid.page.activate(q, at[0], at[1]);
+    try expectMark(&laid, 3, 3);
+}
+
+test "text marked by the pointer (1.36): a textarea's paragraph with its line break, grown by paragraphs down and up; a word of it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } textarea { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; width: 200px; height: 60px }</style>
+        \\<textarea id=t>first line
+        \\second
+        \\third</textarea>
+    , 600, 300);
+    defer laid.deinit();
+    const t = byId(&laid, "t");
+    const r = laid.page.nodeBox(t).?;
+    const line = struct {
+        fn at(box: page_mod.Rect, i: i32, n: i32) [2]i32 {
+            return .{ box.x + (2 + 5 * i + 1) * seam.unit, box.y + (2 + 10 * n + 5) * seam.unit };
+        }
+    }.at;
+    var at = line(r, 2, 1);
+    _ = try laid.page.activate(t, at[0], at[1]);
+    try expectMark(&laid, 13, 13);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
+    try expectMark(&laid, 11, 18);
+    // Its line break drawn marked: a space's width past "second".
+    var newline: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == t and item.x == r.x + 32 * seam.unit and item.width == 5 * seam.unit) newline = item;
+    }
+    try testing.expect(newline != null);
+    // And no caret while text is marked.
+    for (laid.page.display.items()) |item| {
+        try testing.expect(!(item.kind == .rect and item.box.node == t and item.width == seam.unit));
+    }
+    at = line(r, 1, 2);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 11, 23);
+    at = line(r, 1, 0);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 18, 0);
+    at = line(r, 7, 0);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 6, 10);
+}
+
+test "text marked by the pointer (1.36): down a column - a drag, a word -; a password's whole value for a word and a line" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; display: block }
+        \\#v { writing-mode: vertical-rl; height: 200px }</style>
+        \\<input id=v value="down the column"><input id=p type=password value="ab cd">
+    , 600, 400);
+    defer laid.deinit();
+    const v = byId(&laid, "v");
+    const rv = laid.page.nodeBox(v).?;
+    var at = charAt(rv, 1, true);
+    _ = try laid.page.activate(v, at[0], at[1]);
+    try expectMark(&laid, 1, 1);
+    at = charAt(rv, 9, true);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 1, 9);
+    at = charAt(rv, 6, true);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 5, 8);
+    const p = byId(&laid, "p");
+    const rp = laid.page.nodeBox(p).?;
+    // Pressed past its bullets: the caret at its end, in "cd".
+    at = .{ rp.x + rp.width - 3 * seam.unit, rp.y + 5 * seam.unit };
+    _ = try laid.page.activate(p, at[0], at[1]);
+    try expectMark(&laid, 5, 5);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 0, 5);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
+    try expectMark(&laid, 0, 5);
+}
+
+fn expectMarkText(laid: *Laid, expected: ?[]const u8) !void {
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    const marked = try laid.page.fieldMarkText(&out);
+    if (expected) |e| {
+        try testing.expect(marked);
+        try testing.expectEqualStrings(e, out.items());
+    } else try testing.expect(!marked);
+}
+
+test "text copied and pasted (1.37): what is marked read out - none of a password -; text put in for the mark, a line of text's line breaks spaces but those at its end, a textarea's CR LF and CR an LF; maxlength in UTF-16 code units; none into a field readonly; a cut" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; display: block; width: 300px }</style>
+        \\<input id=q value="hello world"><input id=p type=password value="secret"><textarea id=t>ab
+        \\cd</textarea><input id=m maxlength=5 value="ab"><input id=r readonly value="ro">
+    , 600, 400);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    const r = laid.page.nodeBox(q).?;
+    // Nothing has the focus: nothing to read, nowhere to put text.
+    try expectMarkText(&laid, null);
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("x"));
+    var at = charAt(r, 2, false);
+    _ = try laid.page.activate(q, at[0], at[1]);
+    try expectMarkText(&laid, null);
+    at = charAt(r, 8, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMarkText(&laid, "llo wo");
+    // Put in for "llo wo": the line breaks between spaces, those at the
+    // end left out; the caret after it.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.insertFieldText("one\r\ntwo\rx\n\r\n"));
+    try expectValue(&laid, "q", "heone two xrld");
+    try expectMark(&laid, 11, 11);
+    try expectMarkText(&laid, null);
+    // Only line breaks: nothing goes in where nothing is marked; what is
+    // marked is taken out.
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("\r\n"));
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    try expectMarkText(&laid, " x");
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.insertFieldText("\n"));
+    try expectValue(&laid, "q", "heone tworld");
+    // A cut: the mark read, then Delete.
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    try expectMarkText(&laid, "heone tworld");
+    _ = try laid.page.key(html_api.HTMLKEY_DELETE);
+    try expectValue(&laid, "q", "");
+    // Bytes that are no UTF-8 a U+FFFD each; tabs and other controls
+    // kept, as Blink keeps them.
+    _ = try laid.page.insertFieldText("a\xFFb\tc\x01d");
+    try expectValue(&laid, "q", "a\u{FFFD}b\tc\x01d");
+    // A password: its marked text not read; put into, as any field.
+    const p = byId(&laid, "p");
+    const rp = laid.page.nodeBox(p).?;
+    _ = try laid.page.activate(p, rp.x + 3 * seam.unit, rp.y + 5 * seam.unit);
+    _ = try laid.page.markField(rp.x + 3 * seam.unit, rp.y + 5 * seam.unit, html_api.HTMLMF_LINE);
+    try expectMark(&laid, 0, 6);
+    try expectMarkText(&laid, null);
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.insertFieldText("pass\nword\n"));
+    try expectValue(&laid, "p", "pass word");
+    // A textarea: its line breaks kept, read out as LF.
+    const t = byId(&laid, "t");
+    const rt = laid.page.nodeBox(t).?;
+    _ = try laid.page.activate(t, rt.x + rt.width - 3 * seam.unit, rt.y + rt.height - 3 * seam.unit);
+    try expectMark(&laid, 5, 5);
+    _ = try laid.page.insertFieldText("x\r\ny\rz\n");
+    try expectValue(&laid, "t", "ab\ncdx\ny\nz\n");
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    try expectMarkText(&laid, "ab\ncdx\ny\nz\n");
+    // maxlength=5 by UTF-16 code units: an emoji two, the second left
+    // out with one left; typing past it nothing.
+    const m = byId(&laid, "m");
+    const rm = laid.page.nodeBox(m).?;
+    _ = try laid.page.activate(m, rm.x + rm.width - 3 * seam.unit, rm.y + 5 * seam.unit);
+    _ = try laid.page.insertFieldText("\u{1F600}\u{1F600}");
+    try expectValue(&laid, "m", "ab\u{1F600}");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("\u{1F600}"));
+    _ = try laid.page.key('c');
+    try expectValue(&laid, "m", "ab\u{1F600}c");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key('d'));
+    // In place of what is marked, as much as that leaves room for.
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.insertFieldText("XYZ");
+    try expectValue(&laid, "m", "abXYZ");
+    // Readonly: read out, nothing put in, nothing cut.
+    const ro = byId(&laid, "r");
+    const rr = laid.page.nodeBox(ro).?;
+    _ = try laid.page.activate(ro, rr.x + 3 * seam.unit, rr.y + 5 * seam.unit);
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    try expectMarkText(&laid, "ro");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("x"));
+    _ = try laid.page.key(html_api.HTMLKEY_DELETE);
+    try expectValue(&laid, "r", "ro");
+}
+
+test "text copied and pasted (1.37): a number field takes a number's characters where one may stand, its full-width ones as ASCII, typed or put in, and no maxlength" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; display: block; width: 300px }</style>
+        \\<input id=n type=number maxlength=2>
+    , 600, 300);
+    defer laid.deinit();
+    _ = try pressOn(&laid, "n");
+    _ = try laid.page.insertFieldText("a1b.5e+-2 x");
+    try expectValue(&laid, "n", "1.5e+2");
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    _ = try laid.page.insertFieldText("\u{FF11}\u{FF12}\u{FF0E}\u{FF15}");
+    try expectValue(&laid, "n", "12.5");
+    // A letter typed: nothing; what is marked taken out by one all the
+    // same.
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key('x'));
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    _ = try laid.page.key('x');
+    try expectValue(&laid, "n", "");
+    // A sign at the start, a digit not before it; an `e`, a sign after
+    // it, no full stop after it; no third sign.
+    _ = try laid.page.insertFieldText("\u{30FC}5");
+    try expectValue(&laid, "n", "-5");
+    _ = try laid.page.key(html_api.HTMLKEY_HOME);
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key('3'));
+    _ = try laid.page.key(html_api.HTMLKEY_END);
+    try typeText(&laid, "e.+-7");
+    try expectValue(&laid, "n", "-5e+7");
+    // Its maxlength counts for nothing.
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    _ = try laid.page.insertFieldText("12345");
+    try expectValue(&laid, "n", "12345");
+}
+
+test "baselines made up down a column (row 17's leftovers, 1.38): a grid item with none of its own aligned by its middle - the central baseline -, as a flex item is; an inline grid and an inline flex container whose item has none on their line's middle" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0; font: 20px/40px x }
+        \\#g { display: grid; grid-template-columns: 50px 50px; align-items: baseline } #e { width: 30px }
+        \\.i { width: 30px; height: 30px; vertical-align: baseline } #ig { display: inline-grid } #if { display: inline-flex } .i div { width: 30px }</style>
+        \\<body><div id=g><div id=t>ab</div><div id=e></div></div><div id=l>a<span class=i id=ig><div></div></span>b<span class=i id=if><div></div></span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The text's baseline its line's middle, 20 in from its right; the
+    // empty item's its middle, 15 in: it moved 5 left of the grid's
+    // right, the row as wide as the text's line.
+    try expectRect(&laid, "t", .{ 360, 0, 40, 50 });
+    try expectRect(&laid, "e", .{ 365, 50, 30, 50 });
+    // On the line's middle, 20 in from the line's right: each 15 either
+    // side of it.
+    const l = try laid.rectOf("l");
+    try expectRect(&laid, "ig", .{ l[0] + l[2] - 20 - 15, 10, 30, 30 });
+    try expectRect(&laid, "if", .{ l[0] + l[2] - 20 - 15, 50, 30, 30 });
+}
+
+test "a box broken down columns (row 17's leftovers, 1.38): its background placed in its parts put end to end down the column, as across - the second part's gradient from as far above it as the first part is long" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 200px }
+        \\span { background: linear-gradient(red, blue) }</style>
+        \\<body><div>abcdef <span id=s>ghi jklmnop</span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    var parts: [2]paint.Item = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .effect or item.box.node != s or n == parts.len) continue;
+        parts[n] = item;
+        n += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), n);
+    // The first part at the first line's foot, the second from the top
+    // of the next line, to its left.
+    try testing.expect(parts[1].x < parts[0].x);
+    try testing.expectEqual(@as(i32, 0), px(parts[1].y));
+    const first = laid.page.fx.effects.items()[parts[0].effect].tiles;
+    const second = laid.page.fx.effects.items()[parts[1].effect].tiles;
+    try testing.expectEqual(@as(f32, 0), first.y);
+    try testing.expectEqual(-@as(f32, @floatFromInt(px(parts[0].height))), second.y);
+    // One gradient as long as both parts.
+    try testing.expectEqual(@as(f32, @floatFromInt(px(parts[0].height) + px(parts[1].height))), second.step_y);
+}
+
+test "columns down a vertical-rl page (row 17's leftovers, 1.38): the flow across it from the right, its columns below one another, a spanner parting it; each line drawn once, in its column, and found there; the rules across between the columns; so laid out again" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } .m { writing-mode: vertical-rl; columns: 3; column-gap: 10px; height: 320px; column-rule: 4px solid rgb(255, 0, 0) }</style>
+        \\<div id=m class=m>a1<br>a2<br>a3<br>a4<br>a5<br>a6<h2 id=s style="column-span: all; margin: 0; width: 30px">S</h2><div id=t style="width: 90px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    for (0..2) |round| {
+        if (round == 1) try laid.page.layOutAsked(390, 300);
+        // Two lines in each column, 100 high, from the right; the
+        // spanner left of them, then the block's 90 shared out as 30 in
+        // each.
+        try expectRect(&laid, "m", .{ 0, 0, 100, 320 });
+        try expectRect(&laid, "s", .{ 30, 0, 30, 320 });
+        var drawn: usize = 0;
+        for (laid.page.display.items()) |item| {
+            if (item.kind == .text and mem.eql(u8, item.text, "a3")) drawn += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), drawn);
+        const a1 = drawnItem(&laid, "a1").?;
+        const a3 = drawnItem(&laid, "a3").?;
+        const a5 = drawnItem(&laid, "a5").?;
+        try testing.expectEqual(a1.x, a3.x);
+        try testing.expectEqual(a1.x, a5.x);
+        try testing.expectEqual(a1.y + 110 * 64, a3.y);
+        try testing.expectEqual(a1.y + 220 * 64, a5.y);
+        // The sixth line, in the third column's second line.
+        var a6: ?*const Node = tree.findId(laid.doc.public.node, "m").?.first;
+        for (0..10) |_| a6 = a6.?.next;
+        try testing.expectEqual(a6, laid.page.hit(70 * 64, 230 * 64).?.place.node);
+        // The rules: two across each set, in the gaps' middles.
+        var rules: usize = 0;
+        for (laid.page.display.items()) |item| {
+            if (item.kind != .rect or item.colour != 0xFFFF0000) continue;
+            rules += 1;
+            try testing.expectEqual(@as(i32, 4), px(item.height));
+            if (px(item.x) == 60) {
+                try testing.expectEqual(@as(i32, 40), px(item.width));
+                try testing.expect(px(item.y) == 103 or px(item.y) == 213);
+            } else {
+                try testing.expectEqual(@as(i32, 0), px(item.x));
+                try testing.expectEqual(@as(i32, 30), px(item.width));
+            }
+        }
+        try testing.expectEqual(@as(usize, 4), rules);
+    }
+}
+
+test "a vertical-rl scroller laid out again (row 17's leftovers, 1.38): where it was scrolled to kept, what it holds where it was, as far as it may scroll as it was" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } #s { writing-mode: vertical-rl; overflow: auto; width: 100px; height: 100px }</style>
+        \\<body><div id=s>a1<br>a2<br>a3<br>a4<br>a5<br>a6<br>a7<br>a8<br>a9<br>a10</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    const first = laid.page.nodeScroll(s).?;
+    const a1 = drawnItem(&laid, "a1").?;
+    // At its scroll origin, its right end.
+    try testing.expectEqual(first.most_x, first.x);
+    try testing.expect(first.most_x > 0);
+    for (0..3) |round| {
+        if (round == 1) _ = try laid.page.scrollNode(s, first.x - 30 * 64, 0);
+        if (round > 0) try laid.page.layOutAsked(@intCast(400 - 10 * round), 300);
+        const now = laid.page.nodeScroll(s).?;
+        try testing.expectEqual(if (round == 0) first.x else first.x - 30 * 64, now.x);
+        try testing.expectEqual(first.most_x, now.most_x);
+        try testing.expectEqual(first.width, now.width);
+        try testing.expectEqual(a1.x, drawnItem(&laid, "a1").?.x);
+        try testing.expectEqual(a1.y, drawnItem(&laid, "a1").?.y);
+    }
+}
+
+test "a vertical-rl scroller laid out again at another size (row 17's leftovers, 1.38): as far from its scroll origin, its right end, as it was scrolled, as a browser keeps it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } #s { writing-mode: vertical-rl; overflow: auto; width: 50%; height: 100px }</style>
+        \\<body><div id=s>a1<br>a2<br>a3<br>a4<br>a5<br>a6<br>a7<br>a8<br>a9<br>a10<br>a11<br>a12<br>a13<br>a14<br>a15<br>a16<br>a17<br>a18<br>a19<br>a20</div></body>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    const first = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(first.most_x, first.x);
+    _ = try laid.page.scrollNode(s, first.x - 30 * 64, 0);
+    try laid.page.layOutAsked(300, 300);
+    const now = laid.page.nodeScroll(s).?;
+    try testing.expect(now.most_x > first.most_x);
+    try testing.expectEqual(now.most_x - 30 * 64, now.x);
+    // Scrolled back to its origin, kept there.
+    _ = try laid.page.scrollNode(s, now.most_x, 0);
+    try laid.page.layOutAsked(400, 300);
+    const back = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(back.most_x, back.x);
+}
+
+test "a table cell with content but no line on its row's baseline at the bottom of its content, as Chrome has it (row 17's leftovers, 1.38); one of white space alone not; a vertical-rl table's alike" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } table { border-spacing: 0 } td { padding: 0; vertical-align: baseline } .b { width: 20px; height: 40px }</style>
+        \\<body><table id=t1><tr><td><div class=b id=a1></div></td><td><div class=b id=b1 style="height: 60px"></div></td></tr></table>
+        \\<table id=t2><tr><td><div class=b id=a2 style="height: 10px"></div></td><td style="padding-top: 30px"><div id=e2></div></td><td style="padding-top: 50px"> </td></tr></table>
+        \\<div style="writing-mode: vertical-rl; width: 100px; height: 100px"><table id=t3><tr><td><div class=b id=a3 style="width: 10px"></div></td><td><div class=b id=b3 style="width: 40px"></div></td></tr></table></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // Neither cell has a line: the row's baseline is the lower bottom of
+    // content, the other cell's content moved down to it.
+    try expectRect(&laid, "t1", .{ 0, 0, 40, 60 });
+    try expectRect(&laid, "a1", .{ 0, 20, 20, 40 });
+    try expectRect(&laid, "b1", .{ 20, 0, 20, 60 });
+    // An empty block is content: its cell's baseline the bottom of its
+    // padding, 30 down. White space alone is not, its 50 of padding
+    // left out of the baseline.
+    try expectRect(&laid, "t2", .{ 0, 60, 20, 50 });
+    try expectRect(&laid, "a2", .{ 0, 80, 20, 10 });
+    try expectRect(&laid, "e2", .{ 20, 90, 0, 0 });
+    // Down a vertical-rl row the bottom of content is its left: the
+    // narrower cell's moved left to the wider's.
+    try expectRect(&laid, "t3", .{ 60, 110, 40, 80 });
+    try expectRect(&laid, "a3", .{ 60, 110, 10, 40 });
+    try expectRect(&laid, "b3", .{ 60, 150, 40, 40 });
+}
+
+test "orthogonal subgrids (row 17's leftovers, 1.38): a vertical-rl subgrid's rows the grid's columns from the right, its columns the grid's rows; a vertical-lr one's rows named as its list names them, from the left; one in a vertical-rl grid from the left, a sideways-lr one's columns from the bottom" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .g { display: grid; grid-template-columns: 80px 120px 60px; grid-template-rows: 40px 70px 50px; gap: 6px; width: max-content }
+        \\.s { grid-column: 1 / 4; grid-row: 2 / 4; display: grid; writing-mode: vertical-rl; grid-template-columns: subgrid; grid-template-rows: subgrid; padding-right: 4px }
+        \\#l { display: grid; grid-template-columns: 30px 50px auto; grid-auto-rows: 20px; width: 200px }
+        \\#lr { grid-column: 2 / 4; grid-row: 1 / 3; display: grid; writing-mode: vertical-lr; grid-template-rows: subgrid [a] [b]; grid-auto-columns: 10px; grid-auto-flow: column }</style>
+        \\<body><div class=g><div class=s><div id=i1></div><div id=i2></div><div id=i3></div><div id=i4></div><div id=i5></div><div id=i6></div></div></div>
+        \\<div id=l><div id=lr><div id=j1 style="grid-row: b"></div><div id=j2 style="width: 70px"></div></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // Its first row the grid's last column, less its padding at the
+    // right; its columns down the grid's rows.
+    try expectRect(&laid, "i1", .{ 212, 46, 56, 70 });
+    try expectRect(&laid, "i2", .{ 212, 122, 56, 50 });
+    try expectRect(&laid, "i3", .{ 86, 46, 120, 70 });
+    try expectRect(&laid, "i4", .{ 86, 122, 120, 50 });
+    try expectRect(&laid, "i5", .{ 0, 46, 80, 70 });
+    try expectRect(&laid, "i6", .{ 0, 122, 80, 50 });
+    // Its rows the grid's second and third columns, the line named `b`
+    // between them; its columns its own, 10 high.
+    try expectRect(&laid, "lr", .{ 30, 172, 170, 40 });
+    try expectRect(&laid, "j1", .{ 80, 172, 120, 10 });
+    try expectRect(&laid, "j2", .{ 30, 182, 70, 10 });
+
+    var turned: Laid = undefined;
+    try turned.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .g { display: grid; writing-mode: vertical-rl; grid-template-columns: 40px 60px; grid-template-rows: 30px 50px 70px; height: max-content }
+        \\.s { grid-row: 1 / 4; grid-column: 1 / 3; display: grid; writing-mode: vertical-lr; grid-template-rows: subgrid; grid-template-columns: subgrid }
+        \\#u { display: grid; grid-template-columns: 50px 80px; grid-template-rows: 30px 40px }
+        \\#us { grid-column: 1 / 3; grid-row: 1 / 3; display: grid; writing-mode: sideways-lr; grid-template-rows: subgrid; grid-template-columns: subgrid }</style>
+        \\<body><div class=g><div class=s><div id=k1></div><div id=k2></div><div id=k3></div><div id=k4></div></div></div>
+        \\<div id=u><div id=us><div id=m1></div><div id=m2></div><div id=m3></div></div></div></body>
+    , 400, 300);
+    defer turned.deinit();
+    // vertical-lr in vertical-rl: its first row the grid's last, at the
+    // left.
+    try expectRect(&turned, "k1", .{ 0, 0, 70, 40 });
+    try expectRect(&turned, "k2", .{ 0, 40, 70, 60 });
+    try expectRect(&turned, "k3", .{ 70, 0, 50, 40 });
+    try expectRect(&turned, "k4", .{ 70, 40, 50, 60 });
+    // sideways-lr in a horizontal grid: its columns up the grid's rows,
+    // its rows the grid's columns from the left.
+    try expectRect(&turned, "m1", .{ 0, 130, 50, 40 });
+    try expectRect(&turned, "m2", .{ 0, 100, 50, 30 });
+    try expectRect(&turned, "m3", .{ 50, 130, 80, 40 });
+}
+
+test "a subgrid's edge in its edge track where only an item spanning more reaches it, as Chrome sizes it (row 17's leftovers, 1.38)" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .g { display: grid; grid-template-columns: repeat(3, auto); justify-content: start }
+        \\#s { display: grid; grid-template-columns: subgrid; grid-column: 1 / 4; padding: 0 3px 0 7px; margin-right: 11px }
+        \\#s > div { height: 5px }</style>
+        \\<body><div class=g><div id=s><div id=a style="grid-column: span 3"></div><div id=b style="width: 100px"></div><div id=c style="width: 40px"></div></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The last column holds its padding and margin at the right, 14,
+    // though only `a` reaches it: the subgrid 150 wide, not 136.
+    try expectRect(&laid, "s", .{ 0, 0, 150, 10 });
+    try expectRect(&laid, "a", .{ 7, 0, 140, 5 });
+    try expectRect(&laid, "b", .{ 7, 5, 100, 5 });
+    try expectRect(&laid, "c", .{ 107, 5, 40, 5 });
+}
+
+// Ruby down a column (row 17's D in columns, since 1.39): the test font's
+// characters 8 pixels long down a column at 16, 4 at an annotation's 8;
+// its line of 16 split 8 and 8 about the column's middle line.
+
+test "ruby down a column (row 17): an annotation right of its base in vertical-rl and vertical-lr, left of it under, as long as the base; the line grown by it; hit and in the page's text" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px/16px x } div { height: 100px; float: left }
+        \\#rl, #u { writing-mode: vertical-rl } #lr { writing-mode: vertical-lr } #u { ruby-position: under }</style>
+        \\<body><div id=rl><ruby>abcd<rt id=t>xy</rt></ruby></div><div id=lr><ruby>abcd<rt id=t2>xy</rt></ruby></div><div id=u><ruby>abcd<rt id=v>xy</rt></ruby></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The line 8 wider for the annotation, at its right: over the
+    // base's strip of 16.
+    try expectRect(&laid, "rl", .{ 0, 0, 24, 100 });
+    try expectRect(&laid, "t", .{ 16, 0, 8, 32 });
+    // vertical-lr: over is the right too.
+    try expectRect(&laid, "lr", .{ 24, 0, 24, 100 });
+    try expectRect(&laid, "t2", .{ 40, 0, 8, 32 });
+    // Under: at the left.
+    try expectRect(&laid, "u", .{ 48, 0, 24, 100 });
+    try expectRect(&laid, "v", .{ 48, 0, 8, 32 });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("abcdxy\nabcdxy\nabcdxy", out.items());
+    const hit = laid.page.hit(20 * 64, 6 * 64).?;
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t")), hit.node);
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t").first.?), hit.place.node);
+}
+
+test "ruby (row 17): emphasis marks past the annotations on their side, the line grown for them; levels stacked in order, a spanning one among them; a <br> in a ruby nothing" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=e style="text-emphasis: dot"><ruby>ab<rt id=t>x</rt></ruby></div>
+        \\<div><ruby><rb>a</rb><rb>b</rb><rtc id=s>xyz</rtc><rtc><rt id=r1>x</rt><rt id=r2>y</rt></rtc></ruby></div>
+        \\<div id=br><ruby>a<br>b<rt>x</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The annotation 8 over the base's 13 above its baseline, the marks'
+    // band of 8 past it: the line 16 + 8 + 8 high.
+    try expectRect(&laid, "e", .{ 0, 0, 400, 32 });
+    try expectRect(&laid, "t", .{ 0, 8, 16, 8 });
+    var room: [16]paint.Item = undefined;
+    var marks: usize = 0;
+    for (textItems(&laid, &room)) |item| {
+        if (!mem.eql(u8, item.text, "\u{2022}")) continue;
+        marks += 1;
+        // In the band over the annotation's top, its line 8 high.
+        try testing.expect(item.baseline <= 8 * 64);
+    }
+    try testing.expectEqual(@as(usize, 2), marks);
+    // The spanning rtc, the first level, on the bases; the rt of the
+    // second over it.
+    try expectRect(&laid, "s", .{ 0, 40, 16, 8 });
+    try expectRect(&laid, "r1", .{ 0, 32, 8, 8 });
+    try expectRect(&laid, "r2", .{ 8, 32, 8, 8 });
+    // No line broken at the <br>: one line.
+    try expectRect(&laid, "br", .{ 0, 64, 400, 24 });
+}
+
+test "ruby (row 17): an inter-character annotation set down a column right of its base, on the line, centred on the base" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=d><ruby style="ruby-position: inter-character"><rb id=b>ab</rb><rt id=t>xy</rt></ruby><span id=c>c</span></div>
+        \\<div id=v style="writing-mode: vertical-rl; height: 100px"><ruby style="ruby-position: inter-character">ab<rt id=o>xy</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // As wide as its line of 8, as long as its two characters of 4: its
+    // middle on the base's content box's, 5 over the baseline at 13.
+    try expectRect(&laid, "b", .{ 0, 0, 16, 16 });
+    try expectRect(&laid, "t", .{ 16, 4, 8, 8 });
+    try expectRect(&laid, "c", .{ 24, 0, 8, 16 });
+    // In a vertical ruby, over: right of the base.
+    try expectRect(&laid, "o", .{ 16, 16, 8, 16 });
+}
+
+test "br clear and other writing modes (row 17): a <br clear> puts the line after it below the floats, and the block past them where it ends its last line; an inline box of another writing mode an inline block" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } .f { float: left; width: 10px; height: 50px }</style>
+        \\<div><div class=f></div>a<br clear=left><span id=b>b</span></div>
+        \\<div id=o><div class=f></div>a<br clear=all></div>
+        \\<div style="height: 100px"><span id=v style="writing-mode: vertical-rl">ab</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "b", .{ 0, 50, 8, 16 });
+    try expectRect(&laid, "o", .{ 0, 66, 400, 50 });
+    // Set down a column of its own: as wide as its line, as long as its
+    // two characters.
+    const v = try laid.rectOf("v");
+    try testing.expectEqual(@as(i32, 16), v[2]);
+    try testing.expectEqual(@as(i32, 16), v[3]);
+}
+
+test "ruby (row 17): a level's annotations flush over bases of other sizes; an annotation not transformed; one past the first line out of its style" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } #f::first-line { color: red }</style>
+        \\<div><ruby><rb style="font-size: 32px">a</rb><rb>b</rb><rt id=t1>x</rt><rt id=t2>y</rt></ruby></div>
+        \\<div><ruby>a<rt id=r style="transform: translateX(50px)">x</rt></ruby></div>
+        \\<div id=f>c<br><ruby>d<rt>q</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    const t1 = try laid.rectOf("t1");
+    const t2 = try laid.rectOf("t2");
+    try testing.expectEqual(t1[1], t2[1]);
+    try testing.expect(groupMatrix(&laid, byId(&laid, "r")) == null);
+    var room: [32]paint.Item = undefined;
+    var first: u32 = 0;
+    var base: u32 = 1;
+    var annotation: u32 = 2;
+    for (textItems(&laid, &room)) |item| {
+        if (mem.eql(u8, item.text, "c")) first = item.colour;
+        if (mem.eql(u8, item.text, "d")) base = item.colour;
+        if (mem.eql(u8, item.text, "q")) annotation = item.colour;
+    }
+    try testing.expect(first != base);
+    try testing.expectEqual(base, annotation);
 }

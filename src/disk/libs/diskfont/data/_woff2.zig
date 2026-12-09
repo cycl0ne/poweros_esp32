@@ -194,7 +194,8 @@ fn unpacked(sys: anytype, cb: anytype, data: []const u8, flags: u32, most: u32) 
 
     // The stream, unpacked whole.
     const packed_bytes = try reader.take(packed_length);
-    const stream_memory = sys.AllocVec(@max(1, stream_length), exec.MEMF_ANY) orelse return error.NoMemory;
+    // `most` holds the length below 4 GiB: a size on every chip.
+    const stream_memory = sys.AllocVec(@intCast(@max(1, stream_length)), exec.MEMF_ANY) orelse return error.NoMemory;
     defer sys.FreeVec(stream_memory);
     const stream: []u8 = @as([*]u8, @ptrCast(stream_memory))[0..@intCast(stream_length)];
     var unpacking: compression.Stream = .{ .next_in = packed_bytes.ptr, .avail_in = @intCast(packed_bytes.len), .next_out = stream.ptr, .avail_out = @intCast(stream.len) };

@@ -364,11 +364,11 @@ pub const standard =
     \\meter, progress {
     \\  box-sizing: border-box;
     \\  display: inline-block;
-    \\  height: 1em;
+    \\  block-size: 1em;
     \\  vertical-align: -0.2em;
     \\}
-    \\meter { width: 5em; }
-    \\progress { width: 10em; }
+    \\meter { inline-size: 5em; }
+    \\progress { inline-size: 10em; }
     \\
     \\/* 15.3.11 The hr element */
     \\hr {

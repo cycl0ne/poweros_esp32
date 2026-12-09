@@ -71,5 +71,6 @@ test {
     _ = @import("page/sources.zig");
     _ = @import("page/build.zig");
     _ = @import("page/ruby.zig");
+    _ = @import("page/emphasis.zig");
     _ = @import("tests/page.zig");
 }

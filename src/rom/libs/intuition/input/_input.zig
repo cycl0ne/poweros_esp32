@@ -1000,9 +1000,25 @@ pub fn handle(ib: *IntuitionBase, e: *const InputEvent) void {
         if (e.class == ie.IECLASS_TIMER) {
             if (ib.active_window) |w| _window.tick(ib, w);
         }
-        if (!reuse) return;
+        if (!reuse) {
+            // A gadget that has the input with no button held - a line
+            // of text being typed into - holds nothing the pointer does:
+            // what is under the pointer is hovered and shows its pointer,
+            // as with no gadget active (since 1.129). Before, the pointer
+            // a field answered as it was pressed stayed wherever the
+            // pointer went.
+            if (unheld(e) and (st.mode == .active or st.mode == .none)) hover(ib);
+            return;
+        }
     }
     handleFree(ib, e);
+}
+
+/// A move of the pointer with no button held, or a button let go.
+fn unheld(e: *const InputEvent) bool {
+    if (e.class != ie.IECLASS_NEWPOINTERPOS) return false;
+    if (e.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) return true;
+    return e.code == ie.IECODE_NOBUTTON and e.qualifier & held_buttons == 0;
 }
 
 /// What `tellAll` carries to each window.

@@ -29,6 +29,17 @@
 //! by the system's sheet (`look.zig`), as are the fonts, the borders,
 //! the paddings and the colours of them all, chosen to look as the
 //! fields of the browsers do.
+//!
+//! **Down a column** (a vertical writing mode, web-features'
+//! `vertical-form-controls`, since 1.32): a field with content of its
+//! own is laid out in a turned frame as any element is (`frame.zig`) -
+//! `size` characters down, a line across; its text set down its column,
+//! the caret and what is marked drawn across it, a select's arrow at
+//! its foot pointing to the side its blocks go to. A range runs down
+//! (16 by 129), a meter and a progress bar fill down from their
+//! inline-start side - their bottom read up -, a checkbox, a radio
+//! button and a colour stay upright. The arrows are turned with the
+//! column as Blink and Gecko turn them (`act.zig`).
 
 const std = @import("std");
 const mem = std.mem;
@@ -174,6 +185,18 @@ pub fn nonNegative(text: []const u8) ?u32 {
     }
     if (i == start) return null;
     return @intCast(n);
+}
+
+/// How long text is as `maxlength` and `minlength` count it: in UTF-16
+/// code units, as a script's string is - a character past U+FFFF two
+/// (since 1.37).
+pub fn codeUnits(text: []const u8) usize {
+    var n: usize = 0;
+    for (text) |c| {
+        if (c & 0xC0 != 0x80) n += 1;
+        if (c >= 0xF0) n += 1;
+    }
+    return n;
 }
 
 // --- what a field shows ---------------------------------------------------------------
@@ -332,6 +355,34 @@ pub fn naturalSize(f: Field) ?[2]i32 {
 /// with no average of its own): the advance of `0`, else half an em.
 pub fn charWidth(metrics: seam.Metrics, size: i32) i32 {
     return if (metrics.zero > 0) metrics.zero else @divTrunc(size, 2);
+}
+
+/// How long a field of `n` characters is along its lines, in whole
+/// pixels as 64ths, as Blink's `PreferredContentLogicalWidth` measures
+/// it (since 1.35): a line of text (`line`) `n` of the font's average
+/// characters and what its widest has past one of them, a text field of
+/// lines `n` of them. The average is the font's own (`Metrics.average`),
+/// rounded where that makes it larger; the widest its box's width,
+/// rounded. A font with no average, or one as wide as its full-width
+/// characters (a CJK font's, as Blink's heuristic has it), counts in
+/// the advance of `0` with nothing past it.
+pub fn fieldLength(metrics: seam.Metrics, size: i32, n: u32, line: bool) i32 {
+    const unit: f64 = @floatFromInt(seam.unit);
+    const count: f64 = @floatFromInt(n);
+    // In pixels at the em the font is drawn at, its 64ths.
+    const scale = @as(f64, @floatFromInt(size)) / unit / @as(f64, @floatFromInt(@max(metrics.units_per_em, 1)));
+    const a = @as(f64, @floatFromInt(metrics.average)) * scale;
+    const full = @as(f64, @floatFromInt(if (metrics.ideograph > 0) metrics.ideograph else size)) / unit;
+    var length: f64 = 0;
+    if (metrics.units_per_em > 0 and a > 0 and a < full * 0.9) {
+        const char = @max(a, @round(a));
+        const widest = @round(@as(f64, @floatFromInt(metrics.widest)) * scale);
+        length = if (line and widest > 0) char * (count - 1) + widest else char * count;
+    } else {
+        length = @as(f64, @floatFromInt(charWidth(metrics, size))) / unit * count;
+    }
+    // Whole pixels, up.
+    return @as(i32, @intFromFloat(@ceil(length - 1e-6))) * seam.unit;
 }
 
 /// The room a select's arrow takes at its end, in 64ths: as Blink's

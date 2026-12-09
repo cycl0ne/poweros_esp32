@@ -389,7 +389,13 @@ pub const LIBRARY_VERSION = 1;
 /// 128: a display whose board is in no mode shows nothing rather than
 /// failing: a driver loaded while screens are up (`Rtg RETRY`) can make
 /// a board the first, and the screens move to it, before its mode is set.
-pub const LIBRARY_REVISION = 128;
+/// 129: a gadget that has the input with no button held - a line of text
+/// being typed into, a page that has the keys - holds nothing the pointer
+/// does: what is under the pointer is hovered (GM_HOVER) and shows its
+/// pointer, as with no gadget active. The text pointer a field answered
+/// as it was pressed stayed wherever the pointer went until the field
+/// was done with.
+pub const LIBRARY_REVISION = 129;
 const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -37,9 +37,13 @@ const _page = @import("_page.zig");
 ///   below 0, none disabled, none not shown. A text field Tab comes to
 ///   has all its text marked.
 /// - In a text field: a character typed goes in at the caret, in place
-///   of what is marked, as many as `maxlength` leaves room for, none
-///   where it is `readonly` or disabled; Backspace and Delete take one
-///   out, or what is marked; Left, Right, Home and End move the caret -
+///   of what is marked, as many as `maxlength` leaves room for - counted
+///   in UTF-16 code units, a character past U+FFFF two, as Blink counts
+///   them (since 1.37) -, none where it is `readonly` or disabled; a
+///   number field takes only a number's characters, where one may stand,
+///   as Blink's does (since 1.37) - see `InsertFieldText` -, what is
+///   marked taken out by one it does not take; Backspace and Delete
+///   take one out, or what is marked; Left, Right, Home and End move the caret -
 ///   Up and Down too in a `<textarea>` -, marking with Shift;
 ///   Control-A marks all of it. Enter goes in a `<textarea>`, and in a
 ///   line of text sends its form: as its first submit button would,
@@ -48,9 +52,16 @@ const _page = @import("_page.zig");
 ///   Space does what a press does, Enter too but on a checkbox.
 /// - On a link, Enter follows it.
 /// - The arrows go round a radio button's group, choosing as they go,
-///   step a range, and choose a select's next option or the one before;
-///   Space or Alt and an arrow opens a select's list, Space or Enter
-///   closes it.
+///   step a range - up by Up and Right, by Left where it is read right
+///   to left (since 1.35), as Blink has it -, and choose a select's next
+///   option or the one before; Space or Alt and an arrow opens a
+///   select's list, Space or Enter closes it.
+/// - In a field set down a column - its writing mode vertical, since
+///   1.32 -, the arrows are turned with it, as Blink's and Gecko's are:
+///   Down moves on along the column (Up in `sideways-lr`), Left and
+///   Right from line to line - Left to the next in `vertical-rl` -, and
+///   choose a list's option, which lie across; a range steps up by the
+///   arrows toward its inline-end side and its line-over side.
 /// - Escape closes a select's list open, else hides the `auto` popover
 ///   shown last, or closes the modal dialog shown last, unless it says
 ///   `closedby=none`; a `manual` popover stays.
@@ -76,7 +87,7 @@ const _page = @import("_page.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `ActivateNode`, `FormSubmission`, `FieldValue`
+/// `ActivateNode`, `FormSubmission`, `FieldValue`, `InsertFieldText`, `FieldMarkText`, `MarkField`
 ///
 /// EXAMPLES:
 /// ```zig

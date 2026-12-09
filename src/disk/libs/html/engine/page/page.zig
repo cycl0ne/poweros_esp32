@@ -197,7 +197,9 @@ pub const Page = struct {
     unit_links: List(paint.Link) = .{},
     /// Where its boxes that scroll were scrolled to, by their elements:
     /// kept across layouts, each held to how far its box may be scrolled
-    /// in the next (`scrollNode`).
+    /// in the next (`scrollNode`) - across from its scroll origin, which
+    /// is at the right of a `vertical-rl` one (`box.Scroll.lead`, since
+    /// 1.38).
     kept: List(Kept) = .{},
     /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
     /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
@@ -448,6 +450,7 @@ pub const Page = struct {
         page.layout.deinit();
         page.layout.faces = .{};
         page.layout.face_list = .{};
+        page.layout.variants = .{};
         page.root = null;
         page.boxes.deinit();
         page.results.deinit();
@@ -1312,7 +1315,7 @@ pub const Page = struct {
                     if (k.node != n) continue;
                     const port = box.scrollport();
                     const most = s.most(port[2], port[3]);
-                    s.x = if (s.along_x) std.math.clamp(k.x, 0, most[0]) else 0;
+                    s.x = if (s.along_x) std.math.clamp(k.x +| s.lead, 0, most[0]) else 0;
                     s.y = if (s.along_y) std.math.clamp(k.y, 0, most[1]) else 0;
                     break;
                 }
@@ -1363,7 +1366,7 @@ pub const Page = struct {
         if (to[0] == s.x and to[1] == s.y) return null;
         s.x = to[0];
         s.y = to[1];
-        try page.keepScroll(n, to[0], to[1]);
+        try page.keepScroll(n, to[0] - s.lead, to[1]);
         if (page.lazy and !page.stale) page.stale = page.anyNear(null);
         if (timelines.follow(page)) page.timelines_moved = true;
         return page.drawnArea(box);
@@ -1529,6 +1532,25 @@ pub const Page = struct {
     /// character, with `HTMLKEYF_*`). `HTMLACT_*`.
     pub fn key(page: *Page, k: u32) Error!u32 {
         return act.key(page, k);
+    }
+
+    /// The text the pointer marks at (`x`, `y`), in 64ths, in the field
+    /// with the focus (`HTMLMF_*`, since 1.36): whether the caret or the
+    /// mark moved.
+    pub fn markField(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+        return act.markField(page, x, y, how);
+    }
+
+    /// What is marked in the text field with the focus, into `out`
+    /// (since 1.37); false where nothing is, or it is a password field.
+    pub fn fieldMarkText(page: *Page, out: *List(u8)) Error!bool {
+        return act.fieldMarkText(page, out);
+    }
+
+    /// Text put into the text field with the focus as typing it would
+    /// put it (since 1.37). `HTMLACT_*`.
+    pub fn insertFieldText(page: *Page, added: []const u8) Error!u32 {
+        return act.insertFieldText(page, added);
     }
 
     /// A field's value as the program reads it, into `out`; false for an
@@ -1837,7 +1859,8 @@ pub const Moves = struct {
     pub const Was = struct { index: usize, opacity: f32, matrix: ?vector.Matrix, seen: ?vector.Projective = null, turned_away: bool = false };
 };
 
-/// Where an element's box that scrolls was scrolled to, in 64ths.
+/// Where an element's box that scrolls was scrolled to, in 64ths: `x`
+/// from its scroll origin (`Page.kept`).
 pub const Kept = struct { node: *const Node, x: i32, y: i32 };
 
 /// Where a box that scrolls, or the viewport, is scrolled to and how far
@@ -2076,7 +2099,9 @@ const Finder = struct {
             f.found = null;
             f.inside(box, x, y);
             if (f.found) |r| {
-                const d = box_mod.shiftOf(m, r.y - y);
+                // Where it begins: its right where the flow runs right to
+                // left (since 1.38).
+                const d = box_mod.shiftOf(m, if (m.back) r.x - x +| @max(r.width, 1) - 1 else r.x - x, r.y - y);
                 const shown = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
                 f.found = if (before) |b| join(b, shown) else shown;
             } else f.found = before;
@@ -2364,6 +2389,12 @@ const Hitter = struct {
         }
         const point = if (up) cy + high - h.y else h.y - cy;
         const frags = ls.fragments[ln.first..][0..ln.count];
+        // Ruby: an annotation beside its base's text, found before it
+        // as across (since 1.39).
+        for (frags) |f| {
+            const b = ls.items[f.item].box;
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+        }
         var in: ?box_mod.Fragment = null;
         var before: ?box_mod.Fragment = null;
         var after: ?box_mod.Fragment = null;
@@ -2437,8 +2468,9 @@ const Hitter = struct {
         const back = if (column) |o| (o == .sideways_left) != rtl else rtl;
         const along = if (back) length - dx else dx;
         if (along <= 0) return f.start;
-        // A tab: before it in its first half, after it in its second.
-        if (f.tab) return if (along * 2 < length) f.start else f.end;
+        // A tab, or a text combined (since 1.34), one unit: before it in
+        // its first half, after it in its second.
+        if (f.tab or line.combinedFragment(&item, f)) return if (along * 2 < length) f.start else f.end;
         const fonts = h.page.layout.fonts;
         const face = item.face orelse return f.start;
         var spacing = paint.spacingOf(&h.page.layout, item.style);

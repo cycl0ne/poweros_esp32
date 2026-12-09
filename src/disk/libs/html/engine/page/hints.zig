@@ -227,6 +227,16 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
         .pre => {
             if (tree.attribute(node, "wrap") != null) h.add("white-space", "pre-wrap", .{});
         },
+        // A line break that clears the floats (HTML's 15.3.3): the line
+        // after it below them, the block past them where it ends its
+        // last (since 1.39).
+        .br => if (tree.attributeValue(node, "clear")) |v| {
+            if (ascii.eqlIgnoreCase(v, "left")) {
+                h.add("clear", "left", .{});
+            } else if (ascii.eqlIgnoreCase(v, "right")) {
+                h.add("clear", "right", .{});
+            } else if (ascii.eqlIgnoreCase(v, "all") or ascii.eqlIgnoreCase(v, "both")) h.add("clear", "both", .{});
+        },
         else => {},
     }
 }

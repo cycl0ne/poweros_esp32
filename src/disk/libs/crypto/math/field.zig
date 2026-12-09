@@ -196,7 +196,11 @@ pub fn FieldIn(comptime Limb: type, comptime words: comptime_int, comptime modul
         }
 
         /// `value` to the power of `exponent`, which is public and fixed.
-        pub fn powPublic(value: *const Number, comptime exponent: comptime_int) Number {
+        /// A function of its own: where several are inlined into one
+        /// caller - the SWU map's two roots and its inverse - the frame
+        /// grows past what the S3's compiler can address ("Incomplete
+        /// scavenging after 2nd pass").
+        pub noinline fn powPublic(value: *const Number, comptime exponent: comptime_int) Number {
             const bits = comptime bitLength(exponent);
             const exponent_words = comptime wordsOf(exponent, wordCount(exponent));
             var result = one;

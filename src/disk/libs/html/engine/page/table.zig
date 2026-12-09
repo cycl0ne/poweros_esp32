@@ -38,7 +38,7 @@
 //! **Heights.** Each cell is laid out as wide as its columns, and a row
 //! is as high as its cells that span it alone, and as its own `height`,
 //! the cells' baselines (`vertical-align: baseline`, a cell's first
-//! line's) lined up. A cell that spans rows gives them what it needs
+//! line's, else the bottom of its content where it holds any) lined up. A cell that spans rows gives them what it needs
 //! more, and a table of a set height gives what is left over to its
 //! rows, by Blink's ways (`distribute`). A cell is then as high as its
 //! rows, its content put at its top, its middle, its bottom or on its
@@ -161,8 +161,8 @@ const Row = struct {
     box: *Box,
     group: *Box,
     height: i32 = 0,
-    /// Its cells' baseline, from its top, where a cell with a line is on
-    /// it, and how far they reach below it.
+    /// Its cells' baseline, from its top, where a cell with a line or
+    /// any content is on it, and how far they reach below it.
     baseline: ?i32 = null,
     descent: ?i32 = null,
     /// Where no cell is on it: the least that a cell has below its
@@ -198,7 +198,8 @@ const Slot = struct {
     on_baseline: bool = true,
     /// Its border-box height as its own `height` sets it.
     set: ?i32 = null,
-    /// It is on its row's baseline, and has a line to put it.
+    /// It is on its row's baseline, and has a line to put it, or content
+    /// to put it at the bottom of.
     lined: bool = false,
 };
 
@@ -1494,8 +1495,9 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     for (g.cells.items()) |*s| {
         const r = &rows[s.row];
         // A cell on the baseline with a line in it puts the row's
-        // baseline; until one does, the others' bottoms of content.
-        s.lined = s.on_baseline and s.box.first_baseline != null;
+        // baseline, one with content but no line the bottom of that
+        // content; until one does, the others' bottoms of content.
+        s.lined = s.on_baseline and (s.box.first_baseline != null or holdsContent(s.box));
         if (s.lined) {
             r.baseline = @max(r.baseline orelse std.math.minInt(i32), s.baseline);
             if (s.rows == 1) {
@@ -1777,6 +1779,21 @@ fn layOutCell(g: *Grid, s: *Slot, content_width: i32, height: ?i32, cb: flow.Con
     _ = try flow.layoutBlock(g.l, cell, inner);
     s.natural = cell.height;
     s.baseline = cell.first_baseline orelse (cell.height - cell.border[bottom] - cell.padding[bottom]);
+}
+
+/// Whether a cell holds a box - an empty one, a float, one positioned
+/// out of the flow -, not text of white space alone, which leaves it
+/// empty: on its row's baseline without a line, as Blink has it, at the
+/// bottom of its content (CSS 2's 17.5.3). Since 1.38.
+fn holdsContent(cell: *const Box) bool {
+    var c = cell.first;
+    while (c) |b| : (c = b.next) {
+        if (b.kind != .text) return true;
+        for (b.text) |ch| {
+            if (!std.ascii.isWhitespace(ch)) return true;
+        }
+    }
+    return false;
 }
 
 /// How high a cell's rows make it: theirs, and the spacing between

@@ -8,7 +8,23 @@
 //! so -, an option of a list chosen, a link followed, a file field
 //! asking for files; text typed into a field, the caret moved and text
 //! marked with the arrows, Home and End, Enter sending the form a field
-//! is in (§4.10.21.2's implicit submission).
+//! is in (§4.10.21.2's implicit submission). In a field set down a
+//! column the arrows are turned with it, and a press finds its place
+//! along it (since 1.32).
+//!
+//! The pointer marks text in the field with the focus (`MarkField`,
+//! since 1.36) as Blink's does: a drag or a press with Shift from where
+//! the mark is anchored to the point, a second press a word - Unicode's
+//! (UAX #29), with Blink's stops at a colon and at a full stop between
+//! letters -, a third its line of text or its paragraph; a drag after
+//! either grows the mark by whole words or paragraphs.
+//!
+//! What is marked in a field is the program's to copy (`FieldMarkText`)
+//! and text the program's to put in (`InsertFieldText`, since 1.37) - a
+//! paste -, taken as Blink's fields take what is typed and pasted: a
+//! line of text's line breaks each a space, but those at its end; a
+//! number field's characters those of a number, where one may stand;
+//! `maxlength` counted in UTF-16 code units.
 //!
 //! Dialogs and popovers (HTML's §4.11.4, §6.12) are shown and hidden by
 //! the buttons that name them - `commandfor` with `command`
@@ -44,6 +60,12 @@ const submit = @import("submit.zig");
 const line = @import("line.zig");
 const seam = @import("seam.zig");
 const top_mod = @import("top.zig");
+const box_mod = @import("box.zig");
+const frame_mod = @import("frame.zig");
+const scrolling = @import("scrolling.zig");
+const unicode = @import("sdk").unicode;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
+const utf8 = @import("sdk").utility.utf8;
 
 const Page = page_mod.Page;
 const Node = tree.Node;
@@ -171,8 +193,16 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
     if (mem.eql(u8, t, "range")) {
         if (labelled) return .{};
         const r = page.nodeBox(node) orelse return .{};
-        if (r.width <= 0) return .{};
-        const share = std.math.clamp(@as(f64, @floatFromInt(x - r.x)) / @as(f64, @floatFromInt(r.width)), 0, 1);
+        // From its inline-start side, where its thumb starts: its left,
+        // its right right to left (since 1.35); down a column (since
+        // 1.32) its top, or its bottom where its inline-start side is
+        // there.
+        const column = columnOf(page, node);
+        const along: [2]i32 = if (column != null) .{ y - r.y, r.height } else .{ x - r.x, r.width };
+        if (along[1] <= 0) return .{};
+        var share = std.math.clamp(@as(f64, @floatFromInt(along[0])) / @as(f64, @floatFromInt(along[1])), 0, 1);
+        const back = if (column) |c| c.start_down else rtlOf(page, node);
+        if (back) share = 1 - share;
         const lo = fields.number(tree.attributeValue(node, "min") orelse "0") orelse 0;
         var hi = fields.number(tree.attributeValue(node, "max") orelse "100") orelse 100;
         if (hi < lo) hi = lo;
@@ -437,6 +467,7 @@ fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
         page.forms.caret_field = n;
         page.forms.caret = @intCast(value.len);
         page.forms.anchor = if (by_keyboard and !isHtml(n, .textarea)) 0 else page.forms.caret;
+        page.forms.mark_unit = .character;
         return true;
     };
     page.forms.caret_field = null;
@@ -512,7 +543,7 @@ pub fn key(page: *Page, k: u32) Error!u32 {
             const r = try implicitSubmission(page, form);
             return finish(page, r.changed, r.answer);
         }
-        return finish(page, try edit(page, focus, code, shift, control_held), NONE);
+        return finish(page, try edit(page, focus, turnedKey(page, focus, code), shift, control_held), NONE);
     }
     const space = code == ' ' and !control_held;
     const enter = code == sdk_html.HTMLKEY_ENTER;
@@ -547,7 +578,10 @@ pub fn key(page: *Page, k: u32) Error!u32 {
                 return finish(page, true, NONE);
             }
         }
-        return finish(page, try chooseNext(page, focus, code), NONE);
+        // A list's options go along its blocks: to the left in
+        // `vertical-rl` (since 1.32).
+        const along = if (fields.isList(focus)) turnedKey(page, focus, code) else code;
+        return finish(page, try chooseNext(page, focus, along), NONE);
     }
     if (!isHtml(focus, .input)) return NONE;
     const t = states.inputType(focus);
@@ -568,11 +602,7 @@ pub fn key(page: *Page, k: u32) Error!u32 {
         return finish(page, true, NONE);
     }
     if (mem.eql(u8, t, "range")) {
-        const step: ?bool = switch (code) {
-            sdk_html.HTMLKEY_RIGHT, sdk_html.HTMLKEY_UP => true,
-            sdk_html.HTMLKEY_LEFT, sdk_html.HTMLKEY_DOWN => false,
-            else => null,
-        };
+        const step: ?bool = if (columnOf(page, focus)) |c| c.rangeStep(code) else rangeStepAcross(rtlOf(page, focus), code);
         const up = step orelse return NONE;
         return finish(page, try stepRange(page, focus, up), NONE);
     }
@@ -694,6 +724,70 @@ fn stepRange(page: *Page, range: *const Node, up: bool) Error!bool {
     return !mem.eql(u8, after.items(), value.items());
 }
 
+// --- fields down a column ------------------------------------------------------------------
+
+/// How a field in a vertical writing mode lies (since 1.32): its frame,
+/// and where its inline-start side is - its bottom read up, or from
+/// right to left.
+const Column = struct {
+    frame: box_mod.Frame,
+    start_down: bool,
+
+    /// A range's step by an arrow, as Blink maps them: up toward its
+    /// inline-end side and its line-over side - the right, the left in
+    /// `sideways-lr` -, down toward the others.
+    fn rangeStep(c: Column, code: u32) ?bool {
+        const end = if (c.start_down) sdk_html.HTMLKEY_UP else sdk_html.HTMLKEY_DOWN;
+        const start = if (c.start_down) sdk_html.HTMLKEY_DOWN else sdk_html.HTMLKEY_UP;
+        const over = if (c.frame == .lr_up) sdk_html.HTMLKEY_LEFT else sdk_html.HTMLKEY_RIGHT;
+        const under = if (c.frame == .lr_up) sdk_html.HTMLKEY_RIGHT else sdk_html.HTMLKEY_LEFT;
+        if (code == end or code == over) return true;
+        if (code == start or code == under) return false;
+        return null;
+    }
+};
+
+/// A range's step by an arrow across, as Blink maps them: up by Up and
+/// by the arrow toward its inline-end side - Left right to left (since
+/// 1.35) -, down by Down and the other.
+fn rangeStepAcross(rtl: bool, code: u32) ?bool {
+    const end = if (rtl) sdk_html.HTMLKEY_LEFT else sdk_html.HTMLKEY_RIGHT;
+    const start = if (rtl) sdk_html.HTMLKEY_RIGHT else sdk_html.HTMLKEY_LEFT;
+    if (code == end or code == sdk_html.HTMLKEY_UP) return true;
+    if (code == start or code == sdk_html.HTMLKEY_DOWN) return false;
+    return null;
+}
+
+/// Whether a field is read right to left.
+fn rtlOf(page: *Page, node: *const Node) bool {
+    const st = scrolling.styleOf(page, node) orelse return false;
+    return st.text.direction == .rtl;
+}
+
+/// A field's writing mode where it is vertical; null across.
+fn columnOf(page: *Page, node: *const Node) ?Column {
+    const st = scrolling.styleOf(page, node) orelse return null;
+    const f = box_mod.Frame.of(st.text.writing_mode);
+    if (!f.vertical()) return null;
+    return .{ .frame = f, .start_down = (f == .lr_up) != (st.text.direction == .rtl) };
+}
+
+/// An arrow key as a field set down a column takes it (since 1.32): the
+/// arrow toward its line-right side as Right - the next character -,
+/// toward its block-end side as Down - the next line, the next option;
+/// the left in `vertical-rl` -, as Blink and Gecko move along vertical
+/// text. Any other key as it is.
+fn turnedKey(page: *Page, node: *const Node, code: u32) u32 {
+    const c = columnOf(page, node) orelse return code;
+    const keys = [4]u32{ sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_RIGHT, sdk_html.HTMLKEY_DOWN, sdk_html.HTMLKEY_LEFT };
+    // The key toward each physical side - top, right, bottom, left.
+    const toward = frame_mod.physical(u32, keys, c.frame);
+    for (keys, 0..) |k, side| {
+        if (code == k) return toward[side];
+    }
+    return code;
+}
+
 // --- typing -----------------------------------------------------------------------------
 
 /// A key in a text field: a character typed in place of what is marked,
@@ -701,6 +795,8 @@ fn stepRange(page: *Page, range: *const Node, up: bool) Error!bool {
 /// marked with Control-A. Whether that changed anything.
 fn edit(page: *Page, field: *const Node, code: u32, shift: bool, control_held: bool) Error!bool {
     const f = &page.forms;
+    // A key leaves what the pointer marked by (since 1.36).
+    f.mark_unit = .character;
     var value: List(u8) = .{};
     defer value.deinit(page.memory);
     try forms_mod.shownValue(f, field, &value, page.memory);
@@ -763,32 +859,36 @@ fn edit(page: *Page, field: *const Node, code: u32, shift: bool, control_held: b
             }
         },
     }
+    var put = false;
     if (insert) |added| {
         const a = @min(caret, anchor);
         const b = @max(caret, anchor);
-        var kept = added;
-        // `maxlength`: no more characters than it allows.
-        if (tree.attributeValue(field, "maxlength")) |ml| if (fields.nonNegative(ml)) |most| {
-            const others = (std.unicode.utf8CountCodepoints(text[0..a]) catch a) + (std.unicode.utf8CountCodepoints(text[b..]) catch text.len - b);
-            const room = if (most > others) most - others else 0;
-            var count: usize = 0;
-            var end: usize = 0;
-            while (end < kept.len and count < room) : (count += 1) end = nextChar(kept, end);
-            kept = kept[0..end];
-        };
-        var next: List(u8) = .{};
-        defer next.deinit(page.memory);
-        try next.appendSlice(page.memory, text[0..a]);
-        try next.appendSlice(page.memory, kept);
-        try next.appendSlice(page.memory, text[b..]);
-        try f.setRaw(field, next.items(), true);
-        caret = a + kept.len;
-        anchor = caret;
+        // What the field takes of it (since 1.37).
+        var kept: List(u8) = .{};
+        defer kept.deinit(page.memory);
+        try fitted(page, field, added, text, a, b, &kept);
+        if (kept.len > 0 or a != b) {
+            try putText(page, field, text, a, b, kept.items());
+            caret = a + kept.len;
+            anchor = caret;
+            put = true;
+        }
     }
-    const changed = insert != null or caret != f.caret or anchor != f.anchor;
+    const changed = put or caret != f.caret or anchor != f.anchor;
     f.caret = @intCast(caret);
     f.anchor = @intCast(anchor);
     return changed;
+}
+
+/// `kept` put into a field's value `text` in place of the bytes from `a`
+/// to `b`, as the user typed it.
+fn putText(page: *Page, field: *const Node, text: []const u8, a: usize, b: usize, kept: []const u8) Error!void {
+    var next: List(u8) = .{};
+    defer next.deinit(page.memory);
+    try next.appendSlice(page.memory, text[0..a]);
+    try next.appendSlice(page.memory, kept);
+    try next.appendSlice(page.memory, text[b..]);
+    try page.forms.setRaw(field, next.items(), true);
 }
 
 fn nextChar(text: []const u8, at: usize) usize {
@@ -837,6 +937,133 @@ fn placeCaret(page: *Page, field: *const Node, x: i32, y: i32) void {
     page.forms.caret_field = field;
     page.forms.caret = @intCast(at);
     page.forms.anchor = page.forms.caret;
+    page.forms.mark_unit = .character;
+}
+
+// --- text marked by the pointer (since 1.36) --------------------------------------------
+
+/// The text marked in the field with the focus by the pointer at (`x`,
+/// `y`), in 64ths (`MarkField`): `how` `HTMLMF_EXTEND` - a drag, a press
+/// with Shift - takes the caret to the place nearest the point, the
+/// other end kept, by whole words or paragraphs after a second or a
+/// third press; `HTMLMF_WORD` marks the word there, `HTMLMF_LINE` all
+/// of a line of text, a textarea's paragraph. Whether the caret or the
+/// mark moved; the page laid out again where they did.
+pub fn markField(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+    page.pending.clear();
+    const f = &page.forms;
+    const field = f.caret_field orelse return false;
+    if (page.user.focus != field) return false;
+    if (how != sdk_html.HTMLMF_EXTEND and how != sdk_html.HTMLMF_WORD and how != sdk_html.HTMLMF_LINE) return false;
+    const shown_at = offsetAt(page, field, x, y) orelse return false;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(f, field, &value, page.memory);
+    const text = value.items();
+    const at = valueOffset(text, isPassword(field), shown_at);
+    var caret: usize = @min(f.caret, text.len);
+    var anchor: usize = @min(f.anchor, text.len);
+    // The word or the paragraph first marked, where the value still
+    // holds it.
+    if (f.mark_unit != .character and f.mark_to > text.len) f.mark_unit = .character;
+    switch (how) {
+        sdk_html.HTMLMF_WORD, sdk_html.HTMLMF_LINE => {
+            const unit: forms_mod.MarkUnit = if (how == sdk_html.HTMLMF_WORD) .word else .line;
+            const r = unitAround(page.options.unicode_base, field, text, at, unit);
+            f.mark_unit = unit;
+            f.mark_from = @intCast(r[0]);
+            f.mark_to = @intCast(r[1]);
+            anchor = r[0];
+            caret = r[1];
+        },
+        else => switch (f.mark_unit) {
+            .character => caret = at,
+            .word, .line => {
+                // Grown from the one first marked by whole ones, its far
+                // end the anchor.
+                const r = unitAround(page.options.unicode_base, field, text, at, f.mark_unit);
+                if (r[0] >= f.mark_from) {
+                    anchor = f.mark_from;
+                    caret = @max(r[1], f.mark_to);
+                } else {
+                    anchor = f.mark_to;
+                    caret = @min(r[0], f.mark_from);
+                }
+            },
+        },
+    }
+    const changed = caret != f.caret or anchor != f.anchor;
+    f.caret = @intCast(caret);
+    f.anchor = @intCast(anchor);
+    _ = try finish(page, changed, NONE);
+    return changed;
+}
+
+/// The word or the paragraph of a field's value at `at`, as bytes from
+/// and to: all of a password's value, all of a line of text's.
+fn unitAround(ub: *UnicodeBase, field: *const Node, text: []const u8, at: usize, unit: forms_mod.MarkUnit) [2]usize {
+    if (isPassword(field)) return .{ 0, text.len };
+    return switch (unit) {
+        .character => .{ at, at },
+        .word => wordAround(ub, text, at),
+        .line => if (isHtml(field, .textarea)) paragraphAround(text, at) else .{ 0, text.len },
+    };
+}
+
+/// The word at `at` as a double press marks it: the piece of the text
+/// holding the character after `at` - before it at the end -, between
+/// Unicode's word bounds (UAX #29, unicode.library's `NextWordBreak`): a
+/// word, a run of spaces, a mark of punctuation, a line break. A colon ends a word and is one of its
+/// own, a full stop too but between digits, as Blink's rules have
+/// them: "example.com" is three, "3.14" one.
+fn wordAround(ub: *UnicodeBase, text: []const u8, at: usize) [2]usize {
+    if (text.len == 0) return .{ 0, 0 };
+    const char_at = if (at >= text.len) prevChar(text, text.len) else at;
+    var bounds: unicode.WordBreaker = .{ .text = text };
+    var b: usize = undefined;
+    var start: usize = 0;
+    while (ub.NextWordBreak(&bounds, &b)) {
+        if (b > char_at) return withinWord(ub, text, start, b, char_at);
+        start = b;
+    }
+    return .{ start, text.len };
+}
+
+/// The part of the word from `start` to `end` that holds `at`, cut at
+/// its colons and its full stops that stand not between two digits.
+fn withinWord(ub: *UnicodeBase, text: []const u8, start: usize, end: usize, at: usize) [2]usize {
+    var from = start;
+    var i = start;
+    while (i < end) {
+        const read = utf8.read(text[i..end]);
+        const next = i + read.length;
+        const stop = switch (read.char) {
+            ':', 0xFE55, 0xFF1A => true,
+            '.' => !(i > start and next < end and isDigit(ub, text, prevChar(text, i)) and isDigit(ub, text, next)),
+            else => false,
+        };
+        if (stop) {
+            if (at < i) return .{ from, i };
+            if (at < next) return .{ i, next };
+            from = next;
+        }
+        i = next;
+    }
+    return .{ from, end };
+}
+
+/// A digit, as Unicode's words have them: a decimal digit of any script
+/// (unicode.library's `CharClass`).
+fn isDigit(ub: *UnicodeBase, text: []const u8, at: usize) bool {
+    return ub.CharClass(utf8.read(text[at..]).char) == .digit;
+}
+
+/// A textarea's paragraph at `at`: from the line break before it to the
+/// one after it, that one with it.
+fn paragraphAround(text: []const u8, at: usize) [2]usize {
+    const from = if (mem.lastIndexOfScalar(u8, text[0..at], '\n')) |nl| nl + 1 else 0;
+    const to = if (mem.indexOfScalarPos(u8, text, at, '\n')) |nl| nl + 1 else text.len;
+    return .{ from, to };
 }
 
 fn isPassword(node: *const Node) bool {
@@ -870,10 +1097,16 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
         const f = ls.fragments[item.fragment];
         const it = &ls.items[f.item];
         if (it.box.node != field or it.box.pseudo != .value) continue;
-        const distance: i32 = if (y < item.y) item.y - y else if (y >= item.y + item.height) y - item.y - item.height + 1 else 0;
+        // Across its line and along it - down a column (since 1.32),
+        // read up it from its bottom where it is so drawn.
+        const column: ?seam.Orientation = if (item.column != 0) @enumFromInt(item.column) else null;
+        const across: [3]i32 = if (column != null) .{ x, item.x, item.width } else .{ y, item.y, item.height };
+        const distance: i32 = if (across[0] < across[1]) across[1] - across[0] else if (across[0] >= across[1] + across[2]) across[0] - across[1] - across[2] + 1 else 0;
         if (distance > best_distance) continue;
         const font = item.font orelse continue;
-        const want = if (item.rtl) item.x + item.width - x else x - item.x;
+        const back = if (column) |o| (o == .sideways_left) != item.rtl else item.rtl;
+        const along: [3]i32 = if (column != null) .{ y, item.y, item.height } else .{ x, item.x, item.width };
+        const want = if (back) along[1] + along[2] - along[0] else along[0] - along[1];
         var w = line.Walk.of(ls.anchors, it);
         var nearest: ?usize = null;
         var nearest_gap: i32 = std.math.maxInt(i32);
@@ -887,7 +1120,11 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
                 nearest_gap = gap;
                 first = false;
             }
-            const reach = fonts.widthRead(font, ls.text[f.start..step.end], item.spacing, item.rtl);
+            // A place inside a character of more than one byte - a
+            // password's bullet, an accented letter - is none (since
+            // 1.36).
+            if (step.end < ls.text.len and ls.text[step.end] & 0xC0 == 0x80) continue;
+            const reach = fonts.lengthIn(font, ls.text[f.start..step.end], item.spacing, column, item.rtl);
             const gap: i32 = @intCast(@abs(want - reach));
             if (gap < nearest_gap) {
                 nearest = step.to;
@@ -905,6 +1142,158 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
     forms_mod.shownValue(&page.forms, field, &value, page.memory) catch return best;
     if (value.len == 0) return 0;
     return best;
+}
+
+// --- text copied out of a field and put in (since 1.37) ---------------------------------
+
+/// What is marked in the text field with the focus, into `out`
+/// (`FieldMarkText`): the bytes of its text between the caret and the
+/// other end of its mark. False where nothing is marked, no text field
+/// has the focus, or it is a password field, whose text is not copied.
+pub fn fieldMarkText(page: *Page, out: *List(u8)) Error!bool {
+    out.clear();
+    const field = page.user.focus orelse return false;
+    if (page.forms.caret_field != field or isPassword(field)) return false;
+    if (!isTextField(field) and !isHtml(field, .textarea)) return false;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(&page.forms, field, &value, page.memory);
+    const text = value.items();
+    const lo = @min(page.forms.caret, page.forms.anchor, text.len);
+    const hi = @min(@max(page.forms.caret, page.forms.anchor), text.len);
+    if (lo == hi) return false;
+    try out.appendSlice(page.memory, text[lo..hi]);
+    return true;
+}
+
+/// Text put into the text field with the focus as typing it puts it
+/// (`InsertFieldText`): in place of what is marked, the caret after it,
+/// as much of it as the field takes (`fitted`) - what is marked taken
+/// out where it takes none -; nothing in a field `readonly`. The page
+/// laid out again where the value changed.
+pub fn insertFieldText(page: *Page, added: []const u8) Error!u32 {
+    page.pending.clear();
+    const field = page.user.focus orelse return NONE;
+    if (!isTextField(field) and !isHtml(field, .textarea)) return NONE;
+    if (states.of(field).disabled or tree.attribute(field, "readonly") != null) return NONE;
+    const f = &page.forms;
+    f.mark_unit = .character;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(f, field, &value, page.memory);
+    const text = value.items();
+    if (f.caret_field != field) {
+        f.caret_field = field;
+        f.caret = @intCast(text.len);
+        f.anchor = f.caret;
+    }
+    const a = @min(f.caret, f.anchor, text.len);
+    const b = @min(@max(f.caret, f.anchor), text.len);
+    var kept: List(u8) = .{};
+    defer kept.deinit(page.memory);
+    try fitted(page, field, added, text, a, b, &kept);
+    if (kept.len == 0 and a == b) return NONE;
+    try putText(page, field, text, a, b, kept.items());
+    f.caret = @intCast(a + kept.len);
+    f.anchor = f.caret;
+    return finish(page, true, NONE);
+}
+
+/// What a field takes of text put into its value `text` in place of the
+/// bytes from `a` to `b`, into `out`, as Blink's fields filter what is
+/// typed and pasted into them (their `FilterBeforeTextInserted`): bytes
+/// that are no UTF-8 each a U+FFFD; in a textarea CR LF and CR an LF; in
+/// a line of text the line breaks at its end left out and the others -
+/// CR LF one - each a space; no more UTF-16 code units than `maxlength`
+/// leaves room for, cut there. A number field takes only the characters
+/// of a number, where one may stand (`numberTakes`) - its full-width
+/// digits, minus and full stop as the ASCII ones -, and no `maxlength`.
+fn fitted(page: *Page, field: *const Node, added: []const u8, text: []const u8, a: usize, b: usize, out: *List(u8)) Error!void {
+    out.clear();
+    const m = page.memory;
+    const number = isHtml(field, .input) and mem.eql(u8, states.inputType(field), "number");
+    const lines = isHtml(field, .textarea);
+    var end = added.len;
+    if (!lines) {
+        while (end > 0 and (added[end - 1] == '\n' or added[end - 1] == '\r')) end -= 1;
+    }
+    var room: usize = std.math.maxInt(usize);
+    if (!number) if (tree.attributeValue(field, "maxlength")) |ml| if (fields.nonNegative(ml)) |most| {
+        const others = fields.codeUnits(text[0..a]) + fields.codeUnits(text[b..]);
+        room = if (most > others) most - others else 0;
+    };
+    // A number's text before the caret as it grows.
+    var left: List(u8) = .{};
+    defer left.deinit(m);
+    if (number) try left.appendSlice(m, text[0..a]);
+    var i: usize = 0;
+    while (i < end) {
+        var char = utf8.next(added[0..end], &i);
+        if (char == '\r') {
+            if (i < end and added[i] == '\n') i += 1;
+            char = '\n';
+        }
+        if (char == '\n' and !lines) char = ' ';
+        if (number) {
+            const c = numberChar(char) orelse continue;
+            if (!numberTakes(left.items(), text[b..], c)) continue;
+            try left.append(m, c);
+            char = c;
+        }
+        const units: usize = if (char > 0xFFFF) 2 else 1;
+        if (units > room) break;
+        room -= units;
+        var bytes: [4]u8 = undefined;
+        try out.appendSlice(m, bytes[0..utf8.encode(char, &bytes)]);
+    }
+}
+
+/// A character a number field takes, as the ASCII one: Blink's full-
+/// width digits, minus - and the long vowel mark a Japanese input method
+/// gives for it - and full stop read as theirs.
+fn numberChar(char: u32) ?u8 {
+    return switch (char) {
+        '0'...'9', '.', 'e', 'E', '+', '-' => @intCast(char),
+        0xFF10...0xFF19 => @intCast('0' + (char - 0xFF10)),
+        0xFF0D, 0x30FC => '-',
+        0xFF0E => '.',
+        else => null,
+    };
+}
+
+/// Whether a number field takes `c` with `left` before the caret and
+/// `right` after what is marked, as Blink's does: a full stop where
+/// there is none, no `e` before it and no sign after it but one after
+/// an `e`; an `e` where there is none and no full stop after it; a sign
+/// where there are not two, at the start or just after an `e` where
+/// there is one - a `+` not at the start then -, and not just before
+/// another; a digit not just before a sign at the start or after an `e`.
+fn numberTakes(left: []const u8, right: []const u8, c: u8) bool {
+    const sign = struct {
+        fn is(x: u8) bool {
+            return x == '+' or x == '-';
+        }
+    }.is;
+    const e_left = mem.indexOfAny(u8, left, "eE") != null;
+    const e_right = mem.indexOfAny(u8, right, "eE") != null;
+    const after_e = left.len > 0 and (left[left.len - 1] == 'e' or left[left.len - 1] == 'E');
+    const sign_next = right.len > 0 and sign(right[0]);
+    switch (c) {
+        '.' => {
+            const first_sign = mem.indexOfAny(u8, right, "+-");
+            const sign_not_after_e = if (first_sign) |s| s == 0 or (right[s - 1] != 'e' and right[s - 1] != 'E') else false;
+            return mem.indexOfScalar(u8, left, '.') == null and mem.indexOfScalar(u8, right, '.') == null and !e_left and !sign_not_after_e;
+        },
+        'e', 'E' => return !e_left and !e_right and mem.indexOfScalar(u8, right, '.') == null,
+        '+', '-' => {
+            const signs = mem.count(u8, left, "+") + mem.count(u8, left, "-") + mem.count(u8, right, "+") + mem.count(u8, right, "-");
+            if (signs >= 2) return false;
+            if ((e_left or e_right) and !(left.len == 0 or after_e)) return false;
+            if (sign_next) return false;
+            return !(c == '+' and (e_left or e_right) and left.len == 0);
+        },
+        else => return !(sign_next and (left.len == 0 or after_e)),
+    }
 }
 
 // --- a field's value, as the program has it -----------------------------------------------

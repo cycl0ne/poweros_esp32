@@ -242,7 +242,7 @@ pub fn padding(s: *const Scroller, axis: usize) [2]i32 {
 }
 
 /// The style of `node`'s own box; none.
-fn styleOf(page: *Page, node: *const Node) ?*const css.Style {
+pub fn styleOf(page: *Page, node: *const Node) ?*const css.Style {
     const root = page.root orelse return null;
     return findStyle(root, node);
 }
