@@ -13,7 +13,9 @@ own icon for an empty window, or type in a shell:
 MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 ```
 
-- `FILE` is the file to show, or an address on the web. Without one the
+- `FILE` is the file to show, or an address on the web. A place on the
+  page after a `#` - `Work:Pages/book.html#chapter2` - is scrolled to
+  once the page is laid out. Without a `FILE` the
   window is empty but for the address line and the Open button, and the
   cursor waits in the line.
 - `CLIP` shows the contents of that clipboard unit instead of a file.
