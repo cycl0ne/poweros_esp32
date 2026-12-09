@@ -17,7 +17,8 @@ pub const LIBRARY_NAME = regexp.REGEXPNAME;
 pub const LIBRARY_VERSION = 1;
 // 0: patterns compiled - CompileRegExp, FreeRegExp, CountRegExpGroups,
 //    GetRegExpGroupName and Fault.
-pub const LIBRARY_REVISION = 0;
+// 1: patterns matched - MatchRegExp, FindRegExpGroup.
+pub const LIBRARY_REVISION = 1;
 const BUILD_DATE = "09.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

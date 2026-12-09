@@ -146,8 +146,8 @@ pub fn readEscape(text: [*:0]const u8, at: *usize, utf16: Utf16) Escape {
 
 /// The character of the UTF-8 sequence at `at`, of a pattern `end` bytes
 /// long, which goes past it. A byte that starts no whole sequence is one
-/// character, U+DC80 plus its value, as in the text.
-pub fn readUtf8(text: [*:0]const u8, at: *usize, end: usize) u32 {
+/// character, U+DC00 plus its value - U+DC80 to U+DCFF -, as in the text.
+pub fn readUtf8(text: [*]const u8, at: *usize, end: usize) u32 {
     const lead = text[at.*];
     if (lead < 0x80) {
         at.* += 1;

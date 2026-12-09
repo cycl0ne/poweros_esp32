@@ -19,6 +19,8 @@ pub const LVO = struct {
     pub const CountRegExpGroups = libraries.lvo(6);
     pub const GetRegExpGroupName = libraries.lvo(7);
     pub const Fault = libraries.lvo(8);
+    pub const MatchRegExp = libraries.lvo(9);
+    pub const FindRegExpGroup = libraries.lvo(10);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -29,6 +31,8 @@ pub const Fn = struct {
     pub const CountRegExpGroups = *const fn (*RegExpBase, *const regexp.RegExp) callconv(.c) u32;
     pub const GetRegExpGroupName = *const fn (*RegExpBase, *const regexp.RegExp, u32) callconv(.c) ?[*:0]const u8;
     pub const Fault = *const fn (*RegExpBase, i32, ?[*:0]const u8, [*]u8, u32) callconv(.c) i32;
+    pub const MatchRegExp = *const fn (*RegExpBase, *const regexp.RegExp, [*]const u8, usize, usize, ?[*]regexp.Capture, u32) callconv(.c) i32;
+    pub const FindRegExpGroup = *const fn (*RegExpBase, *const regexp.RegExp, [*:0]const u8, ?[*]const regexp.Capture) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -62,5 +66,15 @@ pub const RegExpBase = opaque {
     /// What a REGEXPERR_* means, into `buffer` after `header` and ": "; the length written.
     pub fn Fault(self: *RegExpBase, code: i32, header: ?[*:0]const u8, buffer: [*]u8, length: u32) i32 {
         return libraries.call(self, LVO.Fault, Fn.Fault, .{ code, header, buffer, length });
+    }
+
+    /// The first match from byte `start` on: 1 with `captures` filled in, 0 for none, or -REGEXPERR_NOMEM, -REGEXPERR_BREAK.
+    pub fn MatchRegExp(self: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, start: usize, captures: ?[*]regexp.Capture, flags: u32) i32 {
+        return libraries.call(self, LVO.MatchRegExp, Fn.MatchRegExp, .{ re, text, length, start, captures, flags });
+    }
+
+    /// The group called `name`; with `captures`, of several so called the one that took part; -1 for none.
+    pub fn FindRegExpGroup(self: *RegExpBase, re: *const regexp.RegExp, name: [*:0]const u8, captures: ?[*]const regexp.Capture) i32 {
+        return libraries.call(self, LVO.FindRegExpGroup, Fn.FindRegExpGroup, .{ re, name, captures });
     }
 };

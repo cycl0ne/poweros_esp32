@@ -26,13 +26,13 @@ test {
 
 /// exec with unicode.library, regexp.library made and opened, and the
 /// memory free before it was.
-const Rig = struct {
+pub const Rig = struct {
     sys: *ExecBase,
     rb: *RegExpBase,
     library: *exec.Library,
     free: usize,
 
-    fn init() !Rig {
+    pub fn init() !Rig {
         _ = try host_rom.unicode.setUpForTests();
         const sys = kexec.SysBase.iface();
         const free = sys.AvailMem(exec.MEMF_ANY);
@@ -42,7 +42,7 @@ const Rig = struct {
     }
 
     /// The library closed and expunged, nothing left behind, exec gone.
-    fn deinit(rig: *Rig) !void {
+    pub fn deinit(rig: *Rig) !void {
         defer kexec.deinit();
         rig.sys.CloseLibrary(rig.rb.lib());
         _ = rig.sys.RemLibrary(rig.library);
@@ -50,13 +50,13 @@ const Rig = struct {
         try testing.expectEqual(rig.free, rig.sys.AvailMem(exec.MEMF_ANY));
     }
 
-    fn compile(rig: *Rig, pattern: []const u8, flags: u32, report: ?*regexp.Error) ?*regexp.RegExp {
+    pub fn compile(rig: *Rig, pattern: []const u8, flags: u32, report: ?*regexp.Error) ?*regexp.RegExp {
         return rig.rb.CompileRegExp(pattern.ptr, pattern.len, flags, report);
     }
 };
 
 /// The flags by their letters.
-fn flagsOf(comptime letters: []const u8) u32 {
+pub fn flagsOf(comptime letters: []const u8) u32 {
     var flags: u32 = 0;
     for (letters) |letter| flags |= switch (letter) {
         'i' => regexp.REGEXPF_IGNORECASE,

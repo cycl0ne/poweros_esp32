@@ -32,6 +32,16 @@ const spaces = [_]u32{
 };
 const word = [_]u32{ '0', '9' + 1, 'A', 'Z' + 1, '_', '_' + 1, 'a', 'z' + 1 };
 
+/// Whether `char` is one of `\s`'s.
+pub fn isSpace(char: u32) bool {
+    var index: usize = 0;
+    while (index < spaces.len) : (index += 2) {
+        if (char < spaces[index]) return false;
+        if (char < spaces[index + 1]) return true;
+    }
+    return false;
+}
+
 /// The escape's characters into `class`, which is empty; `inverted` for
 /// its capital.
 pub fn escapeClass(class: *Class, sys: *ExecBase, escape: Escape, inverted: bool) Error!void {

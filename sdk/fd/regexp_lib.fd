@@ -20,4 +20,9 @@ u32 CountRegExpGroups(*const regexp.RegExp re)
 // Errors
 /// What a REGEXPERR_* means, into `buffer` after `header` and ": "; the length written.
 i32 Fault(i32 code, ?[*:0]const u8 header, [*]u8 buffer, u32 length)
+// Matching
+/// The first match from byte `start` on: 1 with `captures` filled in, 0 for none, or -REGEXPERR_NOMEM, -REGEXPERR_BREAK.
+i32 MatchRegExp(*const regexp.RegExp re, [*]const u8 text, usize length, usize start, ?[*]regexp.Capture captures, u32 flags)
+/// The group called `name`; with `captures`, of several so called the one that took part; -1 for none.
+i32 FindRegExpGroup(*const regexp.RegExp re, [*:0]const u8 name, ?[*]const regexp.Capture captures)
 ##end

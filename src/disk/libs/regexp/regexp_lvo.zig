@@ -17,6 +17,8 @@ const FreeRegExp = @import("compile/freeregexp.zig").FreeRegExp;
 const CountRegExpGroups = @import("groups/countregexpgroups.zig").CountRegExpGroups;
 const GetRegExpGroupName = @import("groups/getregexpgroupname.zig").GetRegExpGroupName;
 const Fault = @import("fault/fault.zig").Fault;
+const MatchRegExp = @import("match/matchregexp.zig").MatchRegExp;
+const FindRegExpGroup = @import("groups/findregexpgroup.zig").FindRegExpGroup;
 
 /// regexp.library's interface, as the SDK generates it from
 /// sdk/fd/regexp_lib.fd.
@@ -46,6 +48,8 @@ const contract_files = [_][]const u8{
     @embedFile("groups/countregexpgroups.zig"),
     @embedFile("groups/getregexpgroupname.zig"),
     @embedFile("fault/fault.zig"),
+    @embedFile("match/matchregexp.zig"),
+    @embedFile("groups/findregexpgroup.zig"),
 };
 
 fn lvoCompileRegExp(base: *RegExpBase, pattern: [*]const u8, length: usize, flags: u32, report: ?*regexp.Error) callconv(.c) ?*regexp.RegExp {
@@ -63,6 +67,12 @@ fn lvoGetRegExpGroupName(base: *RegExpBase, re: *const regexp.RegExp, index: u32
 fn lvoFault(base: *RegExpBase, code: i32, header: ?[*:0]const u8, buffer: [*]u8, length: u32) callconv(.c) i32 {
     return Fault(base, code, header, buffer, length);
 }
+fn lvoMatchRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, start: usize, captures: ?[*]regexp.Capture, flags: u32) callconv(.c) i32 {
+    return MatchRegExp(base, re, text, length, start, captures, flags);
+}
+fn lvoFindRegExpGroup(base: *RegExpBase, re: *const regexp.RegExp, name: [*:0]const u8, captures: ?[*]const regexp.Capture) callconv(.c) i32 {
+    return FindRegExpGroup(base, re, name, captures);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -76,6 +86,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCountRegExpGroups),
     vec(lvoGetRegExpGroupName),
     vec(lvoFault),
+    vec(lvoMatchRegExp),
+    vec(lvoFindRegExpGroup),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

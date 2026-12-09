@@ -24,6 +24,11 @@ const last_char: u32 = 0x10FFFF;
 /// else by the upper case that is one character and does not go from
 /// above ASCII into it.
 pub fn canonical(ub: *UnicodeBase, char: u32, unicode_rule: bool) u32 {
+    // ASCII by both rules: only the letters move, down or up.
+    if (char < 0x80) {
+        if (unicode_rule) return if (char >= 'A' and char <= 'Z') char + 32 else char;
+        return if (char >= 'a' and char <= 'z') char - 32 else char;
+    }
     if (char > last_char) return char;
     if (unicode_rule) return ub.FoldChar(char);
     var upper: [3]u32 = undefined;

@@ -11,8 +11,10 @@ Generated from the source by `./zig build autodoc`.
 - [CompileRegExp](#compileregexp) - Compiles a regular expression.
 - [CountRegExpGroups](#countregexpgroups) - Tells how many groups a pattern has, the whole match counted.
 - [Fault](#fault) - Puts what a regexp.library error means into a buffer, in the user's language.
+- [FindRegExpGroup](#findregexpgroup) - Finds the group a name names.
 - [FreeRegExp](#freeregexp) - Gives a compiled pattern back.
 - [GetRegExpGroupName](#getregexpgroupname) - Gives a group's name.
+- [MatchRegExp](#matchregexp) - Finds a pattern's first match in a text.
 
 ## CompileRegExp
 
@@ -238,6 +240,73 @@ const re = rb.CompileRegExp(pattern, len, 0, &report) orelse {
 };
 ```
 
+## FindRegExpGroup
+
+Finds the group a name names.
+
+**SYNOPSIS**
+
+```zig
+fn FindRegExpGroup(base: *RegExpBase, re: *const regexp.RegExp, name: [*:0]const u8, captures: ?[*]const regexp.Capture) i32
+```
+
+**SINCE**
+
+1.1. LVO -44.
+
+**INPUTS**
+
+- `re`: a compiled pattern.
+- `name`: the group's name, UTF-8, as `(?<name>...)` gave it.
+- `captures`: a match's groups, as `MatchRegExp` filled them in; null
+  for none.
+
+**RESULT**
+
+The group's index, from 1; -1 when no group has the name.
+
+**BEHAVIOR**
+
+Groups in different alternatives may share a name, and at most one
+of them takes part in a match. With `captures` the call answers the
+one that took part; without, or where none did, the first group so
+called.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it reads the pattern only.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is kept.
+
+**NOTES**
+
+The names are compared byte for byte.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`GetRegExpGroupName`, `MatchRegExp`, `CountRegExpGroups`
+
+**EXAMPLES**
+
+```zig
+if (rb.MatchRegExp(re, text.ptr, text.len, 0, &groups, 0) == 1) {
+    const year = rb.FindRegExpGroup(re, "year", &groups);
+    if (year > 0 and groups[@intCast(year)].start != regexp.REGEXP_UNSET) {
+        const digits = text[groups[@intCast(year)].start..groups[@intCast(year)].end];
+        _ = digits;
+    }
+}
+```
+
 ## FreeRegExp
 
 Gives a compiled pattern back.
@@ -354,5 +423,101 @@ None known.
 var index: u32 = 1;
 while (index < rb.CountRegExpGroups(re)) : (index += 1) {
     if (rb.GetRegExpGroupName(re, index)) |name| _ = dos.Printf(dl, "%lu: %s\n", .{ @as(u64, index), name });
+}
+```
+
+## MatchRegExp
+
+Finds a pattern's first match in a text.
+
+**SYNOPSIS**
+
+```zig
+fn MatchRegExp(base: *RegExpBase, re: *const regexp.RegExp, text: [*]const u8, length: usize, start: usize, captures: ?[*]regexp.Capture, flags: u32) i32
+```
+
+**SINCE**
+
+1.1. LVO -40.
+
+**INPUTS**
+
+- `re`: a pattern `CompileRegExp` made.
+- `text`: the text, UTF-8; it needs no NUL at its end.
+- `length`: its length in bytes.
+- `start`: the byte the match may begin at, from 0 to `length`.
+- `captures`: one `Capture` for each of the pattern's groups
+  (`CountRegExpGroups`), the whole match first; null when only
+  whether it matches is wanted.
+- `flags`: `REGEXPMF_LATIN1`, or 0.
+
+**RESULT**
+
+1 when the pattern matched, `captures` holding where each group did:
+its first byte and the byte after its last, both `REGEXP_UNSET` for a
+group that took no part. 0 when it did not; `-REGEXPERR_NOMEM` when
+the backtracking ran out of memory, `-REGEXPERR_BREAK` when the task
+was sent a Ctrl-C. `captures` is changed only for a 1.
+
+**BEHAVIOR**
+
+The match is the first from `start` on, found as ECMAScript finds it:
+at each place from `start` the pattern's ways are tried in their
+order, and the first way that matches is the match. A pattern
+compiled with `REGEXPF_STICKY` matches at `start` alone. A `start`
+past `length` matches nothing.
+
+The text is read a character at a time: a UTF-8 sequence is one
+character, U+10000 and above too; a byte that starts no whole
+sequence is a character of its own, U+DC00 plus its value, which `.`
+and a class without it take and `\uDCxx` names. With
+`REGEXPMF_LATIN1` each byte is the character of its value instead. A
+`start` inside a UTF-8 sequence goes on to the next character, so
+that a loop that steps a byte past an empty match never cuts one.
+
+The text before `start` is seen: `^` with `REGEXPF_MULTILINE` after a
+line's end, `\b` at a word's start, and a lookbehind read back into
+it; `^` without it matches at byte 0 alone.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no - it allocates where the stack outgrows its frame.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+`re` and `text` stay the caller's and are only read: any number of
+tasks may match with one pattern at once. `captures` is the caller's.
+
+**NOTES**
+
+Backtracking can take time that grows exponentially with the text for
+a pattern such as `(a*)*b`. Every 10000 steps the call looks at the
+task's signals: a Ctrl-C ends it with `-REGEXPERR_BREAK` and is left
+set, so that the caller's own loop sees it too.
+
+A match may be empty: to find every match, go on from its end, or a
+byte after it where it was empty.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CompileRegExp`, `CountRegExpGroups`, `FindRegExpGroup`
+
+**EXAMPLES**
+
+```zig
+var groups: [3]regexp.Capture = undefined; // CountRegExpGroups(re) of them
+var start: usize = 0;
+while (rb.MatchRegExp(re, text.ptr, text.len, start, &groups, 0) == 1) {
+    const found = text[groups[0].start..groups[0].end];
+    _ = found;
+    start = if (groups[0].end > groups[0].start) groups[0].end else groups[0].end + 1;
+    if (start > text.len) break;
 }
 ```
