@@ -158,8 +158,10 @@ pub const LIBRARY_VERSION = 1;
 /// `-webkit-text-combine`, `-webkit-ruby-position`,
 /// `-webkit-writing-mode`, `-webkit-text-orientation`), and
 /// `text-orientation`'s old `sideways-right`.
-pub const LIBRARY_REVISION = 22;
-const BUILD_DATE = "08.12.2026";
+/// 23: built for the 32-bit chips again - the heap's block taken from a
+/// class's list cast to the alignment it is cut at.
+pub const LIBRARY_REVISION = 23;
+const BUILD_DATE = "09.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
