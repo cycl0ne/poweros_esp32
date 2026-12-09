@@ -274,7 +274,7 @@ pub const standard =
     \\  padding: 2px;
     \\  overflow: auto;
     \\  overflow-wrap: break-word;
-    \\  resize: auto;
+    \\  resize: both;
     \\  cursor: text;
     \\}
     \\input:is([type=button i], [type=submit i], [type=reset i]), button,

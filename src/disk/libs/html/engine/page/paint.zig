@@ -1067,6 +1067,21 @@ const Layer = struct {
     }
 };
 
+/// A scroll container's resizer where it has no bars - all it shows
+/// over what it holds, as Blink has its "overlay overflow controls" -,
+/// painted after the layer in it that its stacking context paints last
+/// (`after`, the layer's `order`), as Blink reorders them
+/// (`PaintLayerStackingNode`'s `layer_to_overlay_overflow_controls_painting_after_`):
+/// not under a box that makes its own layer. Where its border box is,
+/// and its links, as a layer's.
+const Overlay = struct {
+    box: *const Box,
+    after: usize,
+    x: i32,
+    y: i32,
+    chain: [2]usize,
+};
+
 /// A part of the page painted as one, for what is at a point to be
 /// found in the order it is painted (`page.hit`): the root, or a layer -
 /// a box, or an inline box's part of its block's lines - within its
@@ -1399,6 +1414,10 @@ pub const Painter = struct {
     /// where a walk has come.
     links: List(Link) = .{},
     walk: List(Link) = .{},
+    /// The resizers painted after a layer in them rather than with their
+    /// scroll containers (`Overlay`), of the stacking contexts being
+    /// painted.
+    overlays: List(Overlay) = .{},
     /// The parts painted as one, in order, and their links, for finding
     /// what is at a point; none kept where these are null.
     units: ?*List(Unit) = null,
@@ -1478,6 +1497,7 @@ pub const Painter = struct {
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
         p.walk.deinit(p.memory);
+        p.overlays.deinit(p.memory);
         p.outlines.deinit(p.memory);
         p.floating.deinit(p.memory);
         p.layered.deinit(p.memory);
@@ -2920,6 +2940,8 @@ pub const Painter = struct {
     /// inline box's is its part of its block's lines.
     fn context(p: *Painter, box: *const Box, x: i32, y: i32, lines_of: ?*const Box) Error!void {
         const mark = p.links.len;
+        const overlays_from = p.overlays.len;
+        defer p.overlays.len = overlays_from;
         const outlined = p.outlines.len;
         var layers: List(Layer) = .{};
         defer layers.deinit(p.memory);
@@ -2947,10 +2969,64 @@ pub const Painter = struct {
             if (box.part != .table) try p.content(box, x, y);
         }
         try p.drawOutlines(outlined);
-        for (all) |l| if (l.z == 0) try p.paintLayer(l);
-        for (all) |l| if (l.z > 0) try p.paintLayer(l);
+        for (all) |l| if (l.z == 0) try p.layerAndOverlays(l, overlays_from);
+        for (all) |l| if (l.z > 0) try p.layerAndOverlays(l, overlays_from);
         if (lines_of == null) try p.bars(box, x, y);
         p.links.len = mark;
+    }
+
+    /// A layer, then the resizers painted after it (`Overlay`), of
+    /// those its context keeps from `from` on.
+    fn layerAndOverlays(p: *Painter, l: Layer, from: usize) Error!void {
+        try p.paintLayer(l);
+        var i = from;
+        while (i < p.overlays.len) : (i += 1) {
+            const o = p.overlays.items()[i];
+            if (o.after != l.order) continue;
+            const chain = p.links.items()[o.chain[0]..][0..o.chain[1]];
+            var kept: [most_links]Link = undefined;
+            const n = @min(chain.len, most_links);
+            @memcpy(kept[0..n], chain[0..n]);
+            for (kept[0..n]) |link| try p.openLink(link);
+            try p.grip(o.box, o.box.scroll.?, o.x, o.y);
+            var k = n;
+            while (k > 0) {
+                k -= 1;
+                try p.closeLink(kept[k]);
+            }
+        }
+    }
+
+    /// Whether a box's resizer is all it shows of its controls, over
+    /// what it holds: it scrolls, shows no bars, resizes (`Overlay`).
+    fn overlaid(box: *const Box) bool {
+        const s = box.scroll orelse return false;
+        return !box.flags.hidden and box.style.ui.resize != .none and s.bar_v == 0 and s.bar_h == 0;
+    }
+
+    /// The resizer of `box`, a scroll container whose walk was kept as
+    /// `chain`, painted after the last of `layers` - those collected in
+    /// it - its stacking context paints that is in it and not under
+    /// it: of a `z-index` not below 0, its links through `box`'s.
+    fn overlayAfter(p: *Painter, layers: []const Layer, box: *const Box, x: i32, y: i32, chain: [2]usize) Error!void {
+        var last: ?Layer = null;
+        for (layers) |l| {
+            if (l.z < 0 or l.box.flags.top_layer) continue;
+            const within = for (p.links.items()[l.chain[0]..][0..l.chain[1]]) |link| {
+                if (link.box == box) break true;
+            } else false;
+            if (!within) continue;
+            if (last == null or l.z >= last.?.z) last = l;
+        }
+        const after = last orelse return;
+        try p.overlays.append(p.memory, .{ .box = box, .after = after.order, .x = x, .y = y, .chain = chain });
+    }
+
+    /// The walk so far, kept among the chains (`links`).
+    fn keepWalk(p: *Painter) Error![2]usize {
+        const start = p.links.len;
+        try p.links.appendSlice(p.memory, p.walk.items());
+        return .{ start, p.links.len - start };
     }
 
     /// A box painted whole, as if it made a stacking context, but for
@@ -3337,12 +3413,17 @@ pub const Painter = struct {
                 // context: within its chain, and its clip.
                 p.walk.len = 0;
                 try p.walk.appendSlice(p.memory, p.links.items()[chain[0]..][0..chain[1]]);
+                const first = out.len;
                 if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
                 try p.collect(out, c, if (inline_) container else c, cx, cy);
+                if (!inline_ and overlaid(c)) try p.overlayAfter(out.items()[first..], c, at[0], at[1], chain);
                 continue;
             }
+            const first = out.len;
+            const kept: ?[2]usize = if (!inline_ and overlaid(c)) try p.keepWalk() else null;
             if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
             try p.collect(out, c, if (inline_) container else c, cx, cy);
+            if (kept) |k| try p.overlayAfter(out.items()[first..], c, at[0], at[1], k);
         }
     }
 
@@ -3510,11 +3591,16 @@ pub const Painter = struct {
 
     /// A scroll container's bars, where it shows them: each its track
     /// and its thumb, in `scrollbar-color`'s or the system's colours,
-    /// and the corner where the two meet.
+    /// and the corner where the two meet; then its resizer (`grip`).
     fn bars(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const s = box.scroll orelse return;
         if (box.flags.hidden) return;
-        if (s.bar_v == 0 and s.bar_h == 0) return;
+        if (s.bar_v > 0 or s.bar_h > 0) try p.barsOf(box, s, x, y);
+        for (p.overlays.items()) |o| if (o.box == box) return;
+        try p.grip(box, s, x, y);
+    }
+
+    fn barsOf(p: *Painter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) Error!void {
         const st = box.style.layout;
         const track: u32 = if (st.scrollbar_color_auto) 0xFFF1F1F1 else colourOf(box.style, st.scrollbar_track);
         const thumb: u32 = if (st.scrollbar_color_auto) 0xFFC1C1C1 else colourOf(box.style, st.scrollbar_thumb);
@@ -3533,6 +3619,40 @@ pub const Painter = struct {
         if (s.bar_v > 0 and s.bar_h > 0) {
             const bx = if (s.bar_left) px - s.bar_v else px + port[2];
             try p.rect(box, bx, py + port[3], s.bar_v, s.bar_h, track);
+        }
+    }
+
+    /// A scroll container's resizer, where its `resize` gives it one
+    /// (CSS UI 4's 5.1), drawn as Blink draws its own (its
+    /// `DrawPlatformResizerImage`, as Chrome draws it at one pixel to
+    /// the pixel): two lines across the corner of its padding box where
+    /// its bars meet - bottom right; bottom left where its vertical bar
+    /// is on the left -, from 3 pixels in, 7 and 3 pixels long, of black
+    /// at 60%, each with a line of white at 60% under it, to be seen on
+    /// a dark ground as on a light one; whichever way it resizes. Not
+    /// beside one bar alone, which Blink shortens to make the corner.
+    fn grip(p: *Painter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) Error!void {
+        if (box.style.ui.resize == .none) return;
+        if ((s.bar_v > 0) != (s.bar_h > 0)) return;
+        const u = seam.unit;
+        const port = box.scrollport();
+        const foot = snapped(y + port[1] + port[3] + s.bar_h);
+        const edge = if (s.bar_left) snapped(x + port[0] - s.bar_v) else snapped(x + port[0] + port[2] + s.bar_v);
+        // Each from its end at the corner's side, `up` pixels up from its
+        // bottom, down a pixel for each across.
+        const Line = struct { up: i32, length: i32, colour: u32 };
+        const strokes = [_]Line{
+            .{ .up = 9, .length = 7, .colour = 0x99000000 },
+            .{ .up = 5, .length = 3, .colour = 0x99000000 },
+            .{ .up = 8, .length = 6, .colour = 0x99FFFFFF },
+            .{ .up = 4, .length = 2, .colour = 0x99FFFFFF },
+        };
+        for (strokes) |l| {
+            var i: i32 = 0;
+            while (i < l.length) : (i += 1) {
+                const at = if (s.bar_left) edge + (2 + i) * u else edge - (3 + i) * u;
+                try p.rect(box, at, foot - (l.up - i) * u, u, u, l.colour);
+            }
         }
     }
 

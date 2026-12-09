@@ -2815,6 +2815,76 @@ test "forms used: the focus shown (1.42) as Blink shows it - after Tab and after
     try testing.expect(ringOf(&laid, "n", 0xFF101010) == null);
 }
 
+test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines across its padding box's corner from 3 pixels in, black at 60% with white under them -, bottom left right to left, a textarea's, between two bars, over a layer in it; none for resize: none or beside one bar" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { position: absolute; width: 100px; height: 60px; overflow: hidden; resize: both }</style>
+        \\<div id=a style="left: 20px; top: 20px"></div>
+        \\<div id=b style="left: 160px; top: 20px; border: 5px solid blue"></div>
+        \\<div id=r style="left: 300px; top: 20px; direction: rtl"></div>
+        \\<div id=n style="left: 440px; top: 20px; resize: none"></div>
+        \\<div id=v style="left: 20px; top: 120px; overflow: auto"><p style="height: 200px; margin: 0"></p></div>
+        \\<div id=w style="left: 160px; top: 120px; overflow: scroll"></div>
+        \\<textarea id=t style="position: absolute; left: 300px; top: 120px"></textarea>
+        \\<div id=o style="left: 440px; top: 120px; overflow: auto"><div id=oc style="position: static; width: 100%; height: 100%; background: yellow; will-change: transform"></div></div>
+    , 600, 300);
+    defer laid.deinit();
+    const dark: u32 = 0x99000000;
+    const light: u32 = 0x99FFFFFF;
+    const Grip = struct {
+        fn count(l: *Laid, id: []const u8, colour: u32) usize {
+            var n: usize = 0;
+            for (l.page.display.items()) |item| {
+                if (item.kind == .rect and item.box.node == byId(l, id) and item.colour == colour and px(item.width) == 1 and px(item.height) == 1) n += 1;
+            }
+            return n;
+        }
+        fn has(l: *Laid, id: []const u8, colour: u32, x: i32, y: i32) bool {
+            for (l.page.display.items()) |item| {
+                if (item.kind == .rect and item.box.node == byId(l, id) and item.colour == colour and px(item.x) == x and px(item.y) == y) return true;
+            }
+            return false;
+        }
+        /// Both lines of both colours, from the corner (`x`, `y`) -
+        /// the padding box's bottom right, its bottom left for `left`.
+        fn expect(l: *Laid, id: []const u8, x: i32, y: i32, left: bool) !void {
+            try testing.expectEqual(@as(usize, 10), count(l, id, dark));
+            try testing.expectEqual(@as(usize, 8), count(l, id, light));
+            const Line = struct { up: i32, length: i32, colour: u32 };
+            for ([_]Line{ .{ .up = 9, .length = 7, .colour = dark }, .{ .up = 5, .length = 3, .colour = dark }, .{ .up = 8, .length = 6, .colour = light }, .{ .up = 4, .length = 2, .colour = light } }) |line| {
+                var i: i32 = 0;
+                while (i < line.length) : (i += 1) {
+                    const at = if (left) x + 2 + i else x - 3 - i;
+                    try testing.expect(has(l, id, line.colour, at, y - line.up + i));
+                }
+            }
+        }
+    };
+    try Grip.expect(&laid, "a", 120, 80, false);
+    // Within its border.
+    try Grip.expect(&laid, "b", 265, 85, false);
+    // Right to left: at its bottom left, its lines turned.
+    try Grip.expect(&laid, "r", 300, 80, true);
+    // In the corner between two bars, of the padding box.
+    try Grip.expect(&laid, "w", 260, 180, false);
+    // A textarea's, of the system's sheet.
+    const t = laid.page.nodeBox(byId(&laid, "t")).?;
+    try Grip.expect(&laid, "t", px(t.x + t.width) - 1, px(t.y + t.height) - 1, false);
+    // None: no resize; beside one bar, which leaves no corner yet.
+    try testing.expectEqual(@as(usize, 0), Grip.count(&laid, "n", dark));
+    try testing.expectEqual(@as(usize, 0), Grip.count(&laid, "v", dark));
+    // Over a layer in it - a box with will-change: transform -, painted
+    // after it, as Blink reorders it (wpt css-ui/resize-child-will-change-transform).
+    try Grip.expect(&laid, "o", 540, 180, false);
+    var yellow: ?usize = null;
+    var grip: ?usize = null;
+    for (laid.page.display.items(), 0..) |item, i| {
+        if (item.kind == .rect and item.box.node == byId(&laid, "oc") and item.colour == 0xFFFFFF00) yellow = i;
+        if (item.kind == .rect and item.box.node == byId(&laid, "o") and item.colour == dark and grip == null) grip = i;
+    }
+    try testing.expect(yellow.? < grip.?);
+}
+
 test "forms used: Tab to a textarea (1.42) - the caret at its start the first time, then where it was left, with its mark, as Blink brings them back; at its end after the program's value; a line of text all marked" {
     var laid: Laid = undefined;
     try laid.init(
@@ -5205,9 +5275,9 @@ test "text marked by the pointer (1.36): a textarea's paragraph with its line br
         if (item.kind == .rect and item.box.node == t and item.x == r.x + 32 * seam.unit and item.width == 5 * seam.unit) newline = item;
     }
     try testing.expect(newline != null);
-    // And no caret while text is marked.
+    // And no caret while text is marked - its resizer's pixels aside.
     for (laid.page.display.items()) |item| {
-        try testing.expect(!(item.kind == .rect and item.box.node == t and item.width == seam.unit));
+        try testing.expect(!(item.kind == .rect and item.box.node == t and item.width == seam.unit and item.height > seam.unit));
     }
     at = line(r, 1, 2);
     _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);

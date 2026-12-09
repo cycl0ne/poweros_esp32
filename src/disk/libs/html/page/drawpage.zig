@@ -164,6 +164,12 @@ comptime {
 /// and laid down together, back to front as the eye sees them, a plane
 /// that crosses another cut where they meet. A clip path or a mask
 /// under a transform with depth is not drawn (not yet).
+/// Since 1.43 a box that scrolls and may be resized (`resize`, a
+/// `<textarea>` by the system's sheet) draws its resizer as Blink draws
+/// it: two short lines across the corner of its padding box, bottom
+/// right - bottom left where its vertical bar is on the left -, dark
+/// over light, over what it holds, a box of its own in it too; not
+/// beside one scroll bar alone (not yet).
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 /// pen, mode, font, clip, spacing, smoothing and text direction are as
 /// they were after the call. A page not laid out, or whose last layout ran out of
