@@ -166,6 +166,7 @@ pub const translated_strings = [_]Translated{
     .{ .descriptor = "commodities/emoji/emoji.cd", .translations = "commodities/emoji/catalogs", .name = "Commodities/Emoji.catalog", .except = &not_emoji },
     .{ .descriptor = "libs/anvil/anvil.cd", .translations = "libs/anvil/catalogs", .name = "sys/anvil.catalog" },
     .{ .descriptor = "libs/http/http.cd", .translations = "libs/http/catalogs", .name = "sys/http.catalog" },
+    .{ .descriptor = "libs/regexp/regexp.cd", .translations = "libs/regexp/catalogs", .name = "sys/regexp.catalog" },
     .{ .descriptor = "installer/installer.cd", .translations = "installer/catalogs", .name = "Installer.catalog", .wide = true },
 };
 
@@ -376,6 +377,7 @@ const modules = [_]Program{
     .{ .disk = "libs/crypto.library", .source = "libs/crypto/crypto.zig", .name = "crypto.library", .set = .net },
     .{ .disk = "libs/compression.library", .source = "libs/compression/compression.zig", .name = "compression.library" },
     .{ .disk = "libs/json.library", .source = "libs/json/json.zig", .name = "json.library", .set = .gui },
+    .{ .disk = "libs/regexp.library", .source = "libs/regexp/regexp.zig", .name = "regexp.library", .set = .gui, .strings = "libs/regexp/regexp.cd", .strings_as = "regexp_strings", .catalog = "sys/regexp.catalog" },
     .{ .disk = "libs/http.library", .source = "libs/http/http.zig", .name = "http.library", .set = .net, .strings = "libs/http/http.cd", .strings_as = "http_strings", .catalog = "sys/http.catalog" },
     .{ .disk = "libs/rdb.library", .source = "libs/rdb/rdb.zig", .name = "rdb.library", .set = .storage },
     .{ .disk = "libs/usb.library", .source = "libs/usb/usb.zig", .name = "usb.library", .set = .usb },
@@ -758,6 +760,7 @@ const path_sets = [_]struct { []const u8, Set }{
     // The system's own catalogs, by their module.
     .{ "sys/anvil", .gui },
     .{ "sys/http", .net },
+    .{ "sys/regexp", .gui },
 };
 
 /// Whether `program` is built for `chip`. The lists name a program by its

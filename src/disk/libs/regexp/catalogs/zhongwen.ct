@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language zhongwen
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Chinese, simplified: a clause without its full stop. A
+; draft: it waits for a reader of Chinese to go through it.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+内存不足
+MSG_BREAK
+已停止
+MSG_END
+模式在转义、类或组的内部结束
+MSG_ESCAPE
+不代表任何内容的转义
+MSG_CLASS
+类在该处不能包含的字符或运算
+MSG_RANGE
+在开始之前就结束、或一端为类的类范围
+MSG_STRINGS
+取反的类中含有字符串
+MSG_PROPERTY
+没有这样的 Unicode 属性，或此 ROM 中没有集合
+MSG_REPEAT
+没有可重复内容的量词
+MSG_COUNT
+未写完整或小于起始值的计数
+MSG_SYNTAX
+单独出现的方括号或花括号
+MSG_GROUP
+"(?" 之后没有可开始组的内容
+MSG_MODIFIER
+修饰符重复、缺失或同时被添加和移除
+MSG_NAME
+无效、重复使用或未指向任何组的组名
+MSG_BACKREF
+超出组范围的反向引用
+MSG_GROUPS
+超过 255 个组
+MSG_NESTING
+组或类嵌套过深
+MSG_PAREN
+没有配对的括号
+MSG_QUANTIFIERS
+量词嵌套过深
+MSG_BRACE
+缺少花括号的 "\\p" 或 "\\q"
+MSG_SIZE
+模式过大
+MSG_UNKNOWN
+模式失败 (%d)

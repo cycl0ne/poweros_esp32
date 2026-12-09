@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language nihongo
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Japanese: a clause without its full stop. A
+; draft: it waits for a reader of Japanese to go through it.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+メモリがありません
+MSG_BREAK
+中止されました
+MSG_END
+パターンがエスケープ、クラスまたはグループの途中で終わっています
+MSG_ESCAPE
+何も表さないエスケープ
+MSG_CLASS
+その位置のクラスに置けない文字または演算
+MSG_RANGE
+始まる前に終わる、または端にクラスのあるクラスの範囲
+MSG_STRINGS
+反転したクラスの中の文字列
+MSG_PROPERTY
+そのような Unicode プロパティはありません、またはこの ROM に集合がありません
+MSG_REPEAT
+繰り返す対象のない量指定子
+MSG_COUNT
+書き切られていない、または始まりより小さい回数
+MSG_SYNTAX
+単独の角括弧または波括弧
+MSG_GROUP
+グループを始めるものが続かない "(?"
+MSG_MODIFIER
+修飾子の重複、欠落、または追加と削除の同時指定
+MSG_NAME
+名前でない、二度使われた、またはどのグループも指さないグループ名
+MSG_BACKREF
+グループの範囲を超えた後方参照
+MSG_GROUPS
+255 を超えるグループ
+MSG_NESTING
+入れ子が深すぎるグループまたはクラス
+MSG_PAREN
+対になる括弧のない括弧
+MSG_QUANTIFIERS
+入れ子が深すぎる量指定子
+MSG_BRACE
+波括弧のない "\\p" または "\\q"
+MSG_SIZE
+パターンが大きすぎます
+MSG_UNKNOWN
+パターンが失敗しました (%d)

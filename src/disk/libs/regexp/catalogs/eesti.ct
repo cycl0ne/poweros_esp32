@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language eesti
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Estonian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+mälu pole
+MSG_BREAK
+peatatud
+MSG_END
+muster lõpeb paojada, klassi või rühma sees
+MSG_ESCAPE
+paojada, mis ei tähenda midagi
+MSG_CLASS
+märk või tehe, mida klassil seal olla ei saa
+MSG_RANGE
+klassi vahemik, mis lõpeb enne algust või mille otsas on klass
+MSG_STRINGS
+stringid ümberpööratud klassis
+MSG_PROPERTY
+sellist Unicode'i omadust pole või selles ROM-is pole hulki
+MSG_REPEAT
+kvantor, millel pole midagi korrata
+MSG_COUNT
+arv, mis pole täielikult kirjutatud või lõpeb allpool algust
+MSG_SYNTAX
+üksik nurksulg või looksulg
+MSG_GROUP
+"(?", millele ei järgne midagi, millega rühm algab
+MSG_MODIFIER
+modifikaatorid korduvad, puuduvad või on korraga lisatud ja eemaldatud
+MSG_NAME
+rühma nimi, mis pole nimi, on kasutusel kaks korda või ei nimeta ühtki rühma
+MSG_BACKREF
+tagasiviide rühmadest kaugemale
+MSG_GROUPS
+üle 255 rühma
+MSG_NESTING
+rühmad või klassid liiga sügavalt üksteise sees
+MSG_PAREN
+sulg ilma oma paarilise
+MSG_QUANTIFIERS
+kvantorid liiga sügavalt üksteise sees
+MSG_BRACE
+"\\p" või "\\q" ilma oma looksulgudeta
+MSG_SIZE
+muster on liiga suur
+MSG_UNKNOWN
+muster ebaõnnestus (%d)

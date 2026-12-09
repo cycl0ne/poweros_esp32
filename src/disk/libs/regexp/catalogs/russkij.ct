@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language russkij
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Russian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+нет памяти
+MSG_BREAK
+остановлено
+MSG_END
+шаблон заканчивается внутри escape-последовательности, класса или группы
+MSG_ESCAPE
+escape-последовательность, которая ничего не означает
+MSG_CLASS
+символ или операция, которых не может быть в классе в этом месте
+MSG_RANGE
+диапазон класса, который заканчивается раньше начала или имеет класс на краю
+MSG_STRINGS
+строки в инвертированном классе
+MSG_PROPERTY
+нет такого свойства Unicode, или в этом ROM нет множеств
+MSG_REPEAT
+квантификатор, которому нечего повторять
+MSG_COUNT
+количество, записанное не полностью или заканчивающееся ниже своего начала
+MSG_SYNTAX
+одиночная квадратная или фигурная скобка
+MSG_GROUP
+"(?", за которым нет ничего, с чего начинается группа
+MSG_MODIFIER
+модификаторы повторены, отсутствуют или одновременно добавлены и убраны
+MSG_NAME
+имя группы, которое не является именем, использовано дважды или не называет ни одной группы
+MSG_BACKREF
+обратная ссылка за пределы групп
+MSG_GROUPS
+больше 255 групп
+MSG_NESTING
+группы или классы вложены слишком глубоко
+MSG_PAREN
+скобка без пары
+MSG_QUANTIFIERS
+квантификаторы вложены слишком глубоко
+MSG_BRACE
+"\\p" или "\\q" без фигурных скобок
+MSG_SIZE
+шаблон слишком велик
+MSG_UNKNOWN
+шаблон не удался (%d)

@@ -1,0 +1,275 @@
+TABLE OF CONTENTS
+
+regexp.library/CompileRegExp
+regexp.library/CountRegExpGroups
+regexp.library/Fault
+regexp.library/FreeRegExp
+regexp.library/GetRegExpGroupName
+regexp.library/CompileRegExp                      regexp.library/CompileRegExp
+
+   NAME
+	CompileRegExp -- Compiles a regular expression.
+
+   SYNOPSIS
+	    fn CompileRegExp(base: *RegExpBase, pattern: [*]const u8, length: usize, flags: u32, report: ?*regexp.Error) ?*regexp.RegExp
+
+   SINCE
+	1.0. LVO -20.
+
+   INPUTS
+	- `pattern`: the pattern, UTF-8, in ECMAScript's syntax, without the
+	  slashes around it; it needs no NUL at its end.
+	- `length`: its length in bytes.
+	- `flags`: `REGEXPF_IGNORECASE`, `REGEXPF_MULTILINE`,
+	  `REGEXPF_DOTALL`, `REGEXPF_UNICODE`, `REGEXPF_UNICODESETS`,
+	  `REGEXPF_STICKY`, or none.
+	- `report`: filled in with why and where compiling stopped, or with
+	  `REGEXPERR_OK`; null when that is not wanted.
+
+   RESULT
+	The compiled pattern; null when it is not one or there was no memory,
+	`report` saying which (`REGEXPERR_*`) and the byte of the pattern
+	where.
+
+   BEHAVIOR
+	The syntax is ECMAScript's, with its annex B where neither
+	`REGEXPF_UNICODE` nor `REGEXPF_UNICODESETS` is given: a `{` or `]` that
+	starts nothing is itself, `\8` is `8`, `\1` past the groups an octal
+	escape, and an escape of a letter that has no meaning the letter. With
+	either, those are errors, `\u{...}` and `\p{...}` are read, and an
+	escaped surrogate pair is one character. `REGEXPF_UNICODESETS` adds
+	classes inside classes, `&&` and `--` between them, `\q{...}` and the
+	properties of strings. A character above U+FFFF is one character with
+	or without them.
+
+	`(?i:...)`, `(?-i:...)` and the like set `i`, `m` and `s` for their
+	inside. A group may be named once in each alternative. A pattern has
+	at most 255 groups, the whole match counted.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no - it allocates.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The pattern stays the caller's and may go once the call answers. The
+	compiled pattern is the caller's, given back with `FreeRegExp`; it is
+	only read after this, so any number of tasks may match with it at
+	once.
+
+   NOTES
+	The parser goes down a level of the stack for each group or class
+	inside another, and stops with `REGEXPERR_NESTING` before it would
+	take the last 8 KiB of the task's stack.
+
+	`\p{...}` needs the sets of unicode.library, which only the 64-bit
+	machines' ROMs have: elsewhere it is `REGEXPERR_PROPERTY`.
+
+   BUGS
+	A group name used in two alternatives is taken as used twice where
+	both can match only when the second follows the first in the same
+	alternative: `(?:(?<a>x)|y)(?<a>z)` compiles.
+
+   SEE ALSO
+	`FreeRegExp`, `CountRegExpGroups`, `GetRegExpGroupName`, `Fault`
+
+   EXAMPLES
+	    const pattern = "(?<year>\\d{4})-(?<month>\\d{2})";
+	    var report = regexp.Error{};
+	    const re = rb.CompileRegExp(pattern.ptr, pattern.len, regexp.REGEXPF_UNICODE, &report) orelse {
+	        // report.code and report.offset say why and where
+	        return;
+	    };
+	    defer rb.FreeRegExp(re);
+regexp.library/CountRegExpGroups              regexp.library/CountRegExpGroups
+
+   NAME
+	CountRegExpGroups -- Tells how many groups a pattern has, the whole match counted.
+
+   SYNOPSIS
+	    fn CountRegExpGroups(base: *RegExpBase, re: *const regexp.RegExp) u32
+
+   SINCE
+	1.0. LVO -28.
+
+   INPUTS
+	- `re`: a compiled pattern.
+
+   RESULT
+	The groups, 1 to 255: the whole match, group 0, and each `(...)` and
+	`(?<name>...)` of the pattern, numbered by their `(` from the left.
+
+   BEHAVIOR
+	Read from the pattern's header.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes - it reads the pattern only.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing changes hands.
+
+   NOTES
+	It is the number of `Capture`s a match fills in.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetRegExpGroupName`, `CompileRegExp`
+
+   EXAMPLES
+	    const groups = rb.CountRegExpGroups(re); // 3 for "(a)(?<b>b)"
+regexp.library/Fault                                      regexp.library/Fault
+
+   NAME
+	Fault -- Puts what a regexp.library error means into a buffer, in the user's language.
+
+   SYNOPSIS
+	    fn Fault(base: *RegExpBase, code: i32, header: ?[*:0]const u8, buffer: [*]u8, length: u32) i32
+
+   SINCE
+	1.0. LVO -36.
+
+   INPUTS
+	- `code`: a REGEXPERR_*, as `CompileRegExp` put it into its report;
+	  negative as a match answers it is taken the same.
+	- `header`: put before the words with ": " after it, such as the
+	  program's name; null for none.
+	- `buffer`: where the words go.
+	- `length`: the buffer's size in bytes, the NUL included.
+
+   RESULT
+	The length of what was put into the buffer, the NUL not counted. 0
+	for REGEXPERR_OK or a `length` of 0.
+
+   BEHAVIOR
+	The words are a clause without its full stop, in lower case:
+	`a quantifier with nothing to repeat`, or `Search: a quantifier with
+	nothing to repeat` with a header. A code that is no REGEXPERR_* gives
+	`the pattern failed (<code>)`. The whole is cut to `length - 1` bytes,
+	before a character rather than inside it, and ended with a NUL.
+
+	The words are those of `sys/regexp.catalog` in the language the
+	locale prefers, where locale.library and a catalog are there, and
+	English otherwise.
+
+   CONTEXT
+	- Waits: yes, while locale.library and the catalog are opened.
+	- Interrupts: no.
+	- Locks: no spinlock may be held.
+	- Process: yes - the catalog is a file.
+
+   OWNERSHIP
+	The buffer is the caller's. Nothing is kept.
+
+   NOTES
+	Where in the pattern compiling stopped is the report's `offset`; the
+	words do not say it.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`CompileRegExp`, dos.library `Fault`
+
+   EXAMPLES
+	    var report = regexp.Error{};
+	    const re = rb.CompileRegExp(pattern, len, 0, &report) orelse {
+	        var why: [128]u8 = undefined;
+	        _ = rb.Fault(report.code, "Search", &why, why.len);
+	        _ = dos.Printf(dl, "%s at byte %lu\n", .{ @as([*:0]const u8, @ptrCast(&why)), @as(u64, report.offset) });
+	        return dos.RETURN_ERROR;
+	    };
+regexp.library/FreeRegExp                            regexp.library/FreeRegExp
+
+   NAME
+	FreeRegExp -- Gives a compiled pattern back.
+
+   SYNOPSIS
+	    fn FreeRegExp(base: *RegExpBase, re: ?*regexp.RegExp) void
+
+   SINCE
+	1.0. LVO -24.
+
+   INPUTS
+	- `re`: what `CompileRegExp` made, or null.
+
+   RESULT
+	None.
+
+   BEHAVIOR
+	The pattern's block goes back to exec. Null does nothing.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The pattern is gone: no match may be running with it, nor start.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`CompileRegExp`
+
+   EXAMPLES
+	    const re = rb.CompileRegExp(pattern.ptr, pattern.len, 0, null) orelse return;
+	    defer rb.FreeRegExp(re);
+regexp.library/GetRegExpGroupName            regexp.library/GetRegExpGroupName
+
+   NAME
+	GetRegExpGroupName -- Gives a group's name.
+
+   SYNOPSIS
+	    fn GetRegExpGroupName(base: *RegExpBase, re: *const regexp.RegExp, index: u32) ?[*:0]const u8
+
+   SINCE
+	1.0. LVO -32.
+
+   INPUTS
+	- `re`: a compiled pattern.
+	- `index`: the group, from 1; 0 is the whole match.
+
+   RESULT
+	The name, UTF-8 with a NUL after it, as `(?<name>...)` gave it, its
+	`\u` escapes undone; null for a group without a name, for the whole
+	match, and past the last group.
+
+   BEHAVIOR
+	The names follow the pattern's program, in the order of the groups.
+	Two groups may have one name where they are in different
+	alternatives.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes - it reads the pattern only.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The name is the pattern's, there until `FreeRegExp`.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`CountRegExpGroups`, `CompileRegExp`
+
+   EXAMPLES
+	    var index: u32 = 1;
+	    while (index < rb.CountRegExpGroups(re)) : (index += 1) {
+	        if (rb.GetRegExpGroupName(re, index)) |name| _ = dos.Printf(dl, "%lu: %s\n", .{ @as(u64, index), name });
+	    }

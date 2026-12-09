@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT
+//! regexp.library's functions: regular expressions in ECMAScript's syntax,
+//! compiled once and matched against UTF-8 text by any task (sdk.regexp).
+//! Open it with OpenLibrary("regexp.library", 1).
+##include libs/regexp/regexp as regexp
+##basetype RegExpBase
+##name regexp.library
+##bias 4
+##public
+// Compiling
+/// A pattern of `length` bytes compiled; null, with `report` filled in, when it is not one or there is no memory.
+?*regexp.RegExp CompileRegExp([*]const u8 pattern, usize length, u32 flags, ?*regexp.Error report)
+/// A compiled pattern given back. Null does nothing.
+void FreeRegExp(?*regexp.RegExp re)
+// Groups
+/// How many groups a pattern has, the whole match counted.
+u32 CountRegExpGroups(*const regexp.RegExp re)
+/// Group `index`'s name, from 1; null for a group without one.
+?[*:0]const u8 GetRegExpGroupName(*const regexp.RegExp re, u32 index)
+// Errors
+/// What a REGEXPERR_* means, into `buffer` after `header` and ": "; the length written.
+i32 Fault(i32 code, ?[*:0]const u8 header, [*]u8 buffer, u32 length)
+##end

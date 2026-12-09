@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language gaeilge
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Irish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+níl aon chuimhne ann
+MSG_BREAK
+stoptha
+MSG_END
+críochnaíonn an patrún taobh istigh d'éalúchán, d'aicme nó de ghrúpa
+MSG_ESCAPE
+éalúchán nach seasann do rud ar bith
+MSG_CLASS
+carachtar nó oibríocht nach féidir le haicme a bheith aici ansin
+MSG_RANGE
+raon aicme a chríochnaíonn sula dtosaíonn sé, nó a bhfuil aicme ag ceann de
+MSG_STRINGS
+teaghráin in aicme inbhéartaithe
+MSG_PROPERTY
+níl a leithéid d'airí Unicode ann, nó níl tacair sa ROM seo
+MSG_REPEAT
+cainníochtóir gan aon rud le hathdhéanamh
+MSG_COUNT
+líon nach bhfuil scríofa go hiomlán, nó a chríochnaíonn faoina thús
+MSG_SYNTAX
+lúibín cearnach nó slabhrach ina aonar
+MSG_GROUP
+"(?" gan aon rud ina dhiaidh a thosaíonn grúpa leis
+MSG_MODIFIER
+mionathraitheoirí arís, ar iarraidh, nó curtha leis agus bainte araon
+MSG_NAME
+ainm grúpa nach ainm é, a úsáidtear faoi dhó, nó nach n-ainmníonn grúpa ar bith
+MSG_BACKREF
+cúltagairt thar na grúpaí
+MSG_GROUPS
+níos mó ná 255 grúpa
+MSG_NESTING
+grúpaí nó aicmí ródhomhain taobh istigh dá chéile
+MSG_PAREN
+lúibín gan a pháirtí
+MSG_QUANTIFIERS
+cainníochtóirí ródhomhain taobh istigh dá chéile
+MSG_BRACE
+"\\p" nó "\\q" gan a lúibíní slabhracha
+MSG_SIZE
+tá an patrún rómhór
+MSG_UNKNOWN
+theip ar an bpatrún (%d)

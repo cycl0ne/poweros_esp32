@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language magyar
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Hungarian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+nincs elég memória
+MSG_BREAK
+leállítva
+MSG_END
+a minta egy feloldójelsorozat, osztály vagy csoport belsejében ér véget
+MSG_ESCAPE
+feloldójelsorozat, amely semmit sem jelent
+MSG_CLASS
+karakter vagy művelet, amely ott nem lehet egy osztályban
+MSG_RANGE
+osztálytartomány, amely a kezdete előtt ér véget, vagy az egyik végén osztály áll
+MSG_STRINGS
+karakterláncok egy megfordított osztályban
+MSG_PROPERTY
+nincs ilyen Unicode-tulajdonság, vagy ebben a ROM-ban nincsenek halmazok
+MSG_REPEAT
+kvantor, amelynek nincs mit ismételnie
+MSG_COUNT
+darabszám, amely nincs teljesen kiírva, vagy a kezdete alatt ér véget
+MSG_SYNTAX
+magában álló szögletes vagy kapcsos zárójel
+MSG_GROUP
+"(?", amelyet semmi olyan nem követ, amivel csoport kezdődik
+MSG_MODIFIER
+módosítók ismételve, hiányoznak, vagy egyszerre hozzáadva és elvéve
+MSG_NAME
+csoportnév, amely nem név, kétszer szerepel, vagy egyetlen csoportot sem nevez meg
+MSG_BACKREF
+visszahivatkozás a csoportokon túlra
+MSG_GROUPS
+több mint 255 csoport
+MSG_NESTING
+túl mélyen egymásba ágyazott csoportok vagy osztályok
+MSG_PAREN
+zárójel a párja nélkül
+MSG_QUANTIFIERS
+túl mélyen egymásba ágyazott kvantorok
+MSG_BRACE
+"\\p" vagy "\\q" a kapcsos zárójelei nélkül
+MSG_SIZE
+a minta túl nagy
+MSG_UNKNOWN
+a minta hibás (%d)

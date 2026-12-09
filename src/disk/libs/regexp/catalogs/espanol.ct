@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language espanol
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Spanish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+no hay memoria
+MSG_BREAK
+detenido
+MSG_END
+el patrón termina dentro de un escape, una clase o un grupo
+MSG_ESCAPE
+un escape que no representa nada
+MSG_CLASS
+un carácter o una operación que una clase no puede tener ahí
+MSG_RANGE
+un rango de clase que termina antes de empezar, o que tiene una clase en un extremo
+MSG_STRINGS
+cadenas en una clase invertida
+MSG_PROPERTY
+no existe esa propiedad Unicode, o esta ROM no tiene conjuntos
+MSG_REPEAT
+un cuantificador sin nada que repetir
+MSG_COUNT
+una cuenta incompleta, o que termina por debajo de su inicio
+MSG_SYNTAX
+un corchete o una llave suelto
+MSG_GROUP
+"(?" seguido de nada con lo que empiece un grupo
+MSG_MODIFIER
+modificadores repetidos, ausentes, o añadidos y quitados a la vez
+MSG_NAME
+un nombre de grupo no válido, usado dos veces, o que no nombra ningún grupo
+MSG_BACKREF
+una referencia hacia atrás más allá de los grupos
+MSG_GROUPS
+más de 255 grupos
+MSG_NESTING
+grupos o clases anidados demasiado
+MSG_PAREN
+un paréntesis sin su pareja
+MSG_QUANTIFIERS
+cuantificadores anidados demasiado
+MSG_BRACE
+"\\p" o "\\q" sin sus llaves
+MSG_SIZE
+el patrón es demasiado grande
+MSG_UNKNOWN
+el patrón ha fallado (%d)

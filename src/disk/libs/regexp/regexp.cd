@@ -1,0 +1,54 @@
+; regexp.library's words for a pattern that did not compile or a match
+; that failed, as Fault writes them: a clause without its full stop, to
+; stand after "Program: " or inside a program's own sentence, so it
+; starts in lower case. regexp.library is built with these, and a
+; translation in LOCALE:Catalogs/<language>/sys/regexp.catalog stands in
+; for them. The values are put in by RawDoFmt, which takes them in order:
+; a translation keeps them so.
+#version 1
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM (1//)
+no memory
+MSG_BREAK (//)
+stopped
+MSG_END (//)
+the pattern ends inside an escape, a class or a group
+MSG_ESCAPE (//)
+an escape that stands for nothing
+MSG_CLASS (//)
+a character or an operation a class cannot have there
+MSG_RANGE (//)
+a class range that ends before it starts, or has a class at an end
+MSG_STRINGS (//)
+strings in a class that is inverted
+MSG_PROPERTY (//)
+no such Unicode property, or no sets in this ROM
+MSG_REPEAT (//)
+a quantifier with nothing to repeat
+MSG_COUNT (//)
+a count that is not written whole, or ends below its start
+MSG_SYNTAX (//)
+a bracket or a brace that stands alone
+MSG_GROUP (//)
+"(?" followed by nothing a group starts with
+MSG_MODIFIER (//)
+modifiers repeated, missing, or both added and taken away
+MSG_NAME (//)
+a group name that is not one, is used twice, or names no group
+MSG_BACKREF (//)
+a back reference past the groups
+MSG_GROUPS (//)
+more than 255 groups
+MSG_NESTING (//)
+groups or classes inside each other too deep
+MSG_PAREN (//)
+a parenthesis without its partner
+MSG_QUANTIFIERS (//)
+quantifiers inside each other too deep
+MSG_BRACE (//)
+"\\p" or "\\q" without its braces
+MSG_SIZE (//)
+the pattern is too large
+MSG_UNKNOWN (//)
+the pattern failed (%d)

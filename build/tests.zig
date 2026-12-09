@@ -167,10 +167,12 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The keymaps read the tables as they are compiled.
     disk_test_mod.addImport("unicode_tables", unicode_tables);
     // anvil.library's strings, which its files import as `strings`, and
-    // http.library's, which its own import as `http_strings`: the modules
-    // of the disk's tests that have a catalog.
+    // http.library's and regexp.library's, which their own import as
+    // `http_strings` and `regexp_strings`: the modules of the disk's tests
+    // that have a catalog.
     disk_test_mod.addImport("strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/anvil/anvil.cd"), "sys/anvil.catalog"));
     disk_test_mod.addImport("http_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/http/http.cd"), "sys/http.catalog"));
+    disk_test_mod.addImport("regexp_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/regexp/regexp.cd"), "sys/regexp.catalog"));
     // The rasterizer core: its own tests, and the module its test programs
     // import, for the scenes they draw (c/test/raster/reference.zig). A
     // file belongs to one module, so the core is tested on its own.

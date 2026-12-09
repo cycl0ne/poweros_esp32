@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language lietuviu
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Lithuanian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+nėra atminties
+MSG_BREAK
+sustabdyta
+MSG_END
+šablonas baigiasi pabėgimo sekoje, klasėje ar grupėje
+MSG_ESCAPE
+pabėgimo seka, kuri nieko nereiškia
+MSG_CLASS
+simbolis ar operacija, kurių klasė ten negali turėti
+MSG_RANGE
+klasės intervalas, kuris baigiasi prieš prasidėdamas arba turi klasę gale
+MSG_STRINGS
+eilutės apverstoje klasėje
+MSG_PROPERTY
+tokios Unicode savybės nėra, arba šiame ROM nėra aibių
+MSG_REPEAT
+kvantorius, neturintis ką kartoti
+MSG_COUNT
+skaičius, parašytas ne visas arba besibaigiantis žemiau savo pradžios
+MSG_SYNTAX
+vienas stovintis laužtinis ar riestinis skliaustas
+MSG_GROUP
+"(?", po kurio nėra nieko, kuo prasideda grupė
+MSG_MODIFIER
+modifikatoriai pakartoti, trūksta arba kartu pridėti ir pašalinti
+MSG_NAME
+grupės vardas, kuris nėra vardas, naudojamas du kartus arba nenurodo jokios grupės
+MSG_BACKREF
+atgalinė nuoroda už grupių ribų
+MSG_GROUPS
+daugiau nei 255 grupės
+MSG_NESTING
+grupės ar klasės per giliai viena kitoje
+MSG_PAREN
+skliaustas be savo poros
+MSG_QUANTIFIERS
+kvantoriai per giliai vienas kitame
+MSG_BRACE
+"\\p" ar "\\q" be riestinių skliaustų
+MSG_SIZE
+šablonas per didelis
+MSG_UNKNOWN
+šablonas nepavyko (%d)

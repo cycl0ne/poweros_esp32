@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language latviesu
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Latvian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+nav atmiņas
+MSG_BREAK
+apturēts
+MSG_END
+šablons beidzas atsoļa, klases vai grupas iekšpusē
+MSG_ESCAPE
+atsolis, kas neko neapzīmē
+MSG_CLASS
+rakstzīme vai darbība, ko klase tur nevar saturēt
+MSG_RANGE
+klases diapazons, kas beidzas pirms sākuma vai kura galā ir klase
+MSG_STRINGS
+virknes apgrieztā klasē
+MSG_PROPERTY
+šādas Unicode īpašības nav, vai šajā ROM nav kopu
+MSG_REPEAT
+kvantors bez nekā, ko atkārtot
+MSG_COUNT
+skaits, kas nav uzrakstīts pilnībā vai beidzas zem sava sākuma
+MSG_SYNTAX
+kvadrātiekava vai figūriekava, kas stāv viena
+MSG_GROUP
+"(?", kam neseko nekas, ar ko sākas grupa
+MSG_MODIFIER
+modifikatori atkārtoti, trūkst vai vienlaikus pievienoti un noņemti
+MSG_NAME
+grupas nosaukums, kas nav nosaukums, lietots divreiz vai nenosauc nevienu grupu
+MSG_BACKREF
+atpakaļnorāde ārpus grupām
+MSG_GROUPS
+vairāk nekā 255 grupas
+MSG_NESTING
+grupas vai klases pārāk dziļi cita citā
+MSG_PAREN
+iekava bez sava pāra
+MSG_QUANTIFIERS
+kvantori pārāk dziļi cits citā
+MSG_BRACE
+"\\p" vai "\\q" bez figūriekavām
+MSG_SIZE
+šablons ir pārāk liels
+MSG_UNKNOWN
+šablons neizdevās (%d)
