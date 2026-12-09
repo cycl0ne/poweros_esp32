@@ -113,6 +113,57 @@ pub const GRAPHICS_ALPHA_REVISION = 63;
 /// text stroked (`-webkit-text-stroke`); drawn without its stroke on
 /// graphics before it.
 pub const GRAPHICS_GLYPHS_REVISION = 64;
+/// Text set from its advances in 64ths of a pixel
+/// (`RPTAG_FractionalText`, `TextLength64`), measured and drawn as a
+/// browser sets it (1.50); in whole pixels on graphics before it.
+pub const GRAPHICS_FRACTIONAL_REVISION = 67;
+
+/// Whether graphics sets text from advances in 64ths of a pixel.
+pub fn fractional(gb: *GraphicsBase) bool {
+    const gfx = gb.lib();
+    return gfx.version != graphics.GRAPHICS_VERSION or gfx.revision >= GRAPHICS_FRACTIONAL_REVISION;
+}
+
+/// How far `text` moves the point on `rp`, in 64ths of a pixel: its
+/// advances unrounded where graphics sets them so (`TextLength64`),
+/// else its whole pixels.
+pub fn lengthOf(gb: *GraphicsBase, rp: *graphics.RastPort, text: []const u8) i32 {
+    if (text.len == 0) return 0;
+    if (fractional(gb)) return gb.TextLength64(rp, text.ptr, @intCast(text.len));
+    return gb.TextLength(rp, text.ptr, @intCast(text.len)) * seam.unit;
+}
+
+/// The whole pixel a RastPort's cursor goes to for a text drawn from
+/// `at`, in 64ths of a pixel: the one at or before it where graphics
+/// sets text from 64ths - the rest is the point's fraction past it
+/// (`placeFraction`) -, else the one `at` rounds to.
+pub fn cursorOf(gb: *GraphicsBase, at: i32) i32 {
+    return if (fractional(gb)) @divFloor(at, seam.unit) else pixels(at);
+}
+
+/// The 64ths of a pixel `rp`'s point stands past its cursor (`cursorOf`)
+/// for a text drawn from `at`, set (`RPTAG_TextFraction`, graphics 0.67):
+/// each glyph then lands on the pixel its place on the page rounds to,
+/// as a browser draws it (1.50). After `Move`, which sets it to 0;
+/// nothing on a graphics before 0.67.
+pub fn placeFraction(gb: *GraphicsBase, rp: *graphics.RastPort, at: i32) void {
+    if (!fractional(gb)) return;
+    gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = @intCast(@mod(at, seam.unit)) }, .{} });
+}
+
+/// `rp`'s point put `at` 64ths of a pixel along a line, on the row
+/// `baseline` (`cursorOf`, `placeFraction`).
+pub fn moveAlong(gb: *GraphicsBase, rp: *graphics.RastPort, at: i32, baseline: i32) void {
+    gb.Move(rp, cursorOf(gb, at), baseline);
+    placeFraction(gb, rp, at);
+}
+
+/// `rp`'s point put in the column `x`, `at` 64ths of a pixel down it
+/// (`cursorOf`, `placeFraction`).
+pub fn moveDown(gb: *GraphicsBase, rp: *graphics.RastPort, x: i32, at: i32) void {
+    gb.Move(rp, x, cursorOf(gb, at));
+    placeFraction(gb, rp, at);
+}
 
 /// A page as the library holds it.
 pub const Held = struct {
@@ -305,11 +356,13 @@ pub fn closeLibraries(h: *Held) void {
     sys.CloseLibrary(@ptrCast(@alignCast(h.cb)));
 }
 
-/// The RastPort text is measured on: a pixel of the Held's own.
+/// The RastPort text is measured on: a pixel of the Held's own, its
+/// text set from advances in 64ths (graphics.library 0.67, 1.50).
 pub fn makeMeasurer(h: *Held) bool {
     h.surface = .{ .pixels = @ptrCast(&h.pixel), .width = 1, .height = 1, .pitch = 4, .size_bytes = 4, .format = .bgra32 };
     const tags = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&h.surface) },
+        .{ .tag = graphics.RPTAG_FractionalText, .data = 1 },
         .{},
     };
     h.rp = h.gb.CreateRastPortTagList(&tags) orelse return false;
@@ -1056,9 +1109,10 @@ fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: sea
     return measure(h, @ptrCast(@alignCast(font)), text, spacing, rtl);
 }
 
-/// How far `text` moves the point in `face`, in 64ths: graphics' whole
-/// pixels, read from right to left where `rtl`; in a page's own font,
-/// each piece in its face.
+/// How far `text` moves the point in `face`, in 64ths: as graphics sets
+/// it - its advances in 64ths on graphics.library 0.67 (1.50), whole
+/// pixels before -, read from right to left where `rtl`; in a page's own
+/// font, each piece in its face.
 pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.none or text.len == 0) return 0;
     // Measured before in a face the page keeps: as it was (1.8).
@@ -1108,7 +1162,7 @@ pub fn measureIn(h: *Held, tf: *graphics.TextFont, soft: graphics.FontStyle, tex
         .{},
     };
     h.gb.SetRPAttrs(h.rp, &tags);
-    return h.gb.TextLength(h.rp, text.ptr, @intCast(text.len)) * seam.unit;
+    return lengthOf(h.gb, h.rp, text);
 }
 
 /// The bidirectional levels of `text` by truetypeshaping.library.

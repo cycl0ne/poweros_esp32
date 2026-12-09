@@ -20,7 +20,8 @@ const _text = @import("_text.zig");
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
 /// word spacing since 0.58 (counted as `Text` puts it), text read from
-/// right to left since 0.61, text in a column since 0.65. LVO -168.
+/// right to left since 0.61, text in a column since 0.65, text set from
+/// advances in 64ths since 0.67. LVO -168.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, text style, text direction and text
@@ -71,6 +72,12 @@ const _text = @import("_text.zig");
 /// below the point or, for a text read up the column, above it. A glyph
 /// of a fallback taller than the line, or upright and wider than it, is
 /// cut to that box as `Text` cuts it.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is measured as `Text` draws it from where its point stands:
+/// `width` the whole pixels from the column its start rounds to to the
+/// one its end rounds to, and `extent` from the cursor, past which the
+/// point stands by its fraction (`RPTAG_TextFraction`).
 ///
 /// Half-open like every rectangle here, so the height is `max_y - min_y`
 /// and there is no `+ 1` anywhere.
@@ -129,8 +136,9 @@ pub fn TextExtent(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
     }
     const height: i32 = font.image.height;
     const base: i32 = font.image.baseline;
-    // Read from right to left, the point is the text's right end.
-    const from: i32 = if (rtl) room.width else 0;
+    // Read from right to left, the point is the text's right end. Set
+    // from 64ths, it lies past the cursor by its fraction.
+    const from: i32 = (if (rtl) room.width else 0) - way.lead();
     out.* = .{
         .width = room.width,
         .height = height,

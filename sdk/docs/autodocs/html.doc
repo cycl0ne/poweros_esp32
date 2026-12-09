@@ -729,12 +729,20 @@ html.library/TargetText
 	over light, over what it holds, a box of its own in it too; not
 	beside one scroll bar alone (not yet).
 	Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-	pen, mode, font, clip, spacing, smoothing and text direction are as
-	they were after the call. A page not laid out, or whose last layout ran out of
-	memory, draws nothing.
+	pen, mode, font, clip, spacing, smoothing, text direction and
+	`RPTAG_FractionalText` are as they were after the call; its point is
+	left where the last text drawn ended. A page not laid out, or whose
+	last layout ran out of memory, draws nothing.
 
 	Every edge falls on a whole pixel as a browser puts it there, and
-	text is drawn by graphics in the fonts it was measured in.
+	text is drawn by graphics in the fonts it was measured in - since
+	1.50 on graphics.library 0.67 from its advances in 64ths
+	(`RPTAG_FractionalText`) and from where it starts on the page, the
+	cursor at the whole pixel before it and the rest the point's fraction
+	(`RPTAG_TextFraction`): each glyph at the whole pixel its place on
+	the page rounds to, as a browser draws it. A line with text read from
+	right to left is painted in the order its pieces stand, its
+	ellipsis among them, as Blink paints it in its visual order (1.50).
 
    CONTEXT
 	- Waits: no, but drawing text loads the glyphs it has not drawn

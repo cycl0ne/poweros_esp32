@@ -3225,9 +3225,14 @@ pub const Painter = struct {
         if (clip.width <= 0 or clip.height <= 0) return;
         const fixed = p.isFixed(box, bg, i);
         const origin = itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box);
-        const room = if (fixed)
+        const unsnapped = if (fixed)
             p.viewportArea()
         else if (scrolled) |a| a.scrolledInner(box, origin) else whole.inner(box, all_sides, origin);
+        // Sized and placed in that box snapped to whole pixels, as Blink
+        // sizes a background's tiles in its snapped positioning area: a
+        // gradient that fills a box of a fraction of a pixel has no edge
+        // finer than one, as its box's colour has none.
+        const room = snappedArea(unsnapped);
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
         const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{}, room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
@@ -5118,9 +5123,10 @@ pub const Painter = struct {
     }
 
     /// A block's lines: each line's inline boxes, text and inline
-    /// blocks, in order - but what is inside an inline box painted as a
-    /// layer of its own; with `only`, the `open` item of such a box,
-    /// what is inside it alone (`ownersOf`).
+    /// blocks, in order - in the order they stand where a line holds
+    /// text read from right to left (`visualOrder`) -, but what is inside
+    /// an inline box painted as a layer of its own; with `only`, the
+    /// `open` item of such a box, what is inside it alone (`ownersOf`).
     fn lines(p: *Painter, block: *const Box, x: i32, y: i32, only: ?u32) Error!void {
         const ls = block.lines orelse return;
         if (ls.frame.vertical()) return p.columnLines(block, ls, x, y, only);
@@ -5163,7 +5169,28 @@ pub const Painter = struct {
             // `::first-line`'s opacity: the line laid down as one.
             const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
                 try p.openFaded(block, block.line.?, cx, ly);
-            for (frags, ln.first..) |f, index| {
+            // A line with text read from right to left painted in the
+            // order its fragments stand, as Blink paints a line in its
+            // visual order: where two meet, what is painted later lies
+            // over the other as it does in a line of the same text not
+            // reordered.
+            var order: [most_in_order]u16 = undefined;
+            const in_order = visualOrder(frags, &order);
+            // The mark where the line is cut goes with it in that order,
+            // before what stands right of it; else after the line.
+            var marked = false;
+            for (0..frags.len) |k| {
+                const at: usize = if (in_order) |o| o[k] else k;
+                const f = frags[at];
+                const index = ln.first + at;
+                if (in_order != null and !marked and !faded and want == no_owner) {
+                    if (cut) |c| {
+                        if (c.x < f.x) {
+                            marked = true;
+                            try p.lineMark(c, block, line_style, cx, ly + ln.baseline);
+                        }
+                    }
+                }
                 // The box of a fragment a few on asked of memory now, so
                 // that it is at hand when its turn comes: what a line
                 // does for one is more than the processor looks ahead.
@@ -5261,13 +5288,17 @@ pub const Painter = struct {
                 }
             }
             if (faded) try p.add(.{ .kind = .ungroup, .box = block, .x = 0, .y = 0 });
-            if (want != no_owner) continue;
-            if (cut) |c| {
-                // In the block's font and colour, on the line's baseline.
-                if (block.flags.hidden or textHidden(line_style)) continue;
-                try p.addMark(c, block, line_style, cx + c.x, ly + ln.baseline);
-            }
+            if (want != no_owner or marked) continue;
+            if (cut) |c| try p.lineMark(c, block, line_style, cx, ly + ln.baseline);
         }
+    }
+
+    /// The mark a line is cut for (`cutLine`), in the block's font and
+    /// colour on the line's baseline, the line's content box's left at
+    /// `cx`.
+    fn lineMark(p: *Painter, c: Cut, block: *const Box, line_style: *const css.Style, cx: i32, baseline: i32) Error!void {
+        if (block.flags.hidden or textHidden(line_style)) return;
+        try p.addMark(c, block, line_style, cx + c.x, baseline);
     }
 
     /// Where a line is cut for `mark` - `block-ellipsis` or
@@ -5938,6 +5969,39 @@ fn underTransform(box: *const Box) bool {
 /// `v`, in 64ths, at the nearest whole pixel, the half up.
 fn snapped(v: i32) i32 {
     return @divFloor(v + seam.unit / 2, seam.unit) * seam.unit;
+}
+
+/// The most fragments of a line `visualOrder` puts in order.
+pub const most_in_order = 256;
+
+/// The order a line's fragments `frags` are painted in where some of
+/// its text is read from right to left - of a level of the bidirectional
+/// algorithm that is not 0 -: from the left, those that stand at the
+/// same place in the order they come, so an inline box before what is
+/// in it. Null for a line all of left to right, painted as it comes,
+/// and for one of more than `most_in_order` fragments.
+pub fn visualOrder(frags: []const box_mod.Fragment, order: *[most_in_order]u16) ?[]const u16 {
+    if (frags.len > most_in_order) return null;
+    for (frags) |f| {
+        if (f.level != 0) break;
+    } else return null;
+    const indices = order[0..frags.len];
+    for (indices, 0..) |*i, at| i.* = @intCast(at);
+    const Context = struct {
+        frags: []const box_mod.Fragment,
+        fn less(ctx: @This(), a: u16, b: u16) bool {
+            return ctx.frags[a].x < ctx.frags[b].x;
+        }
+    };
+    std.sort.insertion(u16, indices, Context{ .frags = frags }, Context.less);
+    return indices;
+}
+
+/// An area with its edges on the whole pixels they round to.
+fn snappedArea(a: Area) Area {
+    const x = snapped(a.x);
+    const y = snapped(a.y);
+    return .{ .x = x, .y = y, .width = snapped(a.x + a.width) - x, .height = snapped(a.y + a.height) - y };
 }
 
 fn along(repeat: css.Repeat, start: i32, length: i32, tile: i32, offset: i32) [2]i32 {

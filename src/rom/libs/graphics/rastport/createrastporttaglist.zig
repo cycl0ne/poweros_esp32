@@ -25,7 +25,8 @@ const surfaceFor = _rastport.surfaceFor;
 ///
 /// SINCE: 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 /// and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-/// 0.65. LVO -20.
+/// 0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
+/// LVO -20.
 ///
 /// INPUTS:
 /// - `tag_list` - what to make it on and what state to give it, or null
@@ -47,6 +48,10 @@ const surfaceFor = _rastport.surfaceFor;
 ///     each word separator; default 0.
 ///   - `RPTAG_TextOrientation` - along a line or down a column, default
 ///     `TEXTORIENT_HORIZONTAL`; a value it does not know is that.
+///   - `RPTAG_FractionalText` (`bool`) - its text set from advances in
+///     64ths of a pixel; default not.
+///   - `RPTAG_TextFraction` (`i32`, 0 to 63) - the 64ths of a pixel its
+///     point stands past the cursor; default 0, as any other value.
 ///
 ///   The first of Surface, BitMap and Board that is present wins; with
 ///   none of them the View is used.
@@ -192,6 +197,8 @@ pub fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastP
         .text_orientation = orientationOf(ub.GetTagData(graphics.RPTAG_TextOrientation, graphics.TEXTORIENT_HORIZONTAL, tags)),
         .letter_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_LetterSpacing, 0, tags)))),
         .word_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_WordSpacing, 0, tags)))),
+        .fractional_text = ub.GetTagData(graphics.RPTAG_FractionalText, 0, tags) != 0,
+        .text_fraction = fractionOf(ub.GetTagData(graphics.RPTAG_TextFraction, 0, tags)),
         .area_points = null,
         .area_max = 0,
         .area_count = 0,
@@ -222,4 +229,10 @@ const default_bg: usize = 0xFF00_0000;
 /// one there is none of.
 fn orientationOf(value: usize) u32 {
     return if (value <= graphics.TEXTORIENT_SIDEWAYS_LEFT) @intCast(value) else graphics.TEXTORIENT_HORIZONTAL;
+}
+
+/// `RPTAG_TextFraction`'s value as a RastPort is made with it: 0 to 63,
+/// any other 0.
+fn fractionOf(data: usize) i32 {
+    return if (data < 64) @intCast(data) else 0;
 }

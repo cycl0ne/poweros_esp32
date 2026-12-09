@@ -861,15 +861,22 @@ test "html: a font's features (1.7): kerning switched off, small capitals made w
     defer _ = Rig.sys().RemLibrary(shaping_lib);
 
     // The serif's 'B' at 20 pixels and at 70% of them, as graphics
-    // measures it.
+    // measures it: in 64ths, as the page is set (1.50).
     var canvas: Canvas(200, 200) = .{};
     try canvas.up(gb, 0xFFFFFFFF);
     defer canvas.down(gb);
     const small_em = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 14 * 64 }, .{} };
     const small = rig.dfb.OpenDiskFont(&.{ .name = "serif.font", .y_size = 14, .tags = &small_em }) orelse return error.NoFont;
-    gb.SetRPAttrs(canvas.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(small) }, .{} });
-    const small_b: i32 = gb.TextLength(canvas.rp, "B", 1);
+    gb.SetRPAttrs(canvas.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(small) }, .{ .tag = graphics.RPTAG_FractionalText, .data = 1 }, .{} });
+    const small_b64: i32 = gb.TextLength64(canvas.rp, "B", 1);
+    gb.SetRPAttrs(canvas.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_FractionalText, .data = 0 }, .{} });
     gb.CloseFont(small);
+    const small_b = @divFloor(small_b64 + 32, 64);
+    const whole = struct {
+        fn of(sixty_fourths: i32) i32 {
+            return @divFloor(sixty_fourths + 32, 64);
+        }
+    }.of;
 
     const document = try rig.parse(
         \\<!DOCTYPE html><style>
@@ -889,12 +896,13 @@ test "html: a font's features (1.7): kerning switched off, small capitals made w
         // 'A' then 'B' kerned 50 units closer: a pixel at 20.
         .{ "kerned", 12 + 12 - 1 },
         .{ "unkerned", 12 + 12 },
-        // The small letter a capital at 14 pixels.
-        .{ "caps", small_b + 12 },
+        // The small letter a capital at 14 pixels, its advance not
+        // rounded.
+        .{ "caps", whole(small_b64 + 12 * 64) },
         // Both.
-        .{ "all", small_b + small_b },
+        .{ "all", whole(small_b64 + small_b64) },
         // Petite ones made as small ones.
-        .{ "petite", small_b + small_b + 12 },
+        .{ "petite", whole(small_b64 + small_b64 + 12 * 64) },
         // Capitals are capitals, made or not.
         .{ "plain", 12 + 12 },
     };

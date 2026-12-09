@@ -18,7 +18,8 @@ const RastPort = rastport.RastPort;
 ///     count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) u32
 /// ```
 ///
-/// SINCE: 0.64, a text in a column since 0.65. LVO -376.
+/// SINCE: 0.64, a text in a column since 0.65, from the point's
+/// fraction since 0.67. LVO -376.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, text style, letter and word spacing,
@@ -50,6 +51,11 @@ const RastPort = rastport.RastPort;
 /// pixels right of the point and the rows above the line's baseline.
 /// What a shaped text moves the point by without a glyph
 /// (`GLYPHREQ_SPACE`) is not one.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is told as `Text` draws it: each glyph on the whole pixel its
+/// place rounds to, counted from the cursor where the point stands past
+/// it (`RPTAG_TextFraction`), so the places are the cursor's.
 ///
 /// A text read from right to left (`RPTAG_TextDirection`) is drawn
 /// leftwards from the point: its glyphs are told from its left end, at
@@ -120,8 +126,8 @@ pub fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
     if (shaped.wanted(font) or spacing.any() or rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, bytes, spacing);
-            var pen: i32 = if (rtl) -widthOf(font, style, line.placed) else 0;
+            shaped.spaceOut(line.placed, bytes, spacing, way);
+            var pen: i32 = (if (rtl) -widthOf(font, style, line.placed) else 0) + way.lead();
             var made: u32 = 0;
             var look = _text.lookOf(font, font, style);
             // In a column a turned glyph's baseline lies off the point.
@@ -161,7 +167,7 @@ pub fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
     // A glyph for each character, the advances added up - from the left
     // end, a text read from right to left as wide as it is to the left
     // of the point.
-    var pen: i32 = 0;
+    var pen: i32 = way.lead();
     if (rtl) {
         var look = _text.lookOf(font, font, style);
         var at: usize = 0;

@@ -1928,23 +1928,32 @@ fn splitUnit(c: *Content, units: *List(Unit), b: WordBreak) Error!void {
 /// block's first paragraph, of two to six lines; where too few places
 /// to break at give no score and the block has no forced break, its
 /// lines are broken in the narrowest room, to a pixel, that keeps them
-/// as many (`bisect`).
+/// as many (`bisect`). In a block a clamp cuts (`line-clamp`), `balance`
+/// balances the lines it keeps among themselves, and `pretty` keeps them
+/// greedy.
 fn wrapStyled(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, indent: Indent) Error!void {
     const style = c.block.style;
     const how = style.text.text_wrap_style;
     if (how != .balance and how != .pretty) return;
     if (!wraps(style) or c.split) return;
-    // A block whose lines are clamped keeps them greedy, as Blink does,
-    // where the clamp cuts them; where they all fit in it, nothing is
-    // cut, and they are broken as any are.
+    // A block whose lines are clamped, where the clamp cuts them: its
+    // `pretty` lines kept greedy; for `balance` the lines the clamp
+    // keeps balanced among themselves, as Blink balances them - what
+    // the greedy lines hold, the ellipsis after it not counted. Where
+    // they all fit in it, nothing is cut, and they are broken as any
+    // are.
+    var shown = spans.len;
     if (flow.clampOf(style)) |most_lines| {
-        if (spans.len > most_lines) return;
+        if (spans.len > most_lines) {
+            if (how == .pretty) return;
+            shown = most_lines;
+        }
     }
     var first: usize = 0;
     var line: usize = 0;
-    while (line < spans.len) : (line += 1) {
+    while (line < shown) : (line += 1) {
         const all = spans.items();
-        const ends = line + 1 == all.len or endsForced(c, units.items(), all[line].end);
+        const ends = line + 1 == shown or endsForced(c, units.items(), all[line].end);
         if (!ends) continue;
         const count = line + 1 - first;
         if (how == .pretty) {
@@ -1952,7 +1961,7 @@ fn wrapStyled(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, i
             if (shouldPretty(units.items(), all[from .. line + 1], width)) _ = try rebreak(c, units.items(), all[from .. line + 1], width, .pretty);
         } else {
             if (count >= 2 and count <= wrap.most_balanced and !try rebreak(c, units.items(), all[first .. line + 1], width, .balance)) {
-                if (!hasForced(units.items())) try bisect(c, units, spans, width, indent, count);
+                if (shown == spans.len and !hasForced(units.items())) try bisect(c, units, spans, width, indent, count);
             }
             return;
         }

@@ -24,7 +24,8 @@ const utf8 = sdk.utility.utf8;
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
 /// word spacing since 0.58 (a piece's own, from its start, as `Text`
 /// would put it), text read from right to left since 0.61, text in a
-/// column since 0.65. LVO -172.
+/// column since 0.65, text set from advances in 64ths since 0.67.
+/// LVO -172.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, text style, text direction and text
@@ -81,6 +82,11 @@ const utf8 = sdk.utility.utf8;
 /// column's breadth - must fit in; what fits is whole clusters the way
 /// the text reads, and `out` is the piece's extent as `TextExtent`
 /// gives it for a column.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is fitted as `Text` draws it from where its point stands -
+/// the cursor and its fraction (`RPTAG_TextFraction`) -, and `out` is
+/// the piece's extent as `TextExtent` gives it, from the cursor.
 ///
 /// This is what a label does when its box is too small for it: ask how
 /// much fits, draw that, and put an ellipsis after it.
@@ -168,8 +174,9 @@ pub fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32
             }
             const line_height: i32 = font.image.height;
             const base: i32 = font.image.baseline;
-            // Read from right to left, the point is the piece's right end.
-            const from: i32 = if (rtl) taken.width else 0;
+            // Read from right to left, the point is the piece's right end;
+            // set from 64ths, past the cursor by its fraction.
+            const from: i32 = (if (rtl) taken.width else 0) - way.lead();
             out.* = .{
                 .width = taken.width,
                 .height = line_height,

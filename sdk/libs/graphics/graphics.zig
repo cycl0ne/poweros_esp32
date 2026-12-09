@@ -416,7 +416,22 @@ pub const ShapeRequest = extern struct {
     /// For the hook to set: how many glyphs the text has - or, with
     /// `SHAPE_ROOM`, needs.
     count: u32 = 0,
+    /// What graphics asks of the measures (since 0.67): with
+    /// `SHAPEREQ_64THS`, the advances and the places of the glyphs in
+    /// 64ths of a pixel, as the font has them, not rounded to whole
+    /// pixels. A hook that answers so puts `SHAPEREQ_IN_64THS` in as
+    /// well; one that leaves it out answered in whole pixels, and
+    /// graphics takes it so. A hook reads this only where graphics is
+    /// 0.67 or later: an older one's request ends before it.
+    flags: u32 = 0,
 };
+
+/// `ShapeRequest.flags`, set by graphics (since 0.67): the measures are
+/// wanted in 64ths of a pixel (`RPTAG_FractionalText`).
+pub const SHAPEREQ_64THS: u32 = 1 << 0;
+/// `ShapeRequest.flags`, set by the hook: the answer's advances and
+/// places are in 64ths of a pixel.
+pub const SHAPEREQ_IN_64THS: u32 = 1 << 1;
 
 /// One glyph of a shaped text.
 pub const PlacedGlyph = extern struct {
@@ -883,6 +898,34 @@ pub const RPTAG_WordSpacing = RPTAG_Dummy + 29;
 /// measure, fit and find places count along the column, as `Text`
 /// draws it.
 pub const RPTAG_TextOrientation = RPTAG_Dummy + 30;
+
+/// `bool` to set, `*u32` to get (since 0.67): whether the text drawn
+/// through the RastPort is set from its advances as the font has them,
+/// in 64ths of a pixel, rather than each rounded to whole pixels. The
+/// advances, and the letter and word spacing, are added up unrounded
+/// from the point, and each glyph is drawn at the whole pixel its place
+/// rounds to - the half up -, so a text is as wide as its advances come
+/// to and not as wide as each rounded: how a browser sets text without
+/// placing glyphs between pixels. `TextLength`, `TextExtent`,
+/// `TextFit`, `TextOffsetToX`, `TextXToOffset` and `TextGlyphs` count
+/// as `Text` draws, and `TextLength64` says how far the advances come
+/// to before the end is rounded. Only a font that shapes its text
+/// (`TextFont.shape`) whose hook answers in 64ths
+/// (`SHAPEREQ_IN_64THS`) has advances finer than a pixel; any other
+/// sets the same with it as without. A RastPort is made without it.
+pub const RPTAG_FractionalText = RPTAG_Dummy + 31;
+/// `i32` to set, `*i32` to get (since 0.67): with `RPTAG_FractionalText`,
+/// how many 64ths of a pixel, 0 to 63, the point a text is drawn from
+/// stands past the cursor - right of it along a line, below it in a
+/// column -, so that a program that lays text out in 64ths draws a piece
+/// of a line from where it lies: each glyph on the whole pixel its place
+/// rounds to from there, as the line's other pieces. `Text` leaves the
+/// cursor and the fraction where the text ends, so one `Text` goes on
+/// exactly where the one before it ended; `Move` and `RPTAG_Cursor` set
+/// it to 0. The calls that measure count from it as `Text` draws.
+/// Without `RPTAG_FractionalText` it is not taken into account. Another
+/// value is not taken.
+pub const RPTAG_TextFraction = RPTAG_Dummy + 32;
 /// Along a line: what a RastPort is made with.
 pub const TEXTORIENT_HORIZONTAL: u32 = 0;
 /// Down a column, each character as Unicode's vertical orientation has

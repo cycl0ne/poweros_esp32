@@ -2082,6 +2082,43 @@ fn drawnItem(laid: *Laid, text: []const u8) ?paint.Item {
     return null;
 }
 
+test "text-wrap: balance in a block a clamp cuts balances the lines the clamp keeps, as Blink does; pretty keeps them greedy" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } div { width: 120px; line-clamp: 2 }</style>
+        \\<div style="text-wrap: balance">1 2 3 4 5 6 7 8 9 0 1 2 3456789012345678901234</div>
+        \\<div style="text-wrap: pretty">1 2 3 4 5 6 7 8 9 0 1 2 3456789012345678901234</div>
+    , 400, 300);
+    defer laid.deinit();
+    var buf: [256]u8 = undefined;
+    // Fifteen characters a line: greedy, eight numbers and four before
+    // the long word; the two lines kept balanced among themselves, the
+    // ellipsis after them not counted.
+    try testing.expectEqualStrings("1 2 3 4 5 6 / 7 8 9 0 1 2 / 3456789012345678901234", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqualStrings("1 2 3 4 5 6 7 8 / 9 0 1 2 / 3456789012345678901234", lineTexts(linesOf(&laid, 1), &buf));
+}
+
+test "a line with text read from right to left painted in the order its fragments stand (paint.visualOrder); one all of left to right as it comes" {
+    const F = box_mod.Fragment;
+    var order: [paint.most_in_order]u16 = undefined;
+    // Read from right to left: the text, an inline box after it standing
+    // left of it, and the box's text; from the left, the box before what
+    // is in it, which stands where it does.
+    const rtl = [_]F{
+        .{ .kind = .text, .item = 0, .x = 160 * 64, .level = 1 },
+        .{ .kind = .box, .item = 1, .x = 140 * 64 },
+        .{ .kind = .text, .item = 2, .x = 140 * 64, .level = 1 },
+    };
+    try testing.expectEqualSlices(u16, &.{ 1, 2, 0 }, paint.visualOrder(&rtl, &order).?);
+    // All of level 0: as it comes, even where a negative margin puts
+    // something left of what comes before it.
+    const ltr = [_]F{
+        .{ .kind = .text, .item = 0, .x = 40 * 64 },
+        .{ .kind = .text, .item = 1, .x = 30 * 64 },
+    };
+    try testing.expect(paint.visualOrder(&ltr, &order) == null);
+}
+
 test "line-clamp: the lines kept, an ellipsis ending the last; the block as high as they are" {
     var laid: Laid = undefined;
     try laid.init(
@@ -2222,6 +2259,31 @@ test "what is under a point: the box on top, one passed through, a scroll box's 
     try testing.expectEqual(@as(i32, (16 + 50 + 1000 - 300) * 64), viewport.most_y);
     try testing.expectEqual(id(doc, "fix"), laid.page.hit(210 * 64, 110 * 64).?.node);
     try testing.expect(laid.page.hit(210 * 64, 10 * 64).?.node != id(doc, "fix"));
+}
+
+test "a gradient sized and placed in its box snapped to whole pixels, as Blink sizes a background's tiles" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=g style="margin-left: 9.4px; width: 77.2px; height: 40px; background: linear-gradient(red, blue)"></div>
+        \\<div id=h style="margin-left: 9px; width: 77.8px; height: 40px; background: linear-gradient(red, blue) no-repeat; background-size: 100% 20px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    var seen: u32 = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .effect) continue;
+        const tiles = laid.page.fx.effects.items()[item.effect].tiles;
+        // 9.4 to 86.6 is 9 to 87: the gradient 78 pixels wide from the
+        // effect's corner, 9; 9 to 86.8 the same.
+        try testing.expectEqual(@as(i32, 9 * 64), item.x);
+        try testing.expectEqual(@as(i32, 78 * 64), item.width);
+        try testing.expectEqual(@as(f32, 0), tiles.x);
+        try testing.expectEqual(@as(f32, 78), tiles.gradient.width);
+        if (item.box.node == tree.findId(doc, "h").?) try testing.expectEqual(@as(f32, 20), tiles.gradient.height);
+        seen += 1;
+    }
+    try testing.expectEqual(@as(u32, 2), seen);
 }
 
 test "backgrounds local to a scroll container's content, in its scroll, and fixed to the viewport, under its shift whatever scrolls" {

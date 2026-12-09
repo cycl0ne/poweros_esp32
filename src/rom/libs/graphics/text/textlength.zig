@@ -22,7 +22,8 @@ const softStyles = _text.softStyles;
 /// SINCE: 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
 /// word spacing since 0.58 (counted as `Text` puts it), text read from
-/// right to left since 0.61, text in a column since 0.65. LVO -136.
+/// right to left since 0.61, text in a column since 0.65, text set from
+/// advances in 64ths since 0.67. LVO -136.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, text style, text direction and text
@@ -66,6 +67,13 @@ const softStyles = _text.softStyles;
 /// left or `TEXTORIENT_SIDEWAYS_LEFT`. An upright glyph counts its
 /// advance down the column, and bold and extended widen it across, not
 /// along.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is as wide as `Text` draws it from where its point stands: the
+/// whole pixels from the column its start rounds to to the one its end
+/// rounds to, which with the point's fraction (`RPTAG_TextFraction`) may
+/// be one more or less than the same text from a whole pixel.
+/// `TextLength64` answers how far the point moves, exactly.
 ///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while

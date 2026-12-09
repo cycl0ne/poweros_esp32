@@ -461,8 +461,13 @@ const Face = struct {
     em: i32,
     metrics: seam.Metrics,
     /// Advances in 64ths as the outline has them, not rounded to whole
-    /// pixels: Chrome's, for the corpus.
+    /// pixels: as graphics.library 0.67 sets text for html.library 1.50
+    /// (`RPTAG_FractionalText`), and as Chrome does.
     fractional: bool = false,
+    /// Text that shapes nothing measured as Blink measures it, for the
+    /// corpus: its advances added up exact and the sum rounded up to a
+    /// 64th once, not each advance to a 64th as graphics does.
+    snapped: bool = false,
     /// What it was opened with beyond its file and em: its look's.
     key: u64 = 0,
     /// Its text shaped - a page's own font's always, the system's where
@@ -751,8 +756,12 @@ const Fonts = struct {
     /// in, as font.prefs' FALLBACK names one on the machine: the first
     /// font of `--fallback`'s file, by no family's name; null without.
     fallback: ?*FontFile = null,
-    /// Text measured as Chrome measures it, its advances not rounded.
-    fractional: bool = false,
+    /// Text set from its advances in 64ths, as graphics.library 0.67
+    /// sets html.library 1.50's (`RPTAG_FractionalText`).
+    fractional: bool = true,
+    /// Text that shapes nothing measured as Blink measures it (the
+    /// corpus: `Face.snapped`).
+    snapped: bool = false,
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
     hook: css.FontHook = .{ .function = fontHook },
     /// Room for a glyph's contours and its segments, for the largest of
@@ -830,10 +839,10 @@ const Fonts = struct {
         const file = f.fallback orelse return null;
         if (face.em <= 0 or face.file == file) return null;
         for (f.faces.items) |made| {
-            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional) return made;
+            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional and made.snapped == face.snapped) return made;
         }
         const made = gpa.create(Face) catch return null;
-        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .key = face.key, .shaping = face.shaping };
+        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = face.shaping };
         f.measureFace(made);
         f.faces.append(gpa, made) catch return null;
         return made;
@@ -1065,7 +1074,7 @@ const Fonts = struct {
             if (face.file == file and face.em == em and face.key == key) return face;
         }
         const face = gpa.create(Face) catch return null;
-        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = key };
+        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key };
         if (shaped) face.shaping = shapingOf(&look, .system);
         face.fallback = f.fallbackOf(face);
         f.measureFace(face);
@@ -1254,7 +1263,7 @@ const Fonts = struct {
             };
             const face = gpa.create(Face) catch return null;
             const em: i32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(c.em)) * @max(rule.size_adjust, 0), @as(f32, unit), @as(f32, 1 << 24)));
-            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = look.key(), .shaping = shapingOf(&look, .web) };
+            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = look.key(), .shaping = shapingOf(&look, .web) };
             // In the palette asked for, its colours replaced.
             face.font.palette = tt.colour.paletteOf(&face.font, look.palette);
             if (look.colour_count > 0) face.font.overrides = gpa.dupe(truetype.PaletteColour, look.colours[0..look.colour_count]) catch &.{};
@@ -1340,12 +1349,12 @@ const Fonts = struct {
         return true;
     }
 
-    /// `text` in `face` drawn from `x` on `baseline` - or, read from
-    /// right to left (`rtl`), with its right end at `x`: each of its runs
-    /// in its face, as DrawPage draws them.
+    /// `text` in `face` drawn from `x` - in 64ths - on `baseline` - or,
+    /// read from right to left (`rtl`), with its right end at `x`: each
+    /// of its runs in its face, as DrawPage draws them.
     fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
-        var drawing = Drawing{ .fonts = f, .r = r, .pen = x * unit, .baseline = baseline, .colour = colour, .spacing = spacing, .rtl = rtl, .stroke = stroke };
+        var drawing = Drawing{ .fonts = f, .r = r, .pen = x, .baseline = baseline, .colour = colour, .spacing = spacing, .rtl = rtl, .stroke = stroke };
         eachRun(face, text, &drawing);
     }
 
@@ -1358,14 +1367,21 @@ const Fonts = struct {
     /// is read toward it. Each part in its face, as `draw` draws a
     /// line's; glyphs filled, or with `stroke` stroked, colour glyphs
     /// painted - turned with the line or standing upright, as
-    /// `measureColumn` sets them.
+    /// `measureColumn` sets them. `y` is in 64ths: where text is set
+    /// from advances in them the column's point is the whole pixel at or
+    /// above it and the rest lies past it along the line, as html.library
+    /// 1.50 hands graphics.library 0.67 a point's fraction
+    /// (`RPTAG_TextFraction`); else the pixel `y` rounds to.
     fn drawColumn(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, y: i32, colour: u32, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool, stroke: ?i32) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
-        var setting = Setting{ .orientation = orientationOf(orientation), .spacing = spacing, .rtl = rtl, .canvas = .{
+        const set = orientationOf(orientation);
+        const cursor = if (f.fractional) @divFloor(y, unit) else pixels(y);
+        const fraction = if (f.fractional) @mod(y, unit) else 0;
+        var setting = Setting{ .orientation = set, .spacing = spacing, .rtl = rtl, .start = if (set.upward()) -fraction else fraction, .canvas = .{
             .fonts = f,
             .r = r,
             .x = @floatFromInt(x),
-            .y = @floatFromInt(y),
+            .y = @floatFromInt(cursor),
             .colour = colour,
             .stroke = stroke,
         } };
@@ -1396,7 +1412,14 @@ const Fonts = struct {
             if (rtl) pen -= shapedWidth(face, glyphs, text, spacing);
             var total: i64 = 0;
             for (glyphs, 0..) |g, i| {
-                f.paintGlyph(r, &glyph_paint, g.glyph, @as(f32, @floatFromInt(pen)) / unit + @as(f32, @floatFromInt(g.x_offset)) * s, @as(f32, @floatFromInt(g.y_offset)) * s);
+                // Set from advances in 64ths, each glyph on the whole
+                // pixel its place rounds to, as graphics.library 0.67
+                // draws it (`RPTAG_FractionalText`).
+                if (face.fractional) {
+                    f.paintGlyph(r, &glyph_paint, g.glyph, @floatFromInt(wholePixels(@as(i64, pen) + face.advanceOf(g.x_offset))), @floatFromInt(wholePixels(face.advanceOf(g.y_offset))));
+                } else {
+                    f.paintGlyph(r, &glyph_paint, g.glyph, @as(f32, @floatFromInt(pen)) / unit + @as(f32, @floatFromInt(g.x_offset)) * s, @as(f32, @floatFromInt(g.y_offset)) * s);
+                }
                 pen += face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
             }
             return;
@@ -1421,7 +1444,7 @@ const Fonts = struct {
                 const end = if (k + 1 < starts.items.len) starts.items[k + 1] else text.len;
                 var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
                 while (one.next(face)) |step| {
-                    if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, @as(f32, @floatFromInt(pen)) / unit, 0);
+                    if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, placeOf(face, pen), 0);
                     pen += step.advance;
                 }
                 total = one.total;
@@ -1430,9 +1453,17 @@ const Fonts = struct {
         }
         var walk = Walk{ .text = text, .spacing = spacing };
         while (walk.next(face)) |step| {
-            if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, @as(f32, @floatFromInt(pen)) / unit, 0);
+            if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, placeOf(face, pen), 0);
             pen += step.advance;
         }
+    }
+
+    /// Where a glyph whose place is `pen` 64ths is drawn, in pixels: on
+    /// the whole pixel it rounds to where the face is set from advances
+    /// in 64ths, as graphics.library 0.67 draws it.
+    fn placeOf(face: *const Face, pen: i32) f32 {
+        if (face.fractional) return @floatFromInt(wholePixels(pen));
+        return @as(f32, @floatFromInt(pen)) / unit;
     }
 
     /// The paint text of `colour`, 0xAARRGGBB, is filled with.
@@ -1554,6 +1585,9 @@ const Setting = struct {
     canvas: ?Canvas = null,
     /// How far along the column the parts so far reach, in 64ths.
     total: i32 = 0,
+    /// Where along the line the point lies from the column's point, in
+    /// 64ths: the point's fraction past the cursor.
+    start: i32 = 0,
 
     const Canvas = struct {
         fonts: *Fonts,
@@ -1595,7 +1629,7 @@ const Piece = struct {
         const s = p.setting;
         // Where it starts along the column - or, read from right to
         // left, ends -, from the point.
-        const at = if (s.rtl) -s.total else s.total;
+        const at = s.start + (if (s.rtl) -s.total else s.total);
         if (!p.upright) {
             if (s.canvas) |c| c.fonts.drawOne(c.r, face, text, at, 0, c.colour, s.spacing, s.rtl, c.stroke, p.turn);
             s.total += measureOne(face, text, s.spacing, s.rtl);
@@ -1622,7 +1656,14 @@ const Piece = struct {
                 }
                 for (glyphs.items[from..end]) |g| {
                     if (g.glyph) |index| {
-                        const o = p.turn.?.upright(@as(f32, @floatFromInt(pen)) / unit + g.down, g.right);
+                        // Set from advances in 64ths, on the whole pixel
+                        // its place down the column rounds to, as
+                        // graphics.library 0.67 sets it.
+                        const down: f32 = if (face.fractional)
+                            @floatFromInt(wholePixels(@as(i64, pen) + @as(i64, @intFromFloat(@round(g.down * unit)))))
+                        else
+                            @as(f32, @floatFromInt(pen)) / unit + g.down;
+                        const o = p.turn.?.upright(down, g.right);
                         c.fonts.paintIn(c.r, &how, index, .{ .a = how.s, .d = -how.s, .e = o.x, .f = o.y });
                     }
                     pen += g.advance;
@@ -1814,7 +1855,8 @@ fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usi
     const o: seam.Orientation = @enumFromInt(item.column);
     const point = paint.columnPoint(item);
     const px = pixels(point[0]);
-    const py = pixels(point[1]);
+    // In 64ths down the column, as html.library 1.50 hands it.
+    const py = point[1];
     var spans: [16]page_mod.Mark = undefined;
     var count: usize = 0;
     for (marks, mark_at) |list, *at| {
@@ -2301,7 +2343,7 @@ fn measureOne(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: b
         return shapedWidth(face, glyphs, text, spacing);
     }
     var walk = Walk{ .text = text, .spacing = spacing, .rtl = rtl };
-    if (face.fractional) {
+    if (face.snapped) {
         // As Blink's text is measured: its advances added up as they
         // are, the sum rounded up to a 64th once (`SnappedWidth`).
         const upem: i64 = face.font.units_per_em;
@@ -2615,8 +2657,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     drawColumnItem(fonts, r, &item, index, marks, &mark_at, null);
                     continue;
                 }
-                // A run read from right to left from its right end.
-                const at_x = if (item.rtl) right else left;
+                // A run read from right to left from its right end; in
+                // 64ths where text is set from advances in them, each
+                // glyph on the whole pixel its place on the page rounds
+                // to.
+                const at_x = if (fonts.fractional) (if (item.rtl) item.x + item.width else item.x) else (if (item.rtl) right else left) * unit;
                 // The runs of it marked, as DrawPage draws them: in their
                 // marks' ink alone, the rest in its own colour between
                 // them, as far up and down as its glyphs reach.
@@ -2670,7 +2715,8 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     drawColumnItem(fonts, r, &item, index, .{ &.{}, &.{} }, &none, item.stroke);
                     continue;
                 }
-                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
+                const at_x = if (fonts.fractional) (if (item.rtl) item.x + item.width else item.x) else (if (item.rtl) right else left) * unit;
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {
                 const handle = item.picture orelse continue;
@@ -5509,7 +5555,7 @@ fn heldAgainst(got: page_mod.damage_mod.Changed, whole: page_mod.damage_mod.Chan
 }
 
 fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {
-    ctx.fonts.fractional = true;
+    ctx.fonts.snapped = true;
     const cwd = Io.Dir.cwd();
     var dir = cwd.openDir(ctx.io, dir_path, .{ .iterate = true }) catch |e| fatal("{s}: {t} - scripts/fetch-html-corpus.py fetches the corpus", .{ dir_path, e });
     defer dir.close(ctx.io);

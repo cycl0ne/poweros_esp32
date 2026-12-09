@@ -90,6 +90,7 @@ Generated from the source by `./zig build autodoc`.
 - [TextFitted](#textfitted) - Draws as much of a string as fits in a width, and dots where it had to stop.
 - [TextGlyphs](#textglyphs) - The glyphs `Text` would draw a text with, each with its font and its place.
 - [TextLength](#textlength) - How wide some text would be, without drawing it.
+- [TextLength64](#textlength64) - How far some text moves the point, in 64ths of a pixel, without drawing it: what its advances come to before the end is rounded.
 - [TextOffsetToX](#textoffsettox) - Where in a drawn text the place before one of its bytes is.
 - [TextXToOffset](#textxtooffset) - Which byte of a drawn text the place nearest a column is before.
 - [TilePixelArray](#tilepixelarray) - Puts a picture down again and again across a rectangle.
@@ -2289,7 +2290,8 @@ fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 
 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-0.65. LVO -20.
+0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
+LVO -20.
 
 **INPUTS**
 
@@ -2312,6 +2314,10 @@ and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
     each word separator; default 0.
   - `RPTAG_TextOrientation` - along a line or down a column, default
     `TEXTORIENT_HORIZONTAL`; a value it does not know is that.
+  - `RPTAG_FractionalText` (`bool`) - its text set from advances in
+    64ths of a pixel; default not.
+  - `RPTAG_TextFraction` (`i32`, 0 to 63) - the 64ths of a pixel its
+    point stands past the cursor; default 0, as any other value.
 
   The first of Surface, BitMap and Board that is present wins; with
   none of them the View is used.
@@ -3668,7 +3674,8 @@ fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-0.65. LVO -36.
+0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
+LVO -36.
 
 **INPUTS**
 
@@ -3677,6 +3684,8 @@ and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
   value goes**, not the value:
   - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
     `RPTAG_TextDirection`, `RPTAG_TextOrientation` - `*u32`
+  - `RPTAG_FractionalText` - `*u32`, 1 where it is set, else 0
+  - `RPTAG_TextFraction` - `*i32`, 0 to 63
   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
     pixel
   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
@@ -3937,7 +3946,7 @@ fn Move(_: *GraphicsBase, rp: *RastPort, x: i32, y: i32) void
 
 **SINCE**
 
-0.6. LVO -52.
+0.6, the point's fraction set to 0 since 0.67. LVO -52.
 
 **INPUTS**
 
@@ -3954,7 +3963,9 @@ Nothing, and nothing is drawn.
 
 The current point is where the next `Draw` starts. Nothing is clipped
 or handed on, and `last_error` is left alone: a call that cannot fail
-saying so would clear what the call before it found.
+saying so would clear what the call before it found. The 64ths of a
+pixel a text's point stands past it (`RPTAG_TextFraction`, since
+0.67) are set to 0: the point is the cursor, on its whole pixel.
 
 **CONTEXT**
 
@@ -4971,7 +4982,8 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
 `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
-`RPTAG_TextOrientation` since 0.65. LVO -32.
+`RPTAG_TextOrientation` since 0.65, `RPTAG_FractionalText` and
+`RPTAG_TextFraction` since 0.67. LVO -32.
 
 **INPUTS**
 
@@ -4991,6 +5003,13 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
   - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
     passed over) - whether the text drawn through the RastPort runs
     along a line or down a column, and how its glyphs stand there.
+  - `RPTAG_FractionalText` (`bool`) - whether its text is set from
+    advances in 64ths of a pixel, each glyph at the whole pixel its
+    place rounds to.
+  - `RPTAG_TextFraction` (`i32`, 0 to 63; any other is passed over) -
+    the 64ths of a pixel the point stands past the cursor, for text
+    set from advances in 64ths. `RPTAG_Cursor` sets it to 0, so a
+    fraction for a new cursor comes after it in the list.
   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
     buffer it draws into from then on: a board's, or plain memory.
     Null is passed over.
@@ -5196,8 +5215,8 @@ fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) void
 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 fallback fonts since 0.40, glyphs made when wanted since 0.41, text
 a font shapes since 0.42, letter and word spacing since 0.58, text
-read from right to left since 0.61, text in a column since 0.65.
-LVO -132.
+read from right to left since 0.61, text in a column since 0.65,
+text set from advances in 64ths since 0.67. LVO -132.
 
 **INPUTS**
 
@@ -5247,6 +5266,17 @@ put in order by their own directions: that is the caller's, which
 hands each run of one direction over by itself (truetypeshaping's
 `BidiLevels`). The underline runs under the whole text, and the
 measuring calls count the same glyphs, from the right end.
+
+**A text set from its advances in 64ths of a pixel**
+(`RPTAG_FractionalText`, since 0.67) adds them up unrounded, with the
+letter and word spacing, from where the point is: the cursor, and the
+64ths past it `RPTAG_TextFraction` says. Each glyph is drawn on the
+whole pixel its place rounds to, the half up, and the point ends
+exactly at the text's end - the cursor on the whole pixel at or
+before it, the fraction the rest -, so one `Text` goes on where the
+other ended, as one text would. A font's advances are finer than a
+pixel where its `shape` hook answers in 64ths (`SHAPEREQ_IN_64THS`);
+any other glyph has its whole pixels.
 
 **A text in a column** (`RPTAG_TextOrientation`, since 0.65) is the
 line it would be turned a quarter - clockwise, read down, or for
@@ -5429,7 +5459,8 @@ fn TextExtent(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32, 
 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 when wanted since 0.41, text a font shapes since 0.42, letter and
 word spacing since 0.58 (counted as `Text` puts it), text read from
-right to left since 0.61, text in a column since 0.65. LVO -168.
+right to left since 0.61, text in a column since 0.65, text set from
+advances in 64ths since 0.67. LVO -168.
 
 **INPUTS**
 
@@ -5483,6 +5514,12 @@ for `TEXTORIENT_SIDEWAYS_LEFT` -; along, the advances and the ink,
 below the point or, for a text read up the column, above it. A glyph
 of a fallback taller than the line, or upright and wider than it, is
 cut to that box as `Text` cuts it.
+
+A text set from advances in 64ths (`RPTAG_FractionalText`, since
+0.67) is measured as `Text` draws it from where its point stands:
+`width` the whole pixels from the column its start rounds to to the
+one its end rounds to, and `extent` from the cursor, past which the
+point stands by its fraction (`RPTAG_TextFraction`).
 
 Half-open like every rectangle here, so the height is `max_y - min_y`
 and there is no `+ 1` anywhere.
@@ -5543,7 +5580,8 @@ fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32, ou
 when wanted since 0.41, text a font shapes since 0.42, letter and
 word spacing since 0.58 (a piece's own, from its start, as `Text`
 would put it), text read from right to left since 0.61, text in a
-column since 0.65. LVO -172.
+column since 0.65, text set from advances in 64ths since 0.67.
+LVO -172.
 
 **INPUTS**
 
@@ -5603,6 +5641,11 @@ column and its height across, which the font's height - the
 column's breadth - must fit in; what fits is whole clusters the way
 the text reads, and `out` is the piece's extent as `TextExtent`
 gives it for a column.
+
+A text set from advances in 64ths (`RPTAG_FractionalText`, since
+0.67) is fitted as `Text` draws it from where its point stands -
+the cursor and its fraction (`RPTAG_TextFraction`) -, and `out` is
+the piece's extent as `TextExtent` gives it, from the cursor.
 
 This is what a label does when its box is too small for it: ask how
 much fits, draw that, and put an ellipsis after it.
@@ -5734,7 +5777,8 @@ fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 **SINCE**
 
-0.64, a text in a column since 0.65. LVO -376.
+0.64, a text in a column since 0.65, from the point's
+fraction since 0.67. LVO -376.
 
 **INPUTS**
 
@@ -5769,6 +5813,11 @@ font, the byte its cluster starts at, and where its origin is: the
 pixels right of the point and the rows above the line's baseline.
 What a shaped text moves the point by without a glyph
 (`GLYPHREQ_SPACE`) is not one.
+
+A text set from advances in 64ths (`RPTAG_FractionalText`, since
+0.67) is told as `Text` draws it: each glyph on the whole pixel its
+place rounds to, counted from the cursor where the point stands past
+it (`RPTAG_TextFraction`), so the places are the cursor's.
 
 A text read from right to left (`RPTAG_TextDirection`) is drawn
 leftwards from the point: its glyphs are told from its left end, at
@@ -5842,7 +5891,8 @@ fn TextLength(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) 
 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 when wanted since 0.41, text a font shapes since 0.42, letter and
 word spacing since 0.58 (counted as `Text` puts it), text read from
-right to left since 0.61, text in a column since 0.65. LVO -136.
+right to left since 0.61, text in a column since 0.65, text set from
+advances in 64ths since 0.67. LVO -136.
 
 **INPUTS**
 
@@ -5890,6 +5940,13 @@ left or `TEXTORIENT_SIDEWAYS_LEFT`. An upright glyph counts its
 advance down the column, and bold and extended widen it across, not
 along.
 
+A text set from advances in 64ths (`RPTAG_FractionalText`, since
+0.67) is as wide as `Text` draws it from where its point stands: the
+whole pixels from the column its start rounds to to the one its end
+rounds to, which with the point's fraction (`RPTAG_TextFraction`) may
+be one more or less than the same text from a whole pixel.
+`TextLength64` answers how far the point moves, exactly.
+
 **CONTEXT**
 
 - Waits: only for a font that makes glyphs or shapes its text: while
@@ -5923,6 +5980,76 @@ is measured as 0 (`GERR_NO_MEMORY`).
 const w = gb.TextLength(rp, label.ptr, label.len);
 ```
 
+## TextLength64
+
+How far some text moves the point, in 64ths of a pixel, without drawing it: what its advances come to before the end is rounded.
+
+**SYNOPSIS**
+
+```zig
+fn TextLength64(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) i32
+```
+
+**SINCE**
+
+0.67. LVO -380.
+
+**INPUTS**
+
+- `rp` - the RastPort. Its font, text style, letter and word spacing,
+  text direction, text orientation and `RPTAG_FractionalText` decide
+  the answer.
+- `string` - the text, UTF-8, as `Text` takes it.
+- `count` - its length in bytes.
+
+**RESULT**
+
+The 64ths of a pixel the text's advances and spacing come to, laid
+out as `TextLength` lays it out. With `RPTAG_FractionalText` that is
+the advances as the font has them, added up unrounded - `TextLength`
+is this rounded to whole pixels, the half up, from where the point's
+fraction (`RPTAG_TextFraction`) puts it -; without it, it is
+`TextLength` times 64. With no font set the answer is 0 and the error
+is `GERR_NO_FONT`; for a text in a column that could not be laid
+out, 0 and `GERR_NO_MEMORY`.
+
+**BEHAVIOR**
+
+As `TextLength`: the text is laid out as `Text` draws it, shaped by
+its fonts' hooks, in a column along the column, read from right to
+left as far as the point moves to the left. Only a font that shapes
+its text and whose hook answers in 64ths (`SHAPEREQ_IN_64THS`) has
+advances finer than a pixel; a glyph of any other font counts its
+whole pixels. Bold and extended add whole pixels.
+
+A program that lays text out itself measures its pieces with this
+and adds them up as 64ths: a line of several pieces then comes out
+as wide as one text of them would, where whole pixels rounded piece
+by piece would not.
+
+**CONTEXT**
+
+- Waits: as `TextLength`.
+- Interrupts: no.
+- Locks: none needed; no spinlock may be held with a font that makes
+  glyphs or shapes its text.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing the caller has to free.
+
+**SEE ALSO**
+
+`TextLength`, `SetRPAttrs` (`RPTAG_FractionalText`), `Text`
+
+**EXAMPLES**
+
+```zig
+gb.SetRPAttrs(rp, &tags(.{ .{ graphics.RPTAG_FractionalText, 1 } }));
+const sixty_fourths = gb.TextLength64(rp, word.ptr, word.len);
+```
+
 ## TextOffsetToX
 
 Where in a drawn text the place before one of its bytes is.
@@ -5938,7 +6065,8 @@ fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 0.42, letter and word spacing since 0.58: a place lies past
 the spacing of the clusters before it; a text read from right to left
-since 0.61, a text in a column since 0.65. LVO -352.
+since 0.61, a text in a column since 0.65, a text set from advances
+in 64ths since 0.67. LVO -352.
 
 **INPUTS**
 
@@ -5976,6 +6104,13 @@ evenly among them, so there is a place before each.
 
 In a font that does not shape its text every character is a cluster
 of its own and the place is the advances before it added up.
+
+A text set from advances in 64ths (`RPTAG_FractionalText`, since
+0.67) is laid out as `Text` draws it from where its point stands,
+and the place is told from the cursor - past which the point stands
+by its fraction (`RPTAG_TextFraction`) - in the whole pixels it is
+drawn at, the way the text reads: before the first character, the
+pixel the point rounds to.
 
 **CONTEXT**
 
@@ -6044,7 +6179,8 @@ fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 0.42, letter and word spacing since 0.58: a cluster's room
 takes in the spacing after it; a text read from right to left since
-0.61, a text in a column since 0.65. LVO -356.
+0.61, a text in a column since 0.65, a text set from advances in
+64ths since 0.67. LVO -356.
 
 **INPUTS**
 
@@ -6078,6 +6214,12 @@ between a letter and its mark, or inside a conjunct.
 
 In a font that does not shape its text every character is a cluster
 of its own, a mark too.
+
+A text set from advances in 64ths (`RPTAG_FractionalText`, since
+0.67) is laid out as `Text` draws it from where its point stands,
+and `x` is counted from the cursor, as `TextOffsetToX` tells a
+place: past it the point stands by its fraction
+(`RPTAG_TextFraction`).
 
 **CONTEXT**
 

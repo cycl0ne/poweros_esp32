@@ -3664,6 +3664,7 @@ css/css-backgrounds/background-color-root-propagation-003.html
 css/css-backgrounds/background-gradient-interpolation-001.html
 css/css-backgrounds/background-gradient-interpolation-002.html
 css/css-backgrounds/background-gradient-interpolation-003.html
+css/css-backgrounds/background-gradient-subpixel-fills-area.html
 css/css-backgrounds/background-image-001.html
 css/css-backgrounds/background-image-002.html
 css/css-backgrounds/background-image-003.html
@@ -10575,9 +10576,7 @@ css/css-text/white-space/text-wrap-balance-bidi-001.html
 css/css-text/white-space/text-wrap-balance-bidi-002.html
 css/css-text/white-space/text-wrap-balance-float-006.html
 css/css-text/white-space/text-wrap-balance-line-clamp-001.html
-css/css-text/white-space/text-wrap-balance-line-clamp-002.html
 css/css-text/white-space/text-wrap-balance-line-clamp-006.html
-css/css-text/white-space/text-wrap-balance-line-clamp-009.html
 css/css-text/white-space/text-wrap-balance-line-clamp-012.html
 css/css-text/white-space/text-wrap-balance-overflow-002.html
 css/css-text/white-space/text-wrap-balance-text-indent-001.html

@@ -36,8 +36,8 @@ const Piece = drawing.Piece;
 /// SINCE: 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 /// fallback fonts since 0.40, glyphs made when wanted since 0.41, text
 /// a font shapes since 0.42, letter and word spacing since 0.58, text
-/// read from right to left since 0.61, text in a column since 0.65.
-/// LVO -132.
+/// read from right to left since 0.61, text in a column since 0.65,
+/// text set from advances in 64ths since 0.67. LVO -132.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, pens, draw mode, style, clip, text
@@ -84,6 +84,17 @@ const Piece = drawing.Piece;
 /// hands each run of one direction over by itself (truetypeshaping's
 /// `BidiLevels`). The underline runs under the whole text, and the
 /// measuring calls count the same glyphs, from the right end.
+///
+/// **A text set from its advances in 64ths of a pixel**
+/// (`RPTAG_FractionalText`, since 0.67) adds them up unrounded, with the
+/// letter and word spacing, from where the point is: the cursor, and the
+/// 64ths past it `RPTAG_TextFraction` says. Each glyph is drawn on the
+/// whole pixel its place rounds to, the half up, and the point ends
+/// exactly at the text's end - the cursor on the whole pixel at or
+/// before it, the fraction the rest -, so one `Text` goes on where the
+/// other ended, as one text would. A font's advances are finer than a
+/// pixel where its `shape` hook answers in 64ths (`SHAPEREQ_IN_64THS`);
+/// any other glyph has its whole pixels.
 ///
 /// **A text in a column** (`RPTAG_TextOrientation`, since 0.65) is the
 /// line it would be turned a quarter - clockwise, read down, or for
@@ -271,8 +282,15 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
             return;
         };
         defer shaped.free(gb, laid);
-        shaped.spaceOut(laid.placed, string[0..count], _text.spacingOf(rp));
+        shaped.spaceOut(laid.placed, string[0..count], _text.spacingOf(rp), way);
         const moved = drawColumn(gb, rp, font, laid.placed, way, rp.cp_x, rp.cp_y);
+        if (way.fractional) {
+            // Set from 64ths (since 0.67): the point exactly at the end.
+            const exact = shaped.measure(font, rp.text_style, laid.placed).exact;
+            const along: i64 = if (way.rtl) -@as(i64, exact) else exact;
+            moveExactly(&rp.cp_y, &rp.text_fraction, if (way.orientation.upward()) -along else along);
+            return;
+        }
         rp.cp_y += if (way.orientation.upward()) -moved else moved;
         return;
     }
@@ -280,11 +298,15 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     const style = rp.text_style & softStyles(font);
     const image = font.image;
     const top = rp.cp_y - @as(i32, image.baseline);
-    // Read from right to left, the point is the text's right end.
+    // Read from right to left, the point is the text's right end. Set
+    // from 64ths, it is past the cursor by the RastPort's fraction, and
+    // the glyphs land where their places from there round to (0.67).
     const rtl = _text.rightToLeft(rp);
-    const point = rp.cp_x;
+    const point = rp.cp_x + way.lead();
     var start_x = point;
     var pen_x = start_x;
+    // How far the point moves, in 64ths, where the text is set from them.
+    var exact: ?i64 = null;
 
     var done: u32 = 0;
     // A font that shapes its text, a text with spacing or one read from
@@ -294,7 +316,8 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     if (shaped.wanted(font) or spacing.any() or rtl) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, string[0..count], spacing);
+            shaped.spaceOut(line.placed, string[0..count], spacing, way);
+            if (way.fractional) exact = shaped.measure(font, rp.text_style, line.placed).exact;
             if (rtl) {
                 var wide: i32 = 0;
                 var each: usize = 0;
@@ -367,8 +390,24 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     }
 
     // The point ends after the last letter, so one Text follows another:
-    // read from right to left, at the text's left end.
+    // read from right to left, at the text's left end. Set from 64ths,
+    // exactly there: the cursor on the whole pixel at or before it, the
+    // rest its fraction.
+    if (way.fractional) {
+        const moved: i64 = exact orelse @as(i64, pen_x - start_x) * 64;
+        moveExactly(&rp.cp_x, &rp.text_fraction, if (rtl) -moved else moved);
+        return;
+    }
     rp.cp_x = if (rtl) start_x else pen_x;
+}
+
+/// A cursor and the 64ths its point stands past it (`RPTAG_TextFraction`)
+/// moved on by `by` 64ths: the cursor to the whole pixel at or before the
+/// point, the rest the fraction.
+fn moveExactly(cursor: *i32, fraction: *i32, by: i64) void {
+    const at = @as(i64, cursor.*) * 64 + fraction.* + by;
+    cursor.* = @intCast(@divFloor(at, 64));
+    fraction.* = @intCast(@mod(at, 64));
 }
 
 /// A laid-out text drawn in a column (`RPTAG_TextOrientation`), from
@@ -382,8 +421,9 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
 fn drawColumn(gb: *GraphicsBase, rp: *RastPort, font: *const TextFont, placed: []const Placed, way: shaped.Way, x: i32, y: i32) i32 {
     const style = rp.text_style;
     const m = shaped.measure(font, style, placed);
-    // Read from right to left, the text lies behind the point.
-    const from: i32 = if (way.rtl) -m.width else 0;
+    // Read from right to left, the text lies behind the point; set from
+    // 64ths, the point is past the cursor by its fraction (0.67).
+    const from: i32 = (if (way.rtl) -m.width else 0) + way.lead();
     const turn = Turn{ .x = x, .y = y, .up = way.orientation.upward(), .shift = way.baselineOf(font) };
     // The line's rows turned, along the whole text and its ink: what
     // `TextExtent` answers, and nothing is drawn outside it.

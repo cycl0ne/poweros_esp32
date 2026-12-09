@@ -109,6 +109,7 @@ pub const LVO = struct {
     pub const BlendBitMapRect = libraries.lvo(91);
     pub const TilePixelArray = libraries.lvo(92);
     pub const TextGlyphs = libraries.lvo(93);
+    pub const TextLength64 = libraries.lvo(94);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -204,6 +205,7 @@ pub const Fn = struct {
     pub const BlendBitMapRect = *const fn (*GraphicsBase, *rtg.RtgBitMap, *const rtg.RtgRect, graphics.Pen) callconv(.c) i32;
     pub const TilePixelArray = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32, u32, *const graphics.Rect, *const graphics.Tiling, *const graphics.Rect) callconv(.c) void;
     pub const TextGlyphs = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32, ?[*]graphics.TextGlyph, u32) callconv(.c) u32;
+    pub const TextLength64 = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -833,5 +835,12 @@ pub const GraphicsBase = opaque {
     /// answer is how many there are.
     pub fn TextGlyphs(self: *GraphicsBase, rp: *graphics.RastPort, string: [*]const u8, count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) u32 {
         return libraries.call(self, LVO.TextGlyphs, Fn.TextGlyphs, .{ rp, string, count, glyphs, room });
+    }
+
+    /// How far `string` moves the point in 64ths of a pixel, as TextLength
+    /// lays it out: with RPTAG_FractionalText what its advances come to
+    /// before the end is rounded, without it TextLength times 64.
+    pub fn TextLength64(self: *GraphicsBase, rp: *graphics.RastPort, string: [*]const u8, count: u32) i32 {
+        return libraries.call(self, LVO.TextLength64, Fn.TextLength64, .{ rp, string, count });
     }
 };
