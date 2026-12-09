@@ -16,9 +16,12 @@ const _buffer = @import("_buffer.zig");
 const _program = @import("../program/_program.zig");
 const Parser = _parse.Parser;
 
-/// The stack the parser leaves free below its deepest frame, for the
-/// calls it makes there - unicode.library's sets among them.
-const stack_margin: usize = 8 * 1024;
+/// The stack the parser leaves free below the frame of the level it
+/// checks, for what it calls under it: the most that takes, measured
+/// with `C:test/RegExp STACK`, is a property compiled caseless, folded
+/// by unicode.library - 2.7 KiB on RISC-V 64, 2.2 KiB on x86-64; a
+/// class folded on the ESP32-P4, 0.9 KiB -, and half of that again.
+const stack_margin: usize = 4 * 1024;
 /// The stack the parser may take where the caller's is not a task's -
 /// a test on the host.
 const host_stack: usize = 256 * 1024;
@@ -77,7 +80,7 @@ const host_stack: usize = 256 * 1024;
 /// NOTES:
 /// The parser goes down a level of the stack for each group or class
 /// inside another, and stops with `REGEXPERR_NESTING` before it would
-/// take the last 8 KiB of the task's stack.
+/// take the last 4 KiB of the task's stack.
 ///
 /// `\p{...}` needs the sets of unicode.library, which only the 64-bit
 /// machines' ROMs have: elsewhere it is `REGEXPERR_PROPERTY`.

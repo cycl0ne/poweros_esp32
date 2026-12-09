@@ -19,7 +19,8 @@ pub const LIBRARY_VERSION = 1;
 //    GetRegExpGroupName and Fault.
 // 1: patterns matched - MatchRegExp, FindRegExpGroup.
 // 2: matches replaced - SubstituteRegExp, ReplaceRegExp, EscapeRegExp.
-pub const LIBRARY_REVISION = 2;
+// 3: the parser leaves 4 KiB of the stack below its levels, not 8.
+pub const LIBRARY_REVISION = 3;
 const BUILD_DATE = "09.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

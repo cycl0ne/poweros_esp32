@@ -84,7 +84,7 @@ once.
 
 The parser goes down a level of the stack for each group or class
 inside another, and stops with `REGEXPERR_NESTING` before it would
-take the last 8 KiB of the task's stack.
+take the last 4 KiB of the task's stack.
 
 `\p{...}` needs the sets of unicode.library, which only the 64-bit
 machines' ROMs have: elsewhere it is `REGEXPERR_PROPERTY`.
