@@ -69,9 +69,10 @@
 //! subgrid's items stand in its sizing as items of its own (`Item.virtual`)
 //! in the tracks they are in, their edges at the subgrid's edges grown by
 //! its margin, border and padding there, those within by half the
-//! difference of its gaps and the grid's; one with none in an edge track
-//! has an empty one there, with the subgrid's edge alone. They share the
-//! baselines of the grid's rows they are in. The subgrid is stretched
+//! difference of its gaps and the grid's; one with none alone in an edge
+//! track - but one spanning more - has an empty one there, with the
+//! subgrid's edge alone. They share the baselines of the grid's rows
+//! they are in. The subgrid is stretched
 //! along that axis, its own sizes there not looked at, and its lines are
 //! the grid's moved in by the same (`Frame`) - a track less than none
 //! where they cross, as Blink places them; its columns numbered from the
@@ -1226,7 +1227,7 @@ fn addSub(g: *Grid, index: usize) Error!void {
     try buildTracks(sg, column, null);
     try buildTracks(sg, row, null);
     // Its items - and its subgrids' - in this grid's tracks; an empty one
-    // in an edge track none is in.
+    // in an edge track none is in alone.
     const sub_index: u32 = @intCast(g.subs.len - 1);
     for (0..2) |a| {
         if (!it.sub[a]) continue;
@@ -1245,8 +1246,10 @@ fn addSub(g: *Grid, index: usize) Error!void {
             const from = sub.outer(a, n, child.start[oa], child.span[oa]);
             v.start[a] = it.start[a] + from;
             v.span[a] = child.span[oa];
-            if (from == 0) at_start = true;
-            if (from + child.span[oa] == n) at_end = true;
+            // In an edge track alone: one spanning more gives its edge to
+            // none of them (as Blink sizes them, since 1.38).
+            if (from == 0 and child.span[oa] == 1) at_start = true;
+            if (from + child.span[oa] == n and child.span[oa] == 1) at_end = true;
             try g.items.append(memory, v);
         }
         if (!at_start) try addEmpty(g, it, sub_index, a, it.start[a]);

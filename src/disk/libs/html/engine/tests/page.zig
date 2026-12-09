@@ -5501,3 +5501,20 @@ test "orthogonal subgrids (row 17's leftovers, 1.38): a vertical-rl subgrid's ro
     try expectRect(&turned, "m2", .{ 0, 100, 50, 30 });
     try expectRect(&turned, "m3", .{ 50, 130, 80, 40 });
 }
+
+test "a subgrid's edge in its edge track where only an item spanning more reaches it, as Chrome sizes it (row 17's leftovers, 1.38)" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .g { display: grid; grid-template-columns: repeat(3, auto); justify-content: start }
+        \\#s { display: grid; grid-template-columns: subgrid; grid-column: 1 / 4; padding: 0 3px 0 7px; margin-right: 11px }
+        \\#s > div { height: 5px }</style>
+        \\<body><div class=g><div id=s><div id=a style="grid-column: span 3"></div><div id=b style="width: 100px"></div><div id=c style="width: 40px"></div></div></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The last column holds its padding and margin at the right, 14,
+    // though only `a` reaches it: the subgrid 150 wide, not 136.
+    try expectRect(&laid, "s", .{ 0, 0, 150, 10 });
+    try expectRect(&laid, "a", .{ 7, 0, 140, 5 });
+    try expectRect(&laid, "b", .{ 7, 5, 100, 5 });
+    try expectRect(&laid, "c", .{ 107, 5, 40, 5 });
+}

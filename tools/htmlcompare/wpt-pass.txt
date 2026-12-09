@@ -4192,6 +4192,8 @@ css/css-break/abspos-in-opacity-001.html
 css/css-break/abspos-inside-relpos-inside-monolithic.html
 css/css-break/avoid-border-break.html
 css/css-break/background-image-000.html
+css/css-break/background-image-001.html
+css/css-break/background-image-002.html
 css/css-break/background-image-003.html
 css/css-break/block-end-aligned-abspos.html
 css/css-break/block-in-inline-000.html
@@ -4212,6 +4214,8 @@ css/css-break/block-min-height-001b.html
 css/css-break/borders-000.html
 css/css-break/borders-001.html
 css/css-break/borders-002.html
+css/css-break/borders-006.html
+css/css-break/borders-007.html
 css/css-break/box-decoration-break-clone-003.html
 css/css-break/box-decoration-break-clone-005.tentative.html
 css/css-break/box-decoration-break-clone-007.html
@@ -4219,6 +4223,8 @@ css/css-break/box-decoration-break-clone-011.html
 css/css-break/box-decoration-break-clone-013.html
 css/css-break/box-decoration-break-clone-037.html
 css/css-break/box-shadow-002.html
+css/css-break/box-shadow-003.html
+css/css-break/box-shadow-004.html
 css/css-break/break-at-end-container-edge-000.html
 css/css-break/break-at-end-container-edge-001.html
 css/css-break/break-at-end-container-edge-002.html
@@ -4239,6 +4245,7 @@ css/css-break/break-between-force-000.html
 css/css-break/break-between-force-001.html
 css/css-break/break-between-force-002.html
 css/css-break/break-inside-avoid-min-block-size-1.html
+css/css-break/break-inside-avoid-min-block-size-2.html
 css/css-break/class-c-breakpoint-after-float-000.html
 css/css-break/class-c-breakpoint-after-float-001.html
 css/css-break/class-c-breakpoint-after-float-002.html
@@ -4278,6 +4285,7 @@ css/css-break/flexbox/single-line-row-flex-fragmentation-015.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-021.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-022.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-027.html
+css/css-break/flexbox/single-line-row-flex-fragmentation-030.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-032.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-037.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-038.html
@@ -4351,6 +4359,7 @@ css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-055.html
 css/css-break/out-of-flow-in-multicolumn-056.html
 css/css-break/out-of-flow-in-multicolumn-061.html
+css/css-break/out-of-flow-in-multicolumn-067.html
 css/css-break/out-of-flow-in-multicolumn-068.html
 css/css-break/out-of-flow-in-multicolumn-074.html
 css/css-break/out-of-flow-in-multicolumn-083.html
@@ -4364,6 +4373,7 @@ css/css-break/out-of-flow-in-multicolumn-103.html
 css/css-break/out-of-flow-in-multicolumn-104.html
 css/css-break/out-of-flow-in-multicolumn-112.html
 css/css-break/out-of-flow-in-multicolumn-113.html
+css/css-break/out-of-flow-in-multicolumn-118.html
 css/css-break/out-of-flow-in-multicolumn-123.html
 css/css-break/out-of-flow-in-multicolumn-124.html
 css/css-break/out-of-flow-in-multicolumn-125.html
@@ -4373,7 +4383,6 @@ css/css-break/out-of-flow-in-multicolumn-128.html
 css/css-break/out-of-flow-in-multicolumn-129.html
 css/css-break/out-of-flow-in-multicolumn-paint-order-001.html
 css/css-break/out-of-flow-in-multicolumn-paint-order-004.html
-css/css-break/overflow-clip-002.html
 css/css-break/overflow-clip-004.html
 css/css-break/overflow-clip-013.html
 css/css-break/overflowed-block-with-room-after-000.html
@@ -4394,16 +4403,16 @@ css/css-break/table/table-caption-and-cells-fixed-width.html
 css/css-break/table/table-caption-and-cells.html
 css/css-break/table/table-caption-with-block.html
 css/css-break/table/table-cell-expansion-006.html
-css/css-break/table/table-collapsed-borders-paint-vrl-ltr.html
-css/css-break/table/table-grid-paint-vlr-rtl.html
-css/css-break/table/table-grid-paint-vrl-rtl.html
 css/css-break/tall-break-inside-avoid-at-start.html
 css/css-break/tall-line-in-short-fragmentainer-000.html
 css/css-break/tall-line-in-short-fragmentainer-001.html
 css/css-break/tall-line-in-short-fragmentainer-002.html
 css/css-break/trailing-child-margin-003.html
 css/css-break/transform-000.html
+css/css-break/transform-001.html
+css/css-break/transform-002.html
 css/css-break/transform-003.html
+css/css-break/transform-004.html
 css/css-break/transform-017.html
 css/css-break/transform-019.html
 css/css-break/widows-001.html
@@ -4635,6 +4644,7 @@ css/css-contain/contain-layout-018.html
 css/css-contain/contain-layout-baseline-001.html
 css/css-contain/contain-layout-baseline-002.html
 css/css-contain/contain-layout-baseline-003.html
+css/css-contain/contain-layout-baseline-004.html
 css/css-contain/contain-layout-baseline-006.html
 css/css-contain/contain-layout-breaks-001.html
 css/css-contain/contain-layout-button-002.tentative.html
@@ -6979,7 +6989,6 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-lin
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-line-names-017.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row-subgrid-button.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row-subgrid-orthogonal-writing-mode-001.html
-css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row-subgrid-orthogonal-writing-mode-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row-subgrid-scroller-padding-001.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/subgrid-item-with-margin-left-auto.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/auto-track-sizing-002.html
@@ -7232,6 +7241,8 @@ css/css-grid/subgrid/grid-gap-003.html
 css/css-grid/subgrid/grid-gap-004.html
 css/css-grid/subgrid/grid-gap-005.html
 css/css-grid/subgrid/grid-gap-006.html
+css/css-grid/subgrid/grid-gap-008.html
+css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/subgrid/grid-gap-010.html
 css/css-grid/subgrid/grid-gap-011.html
 css/css-grid/subgrid/grid-gap-012.html
@@ -7254,13 +7265,20 @@ css/css-grid/subgrid/line-names-013.html
 css/css-grid/subgrid/line-names-014.html
 css/css-grid/subgrid/line-names-015.html
 css/css-grid/subgrid/line-names-parent-auto-repeat-001.html
+css/css-grid/subgrid/orthogonal-writing-mode-001.html
+css/css-grid/subgrid/orthogonal-writing-mode-002.html
+css/css-grid/subgrid/orthogonal-writing-mode-003.html
+css/css-grid/subgrid/orthogonal-writing-mode-004.html
+css/css-grid/subgrid/orthogonal-writing-mode-005.html
 css/css-grid/subgrid/orthogonal-writing-mode-006.html
 css/css-grid/subgrid/overflow-hidden-does-not-prohibit-subgrid.html
 css/css-grid/subgrid/percentage-track-sizing.html
 css/css-grid/subgrid/placement-implicit-001.html
 css/css-grid/subgrid/repeat-auto-fill-002.html
+css/css-grid/subgrid/repeat-auto-fill-003.html
 css/css-grid/subgrid/repeat-auto-fill-004.html
 css/css-grid/subgrid/repeat-auto-fill-005.html
+css/css-grid/subgrid/repeat-auto-fill-007.html
 css/css-grid/subgrid/row-subgrid-intrinsic-size-transfer-001.html
 css/css-grid/subgrid/row-subgrid-intrinsic-size-transfer-002.html
 css/css-grid/subgrid/row-subgrid-intrinsic-size-transfer-003.html
@@ -7276,7 +7294,9 @@ css/css-grid/subgrid/standalone-axis-size-009.html
 css/css-grid/subgrid/subgrid-baseline-001.html
 css/css-grid/subgrid/subgrid-baseline-003.html
 css/css-grid/subgrid/subgrid-baseline-005.html
+css/css-grid/subgrid/subgrid-baseline-006.html
 css/css-grid/subgrid/subgrid-baseline-007.html
+css/css-grid/subgrid/subgrid-baseline-008.html
 css/css-grid/subgrid/subgrid-baseline-010.html
 css/css-grid/subgrid/subgrid-baseline-011.html
 css/css-grid/subgrid/subgrid-baseline-012.html
@@ -8075,6 +8095,7 @@ css/css-multicol/multicol-fill-auto-block-children-002.xht
 css/css-multicol/multicol-fill-auto-block-children-003.html
 css/css-multicol/multicol-fill-balance-001.xht
 css/css-multicol/multicol-fill-balance-002.html
+css/css-multicol/multicol-fill-balance-004.html
 css/css-multicol/multicol-fill-balance-006.html
 css/css-multicol/multicol-fill-balance-008.html
 css/css-multicol/multicol-fill-balance-009.html
@@ -8201,6 +8222,7 @@ css/css-multicol/multicol-span-all-margin-001.xht
 css/css-multicol/multicol-span-all-margin-002.xht
 css/css-multicol/multicol-span-all-margin-003.html
 css/css-multicol/multicol-span-all-rule-001.html
+css/css-multicol/multicol-span-all-rule-002.html
 css/css-multicol/multicol-span-auto-size-in-vertical-writing-mode-001.html
 css/css-multicol/multicol-span-auto-size-in-vertical-writing-mode-002.html
 css/css-multicol/multicol-span-float-001.xht
@@ -8446,6 +8468,8 @@ css/css-overflow/max-content-with-multiple-scrollable-descendants.html
 css/css-overflow/max-width-container-with-scrollable-descendant-vertical-rl.html
 css/css-overflow/max-width-container-with-scrollable-descendant.html
 css/css-overflow/min-content-textarea-with-scrollbar.html
+css/css-overflow/no-scrollable-overflow-vertical-rl-2.html
+css/css-overflow/no-scrollable-overflow-vertical-rl.html
 css/css-overflow/orthogonal-writing-mode-with-scrollable-descendant.html
 css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-001.html
 css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002.html
