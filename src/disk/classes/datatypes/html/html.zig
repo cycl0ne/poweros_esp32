@@ -37,7 +37,8 @@
 //! a field, a line of text or a list of choices, and gives the keys to
 //! the page (`PageKey`) - typing, Tab along the page's order, Enter
 //! sending the form - until a press beside the page, the menu button, a
-//! command key or Escape. A link followed or a form sent is told the
+//! command key - but Amiga-C, X and V in a text field (since 2.16) - or
+//! Escape. A link followed or a form sent is told the
 //! program as `DTA_Link` with the object's `GA_RelVerify` gadget-up: the
 //! address read against the page's own and its `<base>`, a GET's entries
 //! its query; a POST's with `DTA_LinkMethod` `"POST"`, `DTA_LinkBody`,
@@ -62,6 +63,18 @@
 //! marks the word there, a third the line of text or the textarea's
 //! paragraph, a drag after either growing the mark by whole ones. A
 //! press with Shift in the field that has the focus takes the mark there.
+//!
+//! **Copy, cut and paste in a field** (since 2.16, with html.library
+//! 1.37). Control-C, X and V in the field that has the keys - and
+//! Amiga-C, X and V in a text field pressed, which keeps them from the
+//! menus, every other Amiga key still the window's - copy what is marked
+//! in it to the clipboard (`FieldMarkText`), cut it - copied, then taken
+//! out with Delete, nothing where the field is `readonly` -, or put the
+//! clipboard's text in place of it (`InsertFieldText`), as a browser
+//! takes a paste. They are done on the layout process in their order
+//! with the keys. A password's text is not copied. `DTM_COPY` copies
+//! what is marked in the field with the focus where something is, else
+//! the page's text marked.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -267,7 +280,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 15,
+    .revision = 16,
     .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -325,6 +338,9 @@ const MOVING_REVISION = 20;
 const SHARED_REVISION = 23;
 /// The first that marks text in a field by the pointer (`MarkField`).
 const FIELD_MARK_REVISION = 36;
+/// The first that reads what is marked in a field and puts text into
+/// one (`FieldMarkText`, `InsertFieldText`): copy, cut and paste.
+const FIELD_CLIP_REVISION = 37;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -374,7 +390,15 @@ const RAW_RIGHT = 0x4E;
 const RAW_LEFT = 0x4F;
 const RAW_HOME = 0x70;
 const RAW_END = 0x71;
+const RAW_LAMIGA = 0x66;
+const RAW_RAMIGA = 0x67;
 const COMMAND = ie.IEQUALIFIER_LCOMMAND | ie.IEQUALIFIER_RCOMMAND;
+/// Copy, cut and paste in a field, queued with the keys (since 2.16):
+/// codes no key `PageKey` takes has.
+const CLIP_KEY: u32 = 1 << 30;
+const CLIP_COPY = CLIP_KEY | 'c';
+const CLIP_CUT = CLIP_KEY | 'x';
+const CLIP_PASTE = CLIP_KEY | 'v';
 
 /// How large a window on a page looks right before it is laid out: a
 /// page as a browser's window shows one.
@@ -486,6 +510,8 @@ pub const Data = extern struct {
     press_node: ?*const html.Node = null,
     /// Whether html.library marks text in a field by the pointer (1.36).
     field_marks: bool = false,
+    /// Whether it copies a field's text out and puts text in (1.37).
+    field_clip: bool = false,
     /// The press was on a text field, done as it went down: the pointer
     /// moved with the button held marks the field's text, and nothing
     /// more is done where it is let go (since 2.15).
@@ -639,6 +665,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.moves = hb.lib().revision >= MOVING_REVISION or hb.lib().version > html.HTML_VERSION;
     own.shares = hb.lib().revision >= SHARED_REVISION or hb.lib().version > html.HTML_VERSION;
     own.field_marks = hb.lib().revision >= FIELD_MARK_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.field_clip = hb.lib().revision >= FIELD_CLIP_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -809,7 +836,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
         dl.Delay(frame_wait);
     }
-    var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own };
+    var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own, .ip = @ptrCast(base.opened[opened_iffparse]) };
     if (own.forms) takeWork(sys, own, &work);
     defer if (own.forms) workDone(sys, own, &work);
     sys.ObtainSemaphore(&own.lock);
@@ -1471,6 +1498,8 @@ const WorkJob = struct {
     hb: *HTMLBase,
     sys: *sdk.interface.exec.ExecBase,
     own: *Data,
+    /// iffparse.library, for the clipboard.
+    ip: ?*IFFParseBase = null,
     page: ?*html.Page = null,
     hover: ?*const html.Node = null,
     hover_new: bool = false,
@@ -1518,8 +1547,29 @@ const WorkJob = struct {
     fn giveKeys(job: *WorkJob, page: *html.Page, from: u32, to: u32) u32 {
         const end = @max(from, @min(to, job.key_count));
         var damage: graphics.Rect = .{};
-        for (job.keys[from..end]) |k| acted(job, page, job.hb.PageKey(page, k, &damage));
+        for (job.keys[from..end]) |k| {
+            if (k & CLIP_KEY != 0) job.clip(page, k) else acted(job, page, job.hb.PageKey(page, k, &damage));
+        }
         return end;
+    }
+
+    /// Copy, cut or paste in the field with the focus (since 2.16): what
+    /// is marked in it to the clipboard - a cut's then taken out, and
+    /// told the clipboard only where it was, as Blink cuts nothing out
+    /// of a field `readonly` -, or the clipboard's text put in.
+    fn clip(job: *WorkJob, page: *html.Page, k: u32) void {
+        const ip = job.ip orelse return;
+        var damage: graphics.Rect = .{};
+        if (k == CLIP_PASTE) {
+            const text = iffparse.clip.readText(job.sys, ip) orelse return;
+            defer job.sys.FreeVec(text.ptr);
+            acted(job, page, job.hb.InsertFieldText(page, text.ptr, text.len, &damage));
+            return;
+        }
+        const text = markedInField(job.sys, job.hb, page) orelse return;
+        defer job.sys.FreeVec(text.ptr);
+        if (k == CLIP_CUT and job.hb.PageKey(page, html.HTMLKEY_DELETE, &damage) == html.HTMLACT_NONE) return;
+        _ = iffparse.clip.writeText(ip, text);
     }
 
     /// Text marked in the field with the focus: the page drawn again
@@ -1885,6 +1935,15 @@ fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, find: 
     kick(base, o, info);
 }
 
+/// What is marked in the field with the focus, in memory of its own for
+/// the caller to FreeVec; null where nothing is, or no memory.
+fn markedInField(sys: *sdk.interface.exec.ExecBase, hb: *HTMLBase, page: *html.Page) ?[]u8 {
+    const length = hb.FieldMarkText(page, null, 0);
+    if (length == 0) return null;
+    const memory: [*]u8 = @ptrCast(sys.AllocVec(length + 1, exec.MEMF_ANY) orelse return null);
+    return memory[0..@min(hb.FieldMarkText(page, memory, length + 1), length)];
+}
+
 /// A key typed, to be given; none past as many as wait.
 fn askKey(base: *Base, o: *Object, own: *Data, k: u32, info: ?*classusr.GadgetInfo) void {
     const sys = base.sys_base;
@@ -2035,6 +2094,34 @@ fn pageKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
     if (char < 0x20 or char == 0x7F) return null;
     // Alt makes a character of its own: it is typed as made.
     return char | (flags & ~html.HTMLKEYF_ALT);
+}
+
+/// Copy, cut or paste (`CLIP_*`, since 2.16): C, X or V with Control
+/// in the field that has the keys, or with Amiga in a text field pressed
+/// - Amiga-C, X and V are the menus' elsewhere -; Shift with V alone, a
+/// paste of plain text, which is all a field takes. Null for any other
+/// key.
+fn clipKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
+    if (!own.field_clip or e.class != ie.IECLASS_RAWKEY or e.code & ie.IECODE_UP_PREFIX != 0) return null;
+    const q = e.qualifier;
+    if (q & (ie.IEQUALIFIER_LALT | ie.IEQUALIFIER_RALT) != 0) return null;
+    const by_command = q & COMMAND != 0 and own.focus_field != null;
+    if (q & ie.IEQUALIFIER_CONTROL == 0 and !by_command) return null;
+    // The letter the key is, by the keymap, without what is held.
+    const kb: *KeymapBase = @ptrCast(own.keymap orelse return null);
+    const shift = ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT;
+    var plain = e.*;
+    plain.qualifier = q & ~(COMMAND | ie.IEQUALIFIER_CONTROL | shift | ie.IEQUALIFIER_CAPSLOCK);
+    var mapped: [32]u8 = undefined;
+    const count = kb.MapRawKey(&plain, &mapped, mapped.len, null);
+    const char = km.character(&mapped, count) orelse return null;
+    const shifted = q & shift != 0;
+    return switch (char) {
+        'c' => if (shifted) null else CLIP_COPY,
+        'x' => if (shifted) null else CLIP_CUT,
+        'v' => CLIP_PASTE,
+        else => null,
+    };
 }
 
 /// The system's pointer a page's `cursor` asks for.
@@ -2704,7 +2791,18 @@ fn keysInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput
             return gc.GMR_REUSE;
         }
     } else if (own.field and (event.class == ie.IECLASS_RAWKEY or event.class == ie.IECLASS_CHARACTER)) {
-        if (event.class == ie.IECLASS_RAWKEY and event.qualifier & COMMAND != 0 and event.code & ie.IECODE_UP_PREFIX == 0) {
+        // Copy, cut and paste: the field's, in their order with the keys
+        // (since 2.16).
+        if (clipKeyOf(own, event)) |k| {
+            askKey(base, o, own, k, info);
+            return gc.GMR_MEACTIVE;
+        }
+        // An Amiga key with another gives the keyboard back, for the
+        // menus; held alone it is kept, as Shift and Control are, for
+        // the key that comes with it (since 2.16).
+        if (event.class == ie.IECLASS_RAWKEY and event.qualifier & COMMAND != 0 and event.code & ie.IECODE_UP_PREFIX == 0 and
+            event.code != RAW_LAMIGA and event.code != RAW_RAMIGA)
+        {
             own.mode = .none;
             return gc.GMR_REUSE;
         }
@@ -2765,16 +2863,23 @@ fn textOn(arg: ?*anyopaque) callconv(.c) i32 {
     return 0;
 }
 
-/// `DTM_COPY`: the text marked put on the clipboard, as the page reads.
-/// The page's text is walked on a stack of its own, as deep as the page
-/// is, which the caller's may not be.
+/// `DTM_COPY`: the text marked put on the clipboard - what is marked in
+/// the field with the focus, where something is (since 2.16), else the
+/// page's, as the page reads. The page's text is walked on a stack of
+/// its own, as deep as the page is, which the caller's may not be.
 fn copy(base: *Base, own: *Data) bool {
     const sys = base.sys_base;
     const ip: *IFFParseBase = @ptrCast(base.opened[opened_iffparse] orelse return false);
     sys.ObtainSemaphoreShared(&own.lock);
     defer sys.ReleaseSemaphore(&own.lock);
-    if (!own.marked) return false;
     const page = own.page orelse return false;
+    if (own.field_clip) {
+        if (markedInField(sys, htmlOf(base), page)) |text| {
+            defer sys.FreeVec(text.ptr);
+            return iffparse.clip.writeText(ip, text);
+        }
+    }
+    if (!own.marked) return false;
     var job = TextJob{ .hb = htmlOf(base), .page = page, .from = &own.press, .to = &own.now };
     if (sys.NewStackRun(&textOn, &job, layout_stack) != 0 or job.length == 0) return false;
     const length = job.length;
