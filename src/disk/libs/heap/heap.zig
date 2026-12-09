@@ -98,7 +98,8 @@ pub const Heap = struct {
         const class = classOf(bytes);
         if (heap.lists[class]) |block| {
             heap.lists[class] = block.next;
-            return @ptrCast(block);
+            // Every block is cut at a multiple of 16 from a piece.
+            return @ptrCast(@alignCast(block));
         }
         const size = sizeOf(class);
         if (heap.end - heap.at < size and !heap.newPiece(size)) return null;
