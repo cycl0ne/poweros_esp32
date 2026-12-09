@@ -2893,6 +2893,38 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
     try testing.expect(yellow.? < grip.?);
 }
 
+test "forms used: a line of text's, a textarea's and a select's frame (1.45) as Chrome's theme strokes it without smoothing - a line of its border's colour each side, each corner's pixel left out, the ground square within" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, select { position: absolute }</style>
+        \\<input id=i style="left: 10px; top: 10px"><textarea id=t style="left: 210px; top: 10px"></textarea><select id=s style="left: 410px; top: 10px"><option>eins</select>
+    , 600, 300);
+    defer laid.deinit();
+    for ([_][]const u8{ "i", "t", "s" }) |id| {
+        const b = laid.page.nodeBox(byId(&laid, id)).?;
+        const x = px(b.x);
+        const y = px(b.y);
+        // Its edges at whole pixels, the halves up.
+        const w = px(b.x + b.width + seam.unit / 2) - x;
+        const h = px(b.y + b.height + seam.unit / 2) - y;
+        var sides: u32 = 0;
+        var ground = false;
+        for (laid.page.display.items()) |item| {
+            if (item.kind != .rect or item.box.node != byId(&laid, id)) continue;
+            const at = [4]i32{ px(item.x), px(item.y), px(item.width), px(item.height) };
+            if (item.colour == 0xFF767676) {
+                if (mem.eql(i32, &at, &.{ x + 1, y, w - 2, 1 })) sides |= 1;
+                if (mem.eql(i32, &at, &.{ x + 1, y + h - 1, w - 2, 1 })) sides |= 2;
+                if (mem.eql(i32, &at, &.{ x, y + 1, 1, h - 2 })) sides |= 4;
+                if (mem.eql(i32, &at, &.{ x + w - 1, y + 1, 1, h - 2 })) sides |= 8;
+            }
+            if (item.colour == 0xFFFFFFFF and mem.eql(i32, &at, &.{ x + 1, y + 1, w - 2, h - 2 })) ground = true;
+        }
+        try testing.expectEqual(@as(u32, 15), sides);
+        try testing.expect(ground);
+    }
+}
+
 test "forms used: a box resized by its resizer (1.44) as Chrome resizes it - found before what it is over, Blink's pointer there; width and height in pixels in its style attribute, less borders and padding for a content-box one, as far as the pointer moved, no smaller than 15 pixels, only which way it resizes, mirrored right to left; no focus" {
     var laid: Laid = undefined;
     try laid.init(

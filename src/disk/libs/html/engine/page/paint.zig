@@ -1826,20 +1826,41 @@ pub const Painter = struct {
     }
 
     /// A field's frame as the system draws it (`nativeLook`): its ground
-    /// within a line of its border's colour, the corners rounded.
+    /// within a line of its border's colour, the corners rounded. A line
+    /// of text, a search field, a textarea and a select's button as
+    /// Chrome's theme draws them (its `NativeThemeBase::PaintTextField`,
+    /// measured; since 1.45): a rectangle 2 pixels round half a pixel
+    /// in, stroked a pixel wide without smoothing - each corner's pixel
+    /// left out, the ground square within it. A list, a button and a
+    /// colour's smoothed, 2 pixels round and 1 within (Chrome's smoothing
+    /// of them not matched yet).
     fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area) Error!void {
-        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
-        r.outer.radii = .{ .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 } };
-        r.outer = r.outer.fitted();
         const ground = colourOf(st, st.background.color);
         const frame = colourOf(st, st.edges.border_color[top]);
+        if (box.field == .text or box.field == .textarea or box.field == .menu) {
+            const u = seam.unit;
+            const x0 = snapped(own.x);
+            const y0 = snapped(own.y);
+            const w = snapped(own.x + own.width) - x0;
+            const h = snapped(own.y + own.height) - y0;
+            if (w < 2 * u or h < 2 * u) return;
+            try p.rect(box, x0 + u, y0 + u, w - 2 * u, h - 2 * u, ground);
+            try p.rect(box, x0 + u, y0, w - 2 * u, u, frame);
+            try p.rect(box, x0 + u, y0 + h - u, w - 2 * u, u, frame);
+            try p.rect(box, x0, y0 + u, u, h - 2 * u, frame);
+            try p.rect(box, x0 + w - u, y0 + u, u, h - 2 * u, frame);
+            return;
+        }
+        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
+        r.outer.radii = @splat(.{ 2, 2 });
+        r.outer = r.outer.fitted();
         try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground }, @splat(.solid));
         var inner = r.outer;
         inner.x += 1;
         inner.y += 1;
         inner.width -= 2;
         inner.height -= 2;
-        inner.radii = .{ .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } };
+        inner.radii = @splat(.{ 1, 1 });
         if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame }, @splat(.solid));
     }
 
