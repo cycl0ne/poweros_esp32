@@ -37,9 +37,13 @@ const _page = @import("_page.zig");
 ///   below 0, none disabled, none not shown. A text field Tab comes to
 ///   has all its text marked.
 /// - In a text field: a character typed goes in at the caret, in place
-///   of what is marked, as many as `maxlength` leaves room for, none
-///   where it is `readonly` or disabled; Backspace and Delete take one
-///   out, or what is marked; Left, Right, Home and End move the caret -
+///   of what is marked, as many as `maxlength` leaves room for - counted
+///   in UTF-16 code units, a character past U+FFFF two, as Blink counts
+///   them (since 1.37) -, none where it is `readonly` or disabled; a
+///   number field takes only a number's characters, where one may stand,
+///   as Blink's does (since 1.37) - see `InsertFieldText` -, what is
+///   marked taken out by one it does not take; Backspace and Delete
+///   take one out, or what is marked; Left, Right, Home and End move the caret -
 ///   Up and Down too in a `<textarea>` -, marking with Shift;
 ///   Control-A marks all of it. Enter goes in a `<textarea>`, and in a
 ///   line of text sends its form: as its first submit button would,
@@ -83,7 +87,7 @@ const _page = @import("_page.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `ActivateNode`, `FormSubmission`, `FieldValue`
+/// `ActivateNode`, `FormSubmission`, `FieldValue`, `InsertFieldText`, `FieldMarkText`, `MarkField`
 ///
 /// EXAMPLES:
 /// ```zig

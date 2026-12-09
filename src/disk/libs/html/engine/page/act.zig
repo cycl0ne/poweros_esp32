@@ -19,6 +19,13 @@
 //! letters -, a third its line of text or its paragraph; a drag after
 //! either grows the mark by whole words or paragraphs.
 //!
+//! What is marked in a field is the program's to copy (`FieldMarkText`)
+//! and text the program's to put in (`InsertFieldText`, since 1.37) - a
+//! paste -, taken as Blink's fields take what is typed and pasted: a
+//! line of text's line breaks each a space, but those at its end; a
+//! number field's characters those of a number, where one may stand;
+//! `maxlength` counted in UTF-16 code units.
+//!
 //! Dialogs and popovers (HTML's §4.11.4, §6.12) are shown and hidden by
 //! the buttons that name them - `commandfor` with `command`
 //! (`show-modal`, `close`, `request-close`, `toggle-popover`,
@@ -852,32 +859,36 @@ fn edit(page: *Page, field: *const Node, code: u32, shift: bool, control_held: b
             }
         },
     }
+    var put = false;
     if (insert) |added| {
         const a = @min(caret, anchor);
         const b = @max(caret, anchor);
-        var kept = added;
-        // `maxlength`: no more characters than it allows.
-        if (tree.attributeValue(field, "maxlength")) |ml| if (fields.nonNegative(ml)) |most| {
-            const others = (std.unicode.utf8CountCodepoints(text[0..a]) catch a) + (std.unicode.utf8CountCodepoints(text[b..]) catch text.len - b);
-            const room = if (most > others) most - others else 0;
-            var count: usize = 0;
-            var end: usize = 0;
-            while (end < kept.len and count < room) : (count += 1) end = nextChar(kept, end);
-            kept = kept[0..end];
-        };
-        var next: List(u8) = .{};
-        defer next.deinit(page.memory);
-        try next.appendSlice(page.memory, text[0..a]);
-        try next.appendSlice(page.memory, kept);
-        try next.appendSlice(page.memory, text[b..]);
-        try f.setRaw(field, next.items(), true);
-        caret = a + kept.len;
-        anchor = caret;
+        // What the field takes of it (since 1.37).
+        var kept: List(u8) = .{};
+        defer kept.deinit(page.memory);
+        try fitted(page, field, added, text, a, b, &kept);
+        if (kept.len > 0 or a != b) {
+            try putText(page, field, text, a, b, kept.items());
+            caret = a + kept.len;
+            anchor = caret;
+            put = true;
+        }
     }
-    const changed = insert != null or caret != f.caret or anchor != f.anchor;
+    const changed = put or caret != f.caret or anchor != f.anchor;
     f.caret = @intCast(caret);
     f.anchor = @intCast(anchor);
     return changed;
+}
+
+/// `kept` put into a field's value `text` in place of the bytes from `a`
+/// to `b`, as the user typed it.
+fn putText(page: *Page, field: *const Node, text: []const u8, a: usize, b: usize, kept: []const u8) Error!void {
+    var next: List(u8) = .{};
+    defer next.deinit(page.memory);
+    try next.appendSlice(page.memory, text[0..a]);
+    try next.appendSlice(page.memory, kept);
+    try next.appendSlice(page.memory, text[b..]);
+    try page.forms.setRaw(field, next.items(), true);
 }
 
 fn nextChar(text: []const u8, at: usize) usize {
@@ -1131,6 +1142,158 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
     forms_mod.shownValue(&page.forms, field, &value, page.memory) catch return best;
     if (value.len == 0) return 0;
     return best;
+}
+
+// --- text copied out of a field and put in (since 1.37) ---------------------------------
+
+/// What is marked in the text field with the focus, into `out`
+/// (`FieldMarkText`): the bytes of its text between the caret and the
+/// other end of its mark. False where nothing is marked, no text field
+/// has the focus, or it is a password field, whose text is not copied.
+pub fn fieldMarkText(page: *Page, out: *List(u8)) Error!bool {
+    out.clear();
+    const field = page.user.focus orelse return false;
+    if (page.forms.caret_field != field or isPassword(field)) return false;
+    if (!isTextField(field) and !isHtml(field, .textarea)) return false;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(&page.forms, field, &value, page.memory);
+    const text = value.items();
+    const lo = @min(page.forms.caret, page.forms.anchor, text.len);
+    const hi = @min(@max(page.forms.caret, page.forms.anchor), text.len);
+    if (lo == hi) return false;
+    try out.appendSlice(page.memory, text[lo..hi]);
+    return true;
+}
+
+/// Text put into the text field with the focus as typing it puts it
+/// (`InsertFieldText`): in place of what is marked, the caret after it,
+/// as much of it as the field takes (`fitted`) - what is marked taken
+/// out where it takes none -; nothing in a field `readonly`. The page
+/// laid out again where the value changed.
+pub fn insertFieldText(page: *Page, added: []const u8) Error!u32 {
+    page.pending.clear();
+    const field = page.user.focus orelse return NONE;
+    if (!isTextField(field) and !isHtml(field, .textarea)) return NONE;
+    if (states.of(field).disabled or tree.attribute(field, "readonly") != null) return NONE;
+    const f = &page.forms;
+    f.mark_unit = .character;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(f, field, &value, page.memory);
+    const text = value.items();
+    if (f.caret_field != field) {
+        f.caret_field = field;
+        f.caret = @intCast(text.len);
+        f.anchor = f.caret;
+    }
+    const a = @min(f.caret, f.anchor, text.len);
+    const b = @min(@max(f.caret, f.anchor), text.len);
+    var kept: List(u8) = .{};
+    defer kept.deinit(page.memory);
+    try fitted(page, field, added, text, a, b, &kept);
+    if (kept.len == 0 and a == b) return NONE;
+    try putText(page, field, text, a, b, kept.items());
+    f.caret = @intCast(a + kept.len);
+    f.anchor = f.caret;
+    return finish(page, true, NONE);
+}
+
+/// What a field takes of text put into its value `text` in place of the
+/// bytes from `a` to `b`, into `out`, as Blink's fields filter what is
+/// typed and pasted into them (their `FilterBeforeTextInserted`): bytes
+/// that are no UTF-8 each a U+FFFD; in a textarea CR LF and CR an LF; in
+/// a line of text the line breaks at its end left out and the others -
+/// CR LF one - each a space; no more UTF-16 code units than `maxlength`
+/// leaves room for, cut there. A number field takes only the characters
+/// of a number, where one may stand (`numberTakes`) - its full-width
+/// digits, minus and full stop as the ASCII ones -, and no `maxlength`.
+fn fitted(page: *Page, field: *const Node, added: []const u8, text: []const u8, a: usize, b: usize, out: *List(u8)) Error!void {
+    out.clear();
+    const m = page.memory;
+    const number = isHtml(field, .input) and mem.eql(u8, states.inputType(field), "number");
+    const lines = isHtml(field, .textarea);
+    var end = added.len;
+    if (!lines) {
+        while (end > 0 and (added[end - 1] == '\n' or added[end - 1] == '\r')) end -= 1;
+    }
+    var room: usize = std.math.maxInt(usize);
+    if (!number) if (tree.attributeValue(field, "maxlength")) |ml| if (fields.nonNegative(ml)) |most| {
+        const others = fields.codeUnits(text[0..a]) + fields.codeUnits(text[b..]);
+        room = if (most > others) most - others else 0;
+    };
+    // A number's text before the caret as it grows.
+    var left: List(u8) = .{};
+    defer left.deinit(m);
+    if (number) try left.appendSlice(m, text[0..a]);
+    var i: usize = 0;
+    while (i < end) {
+        var char = utf8.next(added[0..end], &i);
+        if (char == '\r') {
+            if (i < end and added[i] == '\n') i += 1;
+            char = '\n';
+        }
+        if (char == '\n' and !lines) char = ' ';
+        if (number) {
+            const c = numberChar(char) orelse continue;
+            if (!numberTakes(left.items(), text[b..], c)) continue;
+            try left.append(m, c);
+            char = c;
+        }
+        const units: usize = if (char > 0xFFFF) 2 else 1;
+        if (units > room) break;
+        room -= units;
+        var bytes: [4]u8 = undefined;
+        try out.appendSlice(m, bytes[0..utf8.encode(char, &bytes)]);
+    }
+}
+
+/// A character a number field takes, as the ASCII one: Blink's full-
+/// width digits, minus - and the long vowel mark a Japanese input method
+/// gives for it - and full stop read as theirs.
+fn numberChar(char: u32) ?u8 {
+    return switch (char) {
+        '0'...'9', '.', 'e', 'E', '+', '-' => @intCast(char),
+        0xFF10...0xFF19 => @intCast('0' + (char - 0xFF10)),
+        0xFF0D, 0x30FC => '-',
+        0xFF0E => '.',
+        else => null,
+    };
+}
+
+/// Whether a number field takes `c` with `left` before the caret and
+/// `right` after what is marked, as Blink's does: a full stop where
+/// there is none, no `e` before it and no sign after it but one after
+/// an `e`; an `e` where there is none and no full stop after it; a sign
+/// where there are not two, at the start or just after an `e` where
+/// there is one - a `+` not at the start then -, and not just before
+/// another; a digit not just before a sign at the start or after an `e`.
+fn numberTakes(left: []const u8, right: []const u8, c: u8) bool {
+    const sign = struct {
+        fn is(x: u8) bool {
+            return x == '+' or x == '-';
+        }
+    }.is;
+    const e_left = mem.indexOfAny(u8, left, "eE") != null;
+    const e_right = mem.indexOfAny(u8, right, "eE") != null;
+    const after_e = left.len > 0 and (left[left.len - 1] == 'e' or left[left.len - 1] == 'E');
+    const sign_next = right.len > 0 and sign(right[0]);
+    switch (c) {
+        '.' => {
+            const first_sign = mem.indexOfAny(u8, right, "+-");
+            const sign_not_after_e = if (first_sign) |s| s == 0 or (right[s - 1] != 'e' and right[s - 1] != 'E') else false;
+            return mem.indexOfScalar(u8, left, '.') == null and mem.indexOfScalar(u8, right, '.') == null and !e_left and !sign_not_after_e;
+        },
+        'e', 'E' => return !e_left and !e_right and mem.indexOfScalar(u8, right, '.') == null,
+        '+', '-' => {
+            const signs = mem.count(u8, left, "+") + mem.count(u8, left, "-") + mem.count(u8, right, "+") + mem.count(u8, right, "-");
+            if (signs >= 2) return false;
+            if ((e_left or e_right) and !(left.len == 0 or after_e)) return false;
+            if (sign_next) return false;
+            return !(c == '+' and (e_left or e_right) and left.len == 0);
+        },
+        else => return !(sign_next and (left.len == 0 or after_e)),
+    }
 }
 
 // --- a field's value, as the program has it -----------------------------------------------

@@ -187,6 +187,18 @@ pub fn nonNegative(text: []const u8) ?u32 {
     return @intCast(n);
 }
 
+/// How long text is as `maxlength` and `minlength` count it: in UTF-16
+/// code units, as a script's string is - a character past U+FFFF two
+/// (since 1.37).
+pub fn codeUnits(text: []const u8) usize {
+    var n: usize = 0;
+    for (text) |c| {
+        if (c & 0xC0 != 0x80) n += 1;
+        if (c >= 0xF0) n += 1;
+    }
+    return n;
+}
+
 // --- what a field shows ---------------------------------------------------------------
 
 /// A button's label where its `value` names none (Blink's English

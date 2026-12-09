@@ -19,6 +19,7 @@ Generated from the source by `./zig build autodoc`.
 - [DisposePage](#disposepage) - A page given back, its document left as it is.
 - [DrawPage](#drawpage) - The part `area` of a page drawn into a RastPort.
 - [DrawPageTagList](#drawpagetaglist) - The part `area` of a page drawn into a RastPort, as `DrawPage` draws it - all of it, or only what scrolls with the page, or only what is bound to the viewport.
+- [FieldMarkText](#fieldmarktext) - The text marked in the text field with the focus: what a copy takes and a cut takes out.
 - [FieldValue](#fieldvalue) - A field's value as the user left it.
 - [FindHTMLElement](#findhtmlelement) - The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
 - [FormSubmission](#formsubmission) - What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
@@ -26,6 +27,7 @@ Generated from the source by `./zig build autodoc`.
 - [GetHTMLAttribute](#gethtmlattribute) - The value of an element's attribute, as `getAttribute()` reads it.
 - [HTMLText](#htmltext) - A node's text as a reader of the page sees it, a block a line, as `innerText` reads it.
 - [HitPage](#hitpage) - What is at a point of a page: the element, the place in its text, the link.
+- [InsertFieldText](#insertfieldtext) - Text put into the text field with the focus as typing it would put it, laid out once: a paste.
 - [InsertHTMLNode](#inserthtmlnode) - A node put into a parent before another of its children, or last, as `insertBefore()` puts it.
 - [LayoutPage](#layoutpage) - A page styled and laid out for a viewport of `width` by `height` pixels.
 - [MarkField](#markfield) - Text marked in the field with the focus by the pointer - dragged over, pressed with Shift held, pressed twice or three times - as a browser marks it.
@@ -1046,6 +1048,82 @@ if (hb.DrawPageTagList(page, tile_rp, 0, -512, &piece, &page_part)) {
 } else hb.DrawPage(page, view_rp, -view_x, -view_y, &view);
 ```
 
+## FieldMarkText
+
+The text marked in the text field with the focus: what a copy takes and a cut takes out.
+
+**SYNOPSIS**
+
+```zig
+fn FieldMarkText(hb: *HTMLBase, page: *html.Page, buffer: ?[*]u8, size: usize) usize
+```
+
+**SINCE**
+
+1.37. LVO -180.
+
+**INPUTS**
+
+- `page`: the page.
+- `buffer`: where it goes, cut to `size` with a NUL - not in the
+  middle of a character -; null to ask its length.
+- `size`: how large `buffer` is.
+
+**RESULT**
+
+The length of the whole text marked, in bytes of UTF-8, without its
+NUL; 0 where nothing is marked, no text field has the focus, or it
+is a password field.
+
+**BEHAVIOR**
+
+It reads the text field with the focus - a line of text, a search
+field, a number field, a textarea -: the part of its text between
+the caret and the other end of what is marked, whichever end the
+caret is at, as the field shows it - a number field's as typed, a
+textarea's line breaks LF. What `PageKey` marked with Shift or
+Control-A, `MarkField` by the pointer, `ActivateNode` or Tab as the
+field got the focus.
+
+A password field answers 0: its text is not copied, as browsers
+copy none of it. A field `readonly` answers what is marked in it.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+A cut is this, then `PageKey` with `HTMLKEY_DELETE`, which takes out
+what is marked - and nothing in a field `readonly`. The clipboard is
+the program's: iffparse.library's, as a program puts text there.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`InsertFieldText`, `MarkField`, `PageKey`, `FieldValue`, `PageText`
+
+**EXAMPLES**
+
+```zig
+// Control-C in a field: what is marked to the clipboard.
+const length = hb.FieldMarkText(page, null, 0);
+if (length == 0) return;
+const text = allocate(length + 1) orelse return;
+_ = hb.FieldMarkText(page, text.ptr, text.len);
+_ = clip.writeText(ip, text[0..length]);
+```
+
 ## FieldValue
 
 A field's value as the user left it.
@@ -1560,6 +1638,97 @@ var hit: html.Hit = .{};
 if (hb.HitPage(page, mouse_x, mouse_y + top, &hit)) {
     if (hit.link) |a| follow(hb.GetHTMLAttribute(a, "href"));
 }
+```
+
+## InsertFieldText
+
+Text put into the text field with the focus as typing it would put it, laid out once: a paste.
+
+**SYNOPSIS**
+
+```zig
+fn InsertFieldText(hb: *HTMLBase, page: *html.Page, text: [*]const u8, length: usize, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.37. LVO -184.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `text`, `length`: the text, in bytes of UTF-8; bytes that are no
+  UTF-8 read each as U+FFFD.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+- `HTMLACT_CHANGED`: the field's value changed; `damage` is the
+  whole page.
+- `HTMLACT_NONE`: nothing changed - no text field has the focus, it
+  is `readonly`, the field took none of the text and nothing was
+  marked -; `damage` empty.
+
+**BEHAVIOR**
+
+It acts in the text field with the focus - a line of text, a
+password, a search field, a number field, a textarea -, as if each
+character of the text were typed there with `PageKey`, one after
+the other: what is marked is taken out, the text goes in at the
+caret, and the caret is after it. The field takes the text as
+Blink's fields take a paste:
+- A line of text: the line breaks at the text's end are left out,
+  the others - CR LF, CR, LF - are each a space.
+- A textarea: CR LF and CR are each an LF.
+- `maxlength`: no more than it leaves room for, counted in UTF-16
+  code units as a script counts a string - a character past U+FFFF
+  two -, the text cut where the room ends.
+- A number field: only the characters a number is written with -
+  digits, `.`, `e`, `E`, `+`, `-`; the full-width digits, minus and
+  full stop as those -, each where one may stand: no second `.` or
+  `e`, no `.` after the `e`, a sign at the start or just after the
+  `e`. Its `maxlength` counts for nothing.
+- Tabs and the other control characters go in as they are.
+
+Where the field takes none of the text, what is marked is still
+taken out. Nothing goes into a field `readonly`. The field is then
+one the user changed, `:user-valid` or `:user-invalid`, as after
+typing, and the page is laid out again.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+`text` stays the caller's; the field keeps a copy.
+
+**NOTES**
+
+Control-V and Amiga-V in a field are this with the clipboard's text,
+which the program reads - iffparse.library's, as a program reads
+text there. `SetFieldValue` sets a whole value as the program's,
+not the user's.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FieldMarkText`, `PageKey`, `MarkField`, `SetFieldValue`
+
+**EXAMPLES**
+
+```zig
+// Control-V in a field: the clipboard's text put in.
+const text = clip.readText(sys, ip) orelse return;
+defer sys.FreeVec(text.ptr);
+var damage: graphics.Rect = .{};
+if (hb.InsertFieldText(page, text.ptr, text.len, &damage) == html.HTMLACT_CHANGED) redraw(damage);
 ```
 
 ## InsertHTMLNode
@@ -2298,9 +2467,13 @@ or to go back.
   below 0, none disabled, none not shown. A text field Tab comes to
   has all its text marked.
 - In a text field: a character typed goes in at the caret, in place
-  of what is marked, as many as `maxlength` leaves room for, none
-  where it is `readonly` or disabled; Backspace and Delete take one
-  out, or what is marked; Left, Right, Home and End move the caret -
+  of what is marked, as many as `maxlength` leaves room for - counted
+  in UTF-16 code units, a character past U+FFFF two, as Blink counts
+  them (since 1.37) -, none where it is `readonly` or disabled; a
+  number field takes only a number's characters, where one may stand,
+  as Blink's does (since 1.37) - see `InsertFieldText` -, what is
+  marked taken out by one it does not take; Backspace and Delete
+  take one out, or what is marked; Left, Right, Home and End move the caret -
   Up and Down too in a `<textarea>` -, marking with Shift;
   Control-A marks all of it. Enter goes in a `<textarea>`, and in a
   line of text sends its form: as its first submit button would,
@@ -2349,7 +2522,7 @@ None known.
 
 **SEE ALSO**
 
-`ActivateNode`, `FormSubmission`, `FieldValue`
+`ActivateNode`, `FormSubmission`, `FieldValue`, `InsertFieldText`, `FieldMarkText`, `MarkField`
 
 **EXAMPLES**
 

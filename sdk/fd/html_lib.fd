@@ -108,3 +108,11 @@ bool MovedPart(*html.Page page, *graphics.Rect part)
 // Text marked in a field by the pointer (since 1.36)
 /// In the text field with the focus, the caret taken to the character nearest (x, y) - a point beyond the field to its nearest edge -, as `how` says: HTMLMF_EXTEND the other end of the mark kept (a drag, a press with Shift), by whole words or paragraphs after either of the others; HTMLMF_WORD the word there marked (a second press); HTMLMF_LINE all of a line of text, a textarea's paragraph (a third press). What must be drawn again into `damage`; false where nothing moved, or no text field has the focus.
 bool MarkField(*html.Page page, i32 x, i32 y, u32 how, *graphics.Rect damage)
+
+// Text copied out of a field (since 1.37)
+/// The text marked in the text field with the focus into `buffer`, cut to `size` with a NUL - not in the middle of a character -; the length of the whole, without its NUL. 0 where nothing is marked, no text field has the focus, or it is a password field.
+usize FieldMarkText(*html.Page page, ?[*]u8 buffer, usize size)
+
+// Text put into a field (since 1.37)
+/// `length` bytes of UTF-8 put into the text field with the focus as typing them would put them - in place of what is marked, the caret after them - and as a browser takes a paste: a line of text's line breaks each a space, but those at its end; no more than `maxlength` leaves room for; nothing in a field `readonly`. HTMLACT_CHANGED where its value changed, else HTMLACT_NONE; what must be drawn again into `damage`.
+u32 InsertFieldText(*html.Page page, [*]const u8 text, usize length, *graphics.Rect damage)

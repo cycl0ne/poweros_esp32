@@ -515,8 +515,9 @@ pub fn validity(forms: ?*const Forms, node: *const Node, scratch: *List(u8), mem
     if (mem.eql(u8, t, "email")) v.type_mismatch = !validEmails(text, tree.attribute(node, "multiple") != null);
     if (mem.eql(u8, t, "url")) v.type_mismatch = !validUrl(text);
     // Lengths count only where the user changed the value.
+    // In UTF-16 code units, as Blink counts them (since 1.37).
     if (touched(forms, node) and oneOf(t, &.{ "text", "search", "url", "tel", "email", "password", "textarea" })) {
-        const n = std.unicode.utf8CountCodepoints(text) catch text.len;
+        const n = fields.codeUnits(text);
         if (attrLength(node, "maxlength")) |most| v.too_long = n > most;
         if (attrLength(node, "minlength")) |least| v.too_short = n < least;
     }

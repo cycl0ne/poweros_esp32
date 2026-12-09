@@ -5147,3 +5147,134 @@ test "text marked by the pointer (1.36): down a column - a drag, a word -; a pas
     _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
     try expectMark(&laid, 0, 5);
 }
+
+fn expectMarkText(laid: *Laid, expected: ?[]const u8) !void {
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    const marked = try laid.page.fieldMarkText(&out);
+    if (expected) |e| {
+        try testing.expect(marked);
+        try testing.expectEqualStrings(e, out.items());
+    } else try testing.expect(!marked);
+}
+
+test "text copied and pasted (1.37): what is marked read out - none of a password -; text put in for the mark, a line of text's line breaks spaces but those at its end, a textarea's CR LF and CR an LF; maxlength in UTF-16 code units; none into a field readonly; a cut" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; display: block; width: 300px }</style>
+        \\<input id=q value="hello world"><input id=p type=password value="secret"><textarea id=t>ab
+        \\cd</textarea><input id=m maxlength=5 value="ab"><input id=r readonly value="ro">
+    , 600, 400);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    const r = laid.page.nodeBox(q).?;
+    // Nothing has the focus: nothing to read, nowhere to put text.
+    try expectMarkText(&laid, null);
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("x"));
+    var at = charAt(r, 2, false);
+    _ = try laid.page.activate(q, at[0], at[1]);
+    try expectMarkText(&laid, null);
+    at = charAt(r, 8, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMarkText(&laid, "llo wo");
+    // Put in for "llo wo": the line breaks between spaces, those at the
+    // end left out; the caret after it.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.insertFieldText("one\r\ntwo\rx\n\r\n"));
+    try expectValue(&laid, "q", "heone two xrld");
+    try expectMark(&laid, 11, 11);
+    try expectMarkText(&laid, null);
+    // Only line breaks: nothing goes in where nothing is marked; what is
+    // marked is taken out.
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("\r\n"));
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    try expectMarkText(&laid, " x");
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.insertFieldText("\n"));
+    try expectValue(&laid, "q", "heone tworld");
+    // A cut: the mark read, then Delete.
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    try expectMarkText(&laid, "heone tworld");
+    _ = try laid.page.key(html_api.HTMLKEY_DELETE);
+    try expectValue(&laid, "q", "");
+    // Bytes that are no UTF-8 a U+FFFD each; tabs and other controls
+    // kept, as Blink keeps them.
+    _ = try laid.page.insertFieldText("a\xFFb\tc\x01d");
+    try expectValue(&laid, "q", "a\u{FFFD}b\tc\x01d");
+    // A password: its marked text not read; put into, as any field.
+    const p = byId(&laid, "p");
+    const rp = laid.page.nodeBox(p).?;
+    _ = try laid.page.activate(p, rp.x + 3 * seam.unit, rp.y + 5 * seam.unit);
+    _ = try laid.page.markField(rp.x + 3 * seam.unit, rp.y + 5 * seam.unit, html_api.HTMLMF_LINE);
+    try expectMark(&laid, 0, 6);
+    try expectMarkText(&laid, null);
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.insertFieldText("pass\nword\n"));
+    try expectValue(&laid, "p", "pass word");
+    // A textarea: its line breaks kept, read out as LF.
+    const t = byId(&laid, "t");
+    const rt = laid.page.nodeBox(t).?;
+    _ = try laid.page.activate(t, rt.x + rt.width - 3 * seam.unit, rt.y + rt.height - 3 * seam.unit);
+    try expectMark(&laid, 5, 5);
+    _ = try laid.page.insertFieldText("x\r\ny\rz\n");
+    try expectValue(&laid, "t", "ab\ncdx\ny\nz\n");
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    try expectMarkText(&laid, "ab\ncdx\ny\nz\n");
+    // maxlength=5 by UTF-16 code units: an emoji two, the second left
+    // out with one left; typing past it nothing.
+    const m = byId(&laid, "m");
+    const rm = laid.page.nodeBox(m).?;
+    _ = try laid.page.activate(m, rm.x + rm.width - 3 * seam.unit, rm.y + 5 * seam.unit);
+    _ = try laid.page.insertFieldText("\u{1F600}\u{1F600}");
+    try expectValue(&laid, "m", "ab\u{1F600}");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("\u{1F600}"));
+    _ = try laid.page.key('c');
+    try expectValue(&laid, "m", "ab\u{1F600}c");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key('d'));
+    // In place of what is marked, as much as that leaves room for.
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.insertFieldText("XYZ");
+    try expectValue(&laid, "m", "abXYZ");
+    // Readonly: read out, nothing put in, nothing cut.
+    const ro = byId(&laid, "r");
+    const rr = laid.page.nodeBox(ro).?;
+    _ = try laid.page.activate(ro, rr.x + 3 * seam.unit, rr.y + 5 * seam.unit);
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    try expectMarkText(&laid, "ro");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.insertFieldText("x"));
+    _ = try laid.page.key(html_api.HTMLKEY_DELETE);
+    try expectValue(&laid, "r", "ro");
+}
+
+test "text copied and pasted (1.37): a number field takes a number's characters where one may stand, its full-width ones as ASCII, typed or put in, and no maxlength" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; display: block; width: 300px }</style>
+        \\<input id=n type=number maxlength=2>
+    , 600, 300);
+    defer laid.deinit();
+    _ = try pressOn(&laid, "n");
+    _ = try laid.page.insertFieldText("a1b.5e+-2 x");
+    try expectValue(&laid, "n", "1.5e+2");
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    _ = try laid.page.insertFieldText("\u{FF11}\u{FF12}\u{FF0E}\u{FF15}");
+    try expectValue(&laid, "n", "12.5");
+    // A letter typed: nothing; what is marked taken out by one all the
+    // same.
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key('x'));
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    _ = try laid.page.key('x');
+    try expectValue(&laid, "n", "");
+    // A sign at the start, a digit not before it; an `e`, a sign after
+    // it, no full stop after it; no third sign.
+    _ = try laid.page.insertFieldText("\u{30FC}5");
+    try expectValue(&laid, "n", "-5");
+    _ = try laid.page.key(html_api.HTMLKEY_HOME);
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key('3'));
+    _ = try laid.page.key(html_api.HTMLKEY_END);
+    try typeText(&laid, "e.+-7");
+    try expectValue(&laid, "n", "-5e+7");
+    // Its maxlength counts for nothing.
+    _ = try laid.page.key('a' | html_api.HTMLKEYF_CONTROL);
+    _ = try laid.page.insertFieldText("12345");
+    try expectValue(&laid, "n", "12345");
+}

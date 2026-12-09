@@ -1539,6 +1539,18 @@ pub const Page = struct {
         return act.markField(page, x, y, how);
     }
 
+    /// What is marked in the text field with the focus, into `out`
+    /// (since 1.37); false where nothing is, or it is a password field.
+    pub fn fieldMarkText(page: *Page, out: *List(u8)) Error!bool {
+        return act.fieldMarkText(page, out);
+    }
+
+    /// Text put into the text field with the focus as typing it would
+    /// put it (since 1.37). `HTMLACT_*`.
+    pub fn insertFieldText(page: *Page, added: []const u8) Error!u32 {
+        return act.insertFieldText(page, added);
+    }
+
     /// A field's value as the program reads it, into `out`; false for an
     /// element that is no field.
     pub fn fieldValue(page: *Page, node: *const Node, out: *List(u8)) Error!bool {

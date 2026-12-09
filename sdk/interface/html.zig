@@ -57,6 +57,8 @@ pub const LVO = struct {
     pub const AbortLayout = libraries.lvo(41);
     pub const MovedPart = libraries.lvo(42);
     pub const MarkField = libraries.lvo(43);
+    pub const FieldMarkText = libraries.lvo(44);
+    pub const InsertFieldText = libraries.lvo(45);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -102,6 +104,8 @@ pub const Fn = struct {
     pub const AbortLayout = *const fn (*HTMLBase, *html.Page, bool) callconv(.c) void;
     pub const MovedPart = *const fn (*HTMLBase, *html.Page, *graphics.Rect) callconv(.c) bool;
     pub const MarkField = *const fn (*HTMLBase, *html.Page, i32, i32, u32, *graphics.Rect) callconv(.c) bool;
+    pub const FieldMarkText = *const fn (*HTMLBase, *html.Page, ?[*]u8, usize) callconv(.c) usize;
+    pub const InsertFieldText = *const fn (*HTMLBase, *html.Page, [*]const u8, usize, *graphics.Rect) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -310,5 +314,15 @@ pub const HTMLBase = opaque {
     /// In the text field with the focus, the caret taken to the character nearest (x, y) - a point beyond the field to its nearest edge -, as `how` says: HTMLMF_EXTEND the other end of the mark kept (a drag, a press with Shift), by whole words or paragraphs after either of the others; HTMLMF_WORD the word there marked (a second press); HTMLMF_LINE all of a line of text, a textarea's paragraph (a third press). What must be drawn again into `damage`; false where nothing moved, or no text field has the focus.
     pub fn MarkField(self: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.MarkField, Fn.MarkField, .{ page, x, y, how, damage });
+    }
+
+    /// The text marked in the text field with the focus into `buffer`, cut to `size` with a NUL - not in the middle of a character -; the length of the whole, without its NUL. 0 where nothing is marked, no text field has the focus, or it is a password field.
+    pub fn FieldMarkText(self: *HTMLBase, page: *html.Page, buffer: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.FieldMarkText, Fn.FieldMarkText, .{ page, buffer, size });
+    }
+
+    /// `length` bytes of UTF-8 put into the text field with the focus as typing them would put them - in place of what is marked, the caret after them - and as a browser takes a paste: a line of text's line breaks each a space, but those at its end; no more than `maxlength` leaves room for; nothing in a field `readonly`. HTMLACT_CHANGED where its value changed, else HTMLACT_NONE; what must be drawn again into `damage`.
+    pub fn InsertFieldText(self: *HTMLBase, page: *html.Page, text: [*]const u8, length: usize, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.InsertFieldText, Fn.InsertFieldText, .{ page, text, length, damage });
     }
 };
