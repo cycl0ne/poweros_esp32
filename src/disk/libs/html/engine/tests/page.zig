@@ -2896,6 +2896,68 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
     try testing.expect(yellow.? < grip.?);
 }
 
+test "forms used: a button's and a colour's frame (1.47) as Chrome's theme's PaintButton draws it at whole pixels - its line along its edges, its ground within, its corners as Chrome covers them -, a list's as its sheet's border 2 pixels round, a button less than 5 pixels a ground alone" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } button, input, select { position: absolute; top: 10px; margin: 0; padding: 0 }</style>
+        \\<button id=b style="left: 10px; width: 40px; height: 20px"></button><input id=c type=color style="left: 60px; width: 40px; height: 20px"><select id=l size=2 style="left: 110px; width: 40px; height: 40px"></select><button id=t style="left: 160px; width: 4px; height: 20px"></button>
+    , 400, 300);
+    defer laid.deinit();
+    const Seen = struct { top: bool = false, line: bool = false, corner: bool = false, under: bool = false, rounds: usize = 0, rects: usize = 0 };
+    var seen: [4]Seen = @splat(.{});
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .rect and item.kind != .effect) continue;
+        for ([_][]const u8{ "b", "c", "l", "t" }, 0..) |id, n| {
+            if (item.box.node != byId(&laid, id)) continue;
+            // No rounded fill (a colour's swatch is its own effect).
+            if (item.kind == .effect and laid.page.fx.effects.items()[item.effect] == .round) seen[n].rounds += 1;
+            if (item.kind != .rect) continue;
+            seen[n].rects += 1;
+            const b = laid.page.nodeBox(byId(&laid, id)).?;
+            const at = [4]i32{ px(item.x) - px(b.x), px(item.y) - px(b.y), px(item.width), px(item.height) };
+            // Its line along its top past three pixels of each corner.
+            if (item.colour == 0xFF767676 and mem.eql(i32, &at, &.{ 3, 0, 34, 1 })) seen[n].top = true;
+            if (item.colour == 0xFF767676) seen[n].line = true;
+            // The pixel after its top left one: Chrome's share of the
+            // line over its share of the ground.
+            if (mem.eql(i32, &at, &.{ 1, 0, 1, 1 })) {
+                if (n < 2 and item.colour == 0xAC767676) seen[n].corner = true;
+                if (n < 2 and item.colour == 0x21EFEFEF) seen[n].under = true;
+                if (n == 2 and item.colour == 0xD9767676) seen[n].corner = true;
+                if (n == 2 and item.colour == 0x3EFFFFFF) seen[n].under = true;
+            }
+        }
+    }
+    for (seen[0..3]) |s| {
+        try testing.expect(s.top and s.corner and s.under);
+        try testing.expectEqual(@as(usize, 0), s.rounds);
+    }
+    // The narrow one: its ground, square, no line.
+    try testing.expectEqual(@as(usize, 1), seen[3].rects);
+    try testing.expect(!seen[3].line);
+    try testing.expectEqual(@as(usize, 0), seen[3].rounds);
+}
+
+test "forms used: a list (1.47) scrolling down always, as Chrome's sheet has it - no room for a bar under overflow: hidden -, its options as high as its font's ascent and descent and a pixel without one, as Blink's ListBoxDefaultItemHeight" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } select { font: 10px monospace; margin: 0; vertical-align: top }</style>
+        \\<select id=e size=2></select><div><select id=h size=2 style="overflow: hidden"><option>abc</select></div><div><select id=n size=2 style="scrollbar-width: none"><option>abc</select></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Its bar's track drawn with nothing to scroll.
+    var track = false;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFFF1F1F1 and item.box.node == byId(&laid, "e")) track = true;
+    }
+    try testing.expect(track);
+    // Two of 8 and 2 and 1, its borders.
+    try testing.expectEqual(@as(i32, 2 * (8 + 2 + 1) + 2), (try laid.rectOf("e"))[3]);
+    // No room for a bar it cannot have (css-overflow's
+    // select-size-overflow-001).
+    try testing.expectEqual((try laid.rectOf("n"))[2], (try laid.rectOf("h"))[2]);
+}
+
 test "forms used: a select's arrow keeping 16 pixels at its end whatever its font's size (1.46), as Chrome's from 10 to 40 pixels - 4 at its start -, neither under appearance: none" {
     var laid: Laid = undefined;
     try laid.init(

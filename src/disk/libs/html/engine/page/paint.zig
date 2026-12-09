@@ -1826,14 +1826,24 @@ pub const Painter = struct {
     }
 
     /// A field's frame as the system draws it (`nativeLook`): its ground
-    /// within a line of its border's colour, the corners rounded. A line
-    /// of text, a search field, a textarea and a select's button as
-    /// Chrome's theme draws them (its `NativeThemeBase::PaintTextField`,
-    /// measured; since 1.45): a rectangle 2 pixels round half a pixel
-    /// in, stroked a pixel wide without smoothing - each corner's pixel
-    /// left out, the ground square within it. A list, a button and a
-    /// colour's smoothed, 2 pixels round and 1 within (Chrome's smoothing
-    /// of them not matched yet).
+    /// within a line of its border's colour, the corners rounded, as
+    /// Chrome draws them:
+    /// - a line of text, a search field, a textarea, a select's button
+    ///   as its theme's `NativeThemeBase::PaintTextField` (since 1.45):
+    ///   a rectangle 2 pixels round half a pixel in, stroked a pixel
+    ///   wide without smoothing - each corner's pixel left out, the
+    ///   ground square within it;
+    /// - a button and a colour's as its `PaintButton` (since 1.47): the
+    ///   same rectangle filled and stroked smoothed, the line - a pixel
+    ///   wide - as Skia's hairline: at whole pixels a line along each
+    ///   edge, the ground within and each corner as Chrome covers it
+    ///   (`button_corner`); a ground alone, square, for one less than 5
+    ///   pixels across or down, as `PaintButton` has it, and for one of
+    ///   5 the rectangle's line 2.5 round at the box's edge and 1.5 a
+    ///   pixel in;
+    /// - a list as its sheet's border 2 pixels round: the same, its
+    ///   corners as Chrome's (`list_corner`), 2 round and 1 within one
+    ///   less than 6 pixels.
     fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area) Error!void {
         const ground = colourOf(st, st.background.color);
         const frame = colourOf(st, st.edges.border_color[top]);
@@ -1851,17 +1861,55 @@ pub const Painter = struct {
             try p.rect(box, x0 + w - u, y0 + u, u, h - 2 * u, frame);
             return;
         }
+        const u = seam.unit;
+        const x0 = snapped(own.x);
+        const y0 = snapped(own.y);
+        const w = snapped(own.x + own.width) - x0;
+        const h = snapped(own.y + own.height) - y0;
+        const list = box.field == .list;
+        if (!list and (w < 5 * u or h < 5 * u)) return p.rect(box, x0, y0, w, h, ground);
+        if (w >= 6 * u and h >= 6 * u) return p.cornered(box, x0, y0, w, h, ground, frame, if (list) &list_corner else &button_corner);
         var r = p.roundOf(box, st, own, all_sides, true) orelse return;
-        r.outer.radii = @splat(.{ 2, 2 });
+        const grounds = [4]u32{ ground, ground, ground, ground };
+        const frames = [4]u32{ frame, frame, frame, frame };
+        if (list) {
+            r.outer.radii = @splat(.{ 2, 2 });
+            r.outer = r.outer.fitted();
+            try p.roundFill(box, r, r.outer, null, grounds, @splat(.solid));
+            const inner = insetRound(r.outer, 1, 1);
+            if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, frames, @splat(.solid));
+            return;
+        }
+        r.outer.radii = @splat(.{ 2.5, 2.5 });
         r.outer = r.outer.fitted();
-        try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground }, @splat(.solid));
-        var inner = r.outer;
-        inner.x += 1;
-        inner.y += 1;
-        inner.width -= 2;
-        inner.height -= 2;
-        inner.radii = @splat(.{ 1, 1 });
-        if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame }, @splat(.solid));
+        try p.roundFill(box, r, insetRound(r.outer, 0.5, 2), null, grounds, @splat(.solid));
+        try p.roundFill(box, r, r.outer, insetRound(r.outer, 1, 1.5), frames, @splat(.solid));
+    }
+
+    /// A field's frame of whole pixels `w` by `h` at (`x0`, `y0`), at
+    /// least 6 each: a line of `frame` along each edge between its
+    /// corners, `ground` within, each corner's three by three pixels as
+    /// `corner` covers them - the ground's share under the line's.
+    fn cornered(p: *Painter, box: *const Box, x0: i32, y0: i32, w: i32, h: i32, ground: u32, frame: u32, corner: *const Corner) Error!void {
+        const u = seam.unit;
+        try p.rect(box, x0 + u, y0 + u, w - 2 * u, h - 2 * u, ground);
+        try p.rect(box, x0 + 3 * u, y0, w - 6 * u, u, frame);
+        try p.rect(box, x0 + 3 * u, y0 + h - u, w - 6 * u, u, frame);
+        try p.rect(box, x0, y0 + 3 * u, u, h - 6 * u, frame);
+        try p.rect(box, x0 + w - u, y0 + 3 * u, u, h - 6 * u, frame);
+        for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |at| {
+            for (corner, 0..) |row, down| {
+                for (row, 0..) |cover, across| {
+                    const i: i32 = @intCast(across);
+                    const j: i32 = @intCast(down);
+                    const x = if (at[0]) x0 + w - u - i * u else x0 + i * u;
+                    const y = if (at[1]) y0 + h - u - j * u else y0 + j * u;
+                    // Within, the ground is there already.
+                    if ((i == 0 or j == 0) and cover[1] > 0) try p.rect(box, x, y, u, u, shareOf(ground, cover[1]));
+                    if (cover[0] > 0) try p.rect(box, x, y, u, u, shareOf(frame, cover[0]));
+                }
+            }
+        }
     }
 
     /// A select's arrow, in the room its inner block keeps at its end
@@ -5615,6 +5663,47 @@ fn lightColour(argb: u32) bool {
     const green: u32 = (argb >> 8) & 0xFF;
     const blue: u32 = argb & 0xFF;
     return red * 299 + green * 587 + blue * 114 > 128 * 1000;
+}
+
+/// How a field's frame covers the three by three pixels of its corner,
+/// down and across from it: its line's share and its ground's, in
+/// 255ths.
+const Corner = [3][3][2]u8;
+
+/// Chrome's button at a whole pixel (its theme's `PaintButton`, a pixel
+/// wide line drawn as Skia's hairline), measured on a white page and a
+/// black one: alike at all four corners, the same for a colour's.
+const button_corner: Corner = .{
+    .{ .{ 0, 0 }, .{ 172, 33 }, .{ 190, 116 } },
+    .{ .{ 172, 33 }, .{ 143, 255 }, .{ 0, 255 } },
+    .{ .{ 189, 124 }, .{ 0, 255 }, .{ 0, 255 } },
+};
+
+/// Chrome's list (`select` with a `size`, its sheet's border 2 pixels
+/// round), measured as `button_corner`: its left corners, a scroll bar's
+/// track over the right ones' innermost pixel.
+const list_corner: Corner = .{
+    .{ .{ 28, 0 }, .{ 217, 62 }, .{ 255, 255 } },
+    .{ .{ 217, 70 }, .{ 78, 255 }, .{ 0, 255 } },
+    .{ .{ 255, 255 }, .{ 0, 255 }, .{ 0, 255 } },
+};
+
+/// `colour` with `share` 255ths of its alpha.
+fn shareOf(colour: u32, share: u8) u32 {
+    const alpha: u32 = (colour >> 24) * share / 255;
+    return alpha << 24 | (colour & 0xFFFFFF);
+}
+
+/// `round` `by` pixels in on each side, its corners `radius` round - no
+/// rounder than it was less `by`.
+fn insetRound(round: fx_mod.Round, by: f32, radius: f32) fx_mod.Round {
+    var r = round;
+    r.x += by;
+    r.y += by;
+    r.width -= 2 * by;
+    r.height -= 2 * by;
+    for (&r.radii) |*corner| corner.* = .{ @max(@min(radius, corner[0] - by), 0), @max(@min(radius, corner[1] - by), 0) };
+    return r;
 }
 
 fn nativeLook(box: *const Box, st: *const css.Style) bool {

@@ -2408,10 +2408,14 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
         }
         s.max = @max(s.max, contribution.max + if (avoidsFloats(c)) floats else 0);
     }
-    // A list: its options with room for a bar; a text field of lines
-    // sized by its content too, as Blink keeps it.
+    // A list: its options with room for a bar where one may come
+    // (`overflow-y: auto`; `scroll`, HTML's sheet's since 1.47, keeps
+    // its own as any box does, and there is none to keep room for
+    // under `hidden`, as Blink's); a text field of lines sized by its
+    // content too, as Blink keeps it.
     const content_sized = box.field == .textarea and contentSized(box.style.box.width);
-    if ((box.field == .list or content_sized) and box.style.ui.field_sizing != .content) {
+    const list_bar = box.field == .list and box.style.box.overflow_y == .auto;
+    if ((list_bar or content_sized) and box.style.ui.field_sizing != .content) {
         s.min += barRoom(box.style);
         s.max += barRoom(box.style);
     }
@@ -2514,7 +2518,9 @@ fn transformed(unicode_base: *UnicodeBase, t: css.TextTransform, text: []const u
 
 /// A field's own content height: a text field of lines' `rows` lines
 /// (2 where it names none), a list's `size` options as high as its
-/// first. Null for one as high as what it holds.
+/// first - without one as Blink's `ListBoxDefaultItemHeight`, its font's
+/// ascent and descent and a pixel (since 1.47). Null for one as high as
+/// what it holds.
 fn fieldHeight(l: *Layout, box: *Box) Error!?i32 {
     const node = box.node orelse return null;
     if (box.pseudo != .none) return null;
@@ -2527,7 +2533,7 @@ fn fieldHeight(l: *Layout, box: *Box) Error!?i32 {
         },
         .list => {
             const face = try l.face(st.font);
-            const item = firstOptionHeight(box) orelse line.lineHeight(st, face);
+            const item = firstOptionHeight(box) orelse face.metrics.ascent + face.metrics.descent + seam.unit;
             return item * @as(i32, @intCast(@min(fields.displaySize(node), 4096)));
         },
         else => return null,
