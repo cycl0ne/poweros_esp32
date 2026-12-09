@@ -1122,9 +1122,10 @@ fn clippedText(gb: anytype, to: anytype, clip: graphics.Rect, current: *const gr
 /// run as a line's text is, each drawn on from where the one before it
 /// ended. The runs of it marked are drawn in their marks' ink alone over
 /// their ground, the rest in its own colour between them, as far across
-/// as its glyphs reach. A font's glyphs in colour are drawn as
-/// graphics.library draws them down a column, not painted (not yet).
-/// The RastPort's text is set along lines again after.
+/// as its glyphs reach. A font's glyphs in colour are painted as across,
+/// upright or turned as graphics.library sets them down the column
+/// (`InFace.paintedColumn`, since 1.38). The RastPort's text is set along
+/// lines again after.
 fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *const paint.Item, index: usize, ox: i32, oy: i32, current: *const graphics.Rect, mark_lists: *const [2][]const engine.page.Mark, mark_at: *[2]usize, strokes: *Strokes, effects: *?Effects) void {
     const face: *const _page.Face = @ptrCast(@alignCast(item.font.?));
     gb.SetRPAttrs(to, &[_]utility.TagItem{
@@ -1328,7 +1329,8 @@ const InFace = struct {
     /// `text` set down a column from (`x`, `y`) - its point, the
     /// RastPort's text set in the column (`columnText`) -, split run by
     /// run as `text` splits it, each drawn on from where the one before
-    /// it ended: further down, or up for one drawn `up` from its point.
+    /// it ended: further down, or up for one drawn `up` from its point;
+    /// a font of glyphs in colour painted (`paintedColumn`, since 1.38).
     fn columnText(f: InFace, gb: anytype, to: anytype, x: i32, y: i32, up: bool, bytes: []const u8) void {
         if (!_runs.split(f.face) and !f.face.colour) {
             gb.Move(to, x, y);
@@ -1340,10 +1342,73 @@ const InFace = struct {
         while (it.next()) |run| {
             gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
             const length = gb.TextLength(to, run.text.ptr, @intCast(run.text.len));
-            gb.Move(to, x, at);
-            gb.Text(to, run.text.ptr, @intCast(run.text.len));
+            if (!run.colour or !f.paintedColumn(gb, to, run, x, at, up, length)) {
+                gb.Move(to, x, at);
+                gb.Text(to, run.text.ptr, @intCast(run.text.len));
+            }
             at = if (up) at - length else at + length;
         }
+    }
+
+    /// A run of a font of glyphs in colour set down a column from (`x`,
+    /// `at`) - `length` rows down it, or up it - painted as `painted`
+    /// paints one across: each glyph where `TextGlyphs` puts it in the
+    /// column, standing upright or turned a quarter with the line
+    /// (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`), as
+    /// graphics.library 0.65 draws it (since 1.38). False where it
+    /// cannot be, for the run to be drawn as any other.
+    fn paintedColumn(f: InFace, gb: anytype, to: anytype, run: _runs.Run, x: i32, at: i32, up: bool, length: i32) bool {
+        const tb = f.h.tb orelse return false;
+        if (f.effects.* == null) {
+            if (_page.vectorOf(f.h)) |vb| f.effects.* = .{ .gb = gb, .vb = vb };
+        }
+        const e = if (f.effects.*) |*it| it else return false;
+        // The run's room down the column, a line's height either side of
+        // its middle line, and as much again around it.
+        const reach: i32 = @max(@as(i32, run.font.image.height), 1);
+        const first = if (up) at - length else at;
+        const dest = graphics.Rect{
+            .min_x = @max(f.bounds.min_x, x - 2 * reach),
+            .min_y = @max(f.bounds.min_y, first - reach),
+            .max_x = @min(f.bounds.max_x, x + 2 * reach),
+            .max_y = @min(f.bounds.max_y, first + length + reach),
+        };
+        if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) return true;
+        const glyphs = f.strokes.glyphsOf(gb, to, run.text) orelse return false;
+        const path = e.pathOf() orelse return false;
+        const layer = Layer.make(e, @intCast(dest.max_x - dest.min_x), @intCast(dest.max_y - dest.min_y)) orelse return false;
+        defer layer.free(e);
+        var painter = colourglyph.Painter(VectorBase, TrueTypeBase, Adder){
+            .vb = e.vb,
+            .tb = tb,
+            .canvas = layer.canvas,
+            .path = path,
+            .memory = f.strokes.memory,
+            .adder = .{ .strokes = f.strokes, .vb = e.vb, .tb = tb },
+            .width = @floatFromInt(dest.max_x - dest.min_x),
+            .height = @floatFromInt(dest.max_y - dest.min_y),
+        };
+        const foreground = fx.colourOf(f.colour);
+        for (glyphs) |g| {
+            const o = f.strokes.outlineOf(g.font) orelse continue;
+            const outline = o.held.?.outline;
+            const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else tb.GlyphIndex(outline, g.which);
+            // Its origin: across from the point, and down from it.
+            const gx: f32 = @floatFromInt(x + g.y - dest.min_x);
+            const gy: f32 = @floatFromInt(at + g.x - dest.min_y);
+            const s = o.scale;
+            const placed: vector.Matrix = if (g.flags & graphics.GLYPHREQ_TURNED_RIGHT != 0)
+                .{ .a = 0, .b = s, .c = s, .d = 0, .e = gx, .f = gy }
+            else if (g.flags & graphics.GLYPHREQ_TURNED_LEFT != 0)
+                .{ .a = 0, .b = -s, .c = -s, .d = 0, .e = gx, .f = gy }
+            else
+                .{ .a = s, .d = -s, .e = gx, .f = gy };
+            if (o.colour and painter.paint(outline, number, placed, foreground)) continue;
+            painter.fill(outline, number, placed, foreground);
+        }
+        e.vb.ClearPath(path);
+        layer.lay(e, to, &dest);
+        return true;
     }
 
     /// A run of a font of glyphs in colour painted by vector.library on
