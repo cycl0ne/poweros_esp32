@@ -22,6 +22,7 @@ Generated from the source by `./zig build autodoc`.
 - [FieldMarkText](#fieldmarktext) - The text marked in the text field with the focus: what a copy takes and a cut takes out.
 - [FieldValue](#fieldvalue) - A field's value as the user left it.
 - [FindHTMLElement](#findhtmlelement) - The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
+- [FocusNode](#focusnode) - The element of the page with the focus: the one `PageKey` gives keys to, as `:focus` styles it.
 - [FormSubmission](#formsubmission) - What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
 - [FormatHTML](#formathtml) - A node written out as the HTML standard serialises it, as `outerHTML`, or with `HTMLFF_CHILDREN` `innerHTML`, has it.
 - [GetHTMLAttribute](#gethtmlattribute) - The value of an element's attribute, as `getAttribute()` reads it.
@@ -1249,6 +1250,71 @@ None known.
 
 ```zig
 const menu = hb.FindHTMLElement(document, "menu") orelse return;
+```
+
+## FocusNode
+
+The element of the page with the focus: the one `PageKey` gives keys to, as `:focus` styles it.
+
+**SYNOPSIS**
+
+```zig
+fn FocusNode(hb: *HTMLBase, page: *html.Page) ?*const html.Node
+```
+
+**SINCE**
+
+1.41. LVO -188.
+
+**INPUTS**
+
+- `page`: the page.
+
+**RESULT**
+
+The element with the focus; null where none has it - before any
+press or Tab gave it one, or after the program took it away.
+
+**BEHAVIOR**
+
+It answers where the focus is now, after whatever moved it last:
+Tab and Shift-Tab along the page's order (`PageKey`), a press on what
+takes the focus or on a label for it (`ActivateNode`), a dialog shown
+or closed, or the program (`SetNodeState` with `HTMLSTATE_FOCUS`).
+Nothing is laid out; the page need not have been.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The node is the document's.
+
+**NOTES**
+
+A program that keeps keys of its own away from the page while a text
+field has the focus - its menus' shortcuts - asks this after the keys
+it gave, as Tab may have taken the focus elsewhere.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`PageKey`, `ActivateNode`, `SetNodeState`, `FieldMarkText`
+
+**EXAMPLES**
+
+```zig
+// After Tab: whether a textarea has the keys now.
+_ = hb.PageKey(page, html.HTMLKEY_TAB, &damage);
+const focus = hb.FocusNode(page);
+const in_textarea = focus != null and focus.?.tag == @intFromEnum(html.Tag.textarea);
 ```
 
 ## FormSubmission
