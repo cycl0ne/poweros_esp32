@@ -66,15 +66,16 @@
 //!
 //! **Copy, cut and paste in a field** (since 2.16, with html.library
 //! 1.37). Control-C, X and V in the field that has the keys - and
-//! Amiga-C, X and V in a text field pressed, which keeps them from the
-//! menus, every other Amiga key still the window's - copy what is marked
-//! in it to the clipboard (`FieldMarkText`), cut it - copied, then taken
-//! out with Delete, nothing where the field is `readonly` -, or put the
-//! clipboard's text in place of it (`InsertFieldText`), as a browser
-//! takes a paste. They are done on the layout process in their order
-//! with the keys. A password's text is not copied. `DTM_COPY` copies
-//! what is marked in the field with the focus where something is, else
-//! the page's text marked.
+//! Amiga-C, X and V in a text field pressed, or one Tab took the focus
+//! to (since 2.17, with html.library 1.41's `FocusNode`), which keeps
+//! them from the menus, every other Amiga key still the window's - copy
+//! what is marked in it to the clipboard (`FieldMarkText`), cut it -
+//! copied, then taken out with Delete, nothing where the field is
+//! `readonly` -, or put the clipboard's text in place of it
+//! (`InsertFieldText`), as a browser takes a paste. They are done on the
+//! layout process in their order with the keys. A password's text is not
+//! copied. `DTM_COPY` copies what is marked in the field with the focus
+//! where something is, else the page's text marked.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -280,8 +281,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 16,
-    .date = "08.12.2026",
+    .revision = 17,
+    .date = "09.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -341,6 +342,9 @@ const FIELD_MARK_REVISION = 36;
 /// The first that reads what is marked in a field and puts text into
 /// one (`FieldMarkText`, `InsertFieldText`): copy, cut and paste.
 const FIELD_CLIP_REVISION = 37;
+/// The first that says which element has the focus (`FocusNode`): the
+/// text field Tab took it to keeps Amiga-C, X and V.
+const FOCUS_REVISION = 41;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -512,6 +516,8 @@ pub const Data = extern struct {
     field_marks: bool = false,
     /// Whether it copies a field's text out and puts text in (1.37).
     field_clip: bool = false,
+    /// Whether it says which element has the focus (1.41).
+    focus_told: bool = false,
     /// The press was on a text field, done as it went down: the pointer
     /// moved with the button held marks the field's text, and nothing
     /// more is done where it is let go (since 2.15).
@@ -530,7 +536,9 @@ pub const Data = extern struct {
     click_micros: u32 = 0,
     clicks: u32 = 0,
     /// The text field a press gave the focus to last; null once Tab,
-    /// Escape or a press elsewhere moved it.
+    /// Escape or a press elsewhere moved it - until the layout process,
+    /// all the work asked done, finds the focus in one, where Tab took
+    /// it (`Work.focus_field`, since 2.17).
     focus_field: ?*const html.Node = null,
     /// Where the pointer was last asked to mark a field's text to.
     extend_x: i32 = 0,
@@ -628,6 +636,11 @@ const Work = extern struct {
     /// keyboard after it.
     found: bool = false,
     found_field: bool = false,
+    /// The text field the focus was in after the last press or keys done
+    /// (`FocusNode`, since 2.17), null for none; `focus_new` until the
+    /// input task takes it, once no work waits.
+    focus_field: ?*const html.Node = null,
+    focus_new: bool = false,
 };
 
 fn htmlOf(base: *Base) *HTMLBase {
@@ -666,6 +679,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.shares = hb.lib().revision >= SHARED_REVISION or hb.lib().version > html.HTML_VERSION;
     own.field_marks = hb.lib().revision >= FIELD_MARK_REVISION or hb.lib().version > html.HTML_VERSION;
     own.field_clip = hb.lib().revision >= FIELD_CLIP_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.focus_told = hb.lib().revision >= FOCUS_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -1530,6 +1544,9 @@ const WorkJob = struct {
     /// A press found (`press_find`): whether it was on what takes keys.
     found: bool = false,
     found_field: bool = false,
+    /// After a press or keys, the text field with the focus (since 2.17).
+    focus_new: bool = false,
+    focus_field: ?*const html.Node = null,
     /// Where what is drawn changed, in the page's pixels; all of it
     /// where `whole` - after a press or a key, which may change anything.
     damage: graphics.Rect = .{},
@@ -1635,6 +1652,10 @@ fn workDone(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *const WorkJob) 
         work.found = true;
         work.found_field = job.found_field;
     }
+    if (job.focus_new) {
+        work.focus_new = true;
+        work.focus_field = job.focus_field;
+    }
 }
 
 /// The work done on the page, on a stack as large as a layout needs:
@@ -1690,6 +1711,12 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         job.mark(page, job.extend_x, job.extend_y, html.HTMLMF_EXTEND);
     }
     _ = job.giveKeys(page, typed, job.key_count);
+    // Where the press and the keys left the focus: in a text field,
+    // Amiga-C, X and V are its (since 2.17).
+    if (own.focus_told and (job.press or job.key_count > 0)) {
+        job.focus_new = true;
+        job.focus_field = textField(hb, hb.FocusNode(page));
+    }
     return 0;
 }
 
@@ -2012,6 +2039,21 @@ fn taken(base: *Base, own: *Data) ?u32 {
     return outcome;
 }
 
+/// The text field the layout process found the focus in, taken once all
+/// the work asked is done (since 2.17, html.library 1.41): where Tab took
+/// it to one, or from one. Before that, what the input task last made of
+/// a press or a key stands.
+fn noteFocus(base: *Base, own: *Data) void {
+    if (!own.focus_told) return;
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    defer sys.ReleaseSemaphore(&work.lock);
+    if (work.pending != 0 or !work.focus_new) return;
+    own.focus_field = work.focus_field;
+    work.focus_new = false;
+}
+
 fn isHtml(n: *const html.Node, tag: html.Tag) bool {
     return n.kind == html.HTML_ELEMENT and n.space == html.HTMLNS_HTML and n.tag == @intFromEnum(tag);
 }
@@ -2098,13 +2140,14 @@ fn pageKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
 
 /// Copy, cut or paste (`CLIP_*`, since 2.16): C, X or V with Control
 /// in the field that has the keys, or with Amiga in a text field pressed
-/// - Amiga-C, X and V are the menus' elsewhere -; Shift with V alone, a
-/// paste of plain text, which is all a field takes. Null for any other
-/// key.
-fn clipKeyOf(own: *Data, e: *const ie.InputEvent) ?u32 {
+/// or Tab took the focus to (since 2.17) - Amiga-C, X and V are the
+/// menus' elsewhere -; Shift with V alone, a paste of plain text, which
+/// is all a field takes. Null for any other key.
+fn clipKeyOf(base: *Base, own: *Data, e: *const ie.InputEvent) ?u32 {
     if (!own.field_clip or e.class != ie.IECLASS_RAWKEY or e.code & ie.IECODE_UP_PREFIX != 0) return null;
     const q = e.qualifier;
     if (q & (ie.IEQUALIFIER_LALT | ie.IEQUALIFIER_RALT) != 0) return null;
+    if (q & COMMAND != 0) noteFocus(base, own);
     const by_command = q & COMMAND != 0 and own.focus_field != null;
     if (q & ie.IEQUALIFIER_CONTROL == 0 and !by_command) return null;
     // The letter the key is, by the keymap, without what is held.
@@ -2619,6 +2662,8 @@ fn pressField(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, n
     own.in_field = true;
     own.extend_x = x;
     own.extend_y = y;
+    // A field Tab took the focus to is one Shift takes the mark in.
+    noteFocus(base, own);
     if (own.press_shift and own.focus_field == field) {
         own.clicks = 1;
         askMark(base, o, own, html.HTMLMF_EXTEND, x, y, info);
@@ -2793,7 +2838,7 @@ fn keysInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput
     } else if (own.field and (event.class == ie.IECLASS_RAWKEY or event.class == ie.IECLASS_CHARACTER)) {
         // Copy, cut and paste: the field's, in their order with the keys
         // (since 2.16).
-        if (clipKeyOf(own, event)) |k| {
+        if (clipKeyOf(base, own, event)) |k| {
             askKey(base, o, own, k, info);
             return gc.GMR_MEACTIVE;
         }
@@ -2808,7 +2853,8 @@ fn keysInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput
         }
         if (pageKeyOf(own, event)) |k| {
             askKey(base, o, own, k, info);
-            // Tab and Escape take the focus from the field pressed.
+            // Tab and Escape take the focus from the field pressed -
+            // until the layout process finds where Tab took it (2.17).
             const code = k & html.HTMLKEY_MASK;
             if (code == html.HTMLKEY_TAB or code == html.HTMLKEY_ESCAPE) own.focus_field = null;
             // Escape gives the keyboard back, after the page had it.
