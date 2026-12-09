@@ -59,6 +59,8 @@ pub const LVO = struct {
     pub const MarkField = libraries.lvo(43);
     pub const FieldMarkText = libraries.lvo(44);
     pub const InsertFieldText = libraries.lvo(45);
+    pub const FocusNode = libraries.lvo(46);
+    pub const ResizeNode = libraries.lvo(47);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -106,6 +108,8 @@ pub const Fn = struct {
     pub const MarkField = *const fn (*HTMLBase, *html.Page, i32, i32, u32, *graphics.Rect) callconv(.c) bool;
     pub const FieldMarkText = *const fn (*HTMLBase, *html.Page, ?[*]u8, usize) callconv(.c) usize;
     pub const InsertFieldText = *const fn (*HTMLBase, *html.Page, [*]const u8, usize, *graphics.Rect) callconv(.c) u32;
+    pub const FocusNode = *const fn (*HTMLBase, *html.Page) callconv(.c) ?*const html.Node;
+    pub const ResizeNode = *const fn (*HTMLBase, *html.Page, i32, i32, u32, *graphics.Rect) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -324,5 +328,15 @@ pub const HTMLBase = opaque {
     /// `length` bytes of UTF-8 put into the text field with the focus as typing them would put them - in place of what is marked, the caret after them - and as a browser takes a paste: a line of text's line breaks each a space, but those at its end; no more than `maxlength` leaves room for; nothing in a field `readonly`. HTMLACT_CHANGED where its value changed, else HTMLACT_NONE; what must be drawn again into `damage`.
     pub fn InsertFieldText(self: *HTMLBase, page: *html.Page, text: [*]const u8, length: usize, damage: *graphics.Rect) u32 {
         return libraries.call(self, LVO.InsertFieldText, Fn.InsertFieldText, .{ page, text, length, damage });
+    }
+
+    /// The element of the page with the focus - what PageKey gives keys to, where Tab, a press (ActivateNode) or SetNodeState's HTMLSTATE_FOCUS moved it -; null where none has it.
+    pub fn FocusNode(self: *HTMLBase, page: *html.Page) ?*const html.Node {
+        return libraries.call(self, LVO.FocusNode, Fn.FocusNode, .{page});
+    }
+
+    /// A box's resizer pressed (HTMLRS_START, where HitPage finds HTMLHP_RESIZER) or dragged (HTMLRS_DRAG): the box made as large as the pointer is from the press, as Blink makes it - width and height in pixels in its style attribute -, the page laid out again; whether one was pressed or the box resized.
+    pub fn ResizeNode(self: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.ResizeNode, Fn.ResizeNode, .{ page, x, y, how, damage });
     }
 };

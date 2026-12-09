@@ -36,6 +36,12 @@
 //! dialog leaves the page under it inert - no press, no Tab -, gets the
 //! focus as shown and gives it back as it goes.
 //!
+//! The focus is shown (`:focus-visible`, since 1.42) as Blink shows it:
+//! in a field typed into - a line of text, a textarea - however it came
+//! there; elsewhere where a key was given since the last press - Tab, or
+//! any key after a press -, not after a press alone. The program's
+//! focus (`SetNodeState`) is shown by the same rule.
+//!
 //! The page is styled and laid out again where anything changed.
 //!
 //! A select of one line opens its list by a press, Space or Alt and an
@@ -63,6 +69,7 @@ const top_mod = @import("top.zig");
 const box_mod = @import("box.zig");
 const frame_mod = @import("frame.zig");
 const scrolling = @import("scrolling.zig");
+const paint = @import("paint.zig");
 const unicode = @import("sdk").unicode;
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
@@ -91,6 +98,8 @@ const Target = struct {
 /// there, or none -: what it does by default. `HTMLACT_*`.
 pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     page.pending.clear();
+    // A press: the focus it leaves shown only in a field typed into.
+    page.keyboard_used = false;
     var start = target;
     if (start) |s| if (s.kind != tree.ELEMENT) {
         start = s.parent;
@@ -454,8 +463,13 @@ fn focusableAncestor(start: *const Node) ?*const Node {
 /// field it comes to - at its end, its text marked where it came by the
 /// keyboard. Whether that changed anything.
 fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
-    if (page.user.focus == node) return false;
+    if (page.user.focus == node) return showFocus(page);
+    // A textarea's caret and mark kept as it loses the focus.
+    if (page.forms.caret_field) |was| if (isHtml(was, .textarea)) {
+        try page.forms.keep(was, page.forms.caret, page.forms.anchor);
+    };
     page.user.focus = node;
+    _ = showFocus(page);
     // A select's list closes as it loses the focus.
     if (page.forms.picker) |p| if (node != p) {
         page.forms.picker = null;
@@ -467,10 +481,27 @@ fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
         page.forms.caret_field = n;
         page.forms.caret = @intCast(value.len);
         page.forms.anchor = if (by_keyboard and !isHtml(n, .textarea)) 0 else page.forms.caret;
+        // A textarea Tab comes to: its caret and mark where it left them,
+        // at its start the first time, as Blink brings them back.
+        if (by_keyboard and isHtml(n, .textarea)) {
+            const k = page.forms.kept(n, value.len) orelse [2]u32{ 0, 0 };
+            page.forms.caret = k[0];
+            page.forms.anchor = k[1];
+        }
         page.forms.mark_unit = .character;
         return true;
     };
     page.forms.caret_field = null;
+    return true;
+}
+
+/// Whether the focus is shown (`:focus-visible`, Selectors 4's §9.4) as
+/// Blink decides it: always in a field typed into, else where a key was
+/// given since the last press. Whether that changed.
+pub fn showFocus(page: *Page) bool {
+    const shown = if (page.user.focus) |f| page.keyboard_used or isTextField(f) or isHtml(f, .textarea) else false;
+    if (page.user.focus_visible == shown) return false;
+    page.user.focus_visible = shown;
     return true;
 }
 
@@ -520,8 +551,17 @@ fn moveFocus(page: *Page, back: bool) Error!bool {
 
 // --- a key ------------------------------------------------------------------------------
 
-/// A key given to the element with the focus. `HTMLACT_*`.
+/// A key given to the element with the focus. `HTMLACT_*`. Any key
+/// shows the focus, where a press alone did not (since 1.42).
 pub fn key(page: *Page, k: u32) Error!u32 {
+    page.keyboard_used = true;
+    const shown = showFocus(page);
+    const answer = try keyOn(page, k);
+    if (shown and !page.pending.changed) return finish(page, true, answer);
+    return answer;
+}
+
+fn keyOn(page: *Page, k: u32) Error!u32 {
     page.pending.clear();
     const code = k & sdk_html.HTMLKEY_MASK;
     const shift = k & sdk_html.HTMLKEYF_SHIFT != 0;
@@ -938,6 +978,127 @@ fn placeCaret(page: *Page, field: *const Node, x: i32, y: i32) void {
     page.forms.caret = @intCast(at);
     page.forms.anchor = page.forms.caret;
     page.forms.mark_unit = .character;
+}
+
+// --- a box resized by its resizer (since 1.44) ------------------------------------------
+
+/// A box's resizer pressed or dragged, as Blink resizes (its
+/// `PaintLayerScrollableArea::Resize`), the point (`x`, `y`) in 64ths:
+/// - `HTMLRS_START`: the box whose resizer is at the point held, where
+///   the press was and its border box's size then kept; whether one is
+///   there. The focus stays where it is.
+/// - `HTMLRS_DRAG`: the box held made as large as the pointer is from
+///   where it was pressed - across mirrored where its resizer is on the
+///   left -, in whole pixels, no smaller than its resizer's corner, only
+///   which way it resizes (`usedResize`): `width` and `height` in pixels
+///   written into its `style` attribute, less its borders and padding
+///   for a `content-box` one; each only where it changes. Whether it
+///   did, the page laid out again.
+pub fn resizeNode(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+    const unit = seam.unit;
+    if (how == sdk_html.HTMLRS_START) {
+        page.resizing = null;
+        const hit = page.hit(x, y) orelse return false;
+        if (hit.part != sdk_html.HTMLHP_RESIZER) return false;
+        const node = hit.scroller orelse return false;
+        const box = page_mod.scrollerOf(page.root orelse return false, node) orelse return false;
+        page.resizing = .{ .node = node, .x = x, .y = y, .width = box.width, .height = box.height, .left = box.scroll.?.bar_left };
+        return true;
+    }
+    if (how != sdk_html.HTMLRS_DRAG) return false;
+    const held = page.resizing orelse return false;
+    if (!page.laid) return false;
+    const box = page_mod.scrollerOf(page.root orelse return false, held.node) orelse return false;
+    const places = paint.barPlaces(box);
+    if (!places.resizer) return false;
+    const corner = places.corner.?;
+    const way = paint.usedResize(box) orelse return false;
+    // The size the pointer asks for, in whole pixels as Blink cuts it.
+    const dx = if (held.left) held.x - x else x - held.x;
+    const width = @max(@divTrunc(held.width + dx, unit), @divTrunc(corner.width + unit - 1, unit));
+    const height = @max(@divTrunc(held.height + (y - held.y), unit), @divTrunc(corner.height + unit - 1, unit));
+    const content = box.style.box.box_sizing == .content_box;
+    const bp_x = if (content) box.border[box_mod.left] + box.border[box_mod.right] + box.padding[box_mod.left] + box.padding[box_mod.right] else 0;
+    const bp_y = if (content) box.border[box_mod.top] + box.border[box_mod.bottom] + box.padding[box_mod.top] + box.padding[box_mod.bottom] else 0;
+    var style: List(u8) = .{};
+    defer style.deinit(page.memory);
+    try style.appendSlice(page.memory, tree.attributeValue(held.node, "style") orelse "");
+    var changed = false;
+    if (way != .vertical and width * unit != box.width) {
+        try setDeclaration(page, &style, "width", @max(0, @divFloor(width * unit - bp_x + unit / 2, unit)));
+        changed = true;
+    }
+    if (way != .horizontal and height * unit != box.height) {
+        try setDeclaration(page, &style, "height", @max(0, @divFloor(height * unit - bp_y + unit / 2, unit)));
+        changed = true;
+    }
+    if (!changed) return false;
+    if (!dom.setAttribute(tree.Doc.of(page.document), @constCast(held.node), "style", style.items())) return error.OutOfMemory;
+    _ = try finish(page, true, NONE);
+    return true;
+}
+
+/// `name: <pixels>px` set in the declarations of a `style` attribute,
+/// as the CSSOM's `setProperty` sets it: in place of the one there,
+/// else after the others; written as Blink writes its `cssText` -
+/// each `name: value;`, a space between.
+fn setDeclaration(page: *Page, style: *List(u8), name: []const u8, pixels: i32) Error!void {
+    var out: List(u8) = .{};
+    defer out.deinit(page.memory);
+    var value_buf: [24]u8 = undefined;
+    const value = std.fmt.bufPrint(&value_buf, "{d}px", .{pixels}) catch unreachable;
+    var set = false;
+    const text = style.items();
+    var start: usize = 0;
+    var i: usize = 0;
+    var depth: u32 = 0;
+    var quote: u8 = 0;
+    while (i <= text.len) : (i += 1) {
+        const end = i == text.len;
+        if (!end) {
+            const c = text[i];
+            if (quote != 0) {
+                if (c == '\\') i += 1 else if (c == quote) quote = 0;
+                continue;
+            }
+            switch (c) {
+                '"', '\'' => quote = c,
+                '(' => depth += 1,
+                ')' => depth -|= 1,
+                else => {},
+            }
+            if (c != ';' or depth > 0) continue;
+        }
+        const one = mem.trim(u8, text[start..@min(i, text.len)], " \t\r\n\x0c");
+        start = i + 1;
+        if (one.len == 0) continue;
+        const colon = mem.indexOfScalar(u8, one, ':');
+        const own_name = if (colon) |c| mem.trim(u8, one[0..c], " \t\r\n\x0c") else one;
+        if (out.len > 0) try out.append(page.memory, ' ');
+        if (std.ascii.eqlIgnoreCase(own_name, name)) {
+            if (set) {
+                // A second of the name: the first holds it.
+                if (out.len > 0) out.len -= 1;
+                continue;
+            }
+            set = true;
+            try out.appendSlice(page.memory, name);
+            try out.appendSlice(page.memory, ": ");
+            try out.appendSlice(page.memory, value);
+        } else {
+            try out.appendSlice(page.memory, one);
+        }
+        try out.append(page.memory, ';');
+    }
+    if (!set) {
+        if (out.len > 0) try out.append(page.memory, ' ');
+        try out.appendSlice(page.memory, name);
+        try out.appendSlice(page.memory, ": ");
+        try out.appendSlice(page.memory, value);
+        try out.append(page.memory, ';');
+    }
+    style.clear();
+    try style.appendSlice(page.memory, out.items());
 }
 
 // --- text marked by the pointer (since 1.36) --------------------------------------------

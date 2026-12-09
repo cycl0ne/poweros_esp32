@@ -47,6 +47,11 @@ pub const FieldState = struct {
     /// Changed by the user: `:user-valid` and `:user-invalid` match it
     /// (HTML's user validity), and `minlength` and `maxlength` count.
     touched: bool = false,
+    /// A textarea's caret and the other end of its mark, kept as it lost
+    /// the focus, for Tab to bring back (Blink's cached selection, since
+    /// 1.42); null where it never had them - Tab puts the caret at the
+    /// start then.
+    kept: ?[2]u32 = null,
 };
 
 /// What a mark in a text field grows by as the pointer drags it
@@ -109,6 +114,24 @@ pub const Forms = struct {
             f.caret = @min(f.caret, @as(u32, @intCast(copy.len)));
             f.anchor = @min(f.anchor, @as(u32, @intCast(copy.len)));
         }
+        // The program's value: the caret kept after it, as a script's
+        // value leaves it.
+        if (!by_user and tree.isHtml(node, .textarea)) s.kept = .{ @intCast(copy.len), @intCast(copy.len) };
+    }
+
+    /// A textarea's caret and mark kept as it loses the focus (since
+    /// 1.42).
+    pub fn keep(f: *Forms, node: *const Node, caret: u32, anchor: u32) Error!void {
+        (try f.state(node)).kept = .{ caret, anchor };
+    }
+
+    /// The caret and mark a textarea kept, within `length` bytes; null
+    /// where it kept none.
+    pub fn kept(f: *const Forms, node: *const Node, length: usize) ?[2]u32 {
+        const s = f.fields.get(node) orelse return null;
+        const k = s.kept orelse return null;
+        const most: u32 = @intCast(length);
+        return .{ @min(k[0], most), @min(k[1], most) };
     }
 
     /// A field's value as the user typed it, kept as it is: a number

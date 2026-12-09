@@ -214,6 +214,7 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
     try flipped(&flips, m, was.hover, now.hover, .{}, .{ .hover = true });
     try flipped(&flips, m, was.active, now.active, .{}, .{ .active = true });
     try flipped(&flips, m, was.focus, now.focus, .{ .focus = true }, .{ .focus_within = true });
+    try flipped(&flips, m, if (was.focus_visible) was.focus else null, if (now.focus_visible) now.focus else null, .{ .focus_visible = true }, .{});
     try flipped(&flips, m, was.target, now.target, .{ .target = true }, .{ .target_within = true });
     if (flips.len == 0) return .unseen;
 

@@ -22,6 +22,7 @@ Generated from the source by `./zig build autodoc`.
 - [FieldMarkText](#fieldmarktext) - The text marked in the text field with the focus: what a copy takes and a cut takes out.
 - [FieldValue](#fieldvalue) - A field's value as the user left it.
 - [FindHTMLElement](#findhtmlelement) - The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
+- [FocusNode](#focusnode) - The element of the page with the focus: the one `PageKey` gives keys to, as `:focus` styles it.
 - [FormSubmission](#formsubmission) - What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
 - [FormatHTML](#formathtml) - A node written out as the HTML standard serialises it, as `outerHTML`, or with `HTMLFF_CHILDREN` `innerHTML`, has it.
 - [GetHTMLAttribute](#gethtmlattribute) - The value of an element's attribute, as `getAttribute()` reads it.
@@ -44,6 +45,7 @@ Generated from the source by `./zig build autodoc`.
 - [QueryHTMLAll](#queryhtmlall) - The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
 - [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
 - [RemoveHTMLNode](#removehtmlnode) - A node taken out of its parent, with all it holds, as `remove()` takes it.
+- [ResizeNode](#resizenode) - A box resized by its resizer (`resize`) - pressed, then dragged with the button held - as Blink resizes it.
 - [RevealNode](#revealnode) - Where to scroll to show an element: the boxes inside the viewport that scroll it scrolled there now, and the viewport's place given back for the program to scroll it to.
 - [ScrollNode](#scrollnode) - A box that scrolls what it holds, or the viewport, scrolled.
 - [ScrollTarget](#scrolltarget) - What a wheel or a key scrolling by (`dx`, `dy`) at (`x`, `y`) scrolls, and where to: the place the program then scrolls it to.
@@ -168,7 +170,10 @@ fn ActivateNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32
 The focus goes to what was pressed where that takes it - a link, a
 field, a button, a details' summary, an element with a `tabindex` -,
 else to the nearest element it is in that takes it, else nowhere;
-`:focus` matches it from now on. Then, by what was pressed:
+`:focus` matches it from now on - `:focus-visible` too in a field
+typed into, a line of text or a textarea, but elsewhere only once a
+key is given, as Blink shows the focus (since 1.42). Then, by what
+was pressed:
 - a checkbox is ticked or unticked, a radio button chosen and the
   others of its group no more; a range set to the point;
 - a text field gets the caret at the character nearest the point,
@@ -849,6 +854,12 @@ the transform's 2D part. The boxes of a 3D rendering context
 and laid down together, back to front as the eye sees them, a plane
 that crosses another cut where they meet. A clip path or a mask
 under a transform with depth is not drawn (not yet).
+Since 1.43 a box that scrolls and may be resized (`resize`, a
+`<textarea>` by the system's sheet) draws its resizer as Blink draws
+it: two short lines across the corner of its padding box, bottom
+right - bottom left where its vertical bar is on the left -, dark
+over light, over what it holds, a box of its own in it too; not
+beside one scroll bar alone (not yet).
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 pen, mode, font, clip, spacing, smoothing and text direction are as
 they were after the call. A page not laid out, or whose last layout ran out of
@@ -1251,6 +1262,71 @@ None known.
 const menu = hb.FindHTMLElement(document, "menu") orelse return;
 ```
 
+## FocusNode
+
+The element of the page with the focus: the one `PageKey` gives keys to, as `:focus` styles it.
+
+**SYNOPSIS**
+
+```zig
+fn FocusNode(hb: *HTMLBase, page: *html.Page) ?*const html.Node
+```
+
+**SINCE**
+
+1.41. LVO -188.
+
+**INPUTS**
+
+- `page`: the page.
+
+**RESULT**
+
+The element with the focus; null where none has it - before any
+press or Tab gave it one, or after the program took it away.
+
+**BEHAVIOR**
+
+It answers where the focus is now, after whatever moved it last:
+Tab and Shift-Tab along the page's order (`PageKey`), a press on what
+takes the focus or on a label for it (`ActivateNode`), a dialog shown
+or closed, or the program (`SetNodeState` with `HTMLSTATE_FOCUS`).
+Nothing is laid out; the page need not have been.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The node is the document's.
+
+**NOTES**
+
+A program that keeps keys of its own away from the page while a text
+field has the focus - its menus' shortcuts - asks this after the keys
+it gave, as Tab may have taken the focus elsewhere.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`PageKey`, `ActivateNode`, `SetNodeState`, `FieldMarkText`
+
+**EXAMPLES**
+
+```zig
+// After Tab: whether a textarea has the keys now.
+_ = hb.PageKey(page, html.HTMLKEY_TAB, &damage);
+const focus = hb.FocusNode(page);
+const in_textarea = focus != null and focus.?.tag == @intFromEnum(html.Tag.textarea);
+```
+
 ## FormSubmission
 
 What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
@@ -1602,6 +1678,15 @@ part of `hit.scroller`'s scroll bars, which the page draws -
 `HTMLHP_TRACK_V` and `HTMLHP_THUMB_V` for the vertical one,
 `HTMLHP_TRACK_H` and `HTMLHP_THUMB_H` for the horizontal one,
 `HTMLHP_CORNER` where the two meet.
+Since 1.44, `HTMLHP_RESIZER` where the point is on the resizer of a
+box that may be resized (`resize`, a textarea's): the corner of its
+padding box where its bars meet - bottom right, bottom left right to
+left -, as thick as the bar it has, which it shortens, 15 pixels
+square with none, over what the box holds; found before what it is
+over, as Blink takes a press there before all. `hit.scroller` is the
+box's element, `hit.cursor` the pointer Blink shows there
+(`ns_resize`, `ew_resize`, `se_resize`, `sw_resize`), and
+`ResizeNode` what a press there does.
 
 **CONTEXT**
 
@@ -2386,6 +2471,10 @@ scrollable overflow, no less than the scrollport; `view_x` and
 `view_y` where the scrollport is on the page as it is drawn now,
 moved as the boxes it is in are scrolled. For the viewport, the size
 it was laid out for, the page's size, and where it is scrolled to.
+Since 1.44 `track_v` and `track_h` are how long its bars' tracks
+are: as what is seen, but shorter by its resizer's corner beside a
+bar alone (`HTMLHP_RESIZER`), which starts the horizontal one where
+the corner is on the left.
 
 A box, or a page, that starts at its right - in `vertical-rl`, or
 read right to left - has its scroll origin at its right end (since
@@ -2410,8 +2499,8 @@ None.
 
 What a program drawing scroll bars of its own reads - the page draws
 a box's own, in its `scrollbar-color` and `scrollbar-width`: a thumb
-is as long, of its track, as `view_height` is of `height`, and as far
-along it as `y` is of `most_y`.
+is as long, of its track (`track_v`), as `view_height` is of
+`height`, and as far along it as `y` is of `most_y`.
 
 **BUGS**
 
@@ -2465,7 +2554,12 @@ or to go back.
   elements with a `tabindex` above 0 by it first, then the others
   that take the focus as the page has them; none with a `tabindex`
   below 0, none disabled, none not shown. A text field Tab comes to
-  has all its text marked.
+  has all its text marked; a `<textarea>` its caret and mark where
+  it left them, at its start the first time, as Blink brings them
+  back (since 1.42).
+- Any key shows the focus (`:focus-visible`, since 1.42), where a
+  press alone left it unshown; the page's `outline: auto` drawn
+  round it as Blink draws its focus ring.
 - In a text field: a character typed goes in at the caret, in place
   of what is marked, as many as `maxlength` leaves room for - counted
   in UTF-16 code units, a character past U+FFFF two, as Blink counts
@@ -3104,6 +3198,97 @@ A `select` does not choose again when an option goes.
 
 ```zig
 while (hb.QueryHTML(document.node, "script")) |script| hb.RemoveHTMLNode(script);
+```
+
+## ResizeNode
+
+A box resized by its resizer (`resize`) - pressed, then dragged with the button held - as Blink resizes it.
+
+**SYNOPSIS**
+
+```zig
+fn ResizeNode(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.44. LVO -192.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `x`, `y`: where the pointer is, in pixels on the page, as
+  `HitPage` takes them; anywhere while a resizer is held.
+- `how`: `HTMLRS_START` for the press, `HTMLRS_DRAG` for each place
+  the pointer is dragged to after it.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+- `HTMLRS_START`: true where the point is on a box's resizer - where
+  `HitPage` finds `HTMLHP_RESIZER` -, the box held from then on;
+  false elsewhere, none held. `damage` empty.
+- `HTMLRS_DRAG`: true where the box held was resized, the page laid
+  out again and `damage` all of it; false where nothing changed - no
+  resizer held, the size the same -, `damage` empty.
+
+**BEHAVIOR**
+
+As Blink resizes a box (its `PaintLayerScrollableArea::Resize`), the
+corner of the box held follows the pointer as far from it as it was
+at the press: the box's border box as large, across and down, as it
+was at the press and as far again as the pointer moved from there -
+across the other way where its resizer is on the left, right to
+left -, in whole pixels, no smaller than its resizer's corner. Only
+which way it resizes changes: across and down for `both`, across
+alone for `horizontal`, down alone for `vertical`, `block` and
+`inline` as its writing mode turns them. The size is written as
+Chrome writes it, into the element's `style` attribute - `width`
+and `height` in pixels, less its borders and padding for a
+`content-box` one, each only where it changes, in place of one there
+or after the others -, which `GetHTMLAttribute` reads back and the
+page keeps as the author's. The press gives no element the focus,
+marks nothing and is not a press on what the box holds: Blink takes
+it before all.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: lays the page out, as `ActivateNode` does: on a stack as
+  large as `LayoutPage` needs.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+A program asks `HitPage` at a press: where it finds `HTMLHP_RESIZER`,
+it calls this with `HTMLRS_START` in place of `ActivateNode`, then
+with `HTMLRS_DRAG` as the pointer moves until the button is let go;
+over the resizer `Hit.cursor` is the pointer to show. A box with no
+bars has its resizer over what it holds, the bottom right 15 pixels
+square of its padding box.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HitPage`, `ActivateNode`, `NodeScroll`, `GetHTMLAttribute`
+
+**EXAMPLES**
+
+```zig
+// A press on a textarea's resizer, dragged 40 pixels right and down.
+var hit: html.Hit = .{};
+if (hb.HitPage(page, x, y, &hit) and hit.part == html.HTMLHP_RESIZER) {
+    _ = hb.ResizeNode(page, x, y, html.HTMLRS_START, &damage);
+    if (hb.ResizeNode(page, x + 40, y + 40, html.HTMLRS_DRAG, &damage)) redraw(damage);
+}
 ```
 
 ## RevealNode

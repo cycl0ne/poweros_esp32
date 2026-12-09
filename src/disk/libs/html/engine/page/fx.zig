@@ -1084,24 +1084,26 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             fill(vb, canvas, path, w.accent);
         },
         .arrow => {
-            // A select's: a chevron pointing down - in a column to the
-            // side its blocks go to -, in the middle of the room at its
-            // end.
-            const half = @min(w.width, w.height) * 0.2;
-            const cx = x + w.width / 2;
-            const cy = y + w.height / 2;
+            // A select's, as Chrome's theme draws it whatever the font's
+            // size (measured from 10 to 40 pixels; since 1.46): a chevron
+            // 8 pixels across and 4 down, stroked 2 wide, pointing down -
+            // in a column to the side its blocks go to -, its point in
+            // the middle of the room at its end, about the middle of the
+            // select down to a whole pixel.
+            const cx = @floor(x + w.width / 2);
+            const cy = @floor(y + w.height / 2);
             vb.ClearPath(path);
             if (w.column != .across) {
                 const d: f32 = if (w.column == .leftward) -1 else 1;
-                vb.MoveTo(path, cx - d * half / 2, cy - half);
-                vb.LineTo(path, cx + d * half / 2, cy);
-                vb.LineTo(path, cx - d * half / 2, cy + half);
+                vb.MoveTo(path, cx - d * 2, cy - 4);
+                vb.LineTo(path, cx + d * 2, cy);
+                vb.LineTo(path, cx - d * 2, cy + 4);
             } else {
-                vb.MoveTo(path, cx - half, cy - half / 2);
-                vb.LineTo(path, cx, cy + half / 2);
-                vb.LineTo(path, cx + half, cy - half / 2);
+                vb.MoveTo(path, cx - 4, cy - 2);
+                vb.LineTo(path, cx, cy + 2);
+                vb.LineTo(path, cx + 4, cy - 2);
             }
-            _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.accent) }, &.{ .width = 1.5, .join = vector.JOIN_MITER, .cap = vector.CAP_BUTT });
+            _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.accent) }, &.{ .width = 2, .join = vector.JOIN_MITER, .cap = vector.CAP_BUTT });
         },
         .disclosure => {
             // A summary's marker (`disclosure-open`, `-closed`): a

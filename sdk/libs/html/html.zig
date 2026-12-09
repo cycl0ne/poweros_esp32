@@ -509,12 +509,16 @@ pub const Hit = extern struct {
     /// element; null for none but the viewport. Since 1.2.
     scroller: ?*const Node = null,
     /// What of the page the point is on (`HTMLHP_*`): its content, or a
-    /// scroll bar of `scroller` - its track or its thumb. Since 1.2.
+    /// scroll bar of `scroller` - its track or its thumb -, its corner,
+    /// its resizer (since 1.44). Since 1.2.
     part: u32 = HTMLHP_CONTENT,
     /// The pointer the point asks for: its `cursor`, a `css.Cursor`, with
     /// `auto` worked out - `text` over text that may be marked and in a
     /// field that is typed into, `default` elsewhere -; `default` over a
-    /// scroll bar. Since 1.6.
+    /// scroll bar; over a resizer Blink's, whatever its `cursor`:
+    /// `ns_resize` for one resizing up and down, `ew_resize` across,
+    /// else `se_resize` - `sw_resize` where it is on the left, right to
+    /// left - (since 1.44). Since 1.6.
     cursor: u32 = @intFromEnum(css.Cursor.default),
 };
 
@@ -531,6 +535,11 @@ pub const HTMLHP_TRACK_H: u32 = 3;
 pub const HTMLHP_THUMB_H: u32 = 4;
 /// `Hit.part`: the corner where `scroller`'s two scroll bars meet.
 pub const HTMLHP_CORNER: u32 = 5;
+/// `Hit.part`: `scroller`'s resizer (`resize`), the corner of its
+/// padding box where its bars meet - bottom right, bottom left right to
+/// left -, as thick as the bar it has, 15 pixels square with none, over
+/// what it holds then; `ResizeNode` resizes it. Since 1.44.
+pub const HTMLHP_RESIZER: u32 = 6;
 
 /// Where a box that scrolls is scrolled to, and how far (`NodeScroll`),
 /// in pixels. Since 1.2.
@@ -551,6 +560,13 @@ pub const Scroll = extern struct {
     /// Where its scrollport is on the page, as it is drawn now.
     view_x: i32 = 0,
     view_y: i32 = 0,
+    /// How long the tracks of its vertical and its horizontal bar are,
+    /// its thumb as far along as it is scrolled: as what is seen, but
+    /// beside its resizer's corner where it has one bar alone, shorter
+    /// by it - the horizontal one's start then past it where the corner
+    /// is on the left. Since 1.44; 0 before.
+    track_v: u32 = 0,
+    track_h: u32 = 0,
 };
 
 pub const HPA_Dummy = utility.TAG_USER + 0x61740;
@@ -711,6 +727,12 @@ pub const HTMLMF_WORD: u32 = 1;
 /// All of a line of text marked, a textarea's paragraph at the point
 /// with its line break: a third press.
 pub const HTMLMF_LINE: u32 = 2;
+
+/// `ResizeNode`'s `how` (since 1.44): a box's resizer pressed - where
+/// `HitPage` finds `HTMLHP_RESIZER` -, held from then on.
+pub const HTMLRS_START: u32 = 0;
+/// The box whose resizer is held resized to where the pointer is.
+pub const HTMLRS_DRAG: u32 = 1;
 
 /// Where to scroll (`ScrollTarget`, `RevealNode`), which the program
 /// then does - with `ScrollNode`, at once or a little at a time. Since

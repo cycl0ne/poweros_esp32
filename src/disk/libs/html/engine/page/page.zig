@@ -167,6 +167,13 @@ pub const Page = struct {
     pictures: pictures_mod.Pictures,
     /// The states its program gave its elements (`setState`).
     user: walk.UserStates = .{},
+    /// A key was given since the last press (Blink's "had keyboard
+    /// event"): the focus is shown wherever it is (since 1.42).
+    keyboard_used: bool = false,
+    /// The box whose resizer is held (`ResizeNode`, since 1.44): its
+    /// element, where the press was and its border box's size then, in
+    /// 64ths, and whether its resizer is on the left.
+    resizing: ?Resizing = null,
     /// What was done to its fields: their values, checkedness, options,
     /// the caret.
     forms: forms_mod.Forms,
@@ -1394,6 +1401,8 @@ pub const Page = struct {
                 .height = page.height,
                 .view_x = page.view[0],
                 .view_y = page.view[1],
+                .track_v = v[3],
+                .track_h = v[2],
             };
         };
         const root = page.root orelse return null;
@@ -1402,6 +1411,7 @@ pub const Page = struct {
         const port = box.scrollport();
         const most = s.most(port[2], port[3]);
         const at = page.drawnPort(box);
+        const places = paint.barPlaces(box);
         return .{
             .x = s.x,
             .y = s.y,
@@ -1413,6 +1423,8 @@ pub const Page = struct {
             .height = @max(port[3], s.height),
             .view_x = if (at) |a| a[0] else 0,
             .view_y = if (at) |a| a[1] else 0,
+            .track_v = if (places.v) |v| v.height else port[3],
+            .track_h = if (places.h) |h| h.width else port[2],
         };
     }
 
@@ -1478,6 +1490,9 @@ pub const Page = struct {
             s.slot.* = now;
             changed = true;
         }
+        // The focus the program moves is shown as the one before it
+        // was: after a key, or in a field typed into.
+        if (which & sdk_html.HTMLSTATE_FOCUS != 0 and act.showFocus(page)) changed = true;
         if (!changed) return false;
         page.redrawn = .laid_out;
         // The time the state changed at: what its transitions start at.
@@ -1543,6 +1558,13 @@ pub const Page = struct {
     /// mark moved.
     pub fn markField(page: *Page, x: i32, y: i32, how: u32) Error!bool {
         return act.markField(page, x, y, how);
+    }
+
+    /// A box's resizer pressed or dragged to (`x`, `y`), in 64ths
+    /// (`HTMLRS_*`, since 1.44): whether one was pressed, or the box
+    /// resized.
+    pub fn resizeNode(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+        return act.resizeNode(page, x, y, how);
     }
 
     /// What is marked in the text field with the focus, into `out`
@@ -1880,6 +1902,20 @@ pub const ScrollState = struct {
     height: i32,
     view_x: i32,
     view_y: i32,
+    /// How long its bars' tracks are: as what is seen, shorter beside a
+    /// resizer's corner (since 1.44).
+    track_v: i32,
+    track_h: i32,
+};
+
+/// A resizer held (`Page.resizing`).
+pub const Resizing = struct {
+    node: *const Node,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    left: bool,
 };
 
 /// The element a box that scrolls keeps its place by: its own, not a
@@ -2165,6 +2201,7 @@ fn elementOf(box: *const Box) ?*const Node {
 /// and in a field that is typed into, `default` elsewhere and over a
 /// scroll bar.
 fn cursorAt(h: *const Hitter, node: *const Node) css.Cursor {
+    if (h.part == sdk_html.HTMLHP_RESIZER) return resizeCursor(h.scroller.?);
     if (h.part != sdk_html.HTMLHP_CONTENT) return .default;
     const style = h.style orelse return .default;
     const c = style.ui.cursor;
@@ -2178,6 +2215,18 @@ fn cursorAt(h: *const Hitter, node: *const Node) css.Cursor {
         }
     }
     return .default;
+}
+
+/// The pointer over a box's resizer, whatever its `cursor`, as Blink's
+/// (its `SelectCursor`, since 1.44): up and down for one that resizes
+/// so, across for across, else to its corner - bottom right, bottom
+/// left right to left.
+fn resizeCursor(box: *const Box) css.Cursor {
+    return switch (paint.usedResize(box) orelse .both) {
+        .vertical => .ns_resize,
+        .horizontal => .ew_resize,
+        .both => if (box.scroll != null and box.scroll.?.bar_left) .sw_resize else .se_resize,
+    };
 }
 
 /// What is found at a point in a part painted as one (`Page.hit`).
@@ -2263,22 +2312,24 @@ const Hitter = struct {
 
     /// Whether the point is on a scroll bar of `box`, its border box at
     /// (`x`, `y`): which part of which, kept.
+    /// Its resizer's corner (since 1.44) the first, over what it holds
+    /// where it has no bars, as Blink takes a press there before all.
     fn onBars(h: *Hitter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) bool {
-        if (s.bar_v == 0 and s.bar_h == 0) return false;
-        const port = box.scrollport();
-        const px = x + port[0];
-        const py = y + port[1];
-        const bx = if (s.bar_left) px - s.bar_v else px + port[2];
-        if (s.bar_v > 0 and h.inside(bx, py, s.bar_v, port[3])) {
-            const track = paint.Item{ .kind = .thumb, .box = box, .x = bx, .y = py, .width = s.bar_v, .height = port[3], .vertical = true };
+        _ = s;
+        const places = paint.barPlaces(box);
+        const on_corner = if (places.corner) |c| h.inside(x + c.x, y + c.y, c.width, c.height) else false;
+        if (on_corner) {
+            h.part = if (places.resizer) sdk_html.HTMLHP_RESIZER else sdk_html.HTMLHP_CORNER;
+        } else if (places.v != null and h.inside(x + places.v.?.x, y + places.v.?.y, places.v.?.width, places.v.?.height)) {
+            const v = places.v.?;
+            const track = paint.Item{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .vertical = true };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
             h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
-        } else if (s.bar_h > 0 and h.inside(px, py + port[3], port[2], s.bar_h)) {
-            const track = paint.Item{ .kind = .thumb, .box = box, .x = px, .y = py + port[3], .width = port[2], .height = s.bar_h };
+        } else if (places.h != null and h.inside(x + places.h.?.x, y + places.h.?.y, places.h.?.width, places.h.?.height)) {
+            const b = places.h.?;
+            const track = paint.Item{ .kind = .thumb, .box = box, .x = x + b.x, .y = y + b.y, .width = b.width, .height = b.height };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
             h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_H else sdk_html.HTMLHP_TRACK_H;
-        } else if (s.bar_v > 0 and s.bar_h > 0 and h.inside(bx, py + port[3], s.bar_v, s.bar_h)) {
-            h.part = sdk_html.HTMLHP_CORNER;
         } else return false;
         h.scroller = box;
         return true;

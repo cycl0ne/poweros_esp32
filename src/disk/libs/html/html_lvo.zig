@@ -56,6 +56,8 @@ const MovedPart = @import("page/movedpart.zig").MovedPart;
 const MarkField = @import("page/markfield.zig").MarkField;
 const FieldMarkText = @import("page/fieldmarktext.zig").FieldMarkText;
 const InsertFieldText = @import("page/insertfieldtext.zig").InsertFieldText;
+const FocusNode = @import("page/focusnode.zig").FocusNode;
+const ResizeNode = @import("page/resizenode.zig").ResizeNode;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -122,6 +124,8 @@ const contract_files = [_][]const u8{
     @embedFile("page/markfield.zig"),
     @embedFile("page/fieldmarktext.zig"),
     @embedFile("page/insertfieldtext.zig"),
+    @embedFile("page/focusnode.zig"),
+    @embedFile("page/resizenode.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -267,6 +271,14 @@ fn lvoInsertFieldText(base: *HTMLBase, page: *html.Page, text: [*]const u8, leng
     return InsertFieldText(base, page, text, length, damage);
 }
 
+fn lvoFocusNode(base: *HTMLBase, page: *html.Page) callconv(.c) ?*const html.Node {
+    return FocusNode(base, page);
+}
+
+fn lvoResizeNode(base: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, damage: *graphics.Rect) callconv(.c) bool {
+    return ResizeNode(base, page, x, y, how, damage);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -316,6 +328,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoMarkField),
     vec(lvoFieldMarkText),
     vec(lvoInsertFieldText),
+    vec(lvoFocusNode),
+    vec(lvoResizeNode),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

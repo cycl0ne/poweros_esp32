@@ -972,6 +972,64 @@ pub fn thumbOf(item: *const Item) ?Area {
     return .{ .x = item.x + moved, .y = item.y, .width = length, .height = item.height };
 }
 
+/// Where a scroll container's bars are, from its border box's corner,
+/// in 64ths (`barPlaces`): each bar's track, its corner, null for what
+/// it has not.
+pub const BarPlaces = struct {
+    v: ?Area = null,
+    h: ?Area = null,
+    /// The corner where its two bars meet; or, where it resizes, its
+    /// resizer's (`resizer`) - where they would meet, as thick as the
+    /// bar it has, 15 pixels square with none.
+    corner: ?Area = null,
+    resizer: bool = false,
+};
+
+/// Where a scroll container's bars and its corner are, as Blink places
+/// them (its `CornerRect`, `HorizontalScrollbarStart`): the vertical bar
+/// down its right side - its left, right to left - and the horizontal
+/// one along its bottom, within its border; where it resizes (`resize`)
+/// and is shown, its resizer's corner at their end, the bottom right of
+/// its padding box - its bottom left right to left -, which a bar alone
+/// is shortened by (since 1.44).
+pub fn barPlaces(box: *const Box) BarPlaces {
+    const s = box.scroll orelse return .{};
+    const port = box.scrollport();
+    const resizes = box.style.ui.resize != .none and !box.flags.hidden;
+    const pad_left = port[0] - (if (s.bar_left) s.bar_v else 0);
+    const pad_right = port[0] + port[2] + (if (s.bar_left) 0 else s.bar_v);
+    const pad_bottom = port[1] + port[3] + s.bar_h;
+    var out = BarPlaces{ .resizer = resizes };
+    if (resizes or (s.bar_v > 0 and s.bar_h > 0)) {
+        const w = if (s.bar_v > 0) s.bar_v else if (s.bar_h > 0) s.bar_h else 15 * seam.unit;
+        const h = if (s.bar_h > 0) s.bar_h else if (s.bar_v > 0) s.bar_v else 15 * seam.unit;
+        out.corner = .{ .x = if (s.bar_left) pad_left else pad_right - w, .y = pad_bottom - h, .width = w, .height = h };
+    }
+    if (s.bar_v > 0) {
+        const short = if (resizes and s.bar_h == 0) out.corner.?.height else 0;
+        out.v = .{ .x = if (s.bar_left) pad_left else pad_right - s.bar_v, .y = port[1], .width = s.bar_v, .height = @max(0, port[3] - short) };
+    }
+    if (s.bar_h > 0) {
+        const short = if (resizes and s.bar_v == 0) out.corner.?.width else 0;
+        out.h = .{ .x = port[0] + (if (s.bar_left) short else 0), .y = port[1] + port[3], .width = @max(0, port[2] - short), .height = s.bar_h };
+    }
+    return out;
+}
+
+/// Which way a box resizes (`resize`; Blink's `UsedResize`): `block` and
+/// `inline` as its writing mode turns them; null for none.
+pub fn usedResize(box: *const Box) ?enum { both, horizontal, vertical } {
+    const across = !box_mod.Frame.of(box.style.text.writing_mode).vertical();
+    return switch (box.style.ui.resize) {
+        .none => null,
+        .both => .both,
+        .horizontal => .horizontal,
+        .vertical => .vertical,
+        .block => if (across) .vertical else .horizontal,
+        .@"inline" => if (across) .horizontal else .vertical,
+    };
+}
+
 /// A rectangle on the page, in 64ths.
 pub const Area = struct {
     x: i32,
@@ -1065,6 +1123,21 @@ const Layer = struct {
     fn before(_: void, a: Layer, b: Layer) bool {
         return a.z < b.z;
     }
+};
+
+/// A scroll container's resizer where it has no bars - all it shows
+/// over what it holds, as Blink has its "overlay overflow controls" -,
+/// painted after the layer in it that its stacking context paints last
+/// (`after`, the layer's `order`), as Blink reorders them
+/// (`PaintLayerStackingNode`'s `layer_to_overlay_overflow_controls_painting_after_`):
+/// not under a box that makes its own layer. Where its border box is,
+/// and its links, as a layer's.
+const Overlay = struct {
+    box: *const Box,
+    after: usize,
+    x: i32,
+    y: i32,
+    chain: [2]usize,
 };
 
 /// A part of the page painted as one, for what is at a point to be
@@ -1399,6 +1472,10 @@ pub const Painter = struct {
     /// where a walk has come.
     links: List(Link) = .{},
     walk: List(Link) = .{},
+    /// The resizers painted after a layer in them rather than with their
+    /// scroll containers (`Overlay`), of the stacking contexts being
+    /// painted.
+    overlays: List(Overlay) = .{},
     /// The parts painted as one, in order, and their links, for finding
     /// what is at a point; none kept where these are null.
     units: ?*List(Unit) = null,
@@ -1478,6 +1555,7 @@ pub const Painter = struct {
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
         p.walk.deinit(p.memory);
+        p.overlays.deinit(p.memory);
         p.outlines.deinit(p.memory);
         p.floating.deinit(p.memory);
         p.layered.deinit(p.memory);
@@ -1545,12 +1623,17 @@ pub const Painter = struct {
     /// over what they hold: round the border box, `outline-offset` out
     /// from it, its corners rounded as the box's are spread so far.
     /// `double` is two lines a third as wide each, `dashed` and `dotted`
-    /// dashes and dots; the other styles are drawn solid.
+    /// dashes and dots; the other styles are drawn solid, but `auto` as
+    /// Blink draws a focus ring (`focusRing`).
     fn drawOutlines(p: *Painter, mark: usize) Error!void {
         defer p.outlines.len = mark;
         var i = mark;
         while (i < p.outlines.len) : (i += 1) {
             const o = p.outlines.items()[i];
+            if (o.style.effects.outline_style == .auto) {
+                try p.focusRing(o);
+                continue;
+            }
             const e = o.style.effects;
             const colour = if (e.outline_color_auto) colourOf(o.style, .{ .current = true }) else colourOf(o.style, e.outline_color);
             if (colour >> 24 == 0) continue;
@@ -1584,6 +1667,64 @@ pub const Painter = struct {
                 try p.rect(o.box, ox + ow - t, oy + t, t, oh - 2 * t, colour);
             }
         }
+    }
+
+    /// An outline `auto` drawn as Blink draws a focus ring (since 1.42),
+    /// whatever its width: two pixels of the outline's colour across the
+    /// edge `outline-offset` out from the border box - a pixel further in
+    /// where the box has a border all round, all of it within the border
+    /// box for `inset` -, and a pixel of white round
+    /// them - of #101010 round a light ring, as in a dark scheme. Its
+    /// corners are the border box's grown as far where it has radii, a
+    /// circle round a radio button, 2 pixels round a checkbox, a colour
+    /// and a field drawn as the system draws it (`nativeLook`), else 3.
+    fn focusRing(p: *Painter, o: Outline) Error!void {
+        const st = o.style;
+        const e = st.effects;
+        const colour = if (e.outline_color_auto) colourOf(st, .{ .current = true }) else colourOf(st, e.outline_color);
+        if (colour >> 24 == 0) return;
+        var offset: f32 = e.outline_offset;
+        var thinnest = o.box.border[0];
+        for (o.box.border[1..]) |b| thinnest = @min(thinnest, b);
+        if (thinnest >= seam.unit) offset -= 1;
+        // `inset`: all of it, the white too, within the border box.
+        if (e.outline_offset_inset) offset = -2;
+        const halo: u32 = if (lightColour(colour)) 0xFF101010 else 0xFFFFFFFF;
+        const r = p.roundOf(o.box, st, o.area, all_sides, true) orelse {
+            // No effects: the two bands square.
+            const at = seam.fromPx(offset);
+            for ([2]struct { from: i32, to: i32, colour: u32 }{
+                .{ .from = at + seam.unit, .to = at + 2 * seam.unit, .colour = halo },
+                .{ .from = at - seam.unit, .to = at + seam.unit, .colour = colour },
+            }) |band| {
+                const a = o.area;
+                const ox = a.x - band.to;
+                const oy = a.y - band.to;
+                const ow = a.width + 2 * band.to;
+                const oh = a.height + 2 * band.to;
+                const t = band.to - band.from;
+                if (ow <= 0 or oh <= 0) continue;
+                try p.rect(o.box, ox, oy, ow, t, band.colour);
+                try p.rect(o.box, ox, oy + oh - t, ow, t, band.colour);
+                try p.rect(o.box, ox, oy + t, t, oh - 2 * t, band.colour);
+                try p.rect(o.box, ox + ow - t, oy + t, t, oh - 2 * t, band.colour);
+            }
+            return;
+        };
+        var path = r.outer;
+        if (path.isSquare()) {
+            path = path.spread(offset);
+            const radius: f32 = switch (o.box.field) {
+                .radio => if (st.ui.appearance != .none) @min(path.width, path.height) / 2 else 3,
+                .checkbox, .color => if (st.ui.appearance != .none) 2 else 3,
+                .text, .button, .textarea => if (nativeLook(o.box, st)) 2 else 3,
+                else => 3,
+            };
+            path.radii = @splat(.{ radius, radius });
+            path = path.fitted();
+        } else path = grown(path, offset);
+        try p.ring(o.box, r, grown(path, 2), path, halo, .solid);
+        try p.ring(o.box, r, grown(path, 1), grown(path, -1), colour, .solid);
     }
 
     /// What is between two rounded shapes, `r`'s box's corner their
@@ -1685,20 +1826,41 @@ pub const Painter = struct {
     }
 
     /// A field's frame as the system draws it (`nativeLook`): its ground
-    /// within a line of its border's colour, the corners rounded.
+    /// within a line of its border's colour, the corners rounded. A line
+    /// of text, a search field, a textarea and a select's button as
+    /// Chrome's theme draws them (its `NativeThemeBase::PaintTextField`,
+    /// measured; since 1.45): a rectangle 2 pixels round half a pixel
+    /// in, stroked a pixel wide without smoothing - each corner's pixel
+    /// left out, the ground square within it. A list, a button and a
+    /// colour's smoothed, 2 pixels round and 1 within (Chrome's smoothing
+    /// of them not matched yet).
     fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area) Error!void {
-        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
-        r.outer.radii = .{ .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 }, .{ 2, 2 } };
-        r.outer = r.outer.fitted();
         const ground = colourOf(st, st.background.color);
         const frame = colourOf(st, st.edges.border_color[top]);
+        if (box.field == .text or box.field == .textarea or box.field == .menu) {
+            const u = seam.unit;
+            const x0 = snapped(own.x);
+            const y0 = snapped(own.y);
+            const w = snapped(own.x + own.width) - x0;
+            const h = snapped(own.y + own.height) - y0;
+            if (w < 2 * u or h < 2 * u) return;
+            try p.rect(box, x0 + u, y0 + u, w - 2 * u, h - 2 * u, ground);
+            try p.rect(box, x0 + u, y0, w - 2 * u, u, frame);
+            try p.rect(box, x0 + u, y0 + h - u, w - 2 * u, u, frame);
+            try p.rect(box, x0, y0 + u, u, h - 2 * u, frame);
+            try p.rect(box, x0 + w - u, y0 + u, u, h - 2 * u, frame);
+            return;
+        }
+        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
+        r.outer.radii = @splat(.{ 2, 2 });
+        r.outer = r.outer.fitted();
         try p.roundFill(box, r, r.outer, null, .{ ground, ground, ground, ground }, @splat(.solid));
         var inner = r.outer;
         inner.x += 1;
         inner.y += 1;
         inner.width -= 2;
         inner.height -= 2;
-        inner.radii = .{ .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } };
+        inner.radii = @splat(.{ 1, 1 });
         if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, .{ frame, frame, frame, frame }, @splat(.solid));
     }
 
@@ -1706,7 +1868,7 @@ pub const Painter = struct {
     /// (`fields.arrowRoom`), in its text's colour: at the end of its
     /// column in a vertical writing mode (since 1.32).
     fn selectArrow(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!void {
-        const room = fields.arrowRoom(seam.fromPx(st.font.size));
+        const room = fields.arrow_room;
         const inner_top = y + box.border[top] + box.padding[top];
         const inner_h = box.height - box.border[top] - box.padding[top] - box.border[bottom] - box.padding[bottom];
         const arrow = fx_mod.Widget{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb };
@@ -1822,7 +1984,7 @@ pub const Painter = struct {
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
-        if (st.effects.outline_style != .none and st.effects.outline_width > 0) {
+        if (st.effects.outline_style == .auto or (st.effects.outline_style != .none and st.effects.outline_width > 0)) {
             try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = own });
         }
         // Its shadows: those outside under all, those inset over its
@@ -2857,6 +3019,8 @@ pub const Painter = struct {
     /// inline box's is its part of its block's lines.
     fn context(p: *Painter, box: *const Box, x: i32, y: i32, lines_of: ?*const Box) Error!void {
         const mark = p.links.len;
+        const overlays_from = p.overlays.len;
+        defer p.overlays.len = overlays_from;
         const outlined = p.outlines.len;
         var layers: List(Layer) = .{};
         defer layers.deinit(p.memory);
@@ -2884,10 +3048,64 @@ pub const Painter = struct {
             if (box.part != .table) try p.content(box, x, y);
         }
         try p.drawOutlines(outlined);
-        for (all) |l| if (l.z == 0) try p.paintLayer(l);
-        for (all) |l| if (l.z > 0) try p.paintLayer(l);
+        for (all) |l| if (l.z == 0) try p.layerAndOverlays(l, overlays_from);
+        for (all) |l| if (l.z > 0) try p.layerAndOverlays(l, overlays_from);
         if (lines_of == null) try p.bars(box, x, y);
         p.links.len = mark;
+    }
+
+    /// A layer, then the resizers painted after it (`Overlay`), of
+    /// those its context keeps from `from` on.
+    fn layerAndOverlays(p: *Painter, l: Layer, from: usize) Error!void {
+        try p.paintLayer(l);
+        var i = from;
+        while (i < p.overlays.len) : (i += 1) {
+            const o = p.overlays.items()[i];
+            if (o.after != l.order) continue;
+            const chain = p.links.items()[o.chain[0]..][0..o.chain[1]];
+            var kept: [most_links]Link = undefined;
+            const n = @min(chain.len, most_links);
+            @memcpy(kept[0..n], chain[0..n]);
+            for (kept[0..n]) |link| try p.openLink(link);
+            try p.grip(o.box, o.box.scroll.?, o.x, o.y);
+            var k = n;
+            while (k > 0) {
+                k -= 1;
+                try p.closeLink(kept[k]);
+            }
+        }
+    }
+
+    /// Whether a box's resizer is all it shows of its controls, over
+    /// what it holds: it scrolls, shows no bars, resizes (`Overlay`).
+    fn overlaid(box: *const Box) bool {
+        const s = box.scroll orelse return false;
+        return !box.flags.hidden and box.style.ui.resize != .none and s.bar_v == 0 and s.bar_h == 0;
+    }
+
+    /// The resizer of `box`, a scroll container whose walk was kept as
+    /// `chain`, painted after the last of `layers` - those collected in
+    /// it - its stacking context paints that is in it and not under
+    /// it: of a `z-index` not below 0, its links through `box`'s.
+    fn overlayAfter(p: *Painter, layers: []const Layer, box: *const Box, x: i32, y: i32, chain: [2]usize) Error!void {
+        var last: ?Layer = null;
+        for (layers) |l| {
+            if (l.z < 0 or l.box.flags.top_layer) continue;
+            const within = for (p.links.items()[l.chain[0]..][0..l.chain[1]]) |link| {
+                if (link.box == box) break true;
+            } else false;
+            if (!within) continue;
+            if (last == null or l.z >= last.?.z) last = l;
+        }
+        const after = last orelse return;
+        try p.overlays.append(p.memory, .{ .box = box, .after = after.order, .x = x, .y = y, .chain = chain });
+    }
+
+    /// The walk so far, kept among the chains (`links`).
+    fn keepWalk(p: *Painter) Error![2]usize {
+        const start = p.links.len;
+        try p.links.appendSlice(p.memory, p.walk.items());
+        return .{ start, p.links.len - start };
     }
 
     /// A box painted whole, as if it made a stacking context, but for
@@ -3274,12 +3492,17 @@ pub const Painter = struct {
                 // context: within its chain, and its clip.
                 p.walk.len = 0;
                 try p.walk.appendSlice(p.memory, p.links.items()[chain[0]..][0..chain[1]]);
+                const first = out.len;
                 if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
                 try p.collect(out, c, if (inline_) container else c, cx, cy);
+                if (!inline_ and overlaid(c)) try p.overlayAfter(out.items()[first..], c, at[0], at[1], chain);
                 continue;
             }
+            const first = out.len;
+            const kept: ?[2]usize = if (!inline_ and overlaid(c)) try p.keepWalk() else null;
             if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
             try p.collect(out, c, if (inline_) container else c, cx, cy);
+            if (kept) |k| try p.overlayAfter(out.items()[first..], c, at[0], at[1], k);
         }
     }
 
@@ -3447,29 +3670,64 @@ pub const Painter = struct {
 
     /// A scroll container's bars, where it shows them: each its track
     /// and its thumb, in `scrollbar-color`'s or the system's colours,
-    /// and the corner where the two meet.
+    /// and the corner where the two meet; then its resizer (`grip`).
     fn bars(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const s = box.scroll orelse return;
         if (box.flags.hidden) return;
-        if (s.bar_v == 0 and s.bar_h == 0) return;
+        if (s.bar_v > 0 or s.bar_h > 0) try p.barsOf(box, x, y);
+        for (p.overlays.items()) |o| if (o.box == box) return;
+        try p.grip(box, s, x, y);
+    }
+
+    fn barsOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const st = box.style.layout;
         const track: u32 = if (st.scrollbar_color_auto) 0xFFF1F1F1 else colourOf(box.style, st.scrollbar_track);
         const thumb: u32 = if (st.scrollbar_color_auto) 0xFFC1C1C1 else colourOf(box.style, st.scrollbar_thumb);
-        const port = box.scrollport();
-        const px = x + port[0];
-        const py = y + port[1];
-        if (s.bar_v > 0) {
-            const bx = if (s.bar_left) px - s.bar_v else px + port[2];
-            try p.rect(box, bx, py, s.bar_v, port[3], track);
-            try p.add(.{ .kind = .thumb, .box = box, .x = bx, .y = py, .width = s.bar_v, .height = port[3], .colour = thumb, .vertical = true });
+        const places = barPlaces(box);
+        if (places.v) |v| {
+            try p.rect(box, x + v.x, y + v.y, v.width, v.height, track);
+            try p.add(.{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });
         }
-        if (s.bar_h > 0) {
-            try p.rect(box, px, py + port[3], port[2], s.bar_h, track);
-            try p.add(.{ .kind = .thumb, .box = box, .x = px, .y = py + port[3], .width = port[2], .height = s.bar_h, .colour = thumb });
+        if (places.h) |h| {
+            try p.rect(box, x + h.x, y + h.y, h.width, h.height, track);
+            try p.add(.{ .kind = .thumb, .box = box, .x = x + h.x, .y = y + h.y, .width = h.width, .height = h.height, .colour = thumb });
         }
-        if (s.bar_v > 0 and s.bar_h > 0) {
-            const bx = if (s.bar_left) px - s.bar_v else px + port[2];
-            try p.rect(box, bx, py + port[3], s.bar_v, s.bar_h, track);
+        // The corner where they meet, or beside one alone its resizer's.
+        if (places.corner) |c| try p.rect(box, x + c.x, y + c.y, c.width, c.height, track);
+    }
+
+    /// A scroll container's resizer, where its `resize` gives it one
+    /// (CSS UI 4's 5.1), drawn as Blink draws its own (its
+    /// `DrawPlatformResizerImage`, as Chrome draws it at one pixel to
+    /// the pixel): two lines across the corner of its padding box where
+    /// its bars meet - bottom right; bottom left where its vertical bar
+    /// is on the left -, from 3 pixels in, 7 and 3 pixels long, of black
+    /// at 60%, each with a line of white at 60% under it, to be seen on
+    /// a dark ground as on a light one; whichever way it resizes. Beside
+    /// one bar alone, in the corner that bar is shortened by (since
+    /// 1.44, `barPlaces`).
+    fn grip(p: *Painter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) Error!void {
+        const places = barPlaces(box);
+        if (!places.resizer) return;
+        const c = places.corner.?;
+        const u = seam.unit;
+        const foot = snapped(y + c.y + c.height);
+        const edge = if (s.bar_left) snapped(x + c.x) else snapped(x + c.x + c.width);
+        // Each from its end at the corner's side, `up` pixels up from its
+        // bottom, down a pixel for each across.
+        const Line = struct { up: i32, length: i32, colour: u32 };
+        const strokes = [_]Line{
+            .{ .up = 9, .length = 7, .colour = 0x99000000 },
+            .{ .up = 5, .length = 3, .colour = 0x99000000 },
+            .{ .up = 8, .length = 6, .colour = 0x99FFFFFF },
+            .{ .up = 4, .length = 2, .colour = 0x99FFFFFF },
+        };
+        for (strokes) |l| {
+            var i: i32 = 0;
+            while (i < l.length) : (i += 1) {
+                const at = if (s.bar_left) edge + (2 + i) * u else edge - (3 + i) * u;
+                try p.rect(box, at, foot - (l.up - i) * u, u, u, l.colour);
+            }
         }
     }
 
@@ -5339,6 +5597,26 @@ fn columnOf(f: box_mod.Frame) fx_mod.Widget.Column {
 /// (`look.zig`), in the light scheme's colours or the dark's, and no
 /// pictures - a page that sets either draws it in CSS's look, as Blink
 /// does (`HasAuthorBorder`, `HasAuthorBackground`).
+/// A shape grown by `d` on every side - shrunk where it is less than 0
+/// -, each radius it has with it, as Skia grows a rounded rectangle.
+fn grown(r: fx_mod.Round, d: f32) fx_mod.Round {
+    var out = fx_mod.Round{ .x = r.x - d, .y = r.y - d, .width = @max(0, r.width + 2 * d), .height = @max(0, r.height + 2 * d), .radii = r.radii };
+    for (&out.radii) |*c| {
+        for (c) |*v| {
+            if (v.* > 0) v.* = @max(0, v.* + d);
+        }
+    }
+    return out.fitted();
+}
+
+/// Whether a colour is light: a focus ring of it has a dark halo.
+fn lightColour(argb: u32) bool {
+    const red: u32 = (argb >> 16) & 0xFF;
+    const green: u32 = (argb >> 8) & 0xFF;
+    const blue: u32 = argb & 0xFF;
+    return red * 299 + green * 587 + blue * 114 > 128 * 1000;
+}
+
 fn nativeLook(box: *const Box, st: *const css.Style) bool {
     if (st.ui.appearance == .none) return false;
     const Want = struct { style: css.BorderStyle, width: i32, ground: [2]u32, frame: [2]u32 };

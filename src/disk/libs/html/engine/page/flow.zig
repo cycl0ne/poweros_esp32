@@ -2450,7 +2450,7 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
 /// characters of a line of text, `cols` of a text field of lines with
 /// room for a bar - counted as Blink counts them since 1.35
 /// (`fields.fieldLength`) -, 34 of a file field; a select's widest option with
-/// the room for its arrow. Null for one as wide as what it holds - a
+/// the room for its arrow where it has one. Null for one as wide as what it holds - a
 /// button, a list (its options, with room for a bar), a field sized by
 /// its content (`field-sizing: content`).
 fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
@@ -2464,7 +2464,8 @@ fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
         .text => fields.fieldLength(face.metrics, face.size, @min(fields.textSize(node), 4096), true),
         .textarea => fields.fieldLength(face.metrics, face.size, @min(fields.sizeOf(node, "cols", 20), 4096), false) + barRoom(st),
         .file => ch * 34,
-        .menu => try widestOption(l, node, face, st.text.text_transform) + fields.menu_start + fields.arrowRoom(face.size),
+        // The room about it none under `appearance: none` (since 1.46).
+        .menu => try widestOption(l, node, face, st.text.text_transform) + if (st.ui.appearance != .none) fields.menu_start + fields.arrow_room else 0,
         else => null,
     };
 }
@@ -2476,7 +2477,7 @@ fn barRoom(st: *const css.Style) i32 {
 }
 
 /// The widest of a select's options' labels, in its font, its
-/// `text-transform` applied.
+/// `text-transform` applied, in whole pixels.
 fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.TextTransform) Error!i32 {
     var widest: i32 = 0;
     var at = fields.firstOption(select);
@@ -2489,7 +2490,9 @@ fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.
         if (transform.active(t)) text = transformed(l.unicode_base, t, text, &changed);
         if (text.len > 0) widest = @max(widest, l.fonts.width(face.font, text, .{}));
     }
-    return widest;
+    // Whole pixels, up, as Blink keeps it (`MenuListSelectType::
+    // UpdateOptionsWidth`'s ceilf; since 1.46).
+    return (std.math.divCeil(i32, widest, seam.unit) catch 0) * seam.unit;
 }
 
 /// `text` as `text-transform` writes it, into `out`: a word's first

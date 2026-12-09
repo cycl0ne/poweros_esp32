@@ -284,10 +284,13 @@ const Laid = struct {
     const With = struct {
         system: ?look.System = null,
         dark: bool = false,
+        /// The fonts' gap between lines (`seam.Fixed.gap`).
+        gap: i32 = 0,
     };
 
     fn initWith(laid: *Laid, html: []const u8, width: u32, height: u32, with: With) !void {
         laid.* = .{ .doc = undefined, .page = undefined };
+        laid.fixed.gap = with.gap;
         laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
         errdefer laid.doc.destroy();
         laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
@@ -2745,6 +2748,316 @@ test "forms used: Tab through the page's order - tabindex first, none for one di
     try testing.expect(laid.page.user.focus == null);
 }
 
+test "forms used: the focus shown (1.42) as Blink shows it - after Tab and after any key, in a field typed into after a press too, not on a button pressed, the program's as the last key or press left it -, drawn as its ring: two pixels of #101010 across the edge, white out from them, a pixel further in round a border, its corners 3 pixels or the box's grown" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 60px; height: 30px; margin: 10px }</style>
+        \\<div id=d tabindex=0></div><button id=b>b</button><input id=i><div id=e tabindex=0 style="border: 4px solid blue"></div>
+        \\<div id=r tabindex=0 style="border-radius: 10px"></div><div id=n tabindex=0 style="outline: none"></div>
+    , 400, 400);
+    defer laid.deinit();
+    const page = laid.page;
+    const Ring = struct { x: i32, y: i32, width: i32, radius: f32 };
+    const ringOf = struct {
+        fn of(l: *Laid, id: []const u8, colour: u32) ?Ring {
+            const effects = l.page.fx.effects.items();
+            for (l.page.display.items()) |item| {
+                if (item.kind != .effect or item.box.node != byId(l, id)) continue;
+                switch (effects[item.effect]) {
+                    .round => |r| if (r.colours[0] == colour) return .{ .x = item.x, .y = item.y, .width = item.width, .radius = r.outer.radii[0][0] },
+                    else => {},
+                }
+            }
+            return null;
+        }
+    }.of;
+    // Tab: shown, round the box - its dark band a pixel out from it and a
+    // pixel in, the white one a pixel further out -, corners of 3 pixels.
+    _ = try page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "d"), page.user.focus.?);
+    try testing.expect(page.user.focus_visible);
+    const d = page.nodeBox(byId(&laid, "d")).?;
+    const dark = ringOf(&laid, "d", 0xFF101010).?;
+    try testing.expectEqual(px(d.x) - 1, px(dark.x));
+    try testing.expectEqual(px(d.y) - 1, px(dark.y));
+    try testing.expectEqual(@as(i32, 62), px(dark.width));
+    try testing.expectEqual(@as(f32, 4), dark.radius);
+    const white = ringOf(&laid, "d", 0xFFFFFFFF).?;
+    try testing.expectEqual(px(d.x) - 2, px(white.x));
+    try testing.expectEqual(@as(i32, 64), px(white.width));
+    // A press on the button: its focus not shown; a key then shows it.
+    _ = try pressOn(&laid, "b");
+    try testing.expectEqual(byId(&laid, "b"), page.user.focus.?);
+    try testing.expect(!page.user.focus_visible);
+    try testing.expect(ringOf(&laid, "b", 0xFF101010) == null);
+    _ = try page.key(html_api.HTMLKEY_RIGHT);
+    try testing.expect(page.user.focus_visible);
+    try testing.expect(ringOf(&laid, "b", 0xFF101010) != null);
+    // A press on a line of text: shown.
+    _ = try pressOn(&laid, "i");
+    try testing.expect(page.user.focus_visible);
+    // The program's, after that press: not shown; after a key: shown.
+    _ = try page.setState(byId(&laid, "e"), html_api.HTMLSTATE_FOCUS, html_api.HTMLSTATE_FOCUS);
+    try testing.expectEqual(byId(&laid, "e"), page.user.focus.?);
+    try testing.expect(!page.user.focus_visible);
+    _ = try page.key(html_api.HTMLKEY_RIGHT);
+    try testing.expect(page.user.focus_visible);
+    // Round a border: a pixel in, the dark band's outer edge the border
+    // box's.
+    const e = page.nodeBox(byId(&laid, "e")).?;
+    const inside = ringOf(&laid, "e", 0xFF101010).?;
+    try testing.expectEqual(px(e.x), px(inside.x));
+    try testing.expectEqual(px(e.width), px(inside.width));
+    // Rounded: the box's radius and a pixel.
+    _ = try page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "r"), page.user.focus.?);
+    try testing.expectEqual(@as(f32, 11), ringOf(&laid, "r", 0xFF101010).?.radius);
+    // outline: none - no ring.
+    _ = try page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "n"), page.user.focus.?);
+    try testing.expect(ringOf(&laid, "n", 0xFF101010) == null);
+}
+
+test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines across its padding box's corner from 3 pixels in, black at 60% with white under them -, bottom left right to left, a textarea's, between two bars, beside one bar alone that it shortens (1.44), over a layer in it; none for resize: none" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { position: absolute; width: 100px; height: 60px; overflow: hidden; resize: both }</style>
+        \\<div id=a style="left: 20px; top: 20px"></div>
+        \\<div id=b style="left: 160px; top: 20px; border: 5px solid blue"></div>
+        \\<div id=r style="left: 300px; top: 20px; direction: rtl"></div>
+        \\<div id=n style="left: 440px; top: 20px; resize: none"></div>
+        \\<div id=v style="left: 20px; top: 120px; overflow: auto"><p style="height: 200px; margin: 0"></p></div>
+        \\<div id=w style="left: 160px; top: 120px; overflow: scroll"></div>
+        \\<textarea id=t style="position: absolute; left: 300px; top: 120px"></textarea>
+        \\<div id=o style="left: 440px; top: 120px; overflow: auto"><div id=oc style="position: static; width: 100%; height: 100%; background: yellow; will-change: transform"></div></div>
+    , 600, 300);
+    defer laid.deinit();
+    const dark: u32 = 0x99000000;
+    const light: u32 = 0x99FFFFFF;
+    const Grip = struct {
+        fn count(l: *Laid, id: []const u8, colour: u32) usize {
+            var n: usize = 0;
+            for (l.page.display.items()) |item| {
+                if (item.kind == .rect and item.box.node == byId(l, id) and item.colour == colour and px(item.width) == 1 and px(item.height) == 1) n += 1;
+            }
+            return n;
+        }
+        fn has(l: *Laid, id: []const u8, colour: u32, x: i32, y: i32) bool {
+            for (l.page.display.items()) |item| {
+                if (item.kind == .rect and item.box.node == byId(l, id) and item.colour == colour and px(item.x) == x and px(item.y) == y) return true;
+            }
+            return false;
+        }
+        /// Both lines of both colours, from the corner (`x`, `y`) -
+        /// the padding box's bottom right, its bottom left for `left`.
+        fn expect(l: *Laid, id: []const u8, x: i32, y: i32, left: bool) !void {
+            try testing.expectEqual(@as(usize, 10), count(l, id, dark));
+            try testing.expectEqual(@as(usize, 8), count(l, id, light));
+            const Line = struct { up: i32, length: i32, colour: u32 };
+            for ([_]Line{ .{ .up = 9, .length = 7, .colour = dark }, .{ .up = 5, .length = 3, .colour = dark }, .{ .up = 8, .length = 6, .colour = light }, .{ .up = 4, .length = 2, .colour = light } }) |line| {
+                var i: i32 = 0;
+                while (i < line.length) : (i += 1) {
+                    const at = if (left) x + 2 + i else x - 3 - i;
+                    try testing.expect(has(l, id, line.colour, at, y - line.up + i));
+                }
+            }
+        }
+    };
+    try Grip.expect(&laid, "a", 120, 80, false);
+    // Within its border.
+    try Grip.expect(&laid, "b", 265, 85, false);
+    // Right to left: at its bottom left, its lines turned.
+    try Grip.expect(&laid, "r", 300, 80, true);
+    // In the corner between two bars, of the padding box.
+    try Grip.expect(&laid, "w", 260, 180, false);
+    // A textarea's, of the system's sheet.
+    const t = laid.page.nodeBox(byId(&laid, "t")).?;
+    try Grip.expect(&laid, "t", px(t.x + t.width) - 1, px(t.y + t.height) - 1, false);
+    // None: no resize.
+    try testing.expectEqual(@as(usize, 0), Grip.count(&laid, "n", dark));
+    // Beside one bar alone (1.44): in the corner it is shortened by, as
+    // thick as the bar.
+    try Grip.expect(&laid, "v", 120, 180, false);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .thumb and item.box.node == byId(&laid, "v")) try testing.expectEqual(@as(i32, 45), px(item.height));
+    }
+    const vs = laid.page.nodeScroll(byId(&laid, "v")).?;
+    try testing.expectEqual(@as(i32, 45), px(vs.track_v));
+    try testing.expectEqual(@as(i32, 60), px(vs.view_height));
+    // Over a layer in it - a box with will-change: transform -, painted
+    // after it, as Blink reorders it (wpt css-ui/resize-child-will-change-transform).
+    try Grip.expect(&laid, "o", 540, 180, false);
+    var yellow: ?usize = null;
+    var grip: ?usize = null;
+    for (laid.page.display.items(), 0..) |item, i| {
+        if (item.kind == .rect and item.box.node == byId(&laid, "oc") and item.colour == 0xFFFFFF00) yellow = i;
+        if (item.kind == .rect and item.box.node == byId(&laid, "o") and item.colour == dark and grip == null) grip = i;
+    }
+    try testing.expect(yellow.? < grip.?);
+}
+
+test "forms used: a select's arrow keeping 16 pixels at its end whatever its font's size (1.46), as Chrome's from 10 to 40 pixels - 4 at its start -, neither under appearance: none" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } select { border: 0; padding: 0; margin: 0; vertical-align: top }</style>
+        \\<div><select id=a style="font: 10px/1 monospace"><option>abc</select></div><div><select id=b style="font: 40px/1 monospace"><option>abc</select></div><div><select id=c style="font: 10px/1 monospace; appearance: none"><option>abc</select></div>
+    , 400, 400);
+    defer laid.deinit();
+    // Three of its font's '0' of half its size, and 4 and 16.
+    try testing.expectEqual(@as(i32, 15 + 4 + 16), (try laid.rectOf("a"))[2]);
+    try testing.expectEqual(@as(i32, 60 + 4 + 16), (try laid.rectOf("b"))[2]);
+    // Neither without its look, as Blink's `MenuListInternalPadding`.
+    try testing.expectEqual(@as(i32, 15), (try laid.rectOf("c"))[2]);
+}
+
+test "forms used: a select's line as high as its font's ascent and descent without the gap between lines (1.46), as Chrome's; its line-height taken as normal where it looks as the system draws it" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px sans-serif } select { margin: 0; vertical-align: top; font-size: 16px } .n { appearance: none; border: 0; padding: 0 }</style>
+        \\<div id=d>eins</div><div><select id=a class=n><option>eins</select></div><div><select id=b><option>eins</select></div><div><select id=c style="line-height: 30px"><option>eins</select></div><div><select id=e class=n style="line-height: 30px"><option>eins</select></div><div style="line-height: 30px"><select id=f class=n><option>eins</select></div>
+    , 400, 300, .{ .gap = 8 });
+    defer laid.deinit();
+    // A block's line: 16 and the font's gap of 2.
+    try testing.expectEqual(@as(i32, 18), (try laid.rectOf("d"))[3]);
+    // A select's without it: 16; its borders and its pixel above and
+    // below about it.
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("a"))[3]);
+    try testing.expectEqual(@as(i32, 16 + 4), (try laid.rectOf("b"))[3]);
+    try testing.expectEqual(@as(i32, 16 + 4), (try laid.rectOf("c"))[3]);
+    // As its own says without its look; one inherited not taken over
+    // HTML's sheet's `initial`.
+    try testing.expectEqual(@as(i32, 30), (try laid.rectOf("e"))[3]);
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("f"))[3]);
+}
+
+test "forms used: a line of text's, a textarea's and a select's frame (1.45) as Chrome's theme strokes it without smoothing - a line of its border's colour each side, each corner's pixel left out, the ground square within" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea, select { position: absolute }</style>
+        \\<input id=i style="left: 10px; top: 10px"><textarea id=t style="left: 210px; top: 10px"></textarea><select id=s style="left: 410px; top: 10px"><option>eins</select>
+    , 600, 300);
+    defer laid.deinit();
+    for ([_][]const u8{ "i", "t", "s" }) |id| {
+        const b = laid.page.nodeBox(byId(&laid, id)).?;
+        const x = px(b.x);
+        const y = px(b.y);
+        // Its edges at whole pixels, the halves up.
+        const w = px(b.x + b.width + seam.unit / 2) - x;
+        const h = px(b.y + b.height + seam.unit / 2) - y;
+        var sides: u32 = 0;
+        var ground = false;
+        for (laid.page.display.items()) |item| {
+            if (item.kind != .rect or item.box.node != byId(&laid, id)) continue;
+            const at = [4]i32{ px(item.x), px(item.y), px(item.width), px(item.height) };
+            if (item.colour == 0xFF767676) {
+                if (mem.eql(i32, &at, &.{ x + 1, y, w - 2, 1 })) sides |= 1;
+                if (mem.eql(i32, &at, &.{ x + 1, y + h - 1, w - 2, 1 })) sides |= 2;
+                if (mem.eql(i32, &at, &.{ x, y + 1, 1, h - 2 })) sides |= 4;
+                if (mem.eql(i32, &at, &.{ x + w - 1, y + 1, 1, h - 2 })) sides |= 8;
+            }
+            if (item.colour == 0xFFFFFFFF and mem.eql(i32, &at, &.{ x + 1, y + 1, w - 2, h - 2 })) ground = true;
+        }
+        try testing.expectEqual(@as(u32, 15), sides);
+        try testing.expect(ground);
+    }
+}
+
+test "forms used: a box resized by its resizer (1.44) as Chrome resizes it - found before what it is over, Blink's pointer there; width and height in pixels in its style attribute, less borders and padding for a content-box one, as far as the pointer moved, no smaller than 15 pixels, only which way it resizes, mirrored right to left; no focus" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { position: absolute; width: 100px; height: 60px; overflow: hidden; resize: both }</style>
+        \\<textarea id=t style="position: absolute; left: 20px; top: 20px"></textarea>
+        \\<div id=g style="left: 300px; top: 20px; padding: 7px; color: red; width:10px;height : 20px"></div>
+        \\<div id=e style="left: 20px; top: 120px; resize: horizontal"></div>
+        \\<div id=r style="left: 160px; top: 120px; direction: rtl"></div>
+        \\<div id=b style="left: 300px; top: 120px; box-sizing: border-box; padding: 5px; resize: vertical"></div>
+        \\<div id=v style="left: 440px; top: 120px; overflow: auto"><p style="height: 200px; margin: 0"></p></div>
+    , 600, 300);
+    defer laid.deinit();
+    const page = laid.page;
+    const t0 = page.nodeBox(byId(&laid, "t")).?;
+    const right = px(t0.x + t0.width) - 1 - 1;
+    const bottom = px(t0.y + t0.height) - 1 - 1;
+    // Found: the resizer, its box the scroller, Blink's pointer.
+    const on = page.hit(u(right - 3), u(bottom - 3)).?;
+    try testing.expectEqual(html_api.HTMLHP_RESIZER, on.part);
+    try testing.expectEqual(byId(&laid, "t"), on.scroller.?);
+    try testing.expectEqual(@intFromEnum(css.Cursor.se_resize), on.cursor);
+    // A pixel past its 15: what it holds.
+    try testing.expectEqual(html_api.HTMLHP_CONTENT, page.hit(u(right - 16), u(bottom - 3)).?.part);
+    try testing.expectEqual(@intFromEnum(css.Cursor.sw_resize), page.hit(u(162), u(176)).?.cursor);
+    try testing.expectEqual(@intFromEnum(css.Cursor.ew_resize), page.hit(u(116), u(176)).?.cursor);
+    try testing.expectEqual(@intFromEnum(css.Cursor.ns_resize), page.hit(u(396), u(176)).?.cursor);
+    // Beside a bar alone, the corner under it.
+    const vh = page.hit(u(535), u(176)).?;
+    try testing.expectEqual(html_api.HTMLHP_RESIZER, vh.part);
+    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(u(535), u(160)).?.part);
+    // Pressed and dragged 50 across, 30 down: a content-box textarea's
+    // size less its border and padding, 3 pixels each side.
+    try testing.expect(!try page.resizeNode(u(right - 3), u(bottom - 3), html_api.HTMLRS_DRAG));
+    try testing.expect(try page.resizeNode(u(right - 3), u(bottom - 3), html_api.HTMLRS_START));
+    try testing.expect(page.user.focus == null);
+    try testing.expect(try page.resizeNode(u(right + 47), u(bottom + 27), html_api.HTMLRS_DRAG));
+    const t1 = page.nodeBox(byId(&laid, "t")).?;
+    try testing.expectEqual(px(t0.width) + 50, px(t1.width));
+    try testing.expectEqual(px(t0.height) + 30, px(t1.height));
+    var want: [96]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "position: absolute; left: 20px; top: 20px; width: {d}px; height: {d}px;", .{ px(t0.width) + 44, px(t0.height) + 24 }), tree.attributeValue(byId(&laid, "t"), "style").?);
+    // The same place again: nothing.
+    try testing.expect(!try page.resizeNode(u(right + 47), u(bottom + 27), html_api.HTMLRS_DRAG));
+    // Dragged up past its corner: 15 pixels its least, its border box.
+    try testing.expect(try page.resizeNode(0, 0, html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("position: absolute; left: 20px; top: 20px; width: 9px; height: 9px;", tree.attributeValue(byId(&laid, "t"), "style").?);
+    try testing.expectEqual(@as(i32, 15), px(page.nodeBox(byId(&laid, "t")).?.width));
+    // The declarations there kept, width and height in their places.
+    try testing.expect(try page.resizeNode(u(320), u(50), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(330), u(60), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 300px; top: 20px; padding: 7px; color: red; width: 20px; height: 30px;", tree.attributeValue(byId(&laid, "g"), "style").?);
+    // Across alone.
+    try testing.expect(try page.resizeNode(u(116), u(176), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(146), u(196), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 20px; top: 120px; resize: horizontal; width: 130px;", tree.attributeValue(byId(&laid, "e"), "style").?);
+    // Right to left: its resizer at its bottom left, the drag left
+    // growing it.
+    try testing.expect(try page.resizeNode(u(164), u(176), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(144), u(196), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 160px; top: 120px; direction: rtl; width: 120px; height: 80px;", tree.attributeValue(byId(&laid, "r"), "style").?);
+    // Border-box, down alone: its border box's height.
+    try testing.expect(try page.resizeNode(u(396), u(176), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(426), u(186), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 300px; top: 120px; box-sizing: border-box; padding: 5px; resize: vertical; height: 70px;", tree.attributeValue(byId(&laid, "b"), "style").?);
+    // A press on no resizer holds none.
+    try testing.expect(!try page.resizeNode(u(330), u(150), html_api.HTMLRS_START));
+    try testing.expect(!try page.resizeNode(u(340), u(160), html_api.HTMLRS_DRAG));
+}
+
+test "forms used: Tab to a textarea (1.42) - the caret at its start the first time, then where it was left, with its mark, as Blink brings them back; at its end after the program's value; a line of text all marked" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><input id=i value=abc><textarea id=t>first
+        \\second</textarea>
+    , 400, 300);
+    defer laid.deinit();
+    const forms = &laid.page.forms;
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual([2]u32{ 3, 0 }, [2]u32{ forms.caret, forms.anchor });
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "t"), laid.page.user.focus.?);
+    try testing.expectEqual([2]u32{ 0, 0 }, [2]u32{ forms.caret, forms.anchor });
+    // Two characters marked from the start, then away and back.
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(byId(&laid, "t"), laid.page.user.focus.?);
+    try testing.expectEqual([2]u32{ 2, 0 }, [2]u32{ forms.caret, forms.anchor });
+    // The program's value: its end.
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expect(try laid.page.setFieldValue(byId(&laid, "t"), "new"));
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual([2]u32{ 3, 3 }, [2]u32{ forms.caret, forms.anchor });
+}
+
 test "forms used: the caret drawn in the text field with the focus, a pixel wide after its text; what is marked under it" {
     var laid: Laid = undefined;
     try laid.init(
@@ -2842,6 +3155,9 @@ test "dialogs: method=dialog closing it, closedby=any closing it on a press outs
     try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.activate(byId(&laid, "d1"), 2 * 64, 2 * 64));
     try testing.expect(!isOpen(&laid, "d1"));
     _ = try pressOn(&laid, "o2");
+    // The first key shows the focus in it (1.42), and no more.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(laid.page.user.focus_visible);
     try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key(html_api.HTMLKEY_ESCAPE));
     try testing.expect(isOpen(&laid, "d2"));
     // Nor a press outside.
@@ -5105,9 +5421,9 @@ test "text marked by the pointer (1.36): a textarea's paragraph with its line br
         if (item.kind == .rect and item.box.node == t and item.x == r.x + 32 * seam.unit and item.width == 5 * seam.unit) newline = item;
     }
     try testing.expect(newline != null);
-    // And no caret while text is marked.
+    // And no caret while text is marked - its resizer's pixels aside.
     for (laid.page.display.items()) |item| {
-        try testing.expect(!(item.kind == .rect and item.box.node == t and item.width == seam.unit));
+        try testing.expect(!(item.kind == .rect and item.box.node == t and item.width == seam.unit and item.height > seam.unit));
     }
     at = line(r, 1, 2);
     _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);

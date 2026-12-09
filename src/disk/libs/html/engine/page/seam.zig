@@ -433,12 +433,16 @@ pub const Styler = struct {
 
 /// A font for the module's own tests: every character a fixed share of
 /// the em across, in whole pixels as graphics advances, the ascent four
-/// fifths of the em and the descent one fifth. A soft hyphen takes
-/// nothing, as a font that shapes its text does not draw one.
+/// fifths of the em and the descent one fifth, the gap between lines
+/// `gap`. A soft hyphen takes nothing, as a font that shapes its text
+/// does not draw one.
 pub const Fixed = struct {
     /// The advance of a character as a share of the size, in 64ths of
     /// it.
     share: i32 = 32,
+    /// The gap the font asks between lines, as a share of the size in
+    /// 64ths of it.
+    gap: i32 = 0,
     /// The fonts opened and not yet closed.
     open_count: usize = 0,
 
@@ -467,6 +471,7 @@ pub const Fixed = struct {
         metrics.* = .{
             .ascent = ascent,
             .descent = roundPixels(size) - ascent,
+            .line_gap = @divTrunc(size * f.gap, unit),
             .x_height = roundPixels(@divTrunc(size, 2)),
             .cap_height = ascent,
             .underline_offset = roundPixels(@divTrunc(size, 10)),

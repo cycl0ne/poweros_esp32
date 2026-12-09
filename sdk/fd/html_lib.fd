@@ -116,3 +116,11 @@ usize FieldMarkText(*html.Page page, ?[*]u8 buffer, usize size)
 // Text put into a field (since 1.37)
 /// `length` bytes of UTF-8 put into the text field with the focus as typing them would put them - in place of what is marked, the caret after them - and as a browser takes a paste: a line of text's line breaks each a space, but those at its end; no more than `maxlength` leaves room for; nothing in a field `readonly`. HTMLACT_CHANGED where its value changed, else HTMLACT_NONE; what must be drawn again into `damage`.
 u32 InsertFieldText(*html.Page page, [*]const u8 text, usize length, *graphics.Rect damage)
+
+// The element with the focus (since 1.41)
+/// The element of the page with the focus - what PageKey gives keys to, where Tab, a press (ActivateNode) or SetNodeState's HTMLSTATE_FOCUS moved it -; null where none has it.
+?*const html.Node FocusNode(*html.Page page)
+
+// A box resized by its resizer (since 1.44)
+/// A box's resizer pressed (HTMLRS_START, where HitPage finds HTMLHP_RESIZER) or dragged (HTMLRS_DRAG): the box made as large as the pointer is from the press, as Blink makes it - width and height in pixels in its style attribute -, the page laid out again; whether one was pressed or the box resized.
+bool ResizeNode(*html.Page page, i32 x, i32 y, u32 how, *graphics.Rect damage)

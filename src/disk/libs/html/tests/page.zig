@@ -498,7 +498,7 @@ test "html: a box that scrolls and the viewport scrolled, drawn with their bars 
     const s = hb.FindHTMLElement(document, "s").?;
     var scroll: html.Scroll = undefined;
     try testing.expect(hb.NodeScroll(page, s, &scroll));
-    try testing.expectEqual(html.Scroll{ .x = 0, .y = 0, .most_x = 0, .most_y = 55, .view_width = 35, .view_height = 35, .width = 35, .height = 90, .view_x = 0, .view_y = 0 }, scroll);
+    try testing.expectEqual(html.Scroll{ .x = 0, .y = 0, .most_x = 0, .most_y = 55, .view_width = 35, .view_height = 35, .width = 35, .height = 90, .view_x = 0, .view_y = 0, .track_v = 35, .track_h = 35 }, scroll);
     var hit: html.Hit = undefined;
     try testing.expect(hb.HitPage(page, 5, 5, &hit));
     try testing.expectEqual(@as(?*const html.Node, hb.FindHTMLElement(document, "a")), hit.node);
@@ -946,7 +946,7 @@ const ColourFont = struct {
     }
 };
 
-test "html: a field's pattern (1.42) judged by regexp.library: the whole value matched with the v flag, :invalid and no form sent where it does not match, each address of an email field with multiple, nothing asked by a pattern that does not compile or of a textarea" {
+test "html: a field's pattern (1.47) judged by regexp.library: the whole value matched with the v flag, :invalid and no form sent where it does not match, each address of an email field with multiple, nothing asked by a pattern that does not compile or of a textarea" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch unreachable;
@@ -2066,4 +2066,44 @@ test "html: 3D transforms (1.21): a box turned about y under its parent's perspe
             else => unreachable,
         }
     }
+}
+
+test "html: the element with the focus (1.41): none at first; Tab along the page's order and Shift-Tab back, a press on a label for a field, and the program's state each move it, FocusNode answering where it is" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } label { display: block; height: 20px }</style>
+        \\<input id=a value=AB><a id=l href="x">L</a><textarea id=t>T</textarea><label id=for for=a>A</label>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    // Before anything gave it one, laid out or not: none.
+    try testing.expectEqual(@as(?*const html.Node, null), hb.FocusNode(page));
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 200, 200));
+    try testing.expectEqual(@as(?*const html.Node, null), hb.FocusNode(page));
+    const a = hb.FindHTMLElement(document, "a") orelse return error.NoElement;
+    const l = hb.FindHTMLElement(document, "l") orelse return error.NoElement;
+    const t = hb.FindHTMLElement(document, "t") orelse return error.NoElement;
+    const label = hb.FindHTMLElement(document, "for") orelse return error.NoElement;
+    var damage: graphics.Rect = .{};
+    // Tab along the order, round to the start; Shift-Tab back.
+    for ([_]*const html.Node{ a, l, t, a }) |next| {
+        _ = hb.PageKey(page, html.HTMLKEY_TAB, &damage);
+        try testing.expectEqual(@as(?*const html.Node, next), hb.FocusNode(page));
+    }
+    _ = hb.PageKey(page, html.HTMLKEY_TAB | html.HTMLKEYF_SHIFT, &damage);
+    try testing.expectEqual(@as(?*const html.Node, t), hb.FocusNode(page));
+    // A press on the label: the field it is for.
+    var box: graphics.Rect = .{};
+    try testing.expect(hb.NodeBox(page, label, &box));
+    _ = hb.ActivateNode(page, label, @divTrunc(box.min_x + box.max_x, 2), @divTrunc(box.min_y + box.max_y, 2), &damage);
+    try testing.expectEqual(@as(?*const html.Node, a), hb.FocusNode(page));
+    // The program's: given to the link, then taken away.
+    _ = hb.SetNodeState(page, l, html.HTMLSTATE_FOCUS, html.HTMLSTATE_FOCUS, &damage);
+    try testing.expectEqual(@as(?*const html.Node, l), hb.FocusNode(page));
+    _ = hb.SetNodeState(page, l, html.HTMLSTATE_FOCUS, 0, &damage);
+    try testing.expectEqual(@as(?*const html.Node, null), hb.FocusNode(page));
 }
