@@ -54,6 +54,15 @@ const _page = @import("_page.zig");
 /// `HTMLHP_TRACK_V` and `HTMLHP_THUMB_V` for the vertical one,
 /// `HTMLHP_TRACK_H` and `HTMLHP_THUMB_H` for the horizontal one,
 /// `HTMLHP_CORNER` where the two meet.
+/// Since 1.44, `HTMLHP_RESIZER` where the point is on the resizer of a
+/// box that may be resized (`resize`, a textarea's): the corner of its
+/// padding box where its bars meet - bottom right, bottom left right to
+/// left -, as thick as the bar it has, which it shortens, 15 pixels
+/// square with none, over what the box holds; found before what it is
+/// over, as Blink takes a press there before all. `hit.scroller` is the
+/// box's element, `hit.cursor` the pointer Blink shows there
+/// (`ns_resize`, `ew_resize`, `se_resize`, `sw_resize`), and
+/// `ResizeNode` what a press there does.
 ///
 /// CONTEXT:
 /// - Waits: no.

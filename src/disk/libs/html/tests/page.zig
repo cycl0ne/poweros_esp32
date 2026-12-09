@@ -498,7 +498,7 @@ test "html: a box that scrolls and the viewport scrolled, drawn with their bars 
     const s = hb.FindHTMLElement(document, "s").?;
     var scroll: html.Scroll = undefined;
     try testing.expect(hb.NodeScroll(page, s, &scroll));
-    try testing.expectEqual(html.Scroll{ .x = 0, .y = 0, .most_x = 0, .most_y = 55, .view_width = 35, .view_height = 35, .width = 35, .height = 90, .view_x = 0, .view_y = 0 }, scroll);
+    try testing.expectEqual(html.Scroll{ .x = 0, .y = 0, .most_x = 0, .most_y = 55, .view_width = 35, .view_height = 35, .width = 35, .height = 90, .view_x = 0, .view_y = 0, .track_v = 35, .track_h = 35 }, scroll);
     var hit: html.Hit = undefined;
     try testing.expect(hb.HitPage(page, 5, 5, &hit));
     try testing.expectEqual(@as(?*const html.Node, hb.FindHTMLElement(document, "a")), hit.node);

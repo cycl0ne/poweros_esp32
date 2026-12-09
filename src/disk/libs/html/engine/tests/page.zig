@@ -2815,7 +2815,7 @@ test "forms used: the focus shown (1.42) as Blink shows it - after Tab and after
     try testing.expect(ringOf(&laid, "n", 0xFF101010) == null);
 }
 
-test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines across its padding box's corner from 3 pixels in, black at 60% with white under them -, bottom left right to left, a textarea's, between two bars, over a layer in it; none for resize: none or beside one bar" {
+test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines across its padding box's corner from 3 pixels in, black at 60% with white under them -, bottom left right to left, a textarea's, between two bars, beside one bar alone that it shortens (1.44), over a layer in it; none for resize: none" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0 } div { position: absolute; width: 100px; height: 60px; overflow: hidden; resize: both }</style>
@@ -2870,9 +2870,17 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
     // A textarea's, of the system's sheet.
     const t = laid.page.nodeBox(byId(&laid, "t")).?;
     try Grip.expect(&laid, "t", px(t.x + t.width) - 1, px(t.y + t.height) - 1, false);
-    // None: no resize; beside one bar, which leaves no corner yet.
+    // None: no resize.
     try testing.expectEqual(@as(usize, 0), Grip.count(&laid, "n", dark));
-    try testing.expectEqual(@as(usize, 0), Grip.count(&laid, "v", dark));
+    // Beside one bar alone (1.44): in the corner it is shortened by, as
+    // thick as the bar.
+    try Grip.expect(&laid, "v", 120, 180, false);
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .thumb and item.box.node == byId(&laid, "v")) try testing.expectEqual(@as(i32, 45), px(item.height));
+    }
+    const vs = laid.page.nodeScroll(byId(&laid, "v")).?;
+    try testing.expectEqual(@as(i32, 45), px(vs.track_v));
+    try testing.expectEqual(@as(i32, 60), px(vs.view_height));
     // Over a layer in it - a box with will-change: transform -, painted
     // after it, as Blink reorders it (wpt css-ui/resize-child-will-change-transform).
     try Grip.expect(&laid, "o", 540, 180, false);
@@ -2883,6 +2891,75 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
         if (item.kind == .rect and item.box.node == byId(&laid, "o") and item.colour == dark and grip == null) grip = i;
     }
     try testing.expect(yellow.? < grip.?);
+}
+
+test "forms used: a box resized by its resizer (1.44) as Chrome resizes it - found before what it is over, Blink's pointer there; width and height in pixels in its style attribute, less borders and padding for a content-box one, as far as the pointer moved, no smaller than 15 pixels, only which way it resizes, mirrored right to left; no focus" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { position: absolute; width: 100px; height: 60px; overflow: hidden; resize: both }</style>
+        \\<textarea id=t style="position: absolute; left: 20px; top: 20px"></textarea>
+        \\<div id=g style="left: 300px; top: 20px; padding: 7px; color: red; width:10px;height : 20px"></div>
+        \\<div id=e style="left: 20px; top: 120px; resize: horizontal"></div>
+        \\<div id=r style="left: 160px; top: 120px; direction: rtl"></div>
+        \\<div id=b style="left: 300px; top: 120px; box-sizing: border-box; padding: 5px; resize: vertical"></div>
+        \\<div id=v style="left: 440px; top: 120px; overflow: auto"><p style="height: 200px; margin: 0"></p></div>
+    , 600, 300);
+    defer laid.deinit();
+    const page = laid.page;
+    const t0 = page.nodeBox(byId(&laid, "t")).?;
+    const right = px(t0.x + t0.width) - 1 - 1;
+    const bottom = px(t0.y + t0.height) - 1 - 1;
+    // Found: the resizer, its box the scroller, Blink's pointer.
+    const on = page.hit(u(right - 3), u(bottom - 3)).?;
+    try testing.expectEqual(html_api.HTMLHP_RESIZER, on.part);
+    try testing.expectEqual(byId(&laid, "t"), on.scroller.?);
+    try testing.expectEqual(@intFromEnum(css.Cursor.se_resize), on.cursor);
+    // A pixel past its 15: what it holds.
+    try testing.expectEqual(html_api.HTMLHP_CONTENT, page.hit(u(right - 16), u(bottom - 3)).?.part);
+    try testing.expectEqual(@intFromEnum(css.Cursor.sw_resize), page.hit(u(162), u(176)).?.cursor);
+    try testing.expectEqual(@intFromEnum(css.Cursor.ew_resize), page.hit(u(116), u(176)).?.cursor);
+    try testing.expectEqual(@intFromEnum(css.Cursor.ns_resize), page.hit(u(396), u(176)).?.cursor);
+    // Beside a bar alone, the corner under it.
+    const vh = page.hit(u(535), u(176)).?;
+    try testing.expectEqual(html_api.HTMLHP_RESIZER, vh.part);
+    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(u(535), u(160)).?.part);
+    // Pressed and dragged 50 across, 30 down: a content-box textarea's
+    // size less its border and padding, 3 pixels each side.
+    try testing.expect(!try page.resizeNode(u(right - 3), u(bottom - 3), html_api.HTMLRS_DRAG));
+    try testing.expect(try page.resizeNode(u(right - 3), u(bottom - 3), html_api.HTMLRS_START));
+    try testing.expect(page.user.focus == null);
+    try testing.expect(try page.resizeNode(u(right + 47), u(bottom + 27), html_api.HTMLRS_DRAG));
+    const t1 = page.nodeBox(byId(&laid, "t")).?;
+    try testing.expectEqual(px(t0.width) + 50, px(t1.width));
+    try testing.expectEqual(px(t0.height) + 30, px(t1.height));
+    var want: [96]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "position: absolute; left: 20px; top: 20px; width: {d}px; height: {d}px;", .{ px(t0.width) + 44, px(t0.height) + 24 }), tree.attributeValue(byId(&laid, "t"), "style").?);
+    // The same place again: nothing.
+    try testing.expect(!try page.resizeNode(u(right + 47), u(bottom + 27), html_api.HTMLRS_DRAG));
+    // Dragged up past its corner: 15 pixels its least, its border box.
+    try testing.expect(try page.resizeNode(0, 0, html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("position: absolute; left: 20px; top: 20px; width: 9px; height: 9px;", tree.attributeValue(byId(&laid, "t"), "style").?);
+    try testing.expectEqual(@as(i32, 15), px(page.nodeBox(byId(&laid, "t")).?.width));
+    // The declarations there kept, width and height in their places.
+    try testing.expect(try page.resizeNode(u(320), u(50), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(330), u(60), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 300px; top: 20px; padding: 7px; color: red; width: 20px; height: 30px;", tree.attributeValue(byId(&laid, "g"), "style").?);
+    // Across alone.
+    try testing.expect(try page.resizeNode(u(116), u(176), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(146), u(196), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 20px; top: 120px; resize: horizontal; width: 130px;", tree.attributeValue(byId(&laid, "e"), "style").?);
+    // Right to left: its resizer at its bottom left, the drag left
+    // growing it.
+    try testing.expect(try page.resizeNode(u(164), u(176), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(144), u(196), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 160px; top: 120px; direction: rtl; width: 120px; height: 80px;", tree.attributeValue(byId(&laid, "r"), "style").?);
+    // Border-box, down alone: its border box's height.
+    try testing.expect(try page.resizeNode(u(396), u(176), html_api.HTMLRS_START));
+    try testing.expect(try page.resizeNode(u(426), u(186), html_api.HTMLRS_DRAG));
+    try testing.expectEqualStrings("left: 300px; top: 120px; box-sizing: border-box; padding: 5px; resize: vertical; height: 70px;", tree.attributeValue(byId(&laid, "b"), "style").?);
+    // A press on no resizer holds none.
+    try testing.expect(!try page.resizeNode(u(330), u(150), html_api.HTMLRS_START));
+    try testing.expect(!try page.resizeNode(u(340), u(160), html_api.HTMLRS_DRAG));
 }
 
 test "forms used: Tab to a textarea (1.42) - the caret at its start the first time, then where it was left, with its mark, as Blink brings them back; at its end after the program's value; a line of text all marked" {

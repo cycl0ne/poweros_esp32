@@ -86,18 +86,22 @@ const min_height = 100;
 const key_step = 40;
 const wheel_step = 120;
 /// A box's thumb along one of its bars, in pixels, as html.library
-/// draws it: as long against the track - what shows of the box - as
-/// what shows is against all it holds, 18 pixels at least, and as far
-/// along it as the box is scrolled; how far it may go.
+/// draws it: as long against the track - what shows of the box, shorter
+/// by a resizer's corner beside a bar alone (html.library 1.44's
+/// `track_v`, `track_h`) - as what shows is against all it holds, 18
+/// pixels at least, and as far along it as the box is scrolled; how far
+/// it may go.
 const Thumb = struct { at: i32, travel: i32 };
 
 fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
-    const track: i64 = if (vertical) s.view_height else s.view_width;
+    const seen: i64 = if (vertical) s.view_height else s.view_width;
+    const told: i64 = if (vertical) s.track_v else s.track_h;
+    const track: i64 = if (told > 0) told else seen;
     const whole: i64 = if (vertical) s.height else s.width;
     const most: i64 = if (vertical) s.most_y else s.most_x;
     const at: i64 = if (vertical) s.y else s.x;
     if (whole <= 0 or most <= 0 or track <= 0) return .{ .at = 0, .travel = 0 };
-    const length = @max(@min(track, 18), @divTrunc(track * track, whole));
+    const length = @max(@min(track, 18), @divTrunc(track * seen, whole));
     const travel = track - length;
     return .{ .at = @intCast(@divTrunc(travel * std.math.clamp(at, 0, most), most)), .travel = @intCast(travel) };
 }
@@ -594,7 +598,8 @@ const View = struct {
         const p = v.page orelse return;
         const at = v.hitAt(mouse_x, mouse_y) orelse return;
         const part = at.hit.part;
-        if (part == html.HTMLHP_CONTENT or part == html.HTMLHP_CORNER) return;
+        // A resizer (html.library 1.44) is not this viewer's to drag.
+        if (part == html.HTMLHP_CONTENT or part == html.HTMLHP_CORNER or part == html.HTMLHP_RESIZER) return;
         const scroller = at.hit.scroller orelse return;
         var s: html.Scroll = .{};
         if (!v.hb.NodeScroll(p, scroller, &s)) return;

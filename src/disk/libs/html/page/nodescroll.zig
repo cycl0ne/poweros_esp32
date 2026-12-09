@@ -37,6 +37,10 @@ const _page = @import("_page.zig");
 /// `view_y` where the scrollport is on the page as it is drawn now,
 /// moved as the boxes it is in are scrolled. For the viewport, the size
 /// it was laid out for, the page's size, and where it is scrolled to.
+/// Since 1.44 `track_v` and `track_h` are how long its bars' tracks
+/// are: as what is seen, but shorter by its resizer's corner beside a
+/// bar alone (`HTMLHP_RESIZER`), which starts the horizontal one where
+/// the corner is on the left.
 ///
 /// A box, or a page, that starts at its right - in `vertical-rl`, or
 /// read right to left - has its scroll origin at its right end (since
@@ -58,8 +62,8 @@ const _page = @import("_page.zig");
 /// NOTES:
 /// What a program drawing scroll bars of its own reads - the page draws
 /// a box's own, in its `scrollbar-color` and `scrollbar-width`: a thumb
-/// is as long, of its track, as `view_height` is of `height`, and as far
-/// along it as `y` is of `most_y`.
+/// is as long, of its track (`track_v`), as `view_height` is of
+/// `height`, and as far along it as `y` is of `most_y`.
 ///
 /// BUGS:
 /// None known.
@@ -96,6 +100,8 @@ pub fn NodeScroll(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, scro
         .height = @intCast(@max(0, _page.pixelsUp(s.height))),
         .view_x = @divFloor(s.view_x, unit),
         .view_y = @divFloor(s.view_y, unit),
+        .track_v = @intCast(@max(0, @divFloor(s.track_v, unit))),
+        .track_h = @intCast(@max(0, @divFloor(s.track_h, unit))),
     };
     return true;
 }

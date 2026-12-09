@@ -972,6 +972,64 @@ pub fn thumbOf(item: *const Item) ?Area {
     return .{ .x = item.x + moved, .y = item.y, .width = length, .height = item.height };
 }
 
+/// Where a scroll container's bars are, from its border box's corner,
+/// in 64ths (`barPlaces`): each bar's track, its corner, null for what
+/// it has not.
+pub const BarPlaces = struct {
+    v: ?Area = null,
+    h: ?Area = null,
+    /// The corner where its two bars meet; or, where it resizes, its
+    /// resizer's (`resizer`) - where they would meet, as thick as the
+    /// bar it has, 15 pixels square with none.
+    corner: ?Area = null,
+    resizer: bool = false,
+};
+
+/// Where a scroll container's bars and its corner are, as Blink places
+/// them (its `CornerRect`, `HorizontalScrollbarStart`): the vertical bar
+/// down its right side - its left, right to left - and the horizontal
+/// one along its bottom, within its border; where it resizes (`resize`)
+/// and is shown, its resizer's corner at their end, the bottom right of
+/// its padding box - its bottom left right to left -, which a bar alone
+/// is shortened by (since 1.44).
+pub fn barPlaces(box: *const Box) BarPlaces {
+    const s = box.scroll orelse return .{};
+    const port = box.scrollport();
+    const resizes = box.style.ui.resize != .none and !box.flags.hidden;
+    const pad_left = port[0] - (if (s.bar_left) s.bar_v else 0);
+    const pad_right = port[0] + port[2] + (if (s.bar_left) 0 else s.bar_v);
+    const pad_bottom = port[1] + port[3] + s.bar_h;
+    var out = BarPlaces{ .resizer = resizes };
+    if (resizes or (s.bar_v > 0 and s.bar_h > 0)) {
+        const w = if (s.bar_v > 0) s.bar_v else if (s.bar_h > 0) s.bar_h else 15 * seam.unit;
+        const h = if (s.bar_h > 0) s.bar_h else if (s.bar_v > 0) s.bar_v else 15 * seam.unit;
+        out.corner = .{ .x = if (s.bar_left) pad_left else pad_right - w, .y = pad_bottom - h, .width = w, .height = h };
+    }
+    if (s.bar_v > 0) {
+        const short = if (resizes and s.bar_h == 0) out.corner.?.height else 0;
+        out.v = .{ .x = if (s.bar_left) pad_left else pad_right - s.bar_v, .y = port[1], .width = s.bar_v, .height = @max(0, port[3] - short) };
+    }
+    if (s.bar_h > 0) {
+        const short = if (resizes and s.bar_v == 0) out.corner.?.width else 0;
+        out.h = .{ .x = port[0] + (if (s.bar_left) short else 0), .y = port[1] + port[3], .width = @max(0, port[2] - short), .height = s.bar_h };
+    }
+    return out;
+}
+
+/// Which way a box resizes (`resize`; Blink's `UsedResize`): `block` and
+/// `inline` as its writing mode turns them; null for none.
+pub fn usedResize(box: *const Box) ?enum { both, horizontal, vertical } {
+    const across = !box_mod.Frame.of(box.style.text.writing_mode).vertical();
+    return switch (box.style.ui.resize) {
+        .none => null,
+        .both => .both,
+        .horizontal => .horizontal,
+        .vertical => .vertical,
+        .block => if (across) .vertical else .horizontal,
+        .@"inline" => if (across) .horizontal else .vertical,
+    };
+}
+
 /// A rectangle on the page, in 64ths.
 pub const Area = struct {
     x: i32,
@@ -3595,31 +3653,26 @@ pub const Painter = struct {
     fn bars(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const s = box.scroll orelse return;
         if (box.flags.hidden) return;
-        if (s.bar_v > 0 or s.bar_h > 0) try p.barsOf(box, s, x, y);
+        if (s.bar_v > 0 or s.bar_h > 0) try p.barsOf(box, x, y);
         for (p.overlays.items()) |o| if (o.box == box) return;
         try p.grip(box, s, x, y);
     }
 
-    fn barsOf(p: *Painter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) Error!void {
+    fn barsOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const st = box.style.layout;
         const track: u32 = if (st.scrollbar_color_auto) 0xFFF1F1F1 else colourOf(box.style, st.scrollbar_track);
         const thumb: u32 = if (st.scrollbar_color_auto) 0xFFC1C1C1 else colourOf(box.style, st.scrollbar_thumb);
-        const port = box.scrollport();
-        const px = x + port[0];
-        const py = y + port[1];
-        if (s.bar_v > 0) {
-            const bx = if (s.bar_left) px - s.bar_v else px + port[2];
-            try p.rect(box, bx, py, s.bar_v, port[3], track);
-            try p.add(.{ .kind = .thumb, .box = box, .x = bx, .y = py, .width = s.bar_v, .height = port[3], .colour = thumb, .vertical = true });
+        const places = barPlaces(box);
+        if (places.v) |v| {
+            try p.rect(box, x + v.x, y + v.y, v.width, v.height, track);
+            try p.add(.{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });
         }
-        if (s.bar_h > 0) {
-            try p.rect(box, px, py + port[3], port[2], s.bar_h, track);
-            try p.add(.{ .kind = .thumb, .box = box, .x = px, .y = py + port[3], .width = port[2], .height = s.bar_h, .colour = thumb });
+        if (places.h) |h| {
+            try p.rect(box, x + h.x, y + h.y, h.width, h.height, track);
+            try p.add(.{ .kind = .thumb, .box = box, .x = x + h.x, .y = y + h.y, .width = h.width, .height = h.height, .colour = thumb });
         }
-        if (s.bar_v > 0 and s.bar_h > 0) {
-            const bx = if (s.bar_left) px - s.bar_v else px + port[2];
-            try p.rect(box, bx, py + port[3], s.bar_v, s.bar_h, track);
-        }
+        // The corner where they meet, or beside one alone its resizer's.
+        if (places.corner) |c| try p.rect(box, x + c.x, y + c.y, c.width, c.height, track);
     }
 
     /// A scroll container's resizer, where its `resize` gives it one
@@ -3629,15 +3682,16 @@ pub const Painter = struct {
     /// its bars meet - bottom right; bottom left where its vertical bar
     /// is on the left -, from 3 pixels in, 7 and 3 pixels long, of black
     /// at 60%, each with a line of white at 60% under it, to be seen on
-    /// a dark ground as on a light one; whichever way it resizes. Not
-    /// beside one bar alone, which Blink shortens to make the corner.
+    /// a dark ground as on a light one; whichever way it resizes. Beside
+    /// one bar alone, in the corner that bar is shortened by (since
+    /// 1.44, `barPlaces`).
     fn grip(p: *Painter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) Error!void {
-        if (box.style.ui.resize == .none) return;
-        if ((s.bar_v > 0) != (s.bar_h > 0)) return;
+        const places = barPlaces(box);
+        if (!places.resizer) return;
+        const c = places.corner.?;
         const u = seam.unit;
-        const port = box.scrollport();
-        const foot = snapped(y + port[1] + port[3] + s.bar_h);
-        const edge = if (s.bar_left) snapped(x + port[0] - s.bar_v) else snapped(x + port[0] + port[2] + s.bar_v);
+        const foot = snapped(y + c.y + c.height);
+        const edge = if (s.bar_left) snapped(x + c.x) else snapped(x + c.x + c.width);
         // Each from its end at the corner's side, `up` pixels up from its
         // bottom, down a pixel for each across.
         const Line = struct { up: i32, length: i32, colour: u32 };

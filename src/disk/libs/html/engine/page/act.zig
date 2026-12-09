@@ -69,6 +69,7 @@ const top_mod = @import("top.zig");
 const box_mod = @import("box.zig");
 const frame_mod = @import("frame.zig");
 const scrolling = @import("scrolling.zig");
+const paint = @import("paint.zig");
 const unicode = @import("sdk").unicode;
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
@@ -977,6 +978,127 @@ fn placeCaret(page: *Page, field: *const Node, x: i32, y: i32) void {
     page.forms.caret = @intCast(at);
     page.forms.anchor = page.forms.caret;
     page.forms.mark_unit = .character;
+}
+
+// --- a box resized by its resizer (since 1.44) ------------------------------------------
+
+/// A box's resizer pressed or dragged, as Blink resizes (its
+/// `PaintLayerScrollableArea::Resize`), the point (`x`, `y`) in 64ths:
+/// - `HTMLRS_START`: the box whose resizer is at the point held, where
+///   the press was and its border box's size then kept; whether one is
+///   there. The focus stays where it is.
+/// - `HTMLRS_DRAG`: the box held made as large as the pointer is from
+///   where it was pressed - across mirrored where its resizer is on the
+///   left -, in whole pixels, no smaller than its resizer's corner, only
+///   which way it resizes (`usedResize`): `width` and `height` in pixels
+///   written into its `style` attribute, less its borders and padding
+///   for a `content-box` one; each only where it changes. Whether it
+///   did, the page laid out again.
+pub fn resizeNode(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+    const unit = seam.unit;
+    if (how == sdk_html.HTMLRS_START) {
+        page.resizing = null;
+        const hit = page.hit(x, y) orelse return false;
+        if (hit.part != sdk_html.HTMLHP_RESIZER) return false;
+        const node = hit.scroller orelse return false;
+        const box = page_mod.scrollerOf(page.root orelse return false, node) orelse return false;
+        page.resizing = .{ .node = node, .x = x, .y = y, .width = box.width, .height = box.height, .left = box.scroll.?.bar_left };
+        return true;
+    }
+    if (how != sdk_html.HTMLRS_DRAG) return false;
+    const held = page.resizing orelse return false;
+    if (!page.laid) return false;
+    const box = page_mod.scrollerOf(page.root orelse return false, held.node) orelse return false;
+    const places = paint.barPlaces(box);
+    if (!places.resizer) return false;
+    const corner = places.corner.?;
+    const way = paint.usedResize(box) orelse return false;
+    // The size the pointer asks for, in whole pixels as Blink cuts it.
+    const dx = if (held.left) held.x - x else x - held.x;
+    const width = @max(@divTrunc(held.width + dx, unit), @divTrunc(corner.width + unit - 1, unit));
+    const height = @max(@divTrunc(held.height + (y - held.y), unit), @divTrunc(corner.height + unit - 1, unit));
+    const content = box.style.box.box_sizing == .content_box;
+    const bp_x = if (content) box.border[box_mod.left] + box.border[box_mod.right] + box.padding[box_mod.left] + box.padding[box_mod.right] else 0;
+    const bp_y = if (content) box.border[box_mod.top] + box.border[box_mod.bottom] + box.padding[box_mod.top] + box.padding[box_mod.bottom] else 0;
+    var style: List(u8) = .{};
+    defer style.deinit(page.memory);
+    try style.appendSlice(page.memory, tree.attributeValue(held.node, "style") orelse "");
+    var changed = false;
+    if (way != .vertical and width * unit != box.width) {
+        try setDeclaration(page, &style, "width", @max(0, @divFloor(width * unit - bp_x + unit / 2, unit)));
+        changed = true;
+    }
+    if (way != .horizontal and height * unit != box.height) {
+        try setDeclaration(page, &style, "height", @max(0, @divFloor(height * unit - bp_y + unit / 2, unit)));
+        changed = true;
+    }
+    if (!changed) return false;
+    if (!dom.setAttribute(tree.Doc.of(page.document), @constCast(held.node), "style", style.items())) return error.OutOfMemory;
+    _ = try finish(page, true, NONE);
+    return true;
+}
+
+/// `name: <pixels>px` set in the declarations of a `style` attribute,
+/// as the CSSOM's `setProperty` sets it: in place of the one there,
+/// else after the others; written as Blink writes its `cssText` -
+/// each `name: value;`, a space between.
+fn setDeclaration(page: *Page, style: *List(u8), name: []const u8, pixels: i32) Error!void {
+    var out: List(u8) = .{};
+    defer out.deinit(page.memory);
+    var value_buf: [24]u8 = undefined;
+    const value = std.fmt.bufPrint(&value_buf, "{d}px", .{pixels}) catch unreachable;
+    var set = false;
+    const text = style.items();
+    var start: usize = 0;
+    var i: usize = 0;
+    var depth: u32 = 0;
+    var quote: u8 = 0;
+    while (i <= text.len) : (i += 1) {
+        const end = i == text.len;
+        if (!end) {
+            const c = text[i];
+            if (quote != 0) {
+                if (c == '\\') i += 1 else if (c == quote) quote = 0;
+                continue;
+            }
+            switch (c) {
+                '"', '\'' => quote = c,
+                '(' => depth += 1,
+                ')' => depth -|= 1,
+                else => {},
+            }
+            if (c != ';' or depth > 0) continue;
+        }
+        const one = mem.trim(u8, text[start..@min(i, text.len)], " \t\r\n\x0c");
+        start = i + 1;
+        if (one.len == 0) continue;
+        const colon = mem.indexOfScalar(u8, one, ':');
+        const own_name = if (colon) |c| mem.trim(u8, one[0..c], " \t\r\n\x0c") else one;
+        if (out.len > 0) try out.append(page.memory, ' ');
+        if (std.ascii.eqlIgnoreCase(own_name, name)) {
+            if (set) {
+                // A second of the name: the first holds it.
+                if (out.len > 0) out.len -= 1;
+                continue;
+            }
+            set = true;
+            try out.appendSlice(page.memory, name);
+            try out.appendSlice(page.memory, ": ");
+            try out.appendSlice(page.memory, value);
+        } else {
+            try out.appendSlice(page.memory, one);
+        }
+        try out.append(page.memory, ';');
+    }
+    if (!set) {
+        if (out.len > 0) try out.append(page.memory, ' ');
+        try out.appendSlice(page.memory, name);
+        try out.appendSlice(page.memory, ": ");
+        try out.appendSlice(page.memory, value);
+        try out.append(page.memory, ';');
+    }
+    style.clear();
+    try style.appendSlice(page.memory, out.items());
 }
 
 // --- text marked by the pointer (since 1.36) --------------------------------------------
