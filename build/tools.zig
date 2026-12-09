@@ -3,6 +3,7 @@
 //! nothing but one of them.
 
 const std = @import("std");
+const poweros_sdk = @import("poweros_sdk");
 const build_fetched = @import("fetched.zig");
 const build_kernel = @import("kernel.zig");
 
@@ -15,6 +16,7 @@ const addUnicodeTables = build_kernel.addUnicodeTables;
 /// What `addHostTools` takes from the build so far.
 pub const HostToolsWith = struct {
     disk_dep: *std.Build.Dependency,
+    sdk_dep: *std.Build.Dependency,
     sdk: *std.Build.Module,
 };
 
@@ -26,6 +28,7 @@ pub const MadeHostTools = struct {
     posfsck: *std.Build.Step.Compile,
     acpicheck: *std.Build.Step.Compile,
     svgcompare: *std.Build.Step.Compile,
+    regexpsuite: *std.Build.Step.Compile,
 };
 
 /// The tools that run on the host and their steps: mkfs and posfsck, the
@@ -459,6 +462,24 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     run_corpus.stdio = .inherit;
     if (b.args) |args| run_corpus.addArgs(args);
     b.step("html-corpus", "Lay out the corpus of real pages (scripts/fetch-html-corpus.py) as html.library does and hold their elements' boxes against Chrome's: how many are within a pixel; -- --detail names the first that are not").dependOn(&run_corpus.step);
+    // tools/regexpsuite: test262's generated tests of regular
+    // expressions against regexp.library, made from its ROM tag on the
+    // ROM's exec with unicode.library. A test binary, since exec stands
+    // on the host only in one, run as a program so that it may print,
+    // from the build's root, where the suite and its list are.
+    const regexp_library = b.createModule(.{ .root_source_file = disk_dep.path("libs/regexp/regexp_init.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    regexp_library.addImport("sdk", sdk);
+    regexp_library.addImport("regexp_strings", poweros_sdk.addStrings(b, with.sdk_dep, disk_dep.path("libs/regexp/regexp.cd"), "sys/regexp.catalog"));
+    const regexpsuite_mod = b.createModule(.{ .root_source_file = b.path("tools/regexpsuite/regexpsuite.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    regexpsuite_mod.addImport("sdk", sdk);
+    regexpsuite_mod.addImport("host_rom", tools_rom);
+    regexpsuite_mod.addImport("regexp_init", regexp_library);
+    const regexpsuite = b.addTest(.{ .name = "regexpsuite", .root_module = regexpsuite_mod, .filters = &.{"regexp-suite"} });
+    const run_regexpsuite = std.Build.Step.Run.create(b, "run regexpsuite");
+    run_regexpsuite.addArtifactArg(regexpsuite);
+    run_regexpsuite.setCwd(b.path("."));
+    run_regexpsuite.has_side_effects = true;
+    b.step("regexp-suite", "Match test262's generated tests of regular expressions (scripts/fetch-test262.sh) with regexp.library; fails on a case that fails and is not in tools/regexpsuite/suite-fail.txt").dependOn(&run_regexpsuite.step);
     addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, cjk);
 
     // tools/mkicon, which makes the disk's icons from pictures.
@@ -478,5 +499,6 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
         .posfsck = posfsck,
         .acpicheck = acpicheck,
         .svgcompare = svgcompare,
+        .regexpsuite = regexpsuite,
     };
 }

@@ -45,6 +45,7 @@ pub const CheckStepsWith = struct {
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
     posfsck: *std.Build.Step.Compile,
+    regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
     sdk: *std.Build.Module,
     sdk_dep: *std.Build.Dependency,
@@ -73,6 +74,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
     const posfsck = with.posfsck;
+    const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
     const sdk = with.sdk;
     const sdk_dep = with.sdk_dep;
@@ -333,6 +335,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // svgcompare reads the modules' own code, not their calls: it is
     // compiled here so that a change to that code is seen in it.
     test_step.dependOn(&svgcompare.step);
+    // So is the regexp suite's runner, which makes regexp.library from
+    // its files.
+    test_step.dependOn(&regexpsuite.step);
     // Board facts are src/boards/'s and nothing a module imports: a
     // module asks expansion.library for its part (tools/boardcheck.zig).
     const boardcheck = b.addExecutable(.{

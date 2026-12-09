@@ -189,6 +189,7 @@ pub fn build(b: *std.Build) void {
 
     const host_tools = addHostTools(b, .{
         .disk_dep = disk_dep,
+        .sdk_dep = sdk_dep,
         .sdk = sdk,
     });
     const mkfs = host_tools.mkfs;
@@ -197,6 +198,7 @@ pub fn build(b: *std.Build) void {
     const posfsck = host_tools.posfsck;
     const acpicheck = host_tools.acpicheck;
     const svgcompare = host_tools.svgcompare;
+    const regexpsuite = host_tools.regexpsuite;
 
     const disk_images = addDiskImages(b, .{
         .board = board,
@@ -392,6 +394,7 @@ pub fn build(b: *std.Build) void {
         .p4_target = p4_target,
         .posfs_soak = posfs_soak,
         .posfsck = posfsck,
+        .regexpsuite = regexpsuite,
         .rv64_target = rv64_target,
         .sdk = sdk,
         .sdk_dep = sdk_dep,
