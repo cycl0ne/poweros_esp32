@@ -77,6 +77,17 @@
 //! copied. `DTM_COPY` copies what is marked in the field with the focus
 //! where something is, else the page's text marked.
 //!
+//! **A box resized by its resizer** (since 2.18, with html.library
+//! 1.44). A press where `HitPage` finds a box's resizer - a textarea's,
+//! one with `resize` - holds it, as Blink takes it before what is under
+//! it: no focus, no press on the page; the box is then resized as the
+//! pointer is dragged until the button is let go (`ResizeNode`), on the
+//! layout process, the last place dragged to replacing one not yet
+//! done. The pointer over a resizer is the one the page asks for there.
+//! A box's thumb is as long and as far along as its track is, which a
+//! resizer's corner beside a bar alone shortens (`Scroll.track_v`,
+//! `track_h`).
+//!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
 //! layout process (`DoAsyncLayout`), which tells the program what to
@@ -281,7 +292,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 17,
+    .revision = 18,
     .date = "09.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -587,8 +598,8 @@ pub const Data = extern struct {
 /// What the gadget is doing while it is active: a press held, a box's
 /// thumb dragged, a press let go being done, the keyboard kept; a press
 /// made while the page was laid out, held until it can be asked
-/// (`deferredInput`).
-const Mode = enum(u8) { none, pressing, thumb, waiting, keys, deferred };
+/// (`deferredInput`); a box's resizer held (since 2.18).
+const Mode = enum(u8) { none, pressing, thumb, waiting, keys, deferred, resize };
 
 /// What the reader did that html.library does on a Process - a press, a
 /// key, `:hover` and `:active` -, handed by the input task to the layout
@@ -625,7 +636,15 @@ const Work = extern struct {
     extend_x: i32 = 0,
     extend_y: i32 = 0,
     extend_after: u32 = 0,
-    /// The presses, keys and marks given and not yet done.
+    /// A box's resizer pressed, and the last place it was dragged to
+    /// (`ResizeNode`, since 2.18), done after the press.
+    resize_start: bool = false,
+    resize_start_x: i32 = 0,
+    resize_start_y: i32 = 0,
+    resize: bool = false,
+    resize_x: i32 = 0,
+    resize_y: i32 = 0,
+    /// The presses, keys, marks and resizes given and not yet done.
     pending: u32 = 0,
     /// What the last done that asks the program anything asked:
     /// `HTMLACT_SUBMIT` or `HTMLACT_LINK`, the link kept to be told;
@@ -1535,7 +1554,14 @@ const WorkJob = struct {
     extend_x: i32 = 0,
     extend_y: i32 = 0,
     extend_after: u32 = 0,
-    /// How many presses, keys and marks it took, to be counted done.
+    resize_start: bool = false,
+    resize_start_x: i32 = 0,
+    resize_start_y: i32 = 0,
+    resize: bool = false,
+    resize_x: i32 = 0,
+    resize_y: i32 = 0,
+    /// How many presses, keys, marks and resizes it took, to be counted
+    /// done.
     took: u32 = 0,
     /// `HTMLACT_SUBMIT` or `HTMLACT_LINK` where one of them asked for
     /// it, the link kept; and a file field that wants files.
@@ -1556,7 +1582,7 @@ const WorkJob = struct {
     moved: bool = true,
 
     fn any(job: *const WorkJob) bool {
-        return job.hover_new or job.active_new or job.press or job.key_count > 0 or job.unit or job.extend;
+        return job.hover_new or job.active_new or job.press or job.key_count > 0 or job.unit or job.extend or job.resize_start or job.resize;
     }
 
     /// The keys from `from` up to `to` given to the page, in order; where
@@ -1631,13 +1657,22 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.extend_x = work.extend_x;
     job.extend_y = work.extend_y;
     job.extend_after = work.extend_after;
-    job.took = @as(u32, @intFromBool(work.press)) + work.key_count + @intFromBool(work.unit) + @intFromBool(work.extend);
+    job.resize_start = work.resize_start;
+    job.resize_start_x = work.resize_start_x;
+    job.resize_start_y = work.resize_start_y;
+    job.resize = work.resize;
+    job.resize_x = work.resize_x;
+    job.resize_y = work.resize_y;
+    job.took = @as(u32, @intFromBool(work.press)) + work.key_count + @intFromBool(work.unit) + @intFromBool(work.extend) +
+        @intFromBool(work.resize_start) + @intFromBool(work.resize);
     work.hover_new = false;
     work.active_new = false;
     work.press = false;
     work.key_count = 0;
     work.unit = false;
     work.extend = false;
+    work.resize_start = false;
+    work.resize = false;
 }
 
 /// What the layout process took counted done, and what it came to kept
@@ -1686,6 +1721,10 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         job.damage = joined(job.damage, damage);
         own.activated = job.active;
     }
+    // A resizer pressed and dragged (since 2.18), alone: the gadget
+    // holds it until the button is let go.
+    if (job.resize_start) _ = hb.ResizeNode(page, job.resize_start_x, job.resize_start_y, html.HTMLRS_START, &damage);
+    if (job.resize and hb.ResizeNode(page, job.resize_x, job.resize_y, html.HTMLRS_DRAG, &damage)) job.whole = true;
     if (job.press or job.key_count > 0) job.whole = true;
     if (job.press) {
         // A press made while the page was laid out: on what is there now.
@@ -2015,6 +2054,32 @@ fn askMark(base: *Base, o: *Object, own: *Data, how: u32, x: i32, y: i32, info: 
     kick(base, o, info);
 }
 
+/// A box's resizer pressed (`HTMLRS_START`) or dragged to (`x`, `y`) on
+/// the page, handed to the layout process (since 2.18): the last place
+/// dragged to in place of one not yet done.
+fn askResize(base: *Base, o: *Object, own: *Data, how: u32, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    if (how == html.HTMLRS_START) {
+        if (!work.resize_start) work.pending += 1;
+        if (work.resize) work.pending -|= 1;
+        work.resize_start = true;
+        work.resize_start_x = x;
+        work.resize_start_y = y;
+        work.resize = false;
+    } else {
+        if (!work.resize) work.pending += 1;
+        work.resize = true;
+        work.resize_x = x;
+        work.resize_y = y;
+    }
+    own.extend_x = x;
+    own.extend_y = y;
+    sys.ReleaseSemaphore(&work.lock);
+    kick(base, o, info);
+}
+
 /// The marks waiting taken away, under the work's lock.
 fn dropMarks(work: *Work) void {
     work.pending -|= @as(u32, @intFromBool(work.unit)) + @intFromBool(work.extend);
@@ -2247,14 +2312,16 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     // The page busy: the pointer as it was.
     const hit = hitAt(base, own, at.x, at.y, false) orelse return own.pointer_type;
     own.pointer_type = pointerOf(hit);
-    askHover(base, o, own, if (hit.part == html.HTMLHP_CONTENT) hoverTarget(own, hit) else null, h.gadget_info);
+    // Over a resizer the box is still pointed at, as in Blink (since 2.18).
+    const over = hit.part == html.HTMLHP_CONTENT or hit.part == html.HTMLHP_RESIZER;
+    askHover(base, o, own, if (over) hoverTarget(own, hit) else null, h.gadget_info);
     return own.pointer_type;
 }
 
-/// The pointer a hit asks for: its `cursor`'s on the content, the
-/// arrow over a scroll bar.
+/// The pointer a hit asks for: its `cursor`'s on the content and on a
+/// resizer (since 2.18), the arrow over a scroll bar.
 fn pointerOf(hit: html.Hit) u32 {
-    return if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+    return if (hit.part == html.HTMLHP_CONTENT or hit.part == html.HTMLHP_RESIZER) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
 }
 
 /// The pointer at (`x`, `y`) in the page kept for `GM_HOVER`'s answer,
@@ -2411,18 +2478,28 @@ fn scrollTo(base: *Base, own: *Data, node: *const html.Node, x: i32, y: i32) boo
 }
 
 /// A box's thumb along one of its bars, in pixels, as html.library
-/// draws it: as long against the track - what shows of the box - as
-/// what shows is against all it holds, 18 pixels at least, and as far
-/// along it as the box is scrolled; how far it may go.
+/// draws it: as long against the track (`trackOf`) as what shows is
+/// against all it holds, 18 pixels at least, and as far along it as the
+/// box is scrolled; how far it may go.
 const Thumb = struct { at: i32, travel: i32 };
 
+/// How long a bar's track is: what shows of the box, shorter by a
+/// resizer's corner beside a bar alone (html.library 1.44's
+/// `Scroll.track_v`, `track_h`; 0 before).
+fn trackOf(s: html.Scroll, vertical: bool) i64 {
+    const told: i64 = if (vertical) s.track_v else s.track_h;
+    if (told > 0) return told;
+    return if (vertical) s.view_height else s.view_width;
+}
+
 fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
-    const track: i64 = if (vertical) s.view_height else s.view_width;
+    const seen: i64 = if (vertical) s.view_height else s.view_width;
+    const track: i64 = trackOf(s, vertical);
     const whole: i64 = if (vertical) s.height else s.width;
     const most: i64 = if (vertical) s.most_y else s.most_x;
     const at: i64 = if (vertical) s.y else s.x;
     if (whole <= 0 or most <= 0 or track <= 0) return .{ .at = 0, .travel = 0 };
-    const length = @max(@min(track, 18), @divTrunc(track * track, whole));
+    const length = @max(@min(track, 18), @divTrunc(track * seen, whole));
     const travel = track - length;
     return .{ .at = @intCast(@divTrunc(travel * std.math.clamp(at, 0, most), most)), .travel = @intCast(travel) };
 }
@@ -2448,7 +2525,15 @@ fn pressBar(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit
     }
     const seen: i32 = @intCast(if (vertical) s.view_height else s.view_width);
     const step: i32 = @max(@divTrunc(seen * 7, 8), 1);
-    const start = if (vertical) s.view_y else s.view_x;
+    var start = if (vertical) s.view_y else s.view_x;
+    // A horizontal bar a resizer's corner shortens on its left - right
+    // to left - starts past it (since 2.18).
+    const short: i32 = @intCast(@as(i64, s.view_width) - trackOf(s, false));
+    if (!vertical and short > 0) {
+        if (hitAt(base, own, s.view_x, y, false)) |left| {
+            if (left.part == html.HTMLHP_RESIZER) start += short;
+        }
+    }
     const before = (if (vertical) y else x) < start + thumb.at;
     const by: i32 = if (before) -step else step;
     const moved = if (vertical) scrollTo(base, own, scroller, s.x, s.y + by) else scrollTo(base, own, scroller, s.x + by, s.y);
@@ -2628,6 +2713,13 @@ fn press(base: *Base, cl: *Class, o: *Object, own: *Data, info: *classusr.Gadget
 
 /// A press on what `hit` is at (`x`, `y`) in the page.
 fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit: html.Hit, x: i32, y: i32) u32 {
+    // A box's resizer (since 2.18): held, resized as it is dragged -
+    // before what is under it, as Blink takes it; no focus.
+    if (hit.part == html.HTMLHP_RESIZER) {
+        askResize(base, o, own, html.HTMLRS_START, x, y, info);
+        own.mode = .resize;
+        return gc.GMR_MEACTIVE;
+    }
     if (hit.part != html.HTMLHP_CONTENT) {
         const answer = pressBar(base, o, own, info, hit, x, y);
         if (answer == gc.GMR_MEACTIVE) own.mode = .thumb;
@@ -2691,6 +2783,7 @@ fn handleInput(base: *Base, cl: *Class, o: *Object, input: *gc.GpInput) u32 {
         .pressing => pressInput(base, cl, o, own, input, info, event),
         .waiting, .keys => keysInput(base, cl, o, own, input, info, event),
         .deferred => deferredInput(base, cl, o, own, input, info, event),
+        .resize => resizeInput(base, cl, o, own, input, info, event),
         .none => gc.GMR_NOREUSE,
     };
 }
@@ -2737,6 +2830,20 @@ fn deferredInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpI
     }
     askPress(base, o, own, null, true, own.press_x, own.press_y, info);
     own.mode = .waiting;
+    return gc.GMR_MEACTIVE;
+}
+
+/// A resizer held (since 2.18): its box resized to where the pointer is
+/// dragged, until the button is let go.
+fn resizeInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInput, info: *classusr.GadgetInfo, event: *const ie.InputEvent) u32 {
+    if (!isPointer(event)) return gc.GMR_MEACTIVE;
+    const at = placeIn(base, cl, o, input.mouse);
+    if (at.x != own.extend_x or at.y != own.extend_y) askResize(base, o, own, html.HTMLRS_DRAG, at.x, at.y, info);
+    if (event.code == ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX) {
+        own.mode = .none;
+        input.termination.* = 0;
+        return gc.GMR_NOREUSE;
+    }
     return gc.GMR_MEACTIVE;
 }
 
