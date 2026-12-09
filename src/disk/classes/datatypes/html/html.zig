@@ -47,7 +47,11 @@
 //! (`SetFieldValue`). The object is made with `GA_HoverMoves` (intuition
 //! 1.124): the pointer over the page is the one its `cursor` asks for -
 //! the hand over a link, the I-beam over text -, and the link or the
-//! element under it has `:hover`, the one pressed `:active`.
+//! element under it has `:hover`, the one pressed `:active`. With
+//! intuition 1.129 that goes on while a field has the keys; where the
+//! button is let go the pointer is found before the page is busy taking
+//! `:active` away, so that intuition's question at once has it (since
+//! 2.14).
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -253,7 +257,7 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 13,
+    .revision = 14,
     .date = "08.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
@@ -1955,9 +1959,22 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     const at = placeIn(base, cl, o, h.mouse);
     // The page busy: the pointer as it was.
     const hit = hitAt(base, own, at.x, at.y, false) orelse return own.pointer_type;
-    own.pointer_type = if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+    own.pointer_type = pointerOf(hit);
     askHover(base, o, own, if (hit.part == html.HTMLHP_CONTENT) hoverTarget(own, hit) else null, h.gadget_info);
     return own.pointer_type;
+}
+
+/// The pointer a hit asks for: its `cursor`'s on the content, the
+/// arrow over a scroll bar.
+fn pointerOf(hit: html.Hit) u32 {
+    return if (hit.part == html.HTMLHP_CONTENT) pointerFor(hit.cursor) else wn.POINTERTYPE_NORMAL;
+}
+
+/// The pointer at (`x`, `y`) in the page kept for `GM_HOVER`'s answer,
+/// where the page can be asked at once.
+fn pointerAt(base: *Base, own: *Data, x: i32, y: i32) void {
+    const hit = hitAt(base, own, x, y, false) orelse return;
+    own.pointer_type = pointerOf(hit);
 }
 
 // --- what a reader does -------------------------------------------------------
@@ -2393,6 +2410,12 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
             }
             return gc.GMR_NOREUSE;
         }
+        // The pointer of what it is let go over, taken before the layout
+        // process is handed `:active` to take away: intuition asks
+        // (`GM_HOVER`, intuition 1.129) at once, and the page busy then
+        // answers the pointer as it was - the I-beam a drag from a field
+        // began with (since 2.14).
+        pointerAt(base, own, at.x, at.y);
         if (own.work.active != null) askActive(base, o, own, null, info);
         if (own.dragging) return gc.GMR_NOREUSE;
         // Let go on something else than was pressed: nothing pressed.
