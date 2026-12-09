@@ -125,7 +125,9 @@ pub const standard =
     \\:visited { color: #551A8B; }
     \\:link:active, :visited:active { color: #FF0000; }
     \\:link, :visited { text-decoration: underline; cursor: pointer; }
-    \\:focus-visible { outline: auto; }
+    \\:focus-visible { outline: auto 1px light-dark(#101010, #EEEEEE); }
+    \\:any-link:focus-visible { outline-offset: 1px; }
+    \\input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
     \\mark { background: yellow; color: black; }
     \\abbr[title], acronym[title] { text-decoration: dotted underline; }
     \\ins, u { text-decoration: underline; }

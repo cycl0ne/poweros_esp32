@@ -1545,12 +1545,17 @@ pub const Painter = struct {
     /// over what they hold: round the border box, `outline-offset` out
     /// from it, its corners rounded as the box's are spread so far.
     /// `double` is two lines a third as wide each, `dashed` and `dotted`
-    /// dashes and dots; the other styles are drawn solid.
+    /// dashes and dots; the other styles are drawn solid, but `auto` as
+    /// Blink draws a focus ring (`focusRing`).
     fn drawOutlines(p: *Painter, mark: usize) Error!void {
         defer p.outlines.len = mark;
         var i = mark;
         while (i < p.outlines.len) : (i += 1) {
             const o = p.outlines.items()[i];
+            if (o.style.effects.outline_style == .auto) {
+                try p.focusRing(o);
+                continue;
+            }
             const e = o.style.effects;
             const colour = if (e.outline_color_auto) colourOf(o.style, .{ .current = true }) else colourOf(o.style, e.outline_color);
             if (colour >> 24 == 0) continue;
@@ -1584,6 +1589,64 @@ pub const Painter = struct {
                 try p.rect(o.box, ox + ow - t, oy + t, t, oh - 2 * t, colour);
             }
         }
+    }
+
+    /// An outline `auto` drawn as Blink draws a focus ring (since 1.42),
+    /// whatever its width: two pixels of the outline's colour across the
+    /// edge `outline-offset` out from the border box - a pixel further in
+    /// where the box has a border all round, all of it within the border
+    /// box for `inset` -, and a pixel of white round
+    /// them - of #101010 round a light ring, as in a dark scheme. Its
+    /// corners are the border box's grown as far where it has radii, a
+    /// circle round a radio button, 2 pixels round a checkbox, a colour
+    /// and a field drawn as the system draws it (`nativeLook`), else 3.
+    fn focusRing(p: *Painter, o: Outline) Error!void {
+        const st = o.style;
+        const e = st.effects;
+        const colour = if (e.outline_color_auto) colourOf(st, .{ .current = true }) else colourOf(st, e.outline_color);
+        if (colour >> 24 == 0) return;
+        var offset: f32 = e.outline_offset;
+        var thinnest = o.box.border[0];
+        for (o.box.border[1..]) |b| thinnest = @min(thinnest, b);
+        if (thinnest >= seam.unit) offset -= 1;
+        // `inset`: all of it, the white too, within the border box.
+        if (e.outline_offset_inset) offset = -2;
+        const halo: u32 = if (lightColour(colour)) 0xFF101010 else 0xFFFFFFFF;
+        const r = p.roundOf(o.box, st, o.area, all_sides, true) orelse {
+            // No effects: the two bands square.
+            const at = seam.fromPx(offset);
+            for ([2]struct { from: i32, to: i32, colour: u32 }{
+                .{ .from = at + seam.unit, .to = at + 2 * seam.unit, .colour = halo },
+                .{ .from = at - seam.unit, .to = at + seam.unit, .colour = colour },
+            }) |band| {
+                const a = o.area;
+                const ox = a.x - band.to;
+                const oy = a.y - band.to;
+                const ow = a.width + 2 * band.to;
+                const oh = a.height + 2 * band.to;
+                const t = band.to - band.from;
+                if (ow <= 0 or oh <= 0) continue;
+                try p.rect(o.box, ox, oy, ow, t, band.colour);
+                try p.rect(o.box, ox, oy + oh - t, ow, t, band.colour);
+                try p.rect(o.box, ox, oy + t, t, oh - 2 * t, band.colour);
+                try p.rect(o.box, ox + ow - t, oy + t, t, oh - 2 * t, band.colour);
+            }
+            return;
+        };
+        var path = r.outer;
+        if (path.isSquare()) {
+            path = path.spread(offset);
+            const radius: f32 = switch (o.box.field) {
+                .radio => if (st.ui.appearance != .none) @min(path.width, path.height) / 2 else 3,
+                .checkbox, .color => if (st.ui.appearance != .none) 2 else 3,
+                .text, .button, .textarea => if (nativeLook(o.box, st)) 2 else 3,
+                else => 3,
+            };
+            path.radii = @splat(.{ radius, radius });
+            path = path.fitted();
+        } else path = grown(path, offset);
+        try p.ring(o.box, r, grown(path, 2), path, halo, .solid);
+        try p.ring(o.box, r, grown(path, 1), grown(path, -1), colour, .solid);
     }
 
     /// What is between two rounded shapes, `r`'s box's corner their
@@ -1822,7 +1885,7 @@ pub const Painter = struct {
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
-        if (st.effects.outline_style != .none and st.effects.outline_width > 0) {
+        if (st.effects.outline_style == .auto or (st.effects.outline_style != .none and st.effects.outline_width > 0)) {
             try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = own });
         }
         // Its shadows: those outside under all, those inset over its
@@ -5339,6 +5402,26 @@ fn columnOf(f: box_mod.Frame) fx_mod.Widget.Column {
 /// (`look.zig`), in the light scheme's colours or the dark's, and no
 /// pictures - a page that sets either draws it in CSS's look, as Blink
 /// does (`HasAuthorBorder`, `HasAuthorBackground`).
+/// A shape grown by `d` on every side - shrunk where it is less than 0
+/// -, each radius it has with it, as Skia grows a rounded rectangle.
+fn grown(r: fx_mod.Round, d: f32) fx_mod.Round {
+    var out = fx_mod.Round{ .x = r.x - d, .y = r.y - d, .width = @max(0, r.width + 2 * d), .height = @max(0, r.height + 2 * d), .radii = r.radii };
+    for (&out.radii) |*c| {
+        for (c) |*v| {
+            if (v.* > 0) v.* = @max(0, v.* + d);
+        }
+    }
+    return out.fitted();
+}
+
+/// Whether a colour is light: a focus ring of it has a dark halo.
+fn lightColour(argb: u32) bool {
+    const red: u32 = (argb >> 16) & 0xFF;
+    const green: u32 = (argb >> 8) & 0xFF;
+    const blue: u32 = argb & 0xFF;
+    return red * 299 + green * 587 + blue * 114 > 128 * 1000;
+}
+
 fn nativeLook(box: *const Box, st: *const css.Style) bool {
     if (st.ui.appearance == .none) return false;
     const Want = struct { style: css.BorderStyle, width: i32, ground: [2]u32, frame: [2]u32 };

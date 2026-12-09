@@ -173,6 +173,8 @@ pub const UserStates = struct {
     active: ?*const Node = null,
     focus: ?*const Node = null,
     target: ?*const Node = null,
+    /// The focus is shown: `focus` matches `:focus-visible` (since 1.42).
+    focus_visible: bool = false,
 };
 
 /// The size containers laid out, by their elements: the content box of
@@ -232,6 +234,7 @@ pub const Describer = struct {
         if (u.focus) |n| {
             state.focus = n == node;
             state.focus_within = tree.isInclusiveAncestor(node, n);
+            state.focus_visible = u.focus_visible and n == node;
         }
         if (u.target) |n| {
             state.target = n == node;

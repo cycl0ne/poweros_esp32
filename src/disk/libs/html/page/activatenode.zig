@@ -39,7 +39,10 @@ const _page = @import("_page.zig");
 /// The focus goes to what was pressed where that takes it - a link, a
 /// field, a button, a details' summary, an element with a `tabindex` -,
 /// else to the nearest element it is in that takes it, else nowhere;
-/// `:focus` matches it from now on. Then, by what was pressed:
+/// `:focus` matches it from now on - `:focus-visible` too in a field
+/// typed into, a line of text or a textarea, but elsewhere only once a
+/// key is given, as Blink shows the focus (since 1.42). Then, by what
+/// was pressed:
 /// - a checkbox is ticked or unticked, a radio button chosen and the
 ///   others of its group no more; a range set to the point;
 /// - a text field gets the caret at the character nearest the point,

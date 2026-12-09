@@ -36,6 +36,12 @@
 //! dialog leaves the page under it inert - no press, no Tab -, gets the
 //! focus as shown and gives it back as it goes.
 //!
+//! The focus is shown (`:focus-visible`, since 1.42) as Blink shows it:
+//! in a field typed into - a line of text, a textarea - however it came
+//! there; elsewhere where a key was given since the last press - Tab, or
+//! any key after a press -, not after a press alone. The program's
+//! focus (`SetNodeState`) is shown by the same rule.
+//!
 //! The page is styled and laid out again where anything changed.
 //!
 //! A select of one line opens its list by a press, Space or Alt and an
@@ -91,6 +97,8 @@ const Target = struct {
 /// there, or none -: what it does by default. `HTMLACT_*`.
 pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     page.pending.clear();
+    // A press: the focus it leaves shown only in a field typed into.
+    page.keyboard_used = false;
     var start = target;
     if (start) |s| if (s.kind != tree.ELEMENT) {
         start = s.parent;
@@ -454,8 +462,13 @@ fn focusableAncestor(start: *const Node) ?*const Node {
 /// field it comes to - at its end, its text marked where it came by the
 /// keyboard. Whether that changed anything.
 fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
-    if (page.user.focus == node) return false;
+    if (page.user.focus == node) return showFocus(page);
+    // A textarea's caret and mark kept as it loses the focus.
+    if (page.forms.caret_field) |was| if (isHtml(was, .textarea)) {
+        try page.forms.keep(was, page.forms.caret, page.forms.anchor);
+    };
     page.user.focus = node;
+    _ = showFocus(page);
     // A select's list closes as it loses the focus.
     if (page.forms.picker) |p| if (node != p) {
         page.forms.picker = null;
@@ -467,10 +480,27 @@ fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
         page.forms.caret_field = n;
         page.forms.caret = @intCast(value.len);
         page.forms.anchor = if (by_keyboard and !isHtml(n, .textarea)) 0 else page.forms.caret;
+        // A textarea Tab comes to: its caret and mark where it left them,
+        // at its start the first time, as Blink brings them back.
+        if (by_keyboard and isHtml(n, .textarea)) {
+            const k = page.forms.kept(n, value.len) orelse [2]u32{ 0, 0 };
+            page.forms.caret = k[0];
+            page.forms.anchor = k[1];
+        }
         page.forms.mark_unit = .character;
         return true;
     };
     page.forms.caret_field = null;
+    return true;
+}
+
+/// Whether the focus is shown (`:focus-visible`, Selectors 4's §9.4) as
+/// Blink decides it: always in a field typed into, else where a key was
+/// given since the last press. Whether that changed.
+pub fn showFocus(page: *Page) bool {
+    const shown = if (page.user.focus) |f| page.keyboard_used or isTextField(f) or isHtml(f, .textarea) else false;
+    if (page.user.focus_visible == shown) return false;
+    page.user.focus_visible = shown;
     return true;
 }
 
@@ -520,8 +550,17 @@ fn moveFocus(page: *Page, back: bool) Error!bool {
 
 // --- a key ------------------------------------------------------------------------------
 
-/// A key given to the element with the focus. `HTMLACT_*`.
+/// A key given to the element with the focus. `HTMLACT_*`. Any key
+/// shows the focus, where a press alone did not (since 1.42).
 pub fn key(page: *Page, k: u32) Error!u32 {
+    page.keyboard_used = true;
+    const shown = showFocus(page);
+    const answer = try keyOn(page, k);
+    if (shown and !page.pending.changed) return finish(page, true, answer);
+    return answer;
+}
+
+fn keyOn(page: *Page, k: u32) Error!u32 {
     page.pending.clear();
     const code = k & sdk_html.HTMLKEY_MASK;
     const shift = k & sdk_html.HTMLKEYF_SHIFT != 0;

@@ -35,7 +35,12 @@ const _page = @import("_page.zig");
 ///   elements with a `tabindex` above 0 by it first, then the others
 ///   that take the focus as the page has them; none with a `tabindex`
 ///   below 0, none disabled, none not shown. A text field Tab comes to
-///   has all its text marked.
+///   has all its text marked; a `<textarea>` its caret and mark where
+///   it left them, at its start the first time, as Blink brings them
+///   back (since 1.42).
+/// - Any key shows the focus (`:focus-visible`, since 1.42), where a
+///   press alone left it unshown; the page's `outline: auto` drawn
+///   round it as Blink draws its focus ring.
 /// - In a text field: a character typed goes in at the caret, in place
 ///   of what is marked, as many as `maxlength` leaves room for - counted
 ///   in UTF-16 code units, a character past U+FFFF two, as Blink counts

@@ -169,7 +169,10 @@ fn ActivateNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32
 The focus goes to what was pressed where that takes it - a link, a
 field, a button, a details' summary, an element with a `tabindex` -,
 else to the nearest element it is in that takes it, else nowhere;
-`:focus` matches it from now on. Then, by what was pressed:
+`:focus` matches it from now on - `:focus-visible` too in a field
+typed into, a line of text or a textarea, but elsewhere only once a
+key is given, as Blink shows the focus (since 1.42). Then, by what
+was pressed:
 - a checkbox is ticked or unticked, a radio button chosen and the
   others of its group no more; a range set to the point;
 - a text field gets the caret at the character nearest the point,
@@ -2531,7 +2534,12 @@ or to go back.
   elements with a `tabindex` above 0 by it first, then the others
   that take the focus as the page has them; none with a `tabindex`
   below 0, none disabled, none not shown. A text field Tab comes to
-  has all its text marked.
+  has all its text marked; a `<textarea>` its caret and mark where
+  it left them, at its start the first time, as Blink brings them
+  back (since 1.42).
+- Any key shows the focus (`:focus-visible`, since 1.42), where a
+  press alone left it unshown; the page's `outline: auto` drawn
+  round it as Blink draws its focus ring.
 - In a text field: a character typed goes in at the caret, in place
   of what is marked, as many as `maxlength` leaves room for - counted
   in UTF-16 code units, a character past U+FFFF two, as Blink counts

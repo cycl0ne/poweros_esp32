@@ -2745,6 +2745,103 @@ test "forms used: Tab through the page's order - tabindex first, none for one di
     try testing.expect(laid.page.user.focus == null);
 }
 
+test "forms used: the focus shown (1.42) as Blink shows it - after Tab and after any key, in a field typed into after a press too, not on a button pressed, the program's as the last key or press left it -, drawn as its ring: two pixels of #101010 across the edge, white out from them, a pixel further in round a border, its corners 3 pixels or the box's grown" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 60px; height: 30px; margin: 10px }</style>
+        \\<div id=d tabindex=0></div><button id=b>b</button><input id=i><div id=e tabindex=0 style="border: 4px solid blue"></div>
+        \\<div id=r tabindex=0 style="border-radius: 10px"></div><div id=n tabindex=0 style="outline: none"></div>
+    , 400, 400);
+    defer laid.deinit();
+    const page = laid.page;
+    const Ring = struct { x: i32, y: i32, width: i32, radius: f32 };
+    const ringOf = struct {
+        fn of(l: *Laid, id: []const u8, colour: u32) ?Ring {
+            const effects = l.page.fx.effects.items();
+            for (l.page.display.items()) |item| {
+                if (item.kind != .effect or item.box.node != byId(l, id)) continue;
+                switch (effects[item.effect]) {
+                    .round => |r| if (r.colours[0] == colour) return .{ .x = item.x, .y = item.y, .width = item.width, .radius = r.outer.radii[0][0] },
+                    else => {},
+                }
+            }
+            return null;
+        }
+    }.of;
+    // Tab: shown, round the box - its dark band a pixel out from it and a
+    // pixel in, the white one a pixel further out -, corners of 3 pixels.
+    _ = try page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "d"), page.user.focus.?);
+    try testing.expect(page.user.focus_visible);
+    const d = page.nodeBox(byId(&laid, "d")).?;
+    const dark = ringOf(&laid, "d", 0xFF101010).?;
+    try testing.expectEqual(px(d.x) - 1, px(dark.x));
+    try testing.expectEqual(px(d.y) - 1, px(dark.y));
+    try testing.expectEqual(@as(i32, 62), px(dark.width));
+    try testing.expectEqual(@as(f32, 4), dark.radius);
+    const white = ringOf(&laid, "d", 0xFFFFFFFF).?;
+    try testing.expectEqual(px(d.x) - 2, px(white.x));
+    try testing.expectEqual(@as(i32, 64), px(white.width));
+    // A press on the button: its focus not shown; a key then shows it.
+    _ = try pressOn(&laid, "b");
+    try testing.expectEqual(byId(&laid, "b"), page.user.focus.?);
+    try testing.expect(!page.user.focus_visible);
+    try testing.expect(ringOf(&laid, "b", 0xFF101010) == null);
+    _ = try page.key(html_api.HTMLKEY_RIGHT);
+    try testing.expect(page.user.focus_visible);
+    try testing.expect(ringOf(&laid, "b", 0xFF101010) != null);
+    // A press on a line of text: shown.
+    _ = try pressOn(&laid, "i");
+    try testing.expect(page.user.focus_visible);
+    // The program's, after that press: not shown; after a key: shown.
+    _ = try page.setState(byId(&laid, "e"), html_api.HTMLSTATE_FOCUS, html_api.HTMLSTATE_FOCUS);
+    try testing.expectEqual(byId(&laid, "e"), page.user.focus.?);
+    try testing.expect(!page.user.focus_visible);
+    _ = try page.key(html_api.HTMLKEY_RIGHT);
+    try testing.expect(page.user.focus_visible);
+    // Round a border: a pixel in, the dark band's outer edge the border
+    // box's.
+    const e = page.nodeBox(byId(&laid, "e")).?;
+    const inside = ringOf(&laid, "e", 0xFF101010).?;
+    try testing.expectEqual(px(e.x), px(inside.x));
+    try testing.expectEqual(px(e.width), px(inside.width));
+    // Rounded: the box's radius and a pixel.
+    _ = try page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "r"), page.user.focus.?);
+    try testing.expectEqual(@as(f32, 11), ringOf(&laid, "r", 0xFF101010).?.radius);
+    // outline: none - no ring.
+    _ = try page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "n"), page.user.focus.?);
+    try testing.expect(ringOf(&laid, "n", 0xFF101010) == null);
+}
+
+test "forms used: Tab to a textarea (1.42) - the caret at its start the first time, then where it was left, with its mark, as Blink brings them back; at its end after the program's value; a line of text all marked" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><input id=i value=abc><textarea id=t>first
+        \\second</textarea>
+    , 400, 300);
+    defer laid.deinit();
+    const forms = &laid.page.forms;
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual([2]u32{ 3, 0 }, [2]u32{ forms.caret, forms.anchor });
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "t"), laid.page.user.focus.?);
+    try testing.expectEqual([2]u32{ 0, 0 }, [2]u32{ forms.caret, forms.anchor });
+    // Two characters marked from the start, then away and back.
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(byId(&laid, "t"), laid.page.user.focus.?);
+    try testing.expectEqual([2]u32{ 2, 0 }, [2]u32{ forms.caret, forms.anchor });
+    // The program's value: its end.
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expect(try laid.page.setFieldValue(byId(&laid, "t"), "new"));
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual([2]u32{ 3, 3 }, [2]u32{ forms.caret, forms.anchor });
+}
+
 test "forms used: the caret drawn in the text field with the focus, a pixel wide after its text; what is marked under it" {
     var laid: Laid = undefined;
     try laid.init(
@@ -2842,6 +2939,9 @@ test "dialogs: method=dialog closing it, closedby=any closing it on a press outs
     try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.activate(byId(&laid, "d1"), 2 * 64, 2 * 64));
     try testing.expect(!isOpen(&laid, "d1"));
     _ = try pressOn(&laid, "o2");
+    // The first key shows the focus in it (1.42), and no more.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(laid.page.user.focus_visible);
     try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key(html_api.HTMLKEY_ESCAPE));
     try testing.expect(isOpen(&laid, "d2"));
     // Nor a press outside.

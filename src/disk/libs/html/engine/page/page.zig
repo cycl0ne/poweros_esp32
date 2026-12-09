@@ -164,6 +164,9 @@ pub const Page = struct {
     pictures: pictures_mod.Pictures,
     /// The states its program gave its elements (`setState`).
     user: walk.UserStates = .{},
+    /// A key was given since the last press (Blink's "had keyboard
+    /// event"): the focus is shown wherever it is (since 1.42).
+    keyboard_used: bool = false,
     /// What was done to its fields: their values, checkedness, options,
     /// the caret.
     forms: forms_mod.Forms,
@@ -1474,6 +1477,9 @@ pub const Page = struct {
             s.slot.* = now;
             changed = true;
         }
+        // The focus the program moves is shown as the one before it
+        // was: after a key, or in a field typed into.
+        if (which & sdk_html.HTMLSTATE_FOCUS != 0 and act.showFocus(page)) changed = true;
         if (!changed) return false;
         page.redrawn = .laid_out;
         // The time the state changed at: what its transitions start at.
