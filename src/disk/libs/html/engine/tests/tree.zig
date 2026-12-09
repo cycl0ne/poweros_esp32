@@ -331,7 +331,8 @@ test "the library's own tree-construction cases" {
     const arena = arena_state.allocator();
     var counts: Counts = .{};
     try runFile(arena, "features.dat", @embedFile("features.dat"), &.{}, &counts);
-    std.debug.print("\nthe library's own tree construction: {d} of {d} cases pass\n", .{ counts.passed, counts.total });
+    // Said only when a case fails: a test that prints fails the build's run.
+    if (counts.unexpected > 0) std.debug.print("\nthe library's own tree construction: {d} of {d} cases pass\n", .{ counts.passed, counts.total });
     try testing.expect(counts.total > 0);
     try testing.expectEqual(@as(usize, 0), counts.unexpected);
 }

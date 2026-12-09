@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language cestina
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Czech: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+nedostatek paměti
+MSG_BREAK
+zastaveno
+MSG_END
+vzor končí uvnitř escape sekvence, třídy nebo skupiny
+MSG_ESCAPE
+escape sekvence, která nic neznamená
+MSG_CLASS
+znak nebo operace, které třída na tom místě mít nemůže
+MSG_RANGE
+rozsah třídy, který končí před svým začátkem nebo má na konci třídu
+MSG_STRINGS
+řetězce v obrácené třídě
+MSG_PROPERTY
+taková vlastnost Unicode neexistuje, nebo tato ROM nemá množiny
+MSG_REPEAT
+kvantifikátor bez čehokoli k opakování
+MSG_COUNT
+počet, který není zapsán celý nebo končí pod svým začátkem
+MSG_SYNTAX
+osamocená hranatá nebo složená závorka
+MSG_GROUP
+"(?" následované ničím, čím začíná skupina
+MSG_MODIFIER
+modifikátory opakované, chybějící nebo zároveň přidané i odebrané
+MSG_NAME
+název skupiny, který není názvem, je použit dvakrát nebo nepojmenovává žádnou skupinu
+MSG_BACKREF
+zpětný odkaz za hranici skupin
+MSG_GROUPS
+více než 255 skupin
+MSG_NESTING
+skupiny nebo třídy vnořené příliš hluboko
+MSG_PAREN
+závorka bez své dvojice
+MSG_QUANTIFIERS
+kvantifikátory vnořené příliš hluboko
+MSG_BRACE
+"\\p" nebo "\\q" bez složených závorek
+MSG_SIZE
+vzor je příliš velký
+MSG_UNKNOWN
+vzor selhal (%d)

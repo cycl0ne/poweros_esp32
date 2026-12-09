@@ -282,6 +282,25 @@ pub const Paths = struct {
     }
 };
 
+/// What judges a field's value by its `pattern` (HTML's pattern
+/// attribute, §4.10.5.3.7), the host's: regexp.library, the pattern
+/// compiled with the `v` flag as `^(?:pattern)$`.
+pub const Patterns = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Whether the whole of `text` matches `pattern`; null where the
+        /// pattern does not compile - which makes it no constraint - or
+        /// cannot be matched.
+        matches: *const fn (context: *anyopaque, pattern: []const u8, text: []const u8) ?bool,
+    };
+
+    pub fn matches(p: Patterns, pattern: []const u8, text: []const u8) ?bool {
+        return p.vtable.matches(p.context, pattern, text);
+    }
+};
+
 /// `Paths.measure` with vector.library's calls on `vb` - its base, or
 /// what has its calls by their names (vectordirect) -: what a host
 /// answers with.

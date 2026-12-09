@@ -547,6 +547,80 @@ if (sdk.iffparse.clip.readText(sys, ip)) |text| {
 }
 ```
 
+## Regular expressions
+
+regexp.library matches text with regular expressions in ECMAScript's
+syntax: alternatives, groups with names and without, lookahead and
+lookbehind, back references, greedy and lazy quantifiers, the classes
+`\d \s \w`, Unicode's properties with `\p{...}`, and with the `v` flag
+classes of strings, nested, intersected (`&&`) and subtracted (`--`);
+`(?i:...)` and its kind change the flags for part of a pattern.
+`CompileRegExp` makes a pattern into a `RegExp` once, and from then on
+it is only read, so any number of tasks match with it at once.
+`MatchRegExp` finds the first match from a byte on, as ECMAScript finds
+it, and fills a `Capture` for each group - the whole match first, then
+each `(` from the left: its first byte and the byte after its last,
+`REGEXP_UNSET` where the group took no part. `CountRegExpGroups` says how
+many that is, the whole match counted, and `FindRegExpGroup` which one a
+name is.
+
+```zig
+const regexp = sdk.regexp;
+const rb: *RegExpBase = @ptrCast(sys.OpenLibrary(regexp.REGEXPNAME, 1) orelse return);
+defer sys.CloseLibrary(rb.lib());
+
+const pattern = "(?<key>\\w+)=(?<value>[^;]*)";
+var report = regexp.Error{};
+const re = rb.CompileRegExp(pattern, pattern.len, regexp.REGEXPF_UNICODE, &report) orelse {
+    var why: [128]u8 = undefined;
+    _ = rb.Fault(report.code, "Settings", &why, why.len);
+    _ = Printf(dl, "%s at byte %lu\n", .{ @as([*:0]const u8, @ptrCast(&why)), @as(u64, report.offset) });
+    return;
+};
+defer rb.FreeRegExp(re);
+
+const text = "size=12;name=Work";
+var groups: [3]regexp.Capture = undefined; // the match, key, value
+var start: usize = 0;
+while (rb.MatchRegExp(re, text, text.len, start, &groups, 0) == 1) {
+    const value = groups[@intCast(rb.FindRegExpGroup(re, "value", &groups))];
+    use(text[value.start..value.end]);
+    // Past the match - a byte past one that is empty.
+    start = if (groups[0].end > groups[0].start) groups[0].end else groups[0].end + 1;
+}
+```
+
+The text is UTF-8 and needs no NUL at its end: a character is a whole
+UTF-8 sequence, U+10000 and above too, and a byte that starts none is a
+character of its own, U+DC00 plus its value, which `.` takes and
+`\uDCxx` names - so a text that is not all UTF-8 still matches, byte for
+byte. `REGEXPMF_LATIN1` reads every byte as the character of its value
+instead. The flags are ECMAScript's: `REGEXPF_IGNORECASE` (`i`),
+`REGEXPF_MULTILINE` (`m`), `REGEXPF_DOTALL` (`s`), `REGEXPF_STICKY` (`y`),
+and `REGEXPF_UNICODE` (`u`) or `REGEXPF_UNICODESETS` (`v`), which choose
+the strict syntax, `\u{...}` and `\p{...}`, and Unicode's simple case
+folding for `i` - without them `i` compares by upper case. `\p{...}`
+asks unicode.library for its sets, which only the 64-bit machines' ROMs
+have; elsewhere it does not compile (`REGEXPERR_PROPERTY`).
+
+`ReplaceRegExp` makes a new text with the first match, or every one
+(`REGEXPRF_ALL`), replaced by a template - `$&` the match, `$1` to `$99`
+a group, `$<name>` a named one, `` $` `` and `$'` the text before and
+after it, `$$` a dollar -, given back with exec's `FreeVec`;
+`SubstituteRegExp` writes one match's replacement into a buffer of the
+caller's. `EscapeRegExp` makes a text into a pattern that matches just
+it. `Fault` says why a pattern did not compile, in the locale's language.
+
+A pattern is compiled down the stack a level for each group or class
+inside another: `CompileRegExp` stops with `REGEXPERR_NESTING` while
+4 KiB of the task's stack is left, and backtracking while matching uses
+memory of its own, never the stack, ending with `-REGEXPERR_NOMEM` where
+there is none and with `-REGEXPERR_BREAK` at a Ctrl-C. regexp.library is
+on the disks of the 64-bit machines, in the `gui` set; `C:Search REGEXP`
+([dos](dos.md#text-in-files-csearch)) and a web form's `pattern` use it,
+and `C:test/RegExp` compiles and matches a pattern and prints each group
+with its time.
+
 ## When a check fails
 
 Programs are built ReleaseSafe, so an overflow, an index out of bounds or a

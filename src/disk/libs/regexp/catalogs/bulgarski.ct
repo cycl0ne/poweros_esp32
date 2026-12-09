@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language bulgarski
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Bulgarian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+няма памет
+MSG_BREAK
+спряно
+MSG_END
+шаблонът свършва в escape-последователност, клас или група
+MSG_ESCAPE
+escape-последователност, която не означава нищо
+MSG_CLASS
+знак или операция, които клас не може да има там
+MSG_RANGE
+диапазон на клас, който свършва преди началото си или има клас в края
+MSG_STRINGS
+низове в обърнат клас
+MSG_PROPERTY
+няма такова Unicode свойство или този ROM няма множества
+MSG_REPEAT
+квантор без нищо за повторение
+MSG_COUNT
+брой, който не е написан изцяло или свършва под началото си
+MSG_SYNTAX
+самостоятелна квадратна или фигурна скоба
+MSG_GROUP
+"(?", след което няма нищо, с което започва група
+MSG_MODIFIER
+модификатори повторени, липсващи или едновременно добавени и премахнати
+MSG_NAME
+име на група, което не е име, използвано е два пъти или не назовава група
+MSG_BACKREF
+обратна препратка отвъд групите
+MSG_GROUPS
+повече от 255 групи
+MSG_NESTING
+групи или класове, вложени твърде дълбоко
+MSG_PAREN
+скоба без своята двойка
+MSG_QUANTIFIERS
+квантори, вложени твърде дълбоко
+MSG_BRACE
+"\\p" или "\\q" без фигурните си скоби
+MSG_SIZE
+шаблонът е твърде голям
+MSG_UNKNOWN
+шаблонът се провали (%d)

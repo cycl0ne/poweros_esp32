@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language svenska
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Swedish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+inget minne
+MSG_BREAK
+stoppad
+MSG_END
+mönstret slutar inuti en escape, en klass eller en grupp
+MSG_ESCAPE
+en escape som inte står för något
+MSG_CLASS
+ett tecken eller en operation som en klass inte kan ha där
+MSG_RANGE
+ett klassintervall som slutar innan det börjar, eller har en klass i ena änden
+MSG_STRINGS
+strängar i en inverterad klass
+MSG_PROPERTY
+ingen sådan Unicode-egenskap, eller inga mängder i detta ROM
+MSG_REPEAT
+en kvantifierare utan något att upprepa
+MSG_COUNT
+ett antal som inte är helt skrivet, eller slutar under sin början
+MSG_SYNTAX
+en hakparentes eller klammerparentes som står ensam
+MSG_GROUP
+"(?" följt av inget som en grupp börjar med
+MSG_MODIFIER
+modifierare upprepade, saknade, eller både tillagda och borttagna
+MSG_NAME
+ett gruppnamn som inte är ett namn, används två gånger eller inte namnger någon grupp
+MSG_BACKREF
+en bakåtreferens bortom grupperna
+MSG_GROUPS
+fler än 255 grupper
+MSG_NESTING
+grupper eller klasser för djupt i varandra
+MSG_PAREN
+en parentes utan sin partner
+MSG_QUANTIFIERS
+kvantifierare för djupt i varandra
+MSG_BRACE
+"\\p" eller "\\q" utan sina klammerparenteser
+MSG_SIZE
+mönstret är för stort
+MSG_UNKNOWN
+mönstret misslyckades (%d)

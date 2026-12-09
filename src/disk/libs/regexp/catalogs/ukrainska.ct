@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language ukrainska
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Ukrainian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+немає пам'яті
+MSG_BREAK
+зупинено
+MSG_END
+шаблон закінчується всередині escape-послідовності, класу або групи
+MSG_ESCAPE
+escape-послідовність, яка нічого не означає
+MSG_CLASS
+символ або операція, яких клас не може мати в цьому місці
+MSG_RANGE
+діапазон класу, який закінчується раніше за початок або має клас на краю
+MSG_STRINGS
+рядки в інвертованому класі
+MSG_PROPERTY
+немає такої властивості Unicode, або в цьому ROM немає множин
+MSG_REPEAT
+квантифікатор, якому нічого повторювати
+MSG_COUNT
+кількість, записана не повністю або яка закінчується нижче за свій початок
+MSG_SYNTAX
+окрема квадратна або фігурна дужка
+MSG_GROUP
+"(?", після якого немає нічого, з чого починається група
+MSG_MODIFIER
+модифікатори повторено, відсутні або водночас додані й прибрані
+MSG_NAME
+ім'я групи, яке не є іменем, використане двічі або не називає жодної групи
+MSG_BACKREF
+зворотне посилання за межі груп
+MSG_GROUPS
+понад 255 груп
+MSG_NESTING
+групи або класи вкладені занадто глибоко
+MSG_PAREN
+дужка без пари
+MSG_QUANTIFIERS
+квантифікатори вкладені занадто глибоко
+MSG_BRACE
+"\\p" або "\\q" без фігурних дужок
+MSG_SIZE
+шаблон завеликий
+MSG_UNKNOWN
+шаблон не вдався (%d)

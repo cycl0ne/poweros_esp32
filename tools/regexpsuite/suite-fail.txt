@@ -1,0 +1,6 @@
+# The cases of test262's tests of regular expressions
+# (scripts/fetch-test262.sh) that regexp.library fails, `path #n` a line:
+# the file from test/built-ins/RegExp/ and the case's number in it, as
+# `zig build regexp-suite` names them. The run fails on any other case
+# that fails, and names the ones here that pass, to be taken off.
+# None today.

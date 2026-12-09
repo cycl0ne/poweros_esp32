@@ -45,6 +45,7 @@ pub const CheckStepsWith = struct {
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
     posfsck: *std.Build.Step.Compile,
+    regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
     sdk: *std.Build.Module,
     sdk_dep: *std.Build.Dependency,
@@ -73,6 +74,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
     const posfsck = with.posfsck;
+    const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
     const sdk = with.sdk;
     const sdk_dep = with.sdk_dep;
@@ -167,10 +169,12 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The keymaps read the tables as they are compiled.
     disk_test_mod.addImport("unicode_tables", unicode_tables);
     // anvil.library's strings, which its files import as `strings`, and
-    // http.library's, which its own import as `http_strings`: the modules
-    // of the disk's tests that have a catalog.
+    // http.library's and regexp.library's, which their own import as
+    // `http_strings` and `regexp_strings`: the modules of the disk's tests
+    // that have a catalog.
     disk_test_mod.addImport("strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/anvil/anvil.cd"), "sys/anvil.catalog"));
     disk_test_mod.addImport("http_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/http/http.cd"), "sys/http.catalog"));
+    disk_test_mod.addImport("regexp_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/regexp/regexp.cd"), "sys/regexp.catalog"));
     // The rasterizer core: its own tests, and the module its test programs
     // import, for the scenes they draw (c/test/raster/reference.zig). A
     // file belongs to one module, so the core is tested on its own.
@@ -331,6 +335,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // svgcompare reads the modules' own code, not their calls: it is
     // compiled here so that a change to that code is seen in it.
     test_step.dependOn(&svgcompare.step);
+    // So is the regexp suite's runner, which makes regexp.library from
+    // its files.
+    test_step.dependOn(&regexpsuite.step);
     // Board facts are src/boards/'s and nothing a module imports: a
     // module asks expansion.library for its part (tools/boardcheck.zig).
     const boardcheck = b.addExecutable(.{

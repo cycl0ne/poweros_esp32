@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language slovencina
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Slovak: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+nedostatok pamäte
+MSG_BREAK
+zastavené
+MSG_END
+vzor končí vnútri escape sekvencie, triedy alebo skupiny
+MSG_ESCAPE
+escape sekvencia, ktorá nič neznamená
+MSG_CLASS
+znak alebo operácia, ktoré trieda na tom mieste nemôže mať
+MSG_RANGE
+rozsah triedy, ktorý končí pred svojím začiatkom alebo má na konci triedu
+MSG_STRINGS
+reťazce v obrátenej triede
+MSG_PROPERTY
+taká vlastnosť Unicode neexistuje, alebo táto ROM nemá množiny
+MSG_REPEAT
+kvantifikátor bez čohokoľvek na opakovanie
+MSG_COUNT
+počet, ktorý nie je zapísaný celý alebo končí pod svojím začiatkom
+MSG_SYNTAX
+osamotená hranatá alebo zložená zátvorka
+MSG_GROUP
+"(?" nasledované ničím, čím začína skupina
+MSG_MODIFIER
+modifikátory opakované, chýbajúce alebo zároveň pridané aj odobraté
+MSG_NAME
+názov skupiny, ktorý nie je názvom, je použitý dvakrát alebo nepomenúva žiadnu skupinu
+MSG_BACKREF
+spätný odkaz za hranicu skupín
+MSG_GROUPS
+viac ako 255 skupín
+MSG_NESTING
+skupiny alebo triedy vnorené príliš hlboko
+MSG_PAREN
+zátvorka bez svojej dvojice
+MSG_QUANTIFIERS
+kvantifikátory vnorené príliš hlboko
+MSG_BRACE
+"\\p" alebo "\\q" bez zložených zátvoriek
+MSG_SIZE
+vzor je príliš veľký
+MSG_UNKNOWN
+vzor zlyhal (%d)

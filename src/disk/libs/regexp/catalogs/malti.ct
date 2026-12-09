@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language malti
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Maltese: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+m'hemmx memorja
+MSG_BREAK
+imwaqqaf
+MSG_END
+il-mudell jispiċċa ġewwa sekwenza ta' escape, klassi jew grupp
+MSG_ESCAPE
+sekwenza ta' escape li ma tfisser xejn
+MSG_CLASS
+karattru jew operazzjoni li klassi ma tistax ikollha hemm
+MSG_RANGE
+firxa ta' klassi li tispiċċa qabel ma tibda, jew għandha klassi f'tarf
+MSG_STRINGS
+strings fi klassi maqluba
+MSG_PROPERTY
+m'hemmx proprjetà Unicode bħal din, jew m'hemmx settijiet f'dan ir-ROM
+MSG_REPEAT
+kwantifikatur mingħajr xejn x'jirrepeti
+MSG_COUNT
+għadd li mhux miktub kollu, jew jispiċċa taħt il-bidu tiegħu
+MSG_SYNTAX
+parentesi kwadra jew kaboċċa waħedha
+MSG_GROUP
+"(?" segwit minn xejn li jibda bih grupp
+MSG_MODIFIER
+modifikaturi ripetuti, neqsin, jew miżjuda u mneħħija flimkien
+MSG_NAME
+isem ta' grupp li mhux isem, jintuża darbtejn, jew ma jsemmi l-ebda grupp
+MSG_BACKREF
+referenza lura lil hinn mill-gruppi
+MSG_GROUPS
+aktar minn 255 grupp
+MSG_NESTING
+gruppi jew klassijiet wieħed ġo l-ieħor wisq fil-fond
+MSG_PAREN
+parentesi mingħajr sieħbu
+MSG_QUANTIFIERS
+kwantifikaturi wieħed ġo l-ieħor wisq fil-fond
+MSG_BRACE
+"\\p" jew "\\q" mingħajr il-kaboċċi tiegħu
+MSG_SIZE
+il-mudell huwa kbir wisq
+MSG_UNKNOWN
+il-mudell falla (%d)

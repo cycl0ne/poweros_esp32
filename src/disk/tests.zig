@@ -75,6 +75,10 @@ test {
     _ = @import("libs/paintio/tests/paintio.zig");
     _ = @import("libs/paintfx/tests/paintfx.zig");
     _ = @import("libs/json/tests/json.zig");
+    _ = @import("libs/regexp/tests/classes.zig");
+    _ = @import("libs/regexp/tests/compile.zig");
+    _ = @import("libs/regexp/tests/match.zig");
+    _ = @import("libs/regexp/tests/replace.zig");
     _ = @import("libs/http/tests/http.zig");
     _ = @import("libs/http/tests/icy.zig");
     _ = @import("libs/http/tests/address.zig");
