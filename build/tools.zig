@@ -118,7 +118,7 @@ const reftest_folders = [_][]const u8{
 /// `reftest_folders`, side by side, and a `--summary` of their reports
 /// against the tests that pass today. Without web-platform-tests the step
 /// says how to fetch them.
-fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallback: ?[]const u8) void {
+fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallback: ?[]const u8, hyphenation: ?[]const u8) void {
     const io = b.graph.io;
     b.build_root.handle.access(io, wpt_dir ++ "/fonts/Ahem.ttf", .{}) catch {
         step.dependOn(&b.addFail("wpt-reftests: there is no " ++ wpt_dir ++ "/fonts - scripts/fetch-wpt.sh fetches web-platform-tests").step);
@@ -137,6 +137,7 @@ fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Ste
         run.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
         if (fonts) |dir| run.addArgs(&.{ "--fonts", dir });
         if (fallback) |file| run.addArgs(&.{ "--fallback", file });
+        if (hyphenation) |dir| run.addArgs(&.{ "--hyphenation", dir });
         run.addArg("--report");
         const report = run.addOutputFileArg("report");
         run.addArg(folder);
@@ -447,16 +448,21 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     // CJK, the first font of its collection (Japanese).
     const cjk_path = build_fetched.devanagari_dir ++ "/" ++ build_fetched.cjk_file;
     const cjk: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontFile(b, dir, cjk_path)) b.pathJoin(&.{ dir, cjk_path }) else null) else null;
+    // The patterns text is hyphenated by (`hyphens: auto`), as the
+    // 64-bit disks' LOCALE:Hyphenation has them.
+    const hyphenation = build_fetched.hyphenationDir(b);
     const run_htmlcompare = b.addRunArtifact(htmlcompare);
     run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
     if (liberation) |dir| run_htmlcompare.addArgs(&.{ "--fonts", dir });
     if (cjk) |file| run_htmlcompare.addArgs(&.{ "--fallback", file });
+    if (hyphenation) |dir| run_htmlcompare.addArgs(&.{ "--hyphenation", dir });
     if (b.args) |args| run_htmlcompare.addArgs(args);
     b.step("htmlcompare", "Draw web-platform-tests' reftests as html.library does: htmlcompare --out DIR <test> ...").dependOn(&run_htmlcompare.step);
     // The corpus of real pages against Chrome's boxes of them.
     const run_corpus = b.addRunArtifact(htmlcompare);
     if (liberation) |dir| run_corpus.addArgs(&.{ "--fonts", dir });
     if (cjk) |file| run_corpus.addArgs(&.{ "--fallback", file });
+    if (hyphenation) |dir| run_corpus.addArgs(&.{ "--hyphenation", dir });
     run_corpus.addArgs(&.{ "--corpus", b.pathFromRoot("toolchain/html-corpus") });
     run_corpus.has_side_effects = true;
     run_corpus.stdio = .inherit;
@@ -480,7 +486,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     run_regexpsuite.setCwd(b.path("."));
     run_regexpsuite.has_side_effects = true;
     b.step("regexp-suite", "Match test262's generated tests of regular expressions (scripts/fetch-test262.sh) with regexp.library; fails on a case that fails and is not in tools/regexpsuite/suite-fail.txt").dependOn(&run_regexpsuite.step);
-    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, cjk);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, cjk, hyphenation);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{

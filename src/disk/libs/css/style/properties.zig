@@ -294,6 +294,7 @@ pub const table = [_]Property{
     long("line-break", true, "auto", "auto | loose | normal | strict | anywhere"),
     long("hyphens", true, "manual", "none | manual | auto"),
     long("hyphenate-character", true, "auto", "auto | <string>"),
+    long("hyphenate-limit-chars", true, "auto", "[ auto | <integer [1,∞]> ]{1,3}"),
     long("text-decoration-line", false, "none", "none | [ underline || overline || line-through || blink ] | spelling-error | grammar-error"),
     long("text-decoration-style", false, "solid", "solid | double | dotted | dashed | wavy"),
     long("text-decoration-color", false, "currentcolor", "<color>"),

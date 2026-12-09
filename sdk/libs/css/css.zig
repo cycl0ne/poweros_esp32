@@ -827,6 +827,17 @@ pub const EmphasisPosition = packed struct(u8) {
     _: u5 = 0,
 };
 
+/// `hyphenate-limit-chars` (CSS Text 4 §7.1.3): the fewest characters a
+/// word hyphenated has, and the fewest before and after a hyphen; 0 for
+/// `auto` - the browser's own, 5, 2 and 2 -, a value left out as CSS
+/// Text says: a missing third the second, a missing second `auto`.
+/// Since 1.24.
+pub const HyphenateLimitChars = extern struct {
+    word: u16 = 0,
+    before: u16 = 0,
+    after: u16 = 0,
+};
+
 /// The text group: inherited.
 pub const Text = extern struct {
     color: Colour = .{},
@@ -868,6 +879,8 @@ pub const Text = extern struct {
     text_emphasis_colour: Colour = .{ .current = true },
     /// `text-emphasis-position`. Since 1.21.
     text_emphasis_position: EmphasisPosition = .{},
+    /// `hyphenate-limit-chars`. Since 1.24.
+    hyphenate_limit_chars: HyphenateLimitChars = .{},
 };
 
 pub const BoxSizing = enum(u8) { content_box, border_box };

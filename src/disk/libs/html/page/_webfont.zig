@@ -278,6 +278,7 @@ fn composite(h: *Held, font: *const css.Font, size: f32, rest: []const css.Famil
         measuresOf(h, c, part, metrics);
         break;
     }
+    metrics.kerned = _page.fractional(h.gb);
     metrics.space = _page.measure(h, face, " ", .{}, false);
     metrics.zero = _page.measure(h, face, "0", .{}, false);
     metrics.ideograph = _page.measure(h, face, "\u{6C34}", .{}, false);

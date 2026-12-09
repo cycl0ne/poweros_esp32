@@ -72,6 +72,11 @@ pub const Metrics = struct {
     average: i32 = 0,
     widest: i32 = 0,
     units_per_em: i32 = 0,
+    /// Whether a text's measures are its advances kerned, in 64ths of a
+    /// pixel: so that a space's kerning with the character next to it is
+    /// what they read apart less what they read together, as a browser
+    /// sets a word and its space closer by it (since 1.51).
+    kerned: bool = false,
 
     /// `line-height: normal`: the ascent, the descent and the gap, each
     /// in whole pixels.
@@ -301,6 +306,29 @@ pub const Patterns = struct {
     }
 };
 
+/// Where a word may be broken with a hyphen in its language, for text in
+/// `hyphens: auto` (CSS Text 3's 5.4), the host's: locale.library's
+/// `Hyphenate`, by the patterns Chrome takes for the language. Since
+/// 1.51.
+pub const Hyphenation = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// The places `word` (UTF-8, its letters alone) may break with a
+        /// hyphen in `language` (a BCP 47 tag, as `lang` names it):
+        /// `points[i]` set to 1 where it may before byte `i`, the others
+        /// of the word's bytes to 0, at least `before` letters left
+        /// before a hyphen and `after` after it. The number of places;
+        /// 0 where the language has no patterns.
+        hyphenate: *const fn (context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32,
+    };
+
+    pub fn hyphenate(h: Hyphenation, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+        return h.vtable.hyphenate(h.context, language, word, points, before, after);
+    }
+};
+
 /// `Paths.measure` with vector.library's calls on `vb` - its base, or
 /// what has its calls by their names (vectordirect) -: what a host
 /// answers with.
@@ -435,7 +463,8 @@ pub const Styler = struct {
 /// the em across, in whole pixels as graphics advances, the ascent four
 /// fifths of the em and the descent one fifth, the gap between lines
 /// `gap`. A soft hyphen takes nothing, as a font that shapes its text
-/// does not draw one.
+/// does not draw one; a space and a capital `A` next to it are set
+/// `kerning` closer, as Liberation Sans sets them.
 pub const Fixed = struct {
     /// The advance of a character as a share of the size, in 64ths of
     /// it.
@@ -443,6 +472,10 @@ pub const Fixed = struct {
     /// The gap the font asks between lines, as a share of the size in
     /// 64ths of it.
     gap: i32 = 0,
+    /// How much closer a space and an `A` before or after it are set, in
+    /// 64ths of a pixel; with it the font's measures are kerned ones
+    /// (`Metrics.kerned`).
+    kerning: i32 = 0,
     /// The fonts opened and not yet closed.
     open_count: usize = 0,
 
@@ -481,6 +514,7 @@ pub const Fixed = struct {
             .space = f.advance(size),
             .zero = f.advance(size),
             .ideograph = roundPixels(size),
+            .kerned = f.kerning != 0,
         };
         return face;
     }
@@ -497,11 +531,14 @@ pub const Fixed = struct {
         var total: i32 = 0;
         var spaced: i64 = 0;
         var at: usize = 0;
+        var before: u32 = 0;
         while (at < text.len) {
             const read = utf8.read(text[at..]);
             at += @max(1, read.length);
             if (read.char == 0xAD) continue;
             total += f.advance(face.size);
+            if ((before == ' ' and read.char == 'A') or (before == 'A' and read.char == ' ')) total -= f.kerning;
+            before = read.char;
             spaced += spacing.letter;
             if (read.char == ' ' or read.char == 0xA0) spaced += spacing.word;
         }

@@ -40,6 +40,7 @@ const OpenCatalogA = @import("catalog/opencataloga.zig").OpenCatalogA;
 const CloseCatalog = @import("catalog/closecatalog.zig").CloseCatalog;
 const GetCatalogStr = @import("catalog/getcatalogstr.zig").GetCatalogStr;
 const LanguageCode = @import("locale/languagecode.zig").LanguageCode;
+const Hyphenate = @import("hyphenate/hyphenate.zig").Hyphenate;
 
 /// locale.library's interface, as the SDK generates it from
 /// sdk/fd/locale_lib.fd.
@@ -90,6 +91,7 @@ const contract_files = [_][]const u8{
     @embedFile("catalog/closecatalog.zig"),
     @embedFile("catalog/getcatalogstr.zig"),
     @embedFile("locale/languagecode.zig"),
+    @embedFile("hyphenate/hyphenate.zig"),
 };
 
 // --- the locale ---------------------------------------------------------------
@@ -187,6 +189,9 @@ fn lvoGetCatalogStr(lb: *LocaleBase, catalog: ?*const locale.Catalog, string_num
 fn lvoLanguageCode(lb: *LocaleBase, language: [*:0]const u8) callconv(.c) ?[*:0]const u8 {
     return LanguageCode(lb, language);
 }
+fn lvoHyphenate(lb: *LocaleBase, language: [*:0]const u8, word: [*]const u8, length: u32, points: [*]u8, before: u32, after: u32) callconv(.c) u32 {
+    return Hyphenate(lb, language, word, length, points, before, after);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(locale_init.openVector),
@@ -219,6 +224,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCloseCatalog),
     vec(lvoGetCatalogStr),
     vec(lvoLanguageCode),
+    vec(lvoHyphenate),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

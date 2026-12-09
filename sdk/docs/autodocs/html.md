@@ -547,6 +547,15 @@ it was made: its CSS animations begin as their elements are first
 styled, its transitions as a style changes, and `AnimatePage` shows
 them as the time goes on. Without timer.device it stands still at 0.
 
+Since 1.51 text whose style asks for it (`hyphens: auto`) is
+hyphenated by its language - the `lang` of the nearest element over
+it, else the document's `<meta http-equiv="content-language">` - as
+locale.library 1.10's `Hyphenate` finds its patterns in
+LOCALE:Hyphenation, and as Chrome breaks it: the word that overflows
+a line broken at its last place where a part and its hyphen fit.
+Without locale.library 1.10, or patterns for the language, it is
+not.
+
 **CONTEXT**
 
 - Waits: yes: a style sheet is fetched through the hook, the
@@ -560,7 +569,8 @@ them as the time goes on. Without timer.device it stands still at 0.
 
 The page is the caller's until `DisposePage`, and keeps css.library,
 diskfont.library, graphics.library, utility.library and timer.device
-open until then, and datatypes.library from its first picture. It reads the
+open until then, datatypes.library from its first picture, and
+locale.library from its first word hyphenated (1.51). It reads the
 document as it is laid out: the document must last as long as the
 page, and must not be changed while a page call runs. The screen,
 the hook and the user's sheet are copied or held as the call gives

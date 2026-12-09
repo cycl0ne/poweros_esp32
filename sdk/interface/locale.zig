@@ -46,6 +46,7 @@ pub const LVO = struct {
     pub const CloseCatalog = libraries.lvo(27);
     pub const GetCatalogStr = libraries.lvo(28);
     pub const LanguageCode = libraries.lvo(29);
+    pub const Hyphenate = libraries.lvo(30);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -77,6 +78,7 @@ pub const Fn = struct {
     pub const CloseCatalog = *const fn (*LocaleBase, ?*locale.Catalog) callconv(.c) void;
     pub const GetCatalogStr = *const fn (*LocaleBase, ?*const locale.Catalog, i32, [*:0]const u8) callconv(.c) [*:0]const u8;
     pub const LanguageCode = *const fn (*LocaleBase, [*:0]const u8) callconv(.c) ?[*:0]const u8;
+    pub const Hyphenate = *const fn (*LocaleBase, [*:0]const u8, [*]const u8, u32, [*]u8, u32, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -231,5 +233,15 @@ pub const LocaleBase = opaque {
     /// (`deutsch` is `de`); null for one the library does not know. Since 1.7.
     pub fn LanguageCode(self: *LocaleBase, language: [*:0]const u8) ?[*:0]const u8 {
         return libraries.call(self, LVO.LanguageCode, Fn.LanguageCode, .{language});
+    }
+
+    /// Where `word` (UTF-8, `length` bytes) may break with a hyphen in
+    /// `language` (a BCP 47 tag, `de-CH`): `points[i]` set to 1 where it may
+    /// before byte `i`, the others of the `length` to 0; at least `before`
+    /// letters before a hyphen and `after` after it, the language's own for
+    /// 0. The number of places; 0 where the language has no patterns. Since
+    /// 1.10.
+    pub fn Hyphenate(self: *LocaleBase, language: [*:0]const u8, word: [*]const u8, length: u32, points: [*]u8, before: u32, after: u32) u32 {
+        return libraries.call(self, LVO.Hyphenate, Fn.Hyphenate, .{ language, word, length, points, before, after });
     }
 };

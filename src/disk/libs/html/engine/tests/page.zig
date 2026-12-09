@@ -276,6 +276,7 @@ const Laid = struct {
     styler: HostStyler = .{},
     fixed: seam.Fixed = .{},
     pictures: HostPictures = .{},
+    hyphenation: HostHyphenation = .{},
 
     fn init(laid: *Laid, html: []const u8, width: u32, height: u32) !void {
         try laid.initWith(html, width, height, .{});
@@ -286,11 +287,16 @@ const Laid = struct {
         dark: bool = false,
         /// The fonts' gap between lines (`seam.Fixed.gap`).
         gap: i32 = 0,
+        /// Words hyphenated as `HostHyphenation` has them.
+        hyphenation: bool = false,
+        /// A space and an `A` set closer (`seam.Fixed.kerning`).
+        kerning: i32 = 0,
     };
 
     fn initWith(laid: *Laid, html: []const u8, width: u32, height: u32, with: With) !void {
         laid.* = .{ .doc = undefined, .page = undefined };
         laid.fixed.gap = with.gap;
+        laid.fixed.kerning = with.kerning;
         laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
         errdefer laid.doc.destroy();
         laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
@@ -301,6 +307,7 @@ const Laid = struct {
             .system = with.system,
             .pictures = laid.pictures.pictures(),
             .paths = HostPaths.paths(),
+            .hyphenation = if (with.hyphenation) laid.hyphenation.hyphenation() else null,
         });
         errdefer laid.page.destroy();
         try laid.page.layOut(width, height);
@@ -663,6 +670,24 @@ fn lineTexts(lines: *const box_mod.Lines, buf: []u8) []const u8 {
     return buf[0..n];
 }
 
+test "a space kerned with the letters next to it, at a line's end too, as Chrome sets them" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 54px }</style>
+        \\<div>xx AAAA BB</div>
+        \\<div style="width: 53px">xx AAAA BB</div>
+        \\<div>xx <b>AAAA</b> BB</div>
+    , 400, 300, .{ .kerning = 64 });
+    defer laid.deinit();
+    var buf: [64]u8 = undefined;
+    // `xx AAAA` is 56 pixels, 54 with its space before `A` and its `A`
+    // before the space that hangs a pixel closer each.
+    try testing.expectEqualStrings("xx AAAA / BB", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqualStrings("xx / AAAA / BB", lineTexts(linesOf(&laid, 1), &buf));
+    // Text in another font is set apart, kerned with none of it.
+    try testing.expectEqualStrings("xx / AAAA / BB", lineTexts(linesOf(&laid, 2), &buf));
+}
+
 test "a justified line spread at its spaces, its last line not" {
     var laid: Laid = undefined;
     try laid.init(
@@ -966,6 +991,235 @@ test "hyphens: a line broken at a soft hyphen ends with a hyphen" {
     defer out.deinit(memory_mod.test_memory);
     try laid.page.text(.{ .node = text, .offset = 0 }, .{ .node = text, .offset = 14 }, &out);
     try testing.expectEqualStrings("aa\u{AD}bb\u{AD}cc\u{AD}dd", out.items());
+}
+
+/// The host's hyphenation for the tests: the places of a few words, as
+/// their hyphens have them, in English and German alone - a language
+/// from `en` or `de` on -, any case; at least `before` letters before a
+/// place and `after` after it.
+const HostHyphenation = struct {
+    /// The words asked about, and the limits asked last.
+    asked: u32 = 0,
+    before: u32 = 0,
+    after: u32 = 0,
+
+    const words = [_][]const u8{ "ex-am-ple", "am-ple", "hy-phen-ation", "hy-phen-at-ed", "phe-nat-ed", "a-ban-don" };
+
+    fn hyphenation(h: *HostHyphenation) seam.Hyphenation {
+        return .{ .context = h, .vtable = &.{ .hyphenate = hyphenate } };
+    }
+
+    fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+        const h: *HostHyphenation = @ptrCast(@alignCast(context));
+        h.asked += 1;
+        h.before = before;
+        h.after = after;
+        @memset(points[0..word.len], 0);
+        if (!std.ascii.startsWithIgnoreCase(language, "en") and !std.ascii.startsWithIgnoreCase(language, "de")) return 0;
+        for (words) |known| {
+            var letters: [32]u8 = undefined;
+            var n: usize = 0;
+            for (known) |ch| {
+                if (ch == '-') continue;
+                letters[n] = ch;
+                n += 1;
+            }
+            if (!std.ascii.eqlIgnoreCase(letters[0..n], word)) continue;
+            var count: u32 = 0;
+            var at: usize = 0;
+            for (known, 0..) |ch, i| {
+                if (ch != '-') {
+                    at += 1;
+                    continue;
+                }
+                if (i == 0 or at < before or n - at < after) continue;
+                points[at] = 1;
+                count += 1;
+            }
+            return count;
+        }
+        return 0;
+    }
+};
+
+test "hyphens: auto breaks the word that overflows its line at its last place that fits" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><html lang=en><style>body { margin: 0 } div { hyphens: auto; width: 64px }</style>
+        \\<div style="width: 104px">aa example bb</div>
+        \\<div>aa example bb</div>
+        \\<div style="width: 56px">aa example bb</div>
+        \\<div style="width: 16px">example bb</div>
+        \\<div style="width: 48px">aaaaa example bb</div>
+        \\<div style="width: 40px">example</div>
+        \\<div>aa example</div>
+        \\<div style="width: 8px">hyphenated</div>
+        \\<div style="width: 8px">abandon</div>
+        \\<div style="width: 40px">(example), bb</div>
+        \\<div style="width: 40px">&#x201C;example&#x201D; bb</div>
+        \\<div style="width: 40px">example&#x2019;s bb</div>
+        \\<div style="width: 40px">aa Example bb</div>
+        \\<div lang=de style="width: 40px">aa Example bb</div>
+        \\<div lang=EN-gb style="width: 40px">aa example bb</div>
+        \\<div lang=fr style="width: 40px">aa example bb</div>
+        \\<div style="width: 40px"><span lang=de><span>example</span> bb</span></div>
+        \\<div style="width: 40px; hyphens: manual">aa example bb</div>
+        \\<div style="width: 40px; hyphens: none">aa ex&shy;am&shy;ple bb</div>
+        \\<div style="width: 40px">aa ex&shy;ample bb</div>
+        \\<div style="width: 40px; white-space: nowrap">example bb</div>
+        \\<div style="width: 16px; overflow-wrap: break-word">example bb</div>
+        \\<div style="width: 40px">exam<b>ple</b> bb</div>
+        \\<div style="width: 40px">aa <span style="hyphens: manual">example</span> bb</div>
+        \\<div>aa <span>example</span></div>
+        \\<div>aa<span> example</span></div>
+        \\<div style="width: 40px; text-transform: uppercase">aa example bb</div>
+        \\<div style="width: 40px; text-transform: lowercase">aa Example bb</div>
+        \\<div style="width: 40px; word-break: break-all">aa example bb</div>
+    , 400, 1400, .{ .hyphenation = true });
+    defer laid.deinit();
+    const expected = [_][]const u8{
+        // A word that fits is not broken.
+        "aa example bb",
+        // One that overflows at its last place where it fits with its
+        // hyphen.
+        "aa exam- / ple bb",
+        "aa ex- / ample / bb",
+        // Where none fits and the line has nowhere else to break: at the
+        // first, past the room.
+        "ex- / am- / ple / bb",
+        // Else on the next line, broken there.
+        "aaaaa / exam- / ple bb",
+        // The last word alone on its line, but not after another.
+        "exam- / ple",
+        "aa / example",
+        // Never fewer than three letters after a hyphen, nor than two
+        // before it; the rest of a word broken is hyphenated as a word of
+        // its own (`phe-nat-ed`, not `hy-phen-at-ed`'s places).
+        "hy- / phe- / nated",
+        "aban- / don",
+        // Punctuation and quotes read past.
+        "(ex- / am- / ple), / bb",
+        "\u{201C}ex- / am- / ple\u{201D} / bb",
+        // A word with an apostrophe has no letters the patterns know.
+        "example\u{2019}s / bb",
+        // English words with a capital are not broken, German ones are.
+        "aa / Example / bb",
+        "aa / Exam- / ple / bb",
+        "aa / exam- / ple / bb",
+        // A language with no patterns.
+        "aa / example / bb",
+        // The language of the nearest element with a `lang`.
+        "exam- / ple / bb",
+        // `manual` and `none` as they were.
+        "aa / example / bb",
+        "aa / ex\u{AD}am\u{AD}ple / bb",
+        // The part after a soft hyphen a word of its own.
+        "aa / ex\u{AD}am- / ple / bb",
+        // Text that does not wrap.
+        "example bb",
+        // Where nothing fits, a word that may break does so.
+        "ex / am / pl / e / bb",
+        // A word across inline boxes, broken inside one: not where they
+        // meet.
+        "ex- / ample / bb",
+        "aa / example / bb",
+        // The last word after an inline box's edge, as the first of its
+        // text, is broken; after a space in it, not.
+        "aa exam- / ple",
+        "aa / example",
+        // In English a capital is looked for as the text is shown.
+        "AA / EXAMPLE / BB",
+        "aa / exam- / ple / bb",
+        // Where any letter may end a line, none is hyphenated.
+        "aa ex / ample / bb",
+    };
+    var buf: [256]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // The limits are at least Chrome's patterns': two before, three after.
+    try testing.expectEqual(@as(u32, 2), laid.hyphenation.before);
+    try testing.expectEqual(@as(u32, 3), laid.hyphenation.after);
+    // The hyphen ends the line in the text's font, past its letters.
+    const broken = linesOf(&laid, 1);
+    const hyphen = broken.fragments[broken.lines[0].first + broken.lines[0].count - 1];
+    try testing.expect(hyphen.hyphen);
+    try testing.expectEqual(@as(i32, 7 * 8 * 64), hyphen.x);
+}
+
+test "hyphens: auto - the limits, the least width, and a page with no language" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { hyphens: auto; width: 8px }</style>
+        \\<div lang=en-us>example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: 8">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 2 2">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 3 2">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 2 4">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 3 4">example</div>
+        \\<div>example</div>
+        \\<div lang="">example</div>
+        \\<div lang=en style="width: min-content">aa hyphenation bb</div>
+        \\<div lang=en style="width: min-content; hyphenate-character: '=='">example</div>
+        \\<div style="width: min-content">hyphenation</div>
+    , 400, 900, .{ .hyphenation = true });
+    defer laid.deinit();
+    const expected = [_][]const u8{
+        "ex- / am- / ple",
+        "example",
+        "ex- / am- / ple",
+        "exam- / ple",
+        "ex- / ample",
+        "example",
+        // No language, nothing to hyphenate by.
+        "example",
+        "example",
+    };
+    var buf: [256]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // The least width: the widest piece, its hyphen with it.
+    var sized = laid.page.root.?.first.?.first.?;
+    for (0..8) |_| sized = sized.next.?;
+    try testing.expectEqual(@as(i32, 5 * 8 * 64), sized.width);
+    try testing.expectEqual(@as(i32, 4 * 8 * 64), sized.next.?.width);
+    try testing.expectEqual(@as(i32, 11 * 8 * 64), sized.next.?.next.?.width);
+}
+
+test "hyphens: auto in the document's language, as its content-language says" {
+    const pages = [_]struct { head: []const u8, lines: []const u8 }{
+        .{ .head = "<meta http-equiv=content-language content=de>", .lines = "exam- / ple" },
+        .{ .head = "<meta http-equiv=Content-Language content=' en-GB '>", .lines = "exam- / ple" },
+        // A list of languages names none; an element's `lang`, even an
+        // empty one, comes first.
+        .{ .head = "<meta http-equiv=content-language content='de, en'>", .lines = "example" },
+        .{ .head = "<html lang=''><meta http-equiv=content-language content=de>", .lines = "example" },
+        .{ .head = "<html lang=fr><meta http-equiv=content-language content=de>", .lines = "example" },
+    };
+    var source: [512]u8 = undefined;
+    var buf: [256]u8 = undefined;
+    for (pages) |page| {
+        const html = try std.fmt.bufPrint(&source, "<!DOCTYPE html>{s}<style>body {{ margin: 0 }} div {{ hyphens: auto; width: 40px }}</style><div>example</div>", .{page.head});
+        var laid: Laid = undefined;
+        try laid.initWith(html, 400, 600, .{ .hyphenation = true });
+        defer laid.deinit();
+        try testing.expectEqualStrings(page.lines, lineTexts(linesOf(&laid, 0), &buf));
+    }
+}
+
+test "hyphens: auto with no hyphenation is manual" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><html lang=en><style>body { margin: 0 } div { hyphens: auto; width: 40px }</style>
+        \\<div>aa example bb</div>
+        \\<div>aa ex&shy;ample bb</div>
+    , 400, 600);
+    defer laid.deinit();
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("aa / example / bb", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqualStrings("aa / ex\u{AD}- / ample / bb", lineTexts(linesOf(&laid, 1), &buf));
+    try testing.expectEqual(@as(u32, 0), laid.hyphenation.asked);
 }
 
 test "text-wrap: balance evens a block's lines, pretty leaves no word alone at the end" {

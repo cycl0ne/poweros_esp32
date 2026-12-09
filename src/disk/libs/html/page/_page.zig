@@ -28,6 +28,13 @@
 //! read from right to left is measured and drawn so by graphics
 //! (`RPTAG_TextDirection`, 0.61). Without truetypeshaping.library a
 //! page's text is read from left to right.
+//!
+//! **Hyphenation**: text whose style asks for it (`hyphens: auto`) is
+//! hyphenated by its language's patterns, as locale.library's
+//! `Hyphenate` (1.10) finds them in LOCALE:Hyphenation; the library is
+//! opened the first time a page asks it (1.51). Without it, or before
+//! 1.10, no text is hyphenated so, and where a language has no
+//! patterns, its text is not.
 
 const std = @import("std");
 const mem = std.mem;
@@ -53,6 +60,8 @@ const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
 const VectorBase = sdk.interface.vector.VectorBase;
 const RegExpBase = sdk.interface.regexp.RegExpBase;
 const regexp = sdk.regexp;
+const LocaleBase = sdk.interface.locale.LocaleBase;
+const locale = sdk.locale;
 const TimerBase = sdk.interface.timer.TimerBase;
 const timer = sdk.devices.timer;
 const vector = sdk.vector;
@@ -73,7 +82,8 @@ const _measures = @import("_measures.zig");
 const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's room for
+/// The first revisions with what a page takes: css.library's
+/// `hyphenate-limit-chars` at the end of `css.Text` (1.24), its room for
 /// `0` set upright (`css.FontMetrics.zero_upright`, filled by the font
 /// hook, 1.22), its text of
 /// East Asia at the end of `css.Text` (`text_combine_upright`, the ruby's
@@ -90,7 +100,7 @@ const _look = @import("_look.zig");
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 22;
+pub const CSS_REVISION = 24;
 /// The first css.library that runs animations and transitions: the
 /// cascade reads `css.Element`'s times, and starts transitions.
 pub const TRANSITIONS_REVISION = 17;
@@ -117,6 +127,9 @@ pub const GRAPHICS_GLYPHS_REVISION = 64;
 /// (`RPTAG_FractionalText`, `TextLength64`), measured and drawn as a
 /// browser sets it (1.50); in whole pixels on graphics before it.
 pub const GRAPHICS_FRACTIONAL_REVISION = 67;
+/// Words hyphenated by their language (`Hyphenate`), for `hyphens:
+/// auto`; none before it.
+pub const LOCALE_REVISION = 10;
 
 /// Whether graphics sets text from advances in 64ths of a pixel.
 pub fn fractional(gb: *GraphicsBase) bool {
@@ -219,6 +232,11 @@ pub const Held = struct {
     rb_tried: bool = false,
     patterns: [most_patterns]Pattern = @splat(.{}),
     patterns_next: u32 = 0,
+    /// locale.library, opened for the first word to be hyphenated by its
+    /// language; null before, and where it cannot be (1.51). Opened
+    /// under `lazy`.
+    lb: ?*LocaleBase = null,
+    lb_tried: bool = false,
     /// Held a moment while what a drawing makes the first time it needs
     /// it is made - vector.library opened, a picture turned (1.23):
     /// several tasks may draw the page at once.
@@ -345,6 +363,7 @@ pub fn closeLibraries(h: *Held) void {
     const sys = h.hb.sys_base;
     for (&h.patterns) |*kept| forgetPattern(h, kept);
     if (h.rb) |rb| sys.CloseLibrary(rb.lib());
+    if (h.lb) |lb| sys.CloseLibrary(lb.lib());
     if (h.vb) |vb| sys.CloseLibrary(@ptrCast(@alignCast(vb)));
     if (h.tsb) |tsb| sys.CloseLibrary(@ptrCast(@alignCast(tsb)));
     if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
@@ -984,6 +1003,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         widthMeasures(fm, widths, metrics);
     }
     face.colour = colour;
+    metrics.kerned = fractional(h.gb);
     metrics.space = measure(h, face, " ", .{}, false);
     metrics.zero = measure(h, face, "0", .{}, false);
     metrics.ideograph = measure(h, face, "\u{6C34}", .{}, false);
@@ -1661,6 +1681,48 @@ fn forgetPattern(h: *Held, kept: *Pattern) void {
     if (kept.re) |re| h.rb.?.FreeRegExp(re);
     if (kept.source) |source| _base.memoryOf(h.hb).free(u8, source);
     kept.* = .{};
+}
+
+/// Words hyphenated by their language, by locale.library's `Hyphenate`:
+/// none where it cannot be opened (1.51).
+pub fn hyphenation(h: *Held) seam.Hyphenation {
+    return .{ .context = h, .vtable = &hyphenation_vtable };
+}
+
+const hyphenation_vtable = seam.Hyphenation.VTable{ .hyphenate = hyphenate };
+
+/// The longest language tag a word is hyphenated in: BCP 47's are far
+/// shorter.
+const most_language = 63;
+
+/// `Hyphenate` of `word` in `language`, the tag ended with a 0 for it;
+/// 0 where locale.library is not there, or the tag is longer than any.
+fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const lb = localeOf(h) orelse return 0;
+    if (language.len > most_language or word.len > points.len) return 0;
+    var tag: [most_language + 1]u8 = undefined;
+    @memcpy(tag[0..language.len], language);
+    tag[language.len] = 0;
+    return lb.Hyphenate(tag[0..language.len :0].ptr, word.ptr, @intCast(word.len), points.ptr, before, after);
+}
+
+/// locale.library, opened the first time a word is hyphenated: one
+/// before `LOCALE_REVISION` closed again, as none.
+fn localeOf(h: *Held) ?*LocaleBase {
+    if (@atomicLoad(bool, &h.lb_tried, .acquire)) return h.lb;
+    const sys = h.hb.sys_base;
+    sys.ObtainSemaphore(&h.lazy);
+    defer sys.ReleaseSemaphore(&h.lazy);
+    if (h.lb_tried) return h.lb;
+    defer @atomicStore(bool, &h.lb_tried, true, .release);
+    const lib = sys.OpenLibrary(locale.LOCALENAME, 1) orelse return null;
+    if (lib.version == 1 and lib.revision < LOCALE_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.lb = @ptrCast(lib);
+    return h.lb;
 }
 
 /// datatypes.library, opened the first time a page wants it.

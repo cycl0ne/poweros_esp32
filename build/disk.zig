@@ -45,6 +45,9 @@ const disk_fonts = build_fetched.disk_fonts;
 const emojiDir = build_fetched.emojiDir;
 const emoji_file = build_fetched.emoji_file;
 const emoji_languages = build_fetched.emoji_languages;
+const hyphenationDir = build_fetched.hyphenationDir;
+const hyphenation_sets = build_fetched.hyphenation_sets;
+const hyphenation_licences = build_fetched.hyphenation_licences;
 const fontsDir = build_fetched.fontsDir;
 const hasFontFile = build_fetched.hasFontFile;
 const hasFontSources = build_fetched.hasFontSources;
@@ -1259,6 +1262,35 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
             onto.file(b.fmt("locale/Emoji/{s}", .{file}), out.path(b, file));
         }
         onto.file("locale/Emoji/unicode.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, "LICENSE" }) });
+    }
+    // LOCALE:Hyphenation/ - the sets of patterns locale.library's
+    // Hyphenate breaks words by, which tools/hyphgen makes of what
+    // scripts/fetch-hyphenation.sh fetched, and the notices they come
+    // under beside them. On the 64-bit disks.
+    if (hyphenationDir(b)) |dir| {
+        const hyphgen = b.addExecutable(.{
+            .name = "hyphgen",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/hyphgen/hyphgen.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+            }),
+        });
+        hyphgen.root_module.addImport("sdk", sdk);
+        const onto: FontPlace = .{ .runs = disks.some(true).runs };
+        onto.drawer("locale/Hyphenation");
+        for (hyphenation_sets) |set| {
+            const run = b.addRunArtifact(hyphgen);
+            run.addArg(set.name);
+            const file = b.fmt("{s}.patterns", .{set.name});
+            const out = run.addOutputFileArg(file);
+            run.addFileArg(.{ .cwd_relative = b.pathJoin(&.{ dir, b.fmt("hyph-{s}.pat.txt", .{set.name}) }) });
+            if (set.exceptions) run.addFileArg(.{ .cwd_relative = b.pathJoin(&.{ dir, b.fmt("hyph-{s}.hyp.txt", .{set.name}) }) });
+            onto.file(b.fmt("locale/Hyphenation/{s}", .{file}), out);
+        }
+        for (hyphenation_licences) |name| {
+            onto.file(b.fmt("locale/Hyphenation/{s}.licence", .{name}), b.path(b.fmt("tools/hyphgen/licences/{s}.licence", .{name})));
+        }
     }
     // DEVS:usb/firmware/aic8800/ - what an AIC8800 Wi-Fi stick's boot ROM
     // is given, as scripts/fetch-aic8800.sh fetched it. On the ESP32-P4's

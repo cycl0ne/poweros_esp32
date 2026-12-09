@@ -119,6 +119,10 @@ pub const Options = struct {
     /// What judges a field's value by its `pattern`; none, and no
     /// `pattern` is a constraint.
     patterns: ?seam.Patterns = null,
+    /// Where a word of text in `hyphens: auto` may break with a hyphen;
+    /// none, and it breaks only where it has a soft hyphen, as in
+    /// `manual`.
+    hyphenation: ?seam.Hyphenation = null,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -328,7 +332,7 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -507,8 +511,10 @@ pub const Page = struct {
         page.motions.begin();
         page.root = try b.build(page.document.node);
         // New boxes: whether one's writing mode is vertical is met again
-        // as they are laid out (`layOutRoot`).
+        // as they are laid out (`layOutRoot`), and the document's
+        // language looked for again.
         page.layout.vertical = false;
+        page.layout.language_found = false;
         page.styled_once = true;
         if (b.motion_started) page.motion_started = true;
         try page.motions.sweep(page.memory, s, page.cascade);

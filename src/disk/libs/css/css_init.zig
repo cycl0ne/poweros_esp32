@@ -160,7 +160,9 @@ pub const LIBRARY_VERSION = 1;
 /// `text-orientation`'s old `sideways-right`.
 /// 23: built for the 32-bit chips again - the heap's block taken from a
 /// class's list cast to the alignment it is cut at.
-pub const LIBRARY_REVISION = 23;
+/// 24: `hyphenate-limit-chars` (row 18), inherited, at the end of
+/// `css.Text` (`css.HyphenateLimitChars`).
+pub const LIBRARY_REVISION = 24;
 const BUILD_DATE = "09.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

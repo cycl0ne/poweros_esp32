@@ -44,6 +44,10 @@ pub const LOCALENAME = "locale.library";
 /// The order a list of names is shown in (`order.zig`).
 pub const Order = @import("order.zig").Order;
 
+/// Where a word may be broken with a hyphen: the files of
+/// `LOCALE:Hyphenation` that `Hyphenate` reads (`hyphenation.zig`).
+pub const hyphenation = @import("hyphenation.zig");
+
 // --- GetLocaleStr ------------------------------------------------------------------
 
 /// The weekdays, Sunday first.

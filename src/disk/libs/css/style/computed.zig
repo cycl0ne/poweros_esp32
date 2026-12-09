@@ -746,6 +746,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "line-break", keywordInto(.text, "line_break") },
     .{ "hyphens", keywordInto(.text, "hyphens") },
     .{ "hyphenate-character", field(.text, "hyphenate_character", hyphenateCharacter) },
+    .{ "hyphenate-limit-chars", field(.text, "hyphenate_limit_chars", hyphenateLimitChars) },
     .{ "text-rendering", keywordInto(.text, "text_rendering") },
     .{ "text-underline-position", field(.text, "text_underline_position", flagsInto(.text, "text_underline_position", css.UnderlinePosition)) },
     .{ "text-underline-offset", field(.text, "text_underline_offset", underlineOffset) },
@@ -2561,6 +2562,21 @@ fn tabSize(b: *Builder, s: Source) Error!void {
 fn hyphenateCharacter(b: *Builder, s: Source) Error!void {
     const m = s.matches[0];
     b.text.hyphenate_character = if (m.node.kind == .keyword) null else try keep(b, s.values.string(token(s, m).value));
+}
+
+/// The three numbers, 0 for `auto`; a third left out the second, a
+/// second left out `auto` (1.24).
+fn hyphenateLimitChars(b: *Builder, s: Source) Error!void {
+    var limits: [3]u16 = .{ 0, 0, 0 };
+    var n: usize = 0;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (n == limits.len) break;
+        limits[n] = if (m.node.kind == .keyword) 0 else @intCast(std.math.clamp(try integerOf(b, s, m), 1, std.math.maxInt(u16)));
+        n += 1;
+    }
+    if (n == 2) limits[2] = limits[1];
+    b.text.hyphenate_limit_chars = .{ .word = limits[0], .before = limits[1], .after = limits[2] };
 }
 
 fn underlineOffset(b: *Builder, s: Source) Error!void {

@@ -1356,3 +1356,64 @@ test "the countries and languages shipped: each read whole, in a language shippe
     try testing.expectEqualStrings("„", span(lb.GetLocaleStr(german, locale.OPENQUOTE)));
     try testing.expectEqualStrings("“", span(lb.GetLocaleStr(german, locale.CLOSEQUOTE)));
 }
+
+/// `word` written with a hyphen before each byte `points` marks.
+fn hyphenated(word: []const u8, points: []const u8, into: []u8) []const u8 {
+    var n: usize = 0;
+    for (word, 0..) |byte, i| {
+        if (points[i] == 1) {
+            into[n] = '-';
+            n += 1;
+        }
+        into[n] = byte;
+        n += 1;
+    }
+    return into[0..n];
+}
+
+test "revision 10: Hyphenate breaks a word by its language's set, read once from LOCALE:Hyphenation, as Chrome picks the set" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const lb = rig.lb;
+    const dl = rig.dosLib();
+    dl.UnLock(dl.CreateDir("LOCALE:Hyphenation") orelse return error.NoDir);
+    // A set of German that knows the letters of one word, and breaks it
+    // as German does; an English one that breaks `table` by an exception.
+    const german = try locale.hyphenation.build(testing.allocator, "l1b n1t n1n silbentrennung", "", 2, 2);
+    defer testing.allocator.free(german);
+    try rig.write("LOCALE:Hyphenation/de-1996.patterns", german);
+    const english = try locale.hyphenation.build(testing.allocator, "t1a", "ta-ble", 2, 3);
+    defer testing.allocator.free(english);
+    try rig.write("LOCALE:Hyphenation/en-us.patterns", english);
+    try rig.write("LOCALE:Hyphenation/en-gb.patterns", "HYPH and nothing after it");
+
+    const word = "Silbentrennung";
+    var points: [32]u8 = @splat(7);
+    var shown: [64]u8 = undefined;
+    try testing.expectEqual(@as(u32, 3), lb.Hyphenate("de", word, word.len, &points, 0, 0));
+    try testing.expectEqualStrings("Sil-ben-tren-nung", hyphenated(word, points[0..word.len], &shown));
+    // Switzerland's German breaks as Germany's; only the traditional
+    // spelling has a set of its own, which is not there.
+    try testing.expectEqual(@as(u32, 3), lb.Hyphenate("de-CH", word, word.len, &points, 0, 0));
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("de-CH-1901", word, word.len, &points, 0, 0));
+    for (points[0..word.len]) |p| try testing.expectEqual(@as(u8, 0), p);
+    // The fewest letters before and after a hyphen; capitals.
+    try testing.expectEqual(@as(u32, 2), lb.Hyphenate("DE-at", word, word.len, &points, 4, 0));
+    try testing.expectEqualStrings("Silben-tren-nung", hyphenated(word, points[0..word.len], &shown));
+    try testing.expectEqual(@as(u32, 2), lb.Hyphenate("de", "SILBENTRENNUNG", word.len, &points, 0, 5));
+    try testing.expectEqualStrings("SIL-BEN-TRENNUNG", hyphenated("SILBENTRENNUNG", points[0..word.len], &shown));
+    // `en` is the American set; a set that is no set, none; a language
+    // with none, none.
+    try testing.expectEqual(@as(u32, 1), lb.Hyphenate("en", "table", 5, &points, 2, 2));
+    try testing.expectEqualStrings("ta-ble", hyphenated("table", points[0..5], &shown));
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("en-GB", "table", 5, &points, 2, 2));
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("fr", "table", 5, &points, 2, 2));
+
+    // Read once: the file gone, the set is still there - until memory
+    // runs short and it is given back.
+    try testing.expect(dl.DeleteFile("LOCALE:Hyphenation/de-1996.patterns"));
+    try testing.expectEqual(@as(u32, 3), lb.Hyphenate("de", word, word.len, &points, 0, 0));
+    @import("../hyphenate/_hyphenate.zig").flush(rig.real());
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("de", word, word.len, &points, 0, 0));
+}

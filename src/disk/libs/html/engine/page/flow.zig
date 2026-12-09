@@ -81,6 +81,17 @@ pub const Layout = struct {
     /// unicode.library (`page.Options.unicode_base`).
     unicode_base: *UnicodeBase,
     styler: seam.Styler,
+    /// Where a word may break with a hyphen
+    /// (`page.Options.hyphenation`); none, and `hyphens: auto` breaks as
+    /// `manual` does.
+    hyphenation: ?seam.Hyphenation = null,
+    /// The document's own language, which text with no `lang` over it
+    /// is in (`line.documentLanguage`): looked for once the boxes are
+    /// made, the document maybe changed, and kept here - `language_length`
+    /// bytes, none for 0.
+    language: [32]u8 = undefined,
+    language_length: u8 = 0,
+    language_found: bool = false,
     /// The fonts opened, one for each font group the cascade made.
     faces: PointerMap(*Face) = .{},
     face_list: memory_mod.List(*Face) = .{},

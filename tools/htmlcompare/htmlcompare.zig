@@ -116,9 +116,10 @@
 //!   not on it is named. With `--write`, LIST is written again as what
 //!   passes now.
 //! - `htmlcompare [--wpt DIR] [--fonts DIR] [--fallback FILE] [--size
-//!   WxH] [--boxes]
+//!   WxH] [--boxes] [--lines]
 //!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
-//!   its boxes printed, where each is on the page and how large. With
+//!   its boxes printed, where each is on the page and how large; with
+//!   `--lines`, its lines' text, each after the `id` over it. With
 //!   `--act`, what a user does done to it first, as html.library's
 //!   `ActivateNode` and `PageKey` do it - LIST's steps by commas:
 //!   `press=ID` (a press in the middle of the element ID), `type=TEXT`
@@ -148,6 +149,11 @@
 //!   pixel that changed outside it named. With `--hover-all`, every
 //!   element of the page hovered so, the viewport scrolled to each, not
 //!   its first links.
+//!
+//! Each takes `--hyphenation DIR` too: hyph-utf8's patterns
+//! (scripts/fetch-hyphenation.sh), made into the sets locale.library
+//! reads from LOCALE:Hyphenation, which text is hyphenated by where its
+//! language asks (`hyphens: auto`); without, none is.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -173,6 +179,7 @@ const truetype = sdk.truetype;
 const graphics = sdk.graphics;
 const unicode = @import("unicode_tables");
 const utf8 = sdk.utility.utf8;
+const hyphenation = sdk.locale.hyphenation;
 const Hook = sdk.utility.Hook;
 const linux = std.os.linux;
 const posix = std.posix;
@@ -1197,6 +1204,8 @@ const Fonts = struct {
             face.metrics = opened.metrics;
             break;
         }
+        // Kerned, as a system face is not (`shapingOf`).
+        face.metrics.kerned = true;
         face.metrics.space = measure(face, " ", .{});
         face.metrics.zero = measure(face, "0", .{});
         face.metrics.ideograph = measure(face, "\u{6C34}", .{});
@@ -3098,11 +3107,18 @@ const Context = struct {
     time: i32 = default_time,
     /// `--boxes`: the boxes of a page drawn printed.
     boxes: bool = false,
+    /// `--lines`: the lines of a page drawn printed, their text.
+    lines: bool = false,
     /// `--act`: what is done to a page drawn first.
     act: ?[]const u8 = null,
     /// What SVG files named as pictures are drawn with, as svg.datatype
     /// draws them (`tools/svgdraw`): the fonts of --fonts.
     svg_sources: ?svgdraw.Sources = null,
+    /// `--hyphenation`: each of the sets of patterns there are
+    /// (`sdk.locale.hyphenation.sets`), as locale.library reads it from
+    /// LOCALE:Hyphenation; null for one not made. With none, no text is
+    /// hyphenated by its language (`hyphens: auto`).
+    hyphenation: ?[hyphenation.sets.len]?hyphenation.Patterns = null,
 
     /// The file at `path`, from the top of the checkout.
     fn read(ctx: *Context, path: []const u8) ?[]u8 {
@@ -3145,6 +3161,40 @@ const Context = struct {
         const path = ctx.locate(address, base, into[0 .. into.len - 1]) orelse return null;
         into[path.len] = 0;
         return into[0..path.len :0];
+    }
+
+    /// Text hyphenated by its language as locale.library's `Hyphenate`
+    /// hyphenates it, from the sets of `--hyphenation`; null without.
+    fn hyphenationSeam(ctx: *Context) ?seam.Hyphenation {
+        if (ctx.hyphenation == null) return null;
+        return .{ .context = ctx, .vtable = &.{ .hyphenate = hyphenate } };
+    }
+
+    fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        const name = hyphenation.setOf(language) orelse return 0;
+        const patterns = &(ctx.hyphenation.?[hyphenation.find(name) orelse return 0] orelse return 0);
+        return patterns.hyphenate(word, points, before, after);
+    }
+
+    /// The sets of patterns made from hyph-utf8's files in `dir`
+    /// (scripts/fetch-hyphenation.sh), as tools/hyphgen makes the disk's:
+    /// each with its language's fewest letters, and its exceptions where
+    /// it has a file of them.
+    fn readHyphenation(ctx: *Context, arena: std.mem.Allocator, dir: []const u8) void {
+        var made: [hyphenation.sets.len]?hyphenation.Patterns = @splat(null);
+        for (hyphenation.sets, &made) |set, *into| {
+            const pat = std.fmt.allocPrint(arena, "{s}/hyph-{s}.pat.txt", .{ dir, set.name }) catch fatal("no memory", .{});
+            const patterns = Io.Dir.cwd().readFileAlloc(ctx.io, pat, arena, .limited(16 << 20)) catch fatal("{s}: not read", .{pat});
+            var exceptions: []const u8 = "";
+            if (set.exceptions) {
+                const hyp = std.fmt.allocPrint(arena, "{s}/hyph-{s}.hyp.txt", .{ dir, set.name }) catch fatal("no memory", .{});
+                exceptions = Io.Dir.cwd().readFileAlloc(ctx.io, hyp, arena, .limited(16 << 20)) catch fatal("{s}: not read", .{hyp});
+            }
+            const bytes = hyphenation.build(arena, patterns, exceptions, set.before, set.after) catch |e| fatal("{s}: {t}", .{ pat, e });
+            into.* = hyphenation.Patterns.open(bytes) orelse fatal("{s}: not made", .{pat});
+        }
+        ctx.hyphenation = made;
     }
 
     fn pictureSeam(ctx: *Context) seam.Pictures {
@@ -3392,6 +3442,7 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
     });
     defer page.destroy();
     ctx.fonts.enter(page);
@@ -3407,6 +3458,40 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
     }
+    if (ctx.lines) {
+        if (page.root) |root| dumpLines(root);
+    }
+}
+
+/// `--lines`: the lines of each box laid out in lines under `b`, a line
+/// each - the `id` of the nearest element over it that has one, and
+/// the line's text, a `-` after it where it ends with a hyphen.
+fn dumpLines(b: *const html.page_box.Box) void {
+    if (b.lines) |ls| {
+        var id: []const u8 = "";
+        var at: ?*const html.page_box.Box = b;
+        find: while (at) |a| : (at = a.parent) {
+            var node = a.node;
+            while (node) |n| : (node = n.parent) {
+                if (n.kind != tree.ELEMENT) continue;
+                if (tree.attributeValue(n, "id")) |value| {
+                    id = value;
+                    break :find;
+                }
+            }
+        }
+        for (ls.lines) |line| {
+            std.debug.print("{s}\t", .{id});
+            for (ls.fragments[line.first..][0..line.count]) |f| {
+                if (f.kind != .text) continue;
+                if (f.hyphen) std.debug.print("-", .{}) else std.debug.print("{s}", .{ls.text[f.start..f.end]});
+            }
+            std.debug.print("\n", .{});
+        }
+    }
+    if (b.kind == .text) return;
+    var c = b.first;
+    while (c) |k| : (c = k.next) dumpLines(k);
 }
 
 /// `--act`'s steps done to a page.
@@ -3492,6 +3577,9 @@ const Marks = struct {
     scripted: bool = false,
     /// Its root waits for a script: `reftest-wait`.
     waits: bool = false,
+    /// A script of it ends that wait once the fonts are ready, and does
+    /// nothing else (`endsWaitForFonts`).
+    fonts_end_wait: bool = false,
     /// What its scripts say, as a check-layout test's.
     calls: Calls = .{},
     /// What its scripts scroll, where that is all they do.
@@ -3525,9 +3613,13 @@ fn marksOf(doc: *tree.Doc) Marks {
         if (n.kind != tree.ELEMENT) continue;
         const name = if (n.name) |nm| mem.span(nm) else "";
         if (ascii.eqlIgnoreCase(name, "script")) {
-            // One that does nothing but scroll is done as it is drawn.
-            const scrolls = tree.attributeValue(n, "src") == null and if (scriptText(n)) |text| m.scrolls.read(text) else false;
-            if (!scrolls) m.scripted = true;
+            // One that does nothing but scroll is done as it is drawn; one
+            // that ends the wait once the fonts are ready is done too: the
+            // page's fonts are loaded before it is drawn.
+            const own: ?[]const u8 = if (tree.attributeValue(n, "src") == null) scriptText(n) else null;
+            const fonts = if (own) |text| endsWaitForFonts(text) else false;
+            const scrolls = !fonts and if (own) |text| m.scrolls.read(text) else false;
+            if (fonts) m.fonts_end_wait = true else if (!scrolls) m.scripted = true;
             if (tree.attributeValue(n, "src")) |src| {
                 m.calls.source(src);
             } else if (scriptText(n)) |text| {
@@ -3560,9 +3652,43 @@ fn marksOf(doc: *tree.Doc) Marks {
         }
     }
     if (doc.public.root) |root| {
-        if (tree.attributeValue(root, "class")) |class| m.waits = hasWord(class, "reftest-wait");
+        if (tree.attributeValue(root, "class")) |class| m.waits = hasWord(class, "reftest-wait") and !m.fonts_end_wait;
     }
     return m;
+}
+
+/// Whether a script does nothing but end a reftest's wait once the fonts
+/// are ready: `document.fonts.ready.then(() => {
+/// document.documentElement.classList.remove("reftest-wait"); })`, as
+/// web-platform-tests write it.
+fn endsWaitForFonts(text: []const u8) bool {
+    var room: [256]u8 = undefined;
+    var n: usize = 0;
+    for (text) |c| {
+        if (ascii.isWhitespace(c)) continue;
+        if (n == room.len) return false;
+        room[n] = c;
+        n += 1;
+    }
+    const all = mem.trimEnd(u8, room[0..n], ";");
+    const open = "document.fonts.ready.then(";
+    if (!mem.startsWith(u8, all, open) or !mem.endsWith(u8, all, ")")) return false;
+    var inner = all[open.len .. all.len - 1];
+    for ([_][2][]const u8{ .{ "()=>{", "}" }, .{ "function(){", "}" }, .{ "()=>", "" } }) |wrap| {
+        if (mem.startsWith(u8, inner, wrap[0]) and mem.endsWith(u8, inner, wrap[1]) and inner.len >= wrap[0].len + wrap[1].len) {
+            inner = mem.trimEnd(u8, inner[wrap[0].len .. inner.len - wrap[1].len], ";");
+            for ([_][]const u8{
+                "document.documentElement.classList.remove(\"reftest-wait\")",
+                "document.documentElement.classList.remove('reftest-wait')",
+                "document.documentElement.className=\"\"",
+                "document.documentElement.className=''",
+            }) |ends| {
+                if (mem.eql(u8, inner, ends)) return true;
+            }
+            return false;
+        }
+    }
+    return false;
 }
 
 // --- comparing ------------------------------------------------------------------------
@@ -3670,6 +3796,16 @@ const Outcome = extern struct {
     }
 };
 
+/// Whether the file `name` is a manual test, as web-platform-tests' manifest
+/// tells one: its name's last part after a `-`, up to a `.`, is `manual`
+/// (`foo-manual.html`, `foo-manual.sub.html`; not `hyphens-manual-010.html`).
+fn isManual(name: []const u8) bool {
+    const stem = name[0 .. mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
+    const dash = mem.lastIndexOfScalar(u8, stem, '-') orelse return false;
+    const flag = stem[dash + 1 ..];
+    return mem.eql(u8, flag[0 .. mem.indexOfScalar(u8, flag, '.') orelse flag.len], "manual");
+}
+
 /// The test at `path`, from the top of the checkout.
 fn runTest(ctx: *Context, path: []const u8) Outcome {
     const name = std.fs.path.basename(path);
@@ -3682,7 +3818,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
     // A page that names no reference: a check-layout test, or none.
     const checks = marks.match_count + marks.mismatch_count == 0;
     if (checks and !marks.calls.loaded) return .{};
-    if (mem.indexOf(u8, name, "-manual") != null) return .of(.skip, "manual");
+    if (isManual(name)) return .of(.skip, "manual");
     if (mem.indexOf(u8, name, ".sub.") != null) return .of(.skip, "sub");
     if (mem.indexOf(u8, name, "-print") != null or mem.indexOf(u8, path, "/print/") != null) return .of(.skip, "print");
     if (checks) {
@@ -4909,6 +5045,7 @@ fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Ca
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
     }) catch |e| return .of(.@"error", @errorName(e));
     defer page.destroy();
     ctx.fonts.enter(page);
@@ -5212,6 +5349,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
     });
     defer page.destroy();
     ctx.fonts.enter(page);
@@ -5337,6 +5475,7 @@ fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []co
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
         .clock = hostClock,
     });
     const create_ns = hostClock() - t;
@@ -5609,6 +5748,7 @@ pub fn main(init: std.process.Init) !void {
     var write = false;
     var fonts: ?[]const u8 = null;
     var fallback: ?[]const u8 = null;
+    var hyphenation_dir: ?[]const u8 = null;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -5623,6 +5763,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--fallback") and has_value) {
             i += 1;
             fallback = args[i];
+        } else if (mem.eql(u8, arg, "--hyphenation") and has_value) {
+            i += 1;
+            hyphenation_dir = args[i];
         } else if (mem.eql(u8, arg, "--out") and has_value) {
             i += 1;
             ctx.out = args[i];
@@ -5660,6 +5803,8 @@ pub fn main(init: std.process.Init) !void {
             hover_all = true;
         } else if (mem.eql(u8, arg, "--boxes")) {
             ctx.boxes = true;
+        } else if (mem.eql(u8, arg, "--lines")) {
+            ctx.lines = true;
         } else if (mem.eql(u8, arg, "--write")) {
             write = true;
         } else try files.append(arena, arg);
@@ -5674,6 +5819,7 @@ pub fn main(init: std.process.Init) !void {
     const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });
     ctx.fonts.addFile(io, ahem);
     if (fallback) |file| ctx.fonts.addFallback(io, file);
+    if (hyphenation_dir) |dir| ctx.readHyphenation(arena, dir);
 
     if (corpus) |dir| return runCorpus(&ctx, arena, dir, detail);
     if (draw) |file| {
