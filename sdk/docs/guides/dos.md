@@ -522,6 +522,45 @@ dl.MatchEnd(&anchor.ap);
 if (rc != dos.ERROR_NO_MORE_ENTRIES) _ = dl.PrintFault(rc, "RAM:#?.txt");
 ```
 
+### Text in files: C:Search
+
+`C:Search FROM/M,SEARCH/A,ALL/S,NONUM/S,QUIET/S,QUICK/S,FILE/S,PATTERN/S,REGEXP/S`
+prints the lines of files that hold a text, each after its number, under
+each file's name, indented by its depth. SEARCH is found without regard
+to case, by Unicode's simple case folding: alone it is a text, found
+anywhere in a line; with `PATTERN` a pattern as above, found anywhere in
+a line; with `REGEXP` a regular expression with ECMAScript's `u` flag
+([regular expressions](programs.md#regular-expressions)), whose `^` and
+`$` are the line's ends and whose `(?-i:...)` matches part of it with
+case - regexp.library is opened only then, and where it is not on the
+disk `REGEXP` says so. FROM names files, directories and patterns, and
+without it Search reads the current directory, with SEARCH's keyword
+then (`Search SEARCH text`), since a word alone fills FROM; a directory
+FROM names is searched, `ALL` goes into every one below. `QUIET` prints
+only the names of the files that hold SEARCH, with their paths, `QUICK`
+each name over the last on one line as it is searched, and `FILE`
+matches SEARCH against the names instead - a pattern the whole name
+matches, or an expression found in it. With its input redirected, by
+`<` or a pipe, Search reads that instead
+(`SEARCH/A,PATTERN/S,NONUM/S,REGEXP/S`); NIL:, the input of a command
+started in the background, is not read.
+
+A line longer than 1024 bytes is searched in pieces that overlap by half,
+a NUL ends a line as a newline does - so the texts in a program are
+found too -, a carriage return before a newline is left off, and a
+control character is printed as a dot. In quotes `*` is the shell's
+escape, so an expression's star is `**` there, and `*N` a newline, which
+a line has at either side for a text or a pattern. Ctrl-C stops the
+search and Ctrl-D leaves the file being read. Search ends with 0 when it
+found SEARCH, 5 when it did not and 20 on an error.
+
+```
+Search S: assign
+Search Work:src "fn \w+\(" REGEXP ALL
+Search SYS: #?.catalog FILE ALL
+List C: | Search "^\S**info\b" REGEXP NONUM
+```
+
 ## Command arguments
 
 A command reads its arguments with `ReadArgs(template, &argv, null)`.

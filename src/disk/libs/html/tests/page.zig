@@ -946,6 +946,58 @@ const ColourFont = struct {
     }
 };
 
+test "html: a field's pattern (1.42) judged by regexp.library: the whole value matched with the v flag, :invalid and no form sent where it does not match, each address of an email field with multiple, nothing asked by a pattern that does not compile or of a textarea" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const regexp_init = @import("../../regexp/regexp_init.zig");
+    const matcher = kexec.InitResident(kexec.SysBase, &regexp_init.regexp_library_tag, null) orelse return error.NoRegExp;
+    const regexp_lib: *exec.Library = @ptrCast(@alignCast(matcher));
+    defer _ = Rig.sys().RemLibrary(regexp_lib);
+
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0 } input, textarea { display: block; height: 10px }
+        \\div { height: 0 } :invalid + div { height: 10px }</style>
+        \\<form><input id=digits pattern="[0-9]{3}" value="12a"><div id=a></div>
+        \\<input id=whole pattern="[0-9]{3}" value="1234"><div id=b></div>
+        \\<input id=fits pattern="[0-9]{3}" value="123"><div id=c></div>
+        \\<input id=sets pattern="[[a-z]--[aeiou]]+" value="xyz"><div id=d></div>
+        \\<input id=vowel pattern="[[a-z]--[aeiou]]+" value="xaz"><div id=e></div>
+        \\<input id=broken pattern="(" value="x"><div id=f></div>
+        \\<input id=empty pattern="[0-9]+" value=""><div id=g></div>
+        \\<input id=mails type=email multiple pattern="[a-z]+@x[.]de" value="a@x.de, b@y.de"><div id=h></div>
+        \\<input id=mail type=email multiple pattern="[a-z]+@x[.]de" value="a@x.de,b@x.de"><div id=i></div>
+        \\<textarea id=area pattern="[0-9]+">abc</textarea><div id=j></div>
+        \\<button id=go>Go</button></form>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 200, 400));
+    // Each div tall where the field before it is not valid.
+    const cases = [_]struct { [*:0]const u8, i32 }{
+        .{ "a", 10 }, // 12a: not three digits
+        .{ "b", 10 }, // 1234: the whole value, not a part of it
+        .{ "c", 0 },
+        .{ "d", 0 }, // the v flag's difference of classes
+        .{ "e", 10 },
+        .{ "f", 0 }, // a pattern that does not compile asks nothing
+        .{ "g", 0 }, // nor of an empty value
+        .{ "h", 10 }, // the second address is not at x.de
+        .{ "i", 0 },
+        .{ "j", 0 }, // a textarea has no pattern
+    };
+    var box: graphics.Rect = .{};
+    for (cases) |case| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, case[0]).?, &box));
+        testing.expectEqual(case[1], box.max_y - box.min_y) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(case[0])});
+            return err;
+        };
+    }
+}
+
 test "html: glyphs in colour (1.7) painted in the palette the page asks - the font's first, its light or dark one, a palette of a rule's with a colour replaced" {
     var rig: Rig = undefined;
     try rig.init();

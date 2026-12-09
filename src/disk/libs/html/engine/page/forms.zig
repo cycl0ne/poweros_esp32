@@ -12,9 +12,12 @@
 //! `value`, `checked`, `selected`, a `<textarea>`'s text. A field's
 //! value here is the program's to set too (`SetFieldValue`).
 //!
-//! Not yet: `pattern` (a regular expression engine), the `:indeterminate`
-//! a script gives a checkbox, the values of the date and time fields
-//! checked as dates.
+//! A field's `pattern` is judged by the host's patterns
+//! (`seam.Patterns`): a page without them takes no `pattern` for a
+//! constraint.
+//!
+//! Not yet: the `:indeterminate` a script gives a checkbox, the values
+//! of the date and time fields checked as dates.
 
 const std = @import("std");
 const mem = std.mem;
@@ -24,6 +27,7 @@ const states = @import("../states.zig");
 const selects = @import("../selects.zig");
 const memory_mod = @import("../memory.zig");
 const fields = @import("fields.zig");
+const seam = @import("seam.zig");
 
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -68,6 +72,8 @@ pub const Forms = struct {
     mark_to: u32 = 0,
     /// The select whose list is open; none (`:open` matches it).
     picker: ?*const Node = null,
+    /// What judges a field's value by its `pattern`: the page's.
+    patterns: ?seam.Patterns = null,
 
     pub fn init(memory: Memory) Forms {
         return .{ .memory = memory };
@@ -471,9 +477,11 @@ pub const Validity = packed struct {
     step: bool = false,
     /// A number field's text that is no number.
     bad_input: bool = false,
+    /// A value its `pattern` does not match.
+    pattern_mismatch: bool = false,
 
     pub fn valid(v: Validity) bool {
-        return !(v.missing or v.type_mismatch or v.too_long or v.too_short or v.underflow or v.overflow or v.step or v.bad_input);
+        return !(v.missing or v.type_mismatch or v.too_long or v.too_short or v.underflow or v.overflow or v.step or v.bad_input or v.pattern_mismatch);
     }
 };
 
@@ -514,6 +522,11 @@ pub fn validity(forms: ?*const Forms, node: *const Node, scratch: *List(u8), mem
     if (text.len == 0) return v;
     if (mem.eql(u8, t, "email")) v.type_mismatch = !validEmails(text, tree.attribute(node, "multiple") != null);
     if (mem.eql(u8, t, "url")) v.type_mismatch = !validUrl(text);
+    if (oneOf(t, &.{ "text", "search", "url", "tel", "email", "password" })) if (tree.attributeValue(node, "pattern")) |pattern| {
+        if (forms) |used| if (used.patterns) |patterns| {
+            v.pattern_mismatch = !patternHolds(patterns, pattern, text, mem.eql(u8, t, "email") and tree.attribute(node, "multiple") != null);
+        };
+    };
     // Lengths count only where the user changed the value.
     // In UTF-16 code units, as Blink counts them (since 1.37).
     if (touched(forms, node) and oneOf(t, &.{ "text", "search", "url", "tel", "email", "password", "textarea" })) {
@@ -532,6 +545,19 @@ pub fn validity(forms: ?*const Forms, node: *const Node, scratch: *List(u8), mem
         }
     }
     return v;
+}
+
+/// Whether `text` is what `pattern` asks for: the whole of it, or of each
+/// address of a list of them by commas (`multiple`). A pattern that does
+/// not compile asks for nothing.
+fn patternHolds(patterns: seam.Patterns, pattern: []const u8, text: []const u8, multiple: bool) bool {
+    if (!multiple) return patterns.matches(pattern, text) orelse true;
+    var it = mem.splitScalar(u8, text, ',');
+    while (it.next()) |one| {
+        const address = mem.trim(u8, one, " \t\n\r\x0C");
+        if (!(patterns.matches(pattern, address) orelse true)) return false;
+    }
+    return true;
 }
 
 fn attrLength(node: *const Node, name: []const u8) ?u32 {
