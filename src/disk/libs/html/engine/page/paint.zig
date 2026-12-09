@@ -3912,8 +3912,20 @@ pub const Painter = struct {
         }.of;
         if (!after) {
             if (placeholder or c.at == c.anchor) return;
-            const a = @max(@min(c.at, c.anchor), low);
-            const z = @min(@max(c.at, c.anchor), to);
+            const lo = @min(c.at, c.anchor);
+            const hi = @max(c.at, c.anchor);
+            // The line break that ends the run marked: a space's width
+            // past its end, as Blink draws it (since 1.36).
+            const src = it.box.text;
+            if (lo <= to and hi > to and to < src.len and src[to] == '\n') {
+                const blank = p.layout.fonts.lengthIn(font, " ", text.spacing, column, text.rtl);
+                const edge = if (back) start - blank else start + length;
+                if (column != null) {
+                    try p.add(.{ .kind = .rect, .box = b, .x = text.x, .y = edge, .width = text.width, .height = blank, .colour = c.highlight });
+                } else try p.add(.{ .kind = .rect, .box = b, .x = edge, .y = text.y, .width = blank, .height = text.height, .colour = c.highlight });
+            }
+            const a = @max(lo, low);
+            const z = @min(hi, to);
             if (z <= a) return;
             const x0 = reach(p, ls, f, it, text, font, a, column, back, length);
             const x1 = reach(p, ls, f, it, text, font, z, column, back, length);
@@ -3923,6 +3935,9 @@ pub const Painter = struct {
             try p.add(.{ .kind = .rect, .box = b, .x = near, .y = text.y, .width = span, .height = text.height, .colour = c.highlight });
             return;
         }
+        // With text marked no caret is drawn, as Blink has it (since
+        // 1.36).
+        if (!placeholder and c.at != c.anchor) return;
         const at: u32 = if (placeholder) low else c.at;
         if (at < low or at > to) return;
         const st = b.style;

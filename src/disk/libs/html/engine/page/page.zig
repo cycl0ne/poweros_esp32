@@ -1532,6 +1532,13 @@ pub const Page = struct {
         return act.key(page, k);
     }
 
+    /// The text the pointer marks at (`x`, `y`), in 64ths, in the field
+    /// with the focus (`HTMLMF_*`, since 1.36): whether the caret or the
+    /// mark moved.
+    pub fn markField(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+        return act.markField(page, x, y, how);
+    }
+
     /// A field's value as the program reads it, into `out`; false for an
     /// element that is no field.
     pub fn fieldValue(page: *Page, node: *const Node, out: *List(u8)) Error!bool {

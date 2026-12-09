@@ -5002,3 +5002,148 @@ test "fields (1.35): a line of text and a text field of lines as long as Blink m
     const cjk = seam.Metrics{ .ascent = 0, .descent = 0, .zero = 473, .ideograph = 853, .average = 979, .widest = 3930, .units_per_em = 1000 };
     try testing.expectEqual(@as(i32, 74 * seam.unit), fields_mod.fieldLength(cjk, 853, 10, true));
 }
+
+/// Where a press lands a pixel into character `i` of a field drawn in a
+/// 10-pixel monospace font past a border of two: across it, or down it.
+fn charAt(r: page_mod.Rect, i: i32, down: bool) [2]i32 {
+    const along = (2 + 5 * i + 1) * seam.unit;
+    return if (down) .{ r.x + 5 * seam.unit, r.y + along } else .{ r.x + along, r.y + 5 * seam.unit };
+}
+
+fn expectMark(laid: *Laid, anchor: u32, caret: u32) !void {
+    try testing.expectEqual(anchor, laid.page.forms.anchor);
+    try testing.expectEqual(caret, laid.page.forms.caret);
+}
+
+test "text marked by the pointer (1.36): a drag from the press, past the field's end; a word by a second press - a colon and a full stop between letters ending one, between digits not -, grown by words; all of a line by a third; a key back to characters" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; width: 400px }</style>
+        \\<input id=q value="hello world, foo.bar 3.14 a:b">
+    , 600, 300);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    const r = laid.page.nodeBox(q).?;
+    // No field has the focus: nothing.
+    var at = charAt(r, 2, false);
+    try testing.expect(!try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD));
+    _ = try laid.page.activate(q, at[0], at[1]);
+    try expectMark(&laid, 2, 2);
+    // Dragged to the place before the ninth character, then past the
+    // field's end; again there, nothing moves.
+    at = charAt(r, 8, false);
+    try testing.expect(try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND));
+    try expectMark(&laid, 2, 8);
+    try testing.expect(try laid.page.markField(r.x + r.width + 50 * seam.unit, r.y + 40 * seam.unit, html_api.HTMLMF_EXTEND));
+    try expectMark(&laid, 2, 29);
+    try testing.expect(!try laid.page.markField(r.x + r.width + 50 * seam.unit, r.y + 40 * seam.unit, html_api.HTMLMF_EXTEND));
+    // A second press on "world"; dragged back into "hello", by words
+    // from its end; on into "foo" of "foo.bar".
+    at = charAt(r, 7, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 6, 11);
+    at = charAt(r, 1, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 11, 0);
+    at = charAt(r, 14, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 6, 16);
+    // "3.14" one word; "a:b" three.
+    at = charAt(r, 23, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 21, 25);
+    at = charAt(r, 26, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 26, 27);
+    at = charAt(r, 27, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 27, 28);
+    // The space after "hello" a word of its own.
+    at = charAt(r, 5, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 5, 6);
+    // A third press: all of it.
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
+    try expectMark(&laid, 0, 29);
+    // A key: the caret at the mark's end, a drag after it by characters.
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    at = charAt(r, 3, false);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 29, 3);
+    // A press: the caret there, the mark gone.
+    _ = try laid.page.activate(q, at[0], at[1]);
+    try expectMark(&laid, 3, 3);
+}
+
+test "text marked by the pointer (1.36): a textarea's paragraph with its line break, grown by paragraphs down and up; a word of it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } textarea { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; width: 200px; height: 60px }</style>
+        \\<textarea id=t>first line
+        \\second
+        \\third</textarea>
+    , 600, 300);
+    defer laid.deinit();
+    const t = byId(&laid, "t");
+    const r = laid.page.nodeBox(t).?;
+    const line = struct {
+        fn at(box: page_mod.Rect, i: i32, n: i32) [2]i32 {
+            return .{ box.x + (2 + 5 * i + 1) * seam.unit, box.y + (2 + 10 * n + 5) * seam.unit };
+        }
+    }.at;
+    var at = line(r, 2, 1);
+    _ = try laid.page.activate(t, at[0], at[1]);
+    try expectMark(&laid, 13, 13);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
+    try expectMark(&laid, 11, 18);
+    // Its line break drawn marked: a space's width past "second".
+    var newline: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == t and item.x == r.x + 32 * seam.unit and item.width == 5 * seam.unit) newline = item;
+    }
+    try testing.expect(newline != null);
+    // And no caret while text is marked.
+    for (laid.page.display.items()) |item| {
+        try testing.expect(!(item.kind == .rect and item.box.node == t and item.width == seam.unit));
+    }
+    at = line(r, 1, 2);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 11, 23);
+    at = line(r, 1, 0);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 18, 0);
+    at = line(r, 7, 0);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 6, 10);
+}
+
+test "text marked by the pointer (1.36): down a column - a drag, a word -; a password's whole value for a word and a line" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; display: block }
+        \\#v { writing-mode: vertical-rl; height: 200px }</style>
+        \\<input id=v value="down the column"><input id=p type=password value="ab cd">
+    , 600, 400);
+    defer laid.deinit();
+    const v = byId(&laid, "v");
+    const rv = laid.page.nodeBox(v).?;
+    var at = charAt(rv, 1, true);
+    _ = try laid.page.activate(v, at[0], at[1]);
+    try expectMark(&laid, 1, 1);
+    at = charAt(rv, 9, true);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_EXTEND);
+    try expectMark(&laid, 1, 9);
+    at = charAt(rv, 6, true);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 5, 8);
+    const p = byId(&laid, "p");
+    const rp = laid.page.nodeBox(p).?;
+    // Pressed past its bullets: the caret at its end, in "cd".
+    at = .{ rp.x + rp.width - 3 * seam.unit, rp.y + 5 * seam.unit };
+    _ = try laid.page.activate(p, at[0], at[1]);
+    try expectMark(&laid, 5, 5);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_WORD);
+    try expectMark(&laid, 0, 5);
+    _ = try laid.page.markField(at[0], at[1], html_api.HTMLMF_LINE);
+    try expectMark(&laid, 0, 5);
+}

@@ -45,6 +45,10 @@ pub const FieldState = struct {
     touched: bool = false,
 };
 
+/// What a mark in a text field grows by as the pointer drags it
+/// (`Forms.mark_unit`).
+pub const MarkUnit = enum { character, word, line };
+
 pub const Forms = struct {
     memory: Memory,
     fields: memory_mod.PointerMap(FieldState) = .{},
@@ -55,6 +59,13 @@ pub const Forms = struct {
     caret_field: ?*const Node = null,
     caret: u32 = 0,
     anchor: u32 = 0,
+    /// What the pointer last marked in it by (`MarkField`, since 1.36):
+    /// characters - a press, a key -, a word or a line, and the word or
+    /// the line it marked first, which a drag after it and a press with
+    /// Shift keep marked as they grow the mark by the same.
+    mark_unit: MarkUnit = .character,
+    mark_from: u32 = 0,
+    mark_to: u32 = 0,
     /// The select whose list is open; none (`:open` matches it).
     picker: ?*const Node = null,
 

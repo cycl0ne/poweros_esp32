@@ -12,6 +12,13 @@
 //! column the arrows are turned with it, and a press finds its place
 //! along it (since 1.32).
 //!
+//! The pointer marks text in the field with the focus (`MarkField`,
+//! since 1.36) as Blink's does: a drag or a press with Shift from where
+//! the mark is anchored to the point, a second press a word - Unicode's
+//! (UAX #29), with Blink's stops at a colon and at a full stop between
+//! letters -, a third its line of text or its paragraph; a drag after
+//! either grows the mark by whole words or paragraphs.
+//!
 //! Dialogs and popovers (HTML's §4.11.4, §6.12) are shown and hidden by
 //! the buttons that name them - `commandfor` with `command`
 //! (`show-modal`, `close`, `request-close`, `toggle-popover`,
@@ -49,6 +56,9 @@ const top_mod = @import("top.zig");
 const box_mod = @import("box.zig");
 const frame_mod = @import("frame.zig");
 const scrolling = @import("scrolling.zig");
+const unicode = @import("sdk").unicode;
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
+const utf8 = @import("sdk").utility.utf8;
 
 const Page = page_mod.Page;
 const Node = tree.Node;
@@ -450,6 +460,7 @@ fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
         page.forms.caret_field = n;
         page.forms.caret = @intCast(value.len);
         page.forms.anchor = if (by_keyboard and !isHtml(n, .textarea)) 0 else page.forms.caret;
+        page.forms.mark_unit = .character;
         return true;
     };
     page.forms.caret_field = null;
@@ -777,6 +788,8 @@ fn turnedKey(page: *Page, node: *const Node, code: u32) u32 {
 /// marked with Control-A. Whether that changed anything.
 fn edit(page: *Page, field: *const Node, code: u32, shift: bool, control_held: bool) Error!bool {
     const f = &page.forms;
+    // A key leaves what the pointer marked by (since 1.36).
+    f.mark_unit = .character;
     var value: List(u8) = .{};
     defer value.deinit(page.memory);
     try forms_mod.shownValue(f, field, &value, page.memory);
@@ -913,6 +926,133 @@ fn placeCaret(page: *Page, field: *const Node, x: i32, y: i32) void {
     page.forms.caret_field = field;
     page.forms.caret = @intCast(at);
     page.forms.anchor = page.forms.caret;
+    page.forms.mark_unit = .character;
+}
+
+// --- text marked by the pointer (since 1.36) --------------------------------------------
+
+/// The text marked in the field with the focus by the pointer at (`x`,
+/// `y`), in 64ths (`MarkField`): `how` `HTMLMF_EXTEND` - a drag, a press
+/// with Shift - takes the caret to the place nearest the point, the
+/// other end kept, by whole words or paragraphs after a second or a
+/// third press; `HTMLMF_WORD` marks the word there, `HTMLMF_LINE` all
+/// of a line of text, a textarea's paragraph. Whether the caret or the
+/// mark moved; the page laid out again where they did.
+pub fn markField(page: *Page, x: i32, y: i32, how: u32) Error!bool {
+    page.pending.clear();
+    const f = &page.forms;
+    const field = f.caret_field orelse return false;
+    if (page.user.focus != field) return false;
+    if (how != sdk_html.HTMLMF_EXTEND and how != sdk_html.HTMLMF_WORD and how != sdk_html.HTMLMF_LINE) return false;
+    const shown_at = offsetAt(page, field, x, y) orelse return false;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(f, field, &value, page.memory);
+    const text = value.items();
+    const at = valueOffset(text, isPassword(field), shown_at);
+    var caret: usize = @min(f.caret, text.len);
+    var anchor: usize = @min(f.anchor, text.len);
+    // The word or the paragraph first marked, where the value still
+    // holds it.
+    if (f.mark_unit != .character and f.mark_to > text.len) f.mark_unit = .character;
+    switch (how) {
+        sdk_html.HTMLMF_WORD, sdk_html.HTMLMF_LINE => {
+            const unit: forms_mod.MarkUnit = if (how == sdk_html.HTMLMF_WORD) .word else .line;
+            const r = unitAround(page.options.unicode_base, field, text, at, unit);
+            f.mark_unit = unit;
+            f.mark_from = @intCast(r[0]);
+            f.mark_to = @intCast(r[1]);
+            anchor = r[0];
+            caret = r[1];
+        },
+        else => switch (f.mark_unit) {
+            .character => caret = at,
+            .word, .line => {
+                // Grown from the one first marked by whole ones, its far
+                // end the anchor.
+                const r = unitAround(page.options.unicode_base, field, text, at, f.mark_unit);
+                if (r[0] >= f.mark_from) {
+                    anchor = f.mark_from;
+                    caret = @max(r[1], f.mark_to);
+                } else {
+                    anchor = f.mark_to;
+                    caret = @min(r[0], f.mark_from);
+                }
+            },
+        },
+    }
+    const changed = caret != f.caret or anchor != f.anchor;
+    f.caret = @intCast(caret);
+    f.anchor = @intCast(anchor);
+    _ = try finish(page, changed, NONE);
+    return changed;
+}
+
+/// The word or the paragraph of a field's value at `at`, as bytes from
+/// and to: all of a password's value, all of a line of text's.
+fn unitAround(ub: *UnicodeBase, field: *const Node, text: []const u8, at: usize, unit: forms_mod.MarkUnit) [2]usize {
+    if (isPassword(field)) return .{ 0, text.len };
+    return switch (unit) {
+        .character => .{ at, at },
+        .word => wordAround(ub, text, at),
+        .line => if (isHtml(field, .textarea)) paragraphAround(text, at) else .{ 0, text.len },
+    };
+}
+
+/// The word at `at` as a double press marks it: the piece of the text
+/// holding the character after `at` - before it at the end -, between
+/// Unicode's word bounds (UAX #29, unicode.library's `NextWordBreak`): a
+/// word, a run of spaces, a mark of punctuation, a line break. A colon ends a word and is one of its
+/// own, a full stop too but between digits, as Blink's rules have
+/// them: "example.com" is three, "3.14" one.
+fn wordAround(ub: *UnicodeBase, text: []const u8, at: usize) [2]usize {
+    if (text.len == 0) return .{ 0, 0 };
+    const char_at = if (at >= text.len) prevChar(text, text.len) else at;
+    var bounds: unicode.WordBreaker = .{ .text = text };
+    var b: usize = undefined;
+    var start: usize = 0;
+    while (ub.NextWordBreak(&bounds, &b)) {
+        if (b > char_at) return withinWord(ub, text, start, b, char_at);
+        start = b;
+    }
+    return .{ start, text.len };
+}
+
+/// The part of the word from `start` to `end` that holds `at`, cut at
+/// its colons and its full stops that stand not between two digits.
+fn withinWord(ub: *UnicodeBase, text: []const u8, start: usize, end: usize, at: usize) [2]usize {
+    var from = start;
+    var i = start;
+    while (i < end) {
+        const read = utf8.read(text[i..end]);
+        const next = i + read.length;
+        const stop = switch (read.char) {
+            ':', 0xFE55, 0xFF1A => true,
+            '.' => !(i > start and next < end and isDigit(ub, text, prevChar(text, i)) and isDigit(ub, text, next)),
+            else => false,
+        };
+        if (stop) {
+            if (at < i) return .{ from, i };
+            if (at < next) return .{ i, next };
+            from = next;
+        }
+        i = next;
+    }
+    return .{ from, end };
+}
+
+/// A digit, as Unicode's words have them: a decimal digit of any script
+/// (unicode.library's `CharClass`).
+fn isDigit(ub: *UnicodeBase, text: []const u8, at: usize) bool {
+    return ub.CharClass(utf8.read(text[at..]).char) == .digit;
+}
+
+/// A textarea's paragraph at `at`: from the line break before it to the
+/// one after it, that one with it.
+fn paragraphAround(text: []const u8, at: usize) [2]usize {
+    const from = if (mem.lastIndexOfScalar(u8, text[0..at], '\n')) |nl| nl + 1 else 0;
+    const to = if (mem.indexOfScalarPos(u8, text, at, '\n')) |nl| nl + 1 else text.len;
+    return .{ from, to };
 }
 
 fn isPassword(node: *const Node) bool {
@@ -969,6 +1109,10 @@ fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
                 nearest_gap = gap;
                 first = false;
             }
+            // A place inside a character of more than one byte - a
+            // password's bullet, an accented letter - is none (since
+            // 1.36).
+            if (step.end < ls.text.len and ls.text[step.end] & 0xC0 == 0x80) continue;
             const reach = fonts.lengthIn(font, ls.text[f.start..step.end], item.spacing, column, item.rtl);
             const gap: i32 = @intCast(@abs(want - reach));
             if (gap < nearest_gap) {

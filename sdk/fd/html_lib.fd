@@ -104,3 +104,7 @@ void AbortLayout(*html.Page page, bool abort)
 // The boxes that move drawn apart (since 1.20)
 /// True where the last SetNodeState, ActivateNode, PageKey or AnimatePage moved or faded only the page's boxes drawn apart as they move (HDPL_MOVING), and changed nothing HDPL_PAGE or HDPL_VIEWPORT draws: the pieces of the page a program keeps stay as they are; part is where those boxes were and are. False, part empty, where anything else changed.
 bool MovedPart(*html.Page page, *graphics.Rect part)
+
+// Text marked in a field by the pointer (since 1.36)
+/// In the text field with the focus, the caret taken to the character nearest (x, y) - a point beyond the field to its nearest edge -, as `how` says: HTMLMF_EXTEND the other end of the mark kept (a drag, a press with Shift), by whole words or paragraphs after either of the others; HTMLMF_WORD the word there marked (a second press); HTMLMF_LINE all of a line of text, a textarea's paragraph (a third press). What must be drawn again into `damage`; false where nothing moved, or no text field has the focus.
+bool MarkField(*html.Page page, i32 x, i32 y, u32 how, *graphics.Rect damage)

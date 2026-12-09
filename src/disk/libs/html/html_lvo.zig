@@ -53,6 +53,7 @@ const AnimatePage = @import("page/animatepage.zig").AnimatePage;
 const DrawPageTagList = @import("page/drawpagetaglist.zig").DrawPageTagList;
 const AbortLayout = @import("page/abortlayout.zig").AbortLayout;
 const MovedPart = @import("page/movedpart.zig").MovedPart;
+const MarkField = @import("page/markfield.zig").MarkField;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -116,6 +117,7 @@ const contract_files = [_][]const u8{
     @embedFile("page/drawpagetaglist.zig"),
     @embedFile("page/abortlayout.zig"),
     @embedFile("page/movedpart.zig"),
+    @embedFile("page/markfield.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -249,6 +251,10 @@ fn lvoMovedPart(base: *HTMLBase, page: *html.Page, part: *graphics.Rect) callcon
     return MovedPart(base, page, part);
 }
 
+fn lvoMarkField(base: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, damage: *graphics.Rect) callconv(.c) bool {
+    return MarkField(base, page, x, y, how, damage);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -295,6 +301,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoDrawPageTagList),
     vec(lvoAbortLayout),
     vec(lvoMovedPart),
+    vec(lvoMarkField),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
