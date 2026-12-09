@@ -5299,3 +5299,32 @@ test "baselines made up down a column (row 17's leftovers, 1.38): a grid item wi
     try expectRect(&laid, "ig", .{ l[0] + l[2] - 20 - 15, 10, 30, 30 });
     try expectRect(&laid, "if", .{ l[0] + l[2] - 20 - 15, 50, 30, 30 });
 }
+
+test "a box broken down columns (row 17's leftovers, 1.38): its background placed in its parts put end to end down the column, as across - the second part's gradient from as far above it as the first part is long" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 200px }
+        \\span { background: linear-gradient(red, blue) }</style>
+        \\<body><div>abcdef <span id=s>ghi jklmnop</span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    const s = byId(&laid, "s");
+    var parts: [2]paint.Item = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .effect or item.box.node != s or n == parts.len) continue;
+        parts[n] = item;
+        n += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), n);
+    // The first part at the first line's foot, the second from the top
+    // of the next line, to its left.
+    try testing.expect(parts[1].x < parts[0].x);
+    try testing.expectEqual(@as(i32, 0), px(parts[1].y));
+    const first = laid.page.fx.effects.items()[parts[0].effect].tiles;
+    const second = laid.page.fx.effects.items()[parts[1].effect].tiles;
+    try testing.expectEqual(@as(f32, 0), first.y);
+    try testing.expectEqual(-@as(f32, @floatFromInt(px(parts[0].height))), second.y);
+    // One gradient as long as both parts.
+    try testing.expectEqual(@as(f32, @floatFromInt(px(parts[0].height) + px(parts[1].height))), second.step_y);
+}

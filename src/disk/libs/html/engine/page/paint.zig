@@ -4067,7 +4067,7 @@ pub const Painter = struct {
                         const first = g.left_edge and at == from;
                         const last = g.right_edge and at + length == from + g.height;
                         const sides = if (up) [4]bool{ last, true, first, true } else [4]bool{ first, true, last, true };
-                        try p.decorate(b, fragmentStyle(b, g), cx + g.x, gy, g.width, length, sides, null);
+                        try p.decorate(b, fragmentStyle(b, g), cx + g.x, gy, g.width, length, sides, wholeDownOf(ls, index, cx + g.x, cy + (if (up) high - from - g.height else from)));
                     },
                     .atomic => if (!isLayer(b) or p.coverage != null) try p.atomically(b, x + b.x, y + b.y),
                     .out => {},
@@ -5035,6 +5035,25 @@ fn wholeOf(ls: *const box_mod.Lines, index: usize, x: i32, y: i32) ?Area {
         length += g.width;
     }
     return .{ .x = x - before, .y = y, .width = length, .height = f.height };
+}
+
+/// `wholeOf` for a fragment set down a column (`columnLines`), its part
+/// of the box at (`x`, `y`): the parts put end to end down the column,
+/// in the order they are read - also where the column is read up, as
+/// Blink puts them (`InlineBoxFragmentPainterBase`). Since 1.38.
+fn wholeDownOf(ls: *const box_mod.Lines, index: usize, x: i32, y: i32) ?Area {
+    const f = ls.fragments[index];
+    const b = ls.items[f.item].box;
+    const st = fragmentStyle(b, f);
+    if (st.background.image_count == 0 and st.effects.border_image.source.kind == .none) return null;
+    var before: i32 = 0;
+    var length: i32 = 0;
+    for (ls.fragments, 0..) |g, at| {
+        if (g.kind != .box or ls.items[g.item].box != b) continue;
+        if (at < index) before += g.height;
+        length += g.height;
+    }
+    return .{ .x = x, .y = y - before, .width = f.width, .height = length };
 }
 
 /// Where the grid's line left of column `c` is across the table box.
