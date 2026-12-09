@@ -51,6 +51,8 @@ const DosBase = sdk.interface.dos.DosBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
 const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
 const VectorBase = sdk.interface.vector.VectorBase;
+const RegExpBase = sdk.interface.regexp.RegExpBase;
+const regexp = sdk.regexp;
 const TimerBase = sdk.interface.timer.TimerBase;
 const timer = sdk.devices.timer;
 const vector = sdk.vector;
@@ -158,6 +160,14 @@ pub const Held = struct {
     /// where it cannot be.
     vb: ?*VectorBase = null,
     vb_tried: bool = false,
+    /// regexp.library, opened for the first field with a `pattern`;
+    /// null before, and where it cannot be. Its patterns compiled, the
+    /// last few, kept with their sources, one that does not compile too;
+    /// both under `lazy`.
+    rb: ?*RegExpBase = null,
+    rb_tried: bool = false,
+    patterns: [most_patterns]Pattern = @splat(.{}),
+    patterns_next: u32 = 0,
     /// Held a moment while what a drawing makes the first time it needs
     /// it is made - vector.library opened, a picture turned (1.23):
     /// several tasks may draw the page at once.
@@ -282,6 +292,8 @@ pub fn openLibraries(h: *Held) bool {
 
 pub fn closeLibraries(h: *Held) void {
     const sys = h.hb.sys_base;
+    for (&h.patterns) |*kept| forgetPattern(h, kept);
+    if (h.rb) |rb| sys.CloseLibrary(rb.lib());
     if (h.vb) |vb| sys.CloseLibrary(@ptrCast(@alignCast(vb)));
     if (h.tsb) |tsb| sys.CloseLibrary(@ptrCast(@alignCast(tsb)));
     if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
@@ -1518,6 +1530,83 @@ fn measurePath(context: *anyopaque, data: []const u8, distance: f32, share: bool
     const h: *Held = @ptrCast(@alignCast(context));
     const vb = vectorOf(h) orelse return null;
     return seam.measureWith(vb, data, distance, share, closed);
+}
+
+/// The fields' `pattern`s, judged by regexp.library: none where it
+/// cannot be opened.
+pub fn patterns(h: *Held) seam.Patterns {
+    return .{ .context = h, .vtable = &patterns_vtable };
+}
+
+const patterns_vtable = seam.Patterns.VTable{ .matches = matchPattern };
+
+/// The patterns a page keeps compiled: a form's fields are judged again
+/// each time it is styled.
+pub const most_patterns = 8;
+
+/// A field's pattern compiled, with the source it was compiled from;
+/// `re` null for one that does not compile.
+pub const Pattern = struct {
+    source: ?[]u8 = null,
+    length: usize = 0,
+    re: ?*regexp.RegExp = null,
+};
+
+/// Whether the whole of `text` matches `pattern`, compiled as a field's
+/// is: with the `v` flag, as `^(?:pattern)$`. Null where it does not
+/// compile, or regexp.library cannot be opened.
+fn matchPattern(context: *anyopaque, pattern: []const u8, text: []const u8) ?bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const sys = h.hb.sys_base;
+    sys.ObtainSemaphore(&h.lazy);
+    defer sys.ReleaseSemaphore(&h.lazy);
+    const rb = regexpOf(h) orelse return null;
+    const re = compiledPattern(h, rb, pattern) orelse return null;
+    const answer = rb.MatchRegExp(re, text.ptr, text.len, 0, null, 0);
+    if (answer < 0) return null;
+    return answer == 1;
+}
+
+/// regexp.library, opened the first time a field's pattern is judged.
+fn regexpOf(h: *Held) ?*RegExpBase {
+    if (h.rb_tried) return h.rb;
+    h.rb_tried = true;
+    const lib = h.hb.sys_base.OpenLibrary(regexp.REGEXPNAME, 1) orelse return null;
+    h.rb = @ptrCast(lib);
+    return h.rb;
+}
+
+/// `pattern` compiled: one the page keeps, or compiled now and kept in
+/// place of the one kept longest. Null where it does not compile. Sticky
+/// as well, which `^` makes no other: the match is tried at the start
+/// alone.
+fn compiledPattern(h: *Held, rb: *RegExpBase, pattern: []const u8) ?*regexp.RegExp {
+    for (&h.patterns) |*kept| {
+        if (kept.source) |source| if (mem.eql(u8, source[0..kept.length], pattern)) return kept.re;
+    }
+    const memory = _base.memoryOf(h.hb);
+    const open = "^(?:";
+    const close = ")$";
+    const wrapped = memory.alloc(u8, open.len + pattern.len + close.len) orelse return null;
+    defer memory.free(u8, wrapped);
+    @memcpy(wrapped[0..open.len], open);
+    @memcpy(wrapped[open.len..][0..pattern.len], pattern);
+    @memcpy(wrapped[open.len + pattern.len ..], close);
+    // The source kept with a byte more, so that an empty one is kept too.
+    const source = memory.alloc(u8, pattern.len + 1) orelse return null;
+    @memcpy(source[0..pattern.len], pattern);
+    const re = rb.CompileRegExp(wrapped.ptr, wrapped.len, regexp.REGEXPF_UNICODESETS | regexp.REGEXPF_STICKY, null);
+    const slot = &h.patterns[h.patterns_next];
+    h.patterns_next = (h.patterns_next + 1) % most_patterns;
+    forgetPattern(h, slot);
+    slot.* = .{ .source = source, .length = pattern.len, .re = re };
+    return re;
+}
+
+fn forgetPattern(h: *Held, kept: *Pattern) void {
+    if (kept.re) |re| h.rb.?.FreeRegExp(re);
+    if (kept.source) |source| _base.memoryOf(h.hb).free(u8, source);
+    kept.* = .{};
 }
 
 /// datatypes.library, opened the first time a page wants it.

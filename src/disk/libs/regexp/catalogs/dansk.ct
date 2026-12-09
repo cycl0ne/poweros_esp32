@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language dansk
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Danish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+ingen hukommelse
+MSG_BREAK
+stoppet
+MSG_END
+mønsteret slutter inde i en escape, en klasse eller en gruppe
+MSG_ESCAPE
+en escape, der ikke står for noget
+MSG_CLASS
+et tegn eller en operation, som en klasse ikke kan have der
+MSG_RANGE
+et klasseinterval, der slutter før det begynder, eller har en klasse i en ende
+MSG_STRINGS
+strenge i en omvendt klasse
+MSG_PROPERTY
+ingen sådan Unicode-egenskab, eller ingen mængder i denne ROM
+MSG_REPEAT
+en kvantor uden noget at gentage
+MSG_COUNT
+et antal, der ikke er skrevet helt, eller slutter under sin begyndelse
+MSG_SYNTAX
+en kantet parentes eller tuborgklamme, der står alene
+MSG_GROUP
+"(?" efterfulgt af intet, som en gruppe begynder med
+MSG_MODIFIER
+modifikatorer gentaget, manglende, eller både tilføjet og fjernet
+MSG_NAME
+et gruppenavn, der ikke er et navn, bruges to gange eller ikke navngiver nogen gruppe
+MSG_BACKREF
+en tilbagereference ud over grupperne
+MSG_GROUPS
+mere end 255 grupper
+MSG_NESTING
+grupper eller klasser for dybt inden i hinanden
+MSG_PAREN
+en parentes uden sin partner
+MSG_QUANTIFIERS
+kvantorer for dybt inden i hinanden
+MSG_BRACE
+"\\p" eller "\\q" uden sine tuborgklammer
+MSG_SIZE
+mønsteret er for stort
+MSG_UNKNOWN
+mønsteret mislykkedes (%d)

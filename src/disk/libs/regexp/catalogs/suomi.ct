@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language suomi
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Finnish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+muisti ei riitä
+MSG_BREAK
+pysäytetty
+MSG_END
+kuvio päättyy koodinvaihdon, luokan tai ryhmän sisään
+MSG_ESCAPE
+koodinvaihto, joka ei tarkoita mitään
+MSG_CLASS
+merkki tai operaatio, jota luokassa ei voi olla siinä
+MSG_RANGE
+luokan väli, joka päättyy ennen alkuaan tai jonka päässä on luokka
+MSG_STRINGS
+merkkijonoja käänteisessä luokassa
+MSG_PROPERTY
+tällaista Unicode-ominaisuutta ei ole, tai tässä ROMissa ei ole joukkoja
+MSG_REPEAT
+kvanttori, jolla ei ole mitään toistettavaa
+MSG_COUNT
+lukumäärä, jota ei ole kirjoitettu kokonaan tai joka päättyy alkuaan pienempään
+MSG_SYNTAX
+yksinään oleva hakasulje tai aaltosulje
+MSG_GROUP
+"(?", jonka perässä ei ole mitään, millä ryhmä alkaa
+MSG_MODIFIER
+määreet toistettu, puuttuvat tai sekä lisätty että poistettu
+MSG_NAME
+ryhmän nimi, joka ei kelpaa, on käytössä kahdesti tai ei nimeä mitään ryhmää
+MSG_BACKREF
+takaisinviittaus ryhmien ulkopuolelle
+MSG_GROUPS
+yli 255 ryhmää
+MSG_NESTING
+ryhmiä tai luokkia liian syvällä toistensa sisällä
+MSG_PAREN
+sulje ilman pariaan
+MSG_QUANTIFIERS
+kvanttoreita liian syvällä toistensa sisällä
+MSG_BRACE
+"\\p" tai "\\q" ilman aaltosulkeitaan
+MSG_SIZE
+kuvio on liian suuri
+MSG_UNKNOWN
+kuvio epäonnistui (%d)

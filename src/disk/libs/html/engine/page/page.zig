@@ -116,6 +116,9 @@ pub const Options = struct {
     /// What measures the paths boxes are moved along (`offset-path`);
     /// none, and they are moved along a ray alone.
     paths: ?seam.Paths = null,
+    /// What judges a field's value by its `pattern`; none, and no
+    /// `pattern` is a constraint.
+    patterns: ?seam.Patterns = null,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -324,6 +327,7 @@ pub const Page = struct {
             .pictures = .{ .memory = memory, .seam = options.pictures },
             .forms = forms_mod.Forms.init(memory),
         };
+        page.forms.patterns = options.patterns;
         page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();

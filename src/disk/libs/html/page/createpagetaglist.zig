@@ -184,6 +184,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .pictures = _page.pictures(h),
         .files = _page.files(h),
         .paths = _page.paths(h),
+        .patterns = _page.patterns(h),
         .seconds = _page.seconds(h),
     }) catch {
         undo(h);

@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language turkce
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Turkish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+bellek yok
+MSG_BREAK
+durduruldu
+MSG_END
+desen bir kaçış dizisinin, bir sınıfın ya da bir grubun içinde bitiyor
+MSG_ESCAPE
+hiçbir şeyi karşılamayan bir kaçış dizisi
+MSG_CLASS
+bir sınıfın orada bulunduramayacağı bir karakter ya da işlem
+MSG_RANGE
+başlamadan biten ya da bir ucunda sınıf olan bir sınıf aralığı
+MSG_STRINGS
+ters çevrilmiş bir sınıfta dizgiler
+MSG_PROPERTY
+böyle bir Unicode özelliği yok ya da bu ROM'da kümeler yok
+MSG_REPEAT
+yinelenecek hiçbir şeyi olmayan bir niceleyici
+MSG_COUNT
+tam yazılmamış ya da başlangıcının altında biten bir sayı
+MSG_SYNTAX
+tek başına duran bir köşeli ya da süslü ayraç
+MSG_GROUP
+ardından bir grubun başlayabileceği hiçbir şey gelmeyen "(?"
+MSG_MODIFIER
+yinelenen, eksik ya da hem eklenip hem çıkarılan değiştiriciler
+MSG_NAME
+ad olmayan, iki kez kullanılan ya da hiçbir grubu adlandırmayan bir grup adı
+MSG_BACKREF
+grupların ötesine bir geri başvuru
+MSG_GROUPS
+255'ten fazla grup
+MSG_NESTING
+iç içe fazla derin gruplar ya da sınıflar
+MSG_PAREN
+eşi olmayan bir ayraç
+MSG_QUANTIFIERS
+iç içe fazla derin niceleyiciler
+MSG_BRACE
+süslü ayraçları olmadan "\\p" ya da "\\q"
+MSG_SIZE
+desen çok büyük
+MSG_UNKNOWN
+desen başarısız oldu (%d)

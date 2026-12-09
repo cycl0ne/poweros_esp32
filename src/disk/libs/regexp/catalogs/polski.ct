@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language polski
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Polish: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+brak pamięci
+MSG_BREAK
+przerwano
+MSG_END
+wzorzec kończy się wewnątrz sekwencji ucieczki, klasy lub grupy
+MSG_ESCAPE
+sekwencja ucieczki, która nic nie oznacza
+MSG_CLASS
+znak lub operacja, których klasa nie może tam mieć
+MSG_RANGE
+zakres klasy, który kończy się przed swoim początkiem lub ma klasę na końcu
+MSG_STRINGS
+ciągi w odwróconej klasie
+MSG_PROPERTY
+nie ma takiej właściwości Unicode lub w tym ROM-ie nie ma zbiorów
+MSG_REPEAT
+kwantyfikator bez niczego do powtórzenia
+MSG_COUNT
+liczba powtórzeń zapisana niecałkowicie lub kończąca się poniżej początku
+MSG_SYNTAX
+samotny nawias kwadratowy lub klamrowy
+MSG_GROUP
+"(?", po którym nie ma nic, czym zaczyna się grupa
+MSG_MODIFIER
+modyfikatory powtórzone, brakujące albo jednocześnie dodane i usunięte
+MSG_NAME
+nazwa grupy, która nie jest nazwą, jest użyta dwa razy lub nie nazywa żadnej grupy
+MSG_BACKREF
+odwołanie wsteczne poza grupy
+MSG_GROUPS
+więcej niż 255 grup
+MSG_NESTING
+grupy lub klasy zagnieżdżone zbyt głęboko
+MSG_PAREN
+nawias bez swojej pary
+MSG_QUANTIFIERS
+kwantyfikatory zagnieżdżone zbyt głęboko
+MSG_BRACE
+"\\p" lub "\\q" bez nawiasów klamrowych
+MSG_SIZE
+wzorzec jest za duży
+MSG_UNKNOWN
+wzorzec się nie powiódł (%d)

@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language nederlands
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Dutch: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+geen geheugen
+MSG_BREAK
+gestopt
+MSG_END
+het patroon eindigt binnen een escape, een klasse of een groep
+MSG_ESCAPE
+een escape die nergens voor staat
+MSG_CLASS
+een teken of een bewerking die een klasse daar niet kan hebben
+MSG_RANGE
+een klassebereik dat eindigt voordat het begint, of een klasse als grens heeft
+MSG_STRINGS
+tekenreeksen in een omgekeerde klasse
+MSG_PROPERTY
+geen Unicode-eigenschap met die naam, of geen verzamelingen in deze ROM
+MSG_REPEAT
+een kwantor zonder iets om te herhalen
+MSG_COUNT
+een aantal dat niet volledig geschreven is, of onder zijn begin eindigt
+MSG_SYNTAX
+een los vierkant haakje of een losse accolade
+MSG_GROUP
+"(?" gevolgd door niets waarmee een groep begint
+MSG_MODIFIER
+modifiers herhaald, ontbrekend, of tegelijk toegevoegd en weggenomen
+MSG_NAME
+een groepsnaam die geen naam is, twee keer gebruikt wordt, of geen groep noemt
+MSG_BACKREF
+een terugverwijzing voorbij de groepen
+MSG_GROUPS
+meer dan 255 groepen
+MSG_NESTING
+groepen of klassen te diep in elkaar
+MSG_PAREN
+een haakje zonder zijn partner
+MSG_QUANTIFIERS
+kwantoren te diep in elkaar
+MSG_BRACE
+"\\p" of "\\q" zonder zijn accolades
+MSG_SIZE
+het patroon is te groot
+MSG_UNKNOWN
+het patroon is mislukt (%d)
