@@ -5426,3 +5426,30 @@ test "a vertical-rl scroller laid out again at another size (row 17's leftovers,
     const back = laid.page.nodeScroll(s).?;
     try testing.expectEqual(back.most_x, back.x);
 }
+
+test "a table cell with content but no line on its row's baseline at the bottom of its content, as Chrome has it (row 17's leftovers, 1.38); one of white space alone not; a vertical-rl table's alike" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } table { border-spacing: 0 } td { padding: 0; vertical-align: baseline } .b { width: 20px; height: 40px }</style>
+        \\<body><table id=t1><tr><td><div class=b id=a1></div></td><td><div class=b id=b1 style="height: 60px"></div></td></tr></table>
+        \\<table id=t2><tr><td><div class=b id=a2 style="height: 10px"></div></td><td style="padding-top: 30px"><div id=e2></div></td><td style="padding-top: 50px"> </td></tr></table>
+        \\<div style="writing-mode: vertical-rl; width: 100px; height: 100px"><table id=t3><tr><td><div class=b id=a3 style="width: 10px"></div></td><td><div class=b id=b3 style="width: 40px"></div></td></tr></table></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // Neither cell has a line: the row's baseline is the lower bottom of
+    // content, the other cell's content moved down to it.
+    try expectRect(&laid, "t1", .{ 0, 0, 40, 60 });
+    try expectRect(&laid, "a1", .{ 0, 20, 20, 40 });
+    try expectRect(&laid, "b1", .{ 20, 0, 20, 60 });
+    // An empty block is content: its cell's baseline the bottom of its
+    // padding, 30 down. White space alone is not, its 50 of padding
+    // left out of the baseline.
+    try expectRect(&laid, "t2", .{ 0, 60, 20, 50 });
+    try expectRect(&laid, "a2", .{ 0, 80, 20, 10 });
+    try expectRect(&laid, "e2", .{ 20, 90, 0, 0 });
+    // Down a vertical-rl row the bottom of content is its left: the
+    // narrower cell's moved left to the wider's.
+    try expectRect(&laid, "t3", .{ 60, 110, 40, 80 });
+    try expectRect(&laid, "a3", .{ 60, 110, 10, 40 });
+    try expectRect(&laid, "b3", .{ 60, 150, 40, 40 });
+}
