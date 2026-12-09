@@ -76,6 +76,7 @@ const forms_mod = @import("forms.zig");
 const shape_mod = @import("shape.zig");
 const motion = @import("motion.zig");
 const emphasis = @import("emphasis.zig");
+const ruby = @import("ruby.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -2056,6 +2057,10 @@ pub const Painter = struct {
     /// 2D one -, and whether it is turned away with
     /// `backface-visibility: hidden`. None for none.
     pub fn placedOf(p: *Painter, box: *const Box) Placed {
+        // A ruby's annotation, an inline block only as it is laid out,
+        // is not transformable (CSS Transforms 1's 3: not atomic), since
+        // 1.39.
+        if (box.flags.ruby_annotation or box.flags.ruby_inter) return .{};
         const m = p.depthOf(box, false) orelse return .{ .matrix = p.transformOf(box) };
         // One that cannot be undone - `scale3d(2, 2, 0)` - is not drawn
         // (CSS Transforms 1's 6).
@@ -4161,7 +4166,7 @@ pub const Painter = struct {
         const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, false);
         if (!g.tab and text.len > 0) try p.addText(st, run);
-        if (!g.tab) try p.emphasisMarks(b, st, face, text, spacing, g.rtl(), 0, 0, 0, false);
+        if (!g.tab) try p.emphasisMarks(b, st, face, text, spacing, g.rtl(), 0, 0, 0, false, index);
         if (caret) |c| try p.fieldMarks(b, ls, g, run, c, true);
         p.coverage_lines = p.coverage != null;
         defer p.coverage_lines = false;
@@ -4232,7 +4237,7 @@ pub const Painter = struct {
         if (p.coverage == null) try p.textShadows(b, st, run, true, drawn, strip, point, length, g.first_line);
         if (text.len > 0) try p.addText(st, run);
         if (squeezed) try p.add(.{ .kind = .ungroup, .box = b, .x = 0, .y = 0 });
-        try p.emphasisMarks(b, st, face, text, .{}, rtl, 0, 0, 0, true);
+        try p.emphasisMarks(b, st, face, text, .{}, rtl, 0, 0, 0, true, null);
         p.coverage_lines = p.coverage != null;
         defer p.coverage_lines = false;
         try p.decorations(b, face, strip, point, length, g.first_line);
@@ -4283,34 +4288,54 @@ pub const Painter = struct {
     /// from right to left where `rtl`. A mark centred on each cluster
     /// that gets one, in the band on the side `text-emphasis-position`
     /// names - centred on its glyphs, the letter spacing after them
-    /// left out -; standing upright in a column. A text combined
-    /// (`whole`, since 1.34) gets one, on its middle, as one glyph does.
-    fn emphasisMarks(p: *Painter, b: *const Box, st: *const css.Style, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, rtl: bool, x: i32, baseline: i32, width: i32, whole: bool) Error!void {
+    /// left out -; standing upright in a column, beside a sideways text
+    /// turned with it as Blink draws them (since 1.39). Beside a ruby's
+    /// base, past its annotations on that side (`index` the text's
+    /// fragment of its block's lines, `ruby.reach`, since 1.39). A text
+    /// combined (`whole`, since 1.34) gets one, on its middle, as one
+    /// glyph does.
+    fn emphasisMarks(p: *Painter, b: *const Box, st: *const css.Style, face: *const box_mod.Face, text: []const u8, spacing: seam.Spacing, rtl: bool, x: i32, baseline: i32, width: i32, whole: bool, index: ?u32) Error!void {
         const mark = emphasis.markOf(p.layout.unicode_base, st) orelse return;
         const colour = colourOf(st, st.text.text_emphasis_colour);
         if (colour >> 24 == 0 and p.coverage == null) return;
-        const block = (p.line_block orelse return).box;
+        const lb = p.line_block orelse return;
+        const block = lb.box;
         const fonts = p.layout.fonts;
         const mf = try p.layout.variant(st.font, .mark);
         const over = emphasis.overSide(st, block.style.text.writing_mode, b.node);
         const band = emphasis.room(st);
         const run = p.column_run;
-        const upright = seam.Orientation.upright;
-        const ms = if (run != null) upright.sides(&mf.metrics) else [2]i32{ mf.metrics.ascent, mf.metrics.descent };
+        const turned: ?seam.Orientation = if (run) |r| (if (r.orientation.central()) .upright else r.orientation) else null;
+        const ms = if (turned) |o| o.sides(&mf.metrics) else [2]i32{ mf.metrics.ascent, mf.metrics.descent };
         const inner = emphasis.inset(band, ms[0], ms[1]);
-        const long = fonts.lengthIn(mf.font, mark, .{}, if (run != null) upright else null, false);
+        const long = fonts.lengthIn(mf.font, mark, .{}, turned, false);
+        const toward_right = if (run) |r| over == r.right else false;
+        const beyond = if (index) |i| (if (block.lines) |ls| ruby.reach(ls, i, over, toward_right) else null) else null;
         var item = Item{ .kind = .text, .box = b, .x = 0, .y = 0, .colour = colour, .font = mf.font, .text = mark };
         // The line the marks stand on: across, a baseline; down a
-        // column, the middle line of their strip.
+        // column, the middle line of their strip - a sideways one's
+        // turned baseline.
         if (run) |r| {
             const s: i32 = if (r.right) 1 else -1;
-            item.baseline = if (over) r.point + s * (r.over + band - inner) else r.point - s * (r.under + inner);
+            var reach_over = r.over;
+            var reach_under = r.under;
+            if (beyond) |e| {
+                const d = s * (lb.x + block.border[left] + block.padding[left] + e - r.point);
+                if (over) reach_over = @max(reach_over, d) else reach_under = @max(reach_under, -d);
+            }
+            item.baseline = if (over) r.point + s * (reach_over + band - inner) else r.point - s * (reach_under + inner);
             item.x = item.baseline - (if (r.right) ms[1] else ms[0]);
             item.width = ms[0] + ms[1];
             item.height = long;
-            item.column = @intFromEnum(upright);
+            item.column = @intFromEnum(turned.?);
         } else {
-            item.baseline = if (over) baseline - face.metrics.ascent - band + inner else baseline + face.metrics.descent + inner;
+            var over_edge = baseline - face.metrics.ascent;
+            var under_edge = baseline + face.metrics.descent;
+            if (beyond) |e| {
+                const at = lb.y + block.border[top] + block.padding[top] + e;
+                if (over) over_edge = @min(over_edge, at) else under_edge = @max(under_edge, at);
+            }
+            item.baseline = if (over) over_edge - band + inner else under_edge + inner;
             item.y = item.baseline - ms[0];
             item.width = long;
             item.height = ms[0] + ms[1];
@@ -4545,7 +4570,7 @@ pub const Painter = struct {
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
                         // A tab is room, with the text's lines across it.
                         if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
-                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx + fx, ly + f.y, width, false);
+                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx + fx, ly + f.y, width, false, @intCast(index));
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;

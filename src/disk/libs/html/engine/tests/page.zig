@@ -5518,3 +5518,126 @@ test "a subgrid's edge in its edge track where only an item spanning more reache
     try expectRect(&laid, "b", .{ 7, 5, 100, 5 });
     try expectRect(&laid, "c", .{ 107, 5, 40, 5 });
 }
+
+// Ruby down a column (row 17's D in columns, since 1.39): the test font's
+// characters 8 pixels long down a column at 16, 4 at an annotation's 8;
+// its line of 16 split 8 and 8 about the column's middle line.
+
+test "ruby down a column (row 17): an annotation right of its base in vertical-rl and vertical-lr, left of it under, as long as the base; the line grown by it; hit and in the page's text" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px/16px x } div { height: 100px; float: left }
+        \\#rl, #u { writing-mode: vertical-rl } #lr { writing-mode: vertical-lr } #u { ruby-position: under }</style>
+        \\<body><div id=rl><ruby>abcd<rt id=t>xy</rt></ruby></div><div id=lr><ruby>abcd<rt id=t2>xy</rt></ruby></div><div id=u><ruby>abcd<rt id=v>xy</rt></ruby></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The line 8 wider for the annotation, at its right: over the
+    // base's strip of 16.
+    try expectRect(&laid, "rl", .{ 0, 0, 24, 100 });
+    try expectRect(&laid, "t", .{ 16, 0, 8, 32 });
+    // vertical-lr: over is the right too.
+    try expectRect(&laid, "lr", .{ 24, 0, 24, 100 });
+    try expectRect(&laid, "t2", .{ 40, 0, 8, 32 });
+    // Under: at the left.
+    try expectRect(&laid, "u", .{ 48, 0, 24, 100 });
+    try expectRect(&laid, "v", .{ 48, 0, 8, 32 });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("abcdxy\nabcdxy\nabcdxy", out.items());
+    const hit = laid.page.hit(20 * 64, 6 * 64).?;
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t")), hit.node);
+    try testing.expectEqual(@as(?*const Node, byId(&laid, "t").first.?), hit.place.node);
+}
+
+test "ruby (row 17): emphasis marks past the annotations on their side, the line grown for them; levels stacked in order, a spanning one among them; a <br> in a ruby nothing" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=e style="text-emphasis: dot"><ruby>ab<rt id=t>x</rt></ruby></div>
+        \\<div><ruby><rb>a</rb><rb>b</rb><rtc id=s>xyz</rtc><rtc><rt id=r1>x</rt><rt id=r2>y</rt></rtc></ruby></div>
+        \\<div id=br><ruby>a<br>b<rt>x</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The annotation 8 over the base's 13 above its baseline, the marks'
+    // band of 8 past it: the line 16 + 8 + 8 high.
+    try expectRect(&laid, "e", .{ 0, 0, 400, 32 });
+    try expectRect(&laid, "t", .{ 0, 8, 16, 8 });
+    var room: [16]paint.Item = undefined;
+    var marks: usize = 0;
+    for (textItems(&laid, &room)) |item| {
+        if (!mem.eql(u8, item.text, "\u{2022}")) continue;
+        marks += 1;
+        // In the band over the annotation's top, its line 8 high.
+        try testing.expect(item.baseline <= 8 * 64);
+    }
+    try testing.expectEqual(@as(usize, 2), marks);
+    // The spanning rtc, the first level, on the bases; the rt of the
+    // second over it.
+    try expectRect(&laid, "s", .{ 0, 40, 16, 8 });
+    try expectRect(&laid, "r1", .{ 0, 32, 8, 8 });
+    try expectRect(&laid, "r2", .{ 8, 32, 8, 8 });
+    // No line broken at the <br>: one line.
+    try expectRect(&laid, "br", .{ 0, 64, 400, 24 });
+}
+
+test "ruby (row 17): an inter-character annotation set down a column right of its base, on the line, centred on the base" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<div id=d><ruby style="ruby-position: inter-character"><rb id=b>ab</rb><rt id=t>xy</rt></ruby><span id=c>c</span></div>
+        \\<div id=v style="writing-mode: vertical-rl; height: 100px"><ruby style="ruby-position: inter-character">ab<rt id=o>xy</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    // As wide as its line of 8, as long as its two characters of 4: its
+    // middle on the base's content box's, 5 over the baseline at 13.
+    try expectRect(&laid, "b", .{ 0, 0, 16, 16 });
+    try expectRect(&laid, "t", .{ 16, 4, 8, 8 });
+    try expectRect(&laid, "c", .{ 24, 0, 8, 16 });
+    // In a vertical ruby, over: right of the base.
+    try expectRect(&laid, "o", .{ 16, 16, 8, 16 });
+}
+
+test "br clear and other writing modes (row 17): a <br clear> puts the line after it below the floats, and the block past them where it ends its last line; an inline box of another writing mode an inline block" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } .f { float: left; width: 10px; height: 50px }</style>
+        \\<div><div class=f></div>a<br clear=left><span id=b>b</span></div>
+        \\<div id=o><div class=f></div>a<br clear=all></div>
+        \\<div style="height: 100px"><span id=v style="writing-mode: vertical-rl">ab</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "b", .{ 0, 50, 8, 16 });
+    try expectRect(&laid, "o", .{ 0, 66, 400, 50 });
+    // Set down a column of its own: as wide as its line, as long as its
+    // two characters.
+    const v = try laid.rectOf("v");
+    try testing.expectEqual(@as(i32, 16), v[2]);
+    try testing.expectEqual(@as(i32, 16), v[3]);
+}
+
+test "ruby (row 17): a level's annotations flush over bases of other sizes; an annotation not transformed; one past the first line out of its style" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } #f::first-line { color: red }</style>
+        \\<div><ruby><rb style="font-size: 32px">a</rb><rb>b</rb><rt id=t1>x</rt><rt id=t2>y</rt></ruby></div>
+        \\<div><ruby>a<rt id=r style="transform: translateX(50px)">x</rt></ruby></div>
+        \\<div id=f>c<br><ruby>d<rt>q</rt></ruby></div>
+    , 400, 300);
+    defer laid.deinit();
+    const t1 = try laid.rectOf("t1");
+    const t2 = try laid.rectOf("t2");
+    try testing.expectEqual(t1[1], t2[1]);
+    try testing.expect(groupMatrix(&laid, byId(&laid, "r")) == null);
+    var room: [32]paint.Item = undefined;
+    var first: u32 = 0;
+    var base: u32 = 1;
+    var annotation: u32 = 2;
+    for (textItems(&laid, &room)) |item| {
+        if (mem.eql(u8, item.text, "c")) first = item.colour;
+        if (mem.eql(u8, item.text, "d")) base = item.colour;
+        if (mem.eql(u8, item.text, "q")) annotation = item.colour;
+    }
+    try testing.expect(first != base);
+    try testing.expectEqual(base, annotation);
+}

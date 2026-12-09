@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Ruby (CSS Ruby 1), laid out across, in horizontal lines. Since 1.27.
+//! Ruby (CSS Ruby 1), laid out across, in horizontal lines, since 1.27,
+//! and down columns, in vertical ones, since 1.39.
 //!
 //! **The boxes** (`form`, CSS Ruby 1's 2): a ruby container's children -
 //! an inline `ruby`'s or a `block ruby`'s - are put in pairs once the
@@ -29,7 +30,8 @@
 //! take no room along the line and no place in its text. No line breaks
 //! inside a column (`fit`); one may between columns, where the ruby
 //! wraps, though its `rb`s do not (`line.zig`'s `wrapsBetween`), and a
-//! ruby's text keeps no line feed (`suppressBreaks`). Where an
+//! ruby's text keeps no line feed - nor, since 1.39, a `<br>`, as Gecko
+//! has it (`suppressBreaks`). Where an
 //! annotation is wider than its base, the column takes its width: the
 //! room left is shared out as the base's `ruby-align` says (`shares`) -
 //! at the ends, and between its
@@ -46,16 +48,40 @@
 //! under them for `ruby-position: under`; the line grows where the
 //! annotations reach past its half-leading. Over or under inline blocks
 //! of the base at the line's top or bottom, it goes there with them, the
-//! one set apart from the other (`setApart`).
+//! one set apart from the other (`setApart`). Since 1.39 the annotations
+//! on one side are stacked out from the base in their levels' order
+//! (`Flags.ruby_level`), a spanning one among those of the bases it
+//! spans, those of later levels moved out past it (`stackOutside`), and
+//! those of one level in a ruby's columns are flush, as one row
+//! (`alignLevel`); the emphasis marks of a base go past its annotations
+//! on their side, the line grown for them (`growForMarks`, `reach`).
 //!
-//! An annotation is painted, hit - before the base's text under it - and
-//! given in the page's text as the inline block it is, after its base.
+//! **Down a column** (since 1.39): a vertical line is laid out turned,
+//! as any (`frame.zig`), its over side the right in `vertical-rl` and
+//! `vertical-lr` alike - the left in `sideways-lr` -, so an annotation
+//! goes right of its base, or left for `under`, as long as the column
+//! its `ruby-align` and overhang make, and the line widens for it; its
+//! text, of the ruby's writing mode, is set down its own column as any
+//! (C2).
 //!
-//! Not yet: ruby in vertical lines (the plan's row 17, after C2),
-//! `inter-character` (it sits over), `ruby-merge`, the annotations of a
-//! spanning segment stacked otherwise than level by level from the
-//! base's pairs out, a column cut by a forced break in its base laid out
-//! as such.
+//! **`inter-character`** (since 1.39, CSS Ruby 1's 3.2) in a horizontal
+//! ruby: the annotation is an inline block of its own (`makeInter`,
+//! `Flags.ruby_inter`) set down a column, `vertical-rl`, right of its
+//! base on the line - taking room there, no line broken before it -,
+//! its middle on the base's content box's, or its top on its top for
+//! `ruby-align: start` (`interVertical`). In a vertical one it is over.
+//!
+//! An annotation is painted, hit - before the base's text under it,
+//! across and down a column - and given in the page's text as the
+//! inline block it is, after its base; since 1.39 it is not transformed
+//! (`paint.zig`), and one on a line past the first is drawn out of the
+//! first line's style (`offFirstLine`).
+//!
+//! No forced break is left inside a column to cut it: a ruby's line
+//! feeds and `<br>`s are suppressed.
+//!
+//! Not yet: `ruby-merge` and `ruby-overhang` (the plan's row 17 left
+//! them out).
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -68,6 +94,8 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const line = @import("line.zig");
+const emphasis = @import("emphasis.zig");
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 
 const Box = box_mod.Box;
 const Item = box_mod.Item;
@@ -366,13 +394,14 @@ const Former = struct {
         f.spanning.len = 0;
         f.segment.len = 0;
         var most: usize = 0;
-        for (f.levels.items()) |level| {
+        for (f.levels.items(), 0..) |level, index| {
             const start: u32 = @intCast(f.annotations.len);
             try f.level_starts.append(m, start);
             if (level.container) |rtc| {
                 if (holdsAnnotation(rtc)) {
                     try f.annotationsIn(rtc);
                 } else {
+                    rtc.flags.ruby_level = levelOf(index);
                     try f.spanning.append(m, rtc);
                 }
             } else {
@@ -392,7 +421,7 @@ const Former = struct {
             if (paired < most) {
                 const column = try f.newColumn();
                 for (kids[base.first..base.end]) |kid| column.append(kid);
-                f.annotate(column, paired);
+                try f.annotate(column, paired);
                 try f.segment.append(m, column);
             } else {
                 for (kids[base.first..base.end]) |kid| try f.segment.append(m, kid);
@@ -402,7 +431,7 @@ const Former = struct {
         // Annotations past the bases: over empty ones.
         while (paired < most) : (paired += 1) {
             const column = try f.newColumn();
-            f.annotate(column, paired);
+            try f.annotate(column, paired);
             try f.segment.append(m, column);
         }
         if (f.spanning.len > 0) {
@@ -420,12 +449,15 @@ const Former = struct {
 
     /// The annotations of each level paired with the base `index` put in
     /// `column`, after its base.
-    fn annotate(f: *Former, column: *Box, index: usize) void {
+    fn annotate(f: *Former, column: *Box, index: usize) Error!void {
         const starts = f.level_starts.items();
-        for (starts[0 .. starts.len - 1], starts[1..]) |start, end| {
+        for (starts[0 .. starts.len - 1], starts[1..], 0..) |start, end, level| {
             if (start + index >= end) continue;
             const a = f.annotations.items()[start + index];
-            makeAnnotation(a);
+            a.flags.ruby_level = levelOf(level);
+            if (interCharacter(f.holder, a)) {
+                try makeInter(f.pool, a);
+            } else makeAnnotation(a);
             column.append(a);
         }
     }
@@ -473,7 +505,7 @@ const Former = struct {
 /// The line feeds white space keeps in a ruby's text spaces (CSS Ruby
 /// 1's 3.3, as Blink and Gecko suppress them): in what `box` holds, the
 /// inline boxes in it and its bases' and annotations' content - the
-/// texts copied, of the same length.
+/// texts copied, of the same length -; its `<br>`s nothing (since 1.39).
 fn suppressBreaks(pool: *Pool, box: *Box) Error!void {
     var at = box.first;
     while (at) |kid| : (at = kid.next) {
@@ -490,6 +522,14 @@ fn suppressBreaks(pool: *Pool, box: *Box) Error!void {
             },
             .@"inline" => try suppressBreaks(pool, kid),
             .inline_block => if (kid.flags.ruby_annotation) try suppressBreaks(pool, kid),
+            // A `<br>`: nothing, as Gecko suppresses it - no column cut
+            // by a forced break in its base, as no annotation by one
+            // (since 1.39).
+            .line_break => {
+                kid.kind = .text;
+                kid.text = "";
+                kid.text_from = 0;
+            },
             else => {},
         }
     }
@@ -534,6 +574,57 @@ fn makeAnnotation(box: *Box) void {
     box.flags.lines = box.first != null;
 }
 
+/// A level's place in `Flags.ruby_level`: the fourth and those past it
+/// as one.
+fn levelOf(index: usize) u2 {
+    return @intCast(@min(index, 3));
+}
+
+/// Whether an annotation of the ruby container `holder` is set between
+/// its bases' characters (`ruby-position: inter-character`, CSS Ruby 1's
+/// 4.1): in a horizontal ruby; in a vertical one it is over.
+fn interCharacter(holder: *const Box, annotation: *const Box) bool {
+    return annotation.style.text.ruby_position == .inter_character and holder.style.text.writing_mode == .horizontal_tb;
+}
+
+/// An inter-character annotation (CSS Ruby 1's 3.2) made an inline block
+/// on the line right of its base, as the base's content is laid out -
+/// no line broken between them (`fit`), centred on the base's content
+/// box (`interVertical`) -, its text set down a column: its writing mode
+/// `vertical-rl`, as the spec forces it, in a copy of its style its
+/// text shares. Since 1.39.
+fn makeInter(pool: *Pool, box: *Box) Error!void {
+    box.kind = .inline_block;
+    box.flags.flow_root = true;
+    box.flags.ruby_inter = true;
+    box.flags.lines = box.first != null;
+    const own = box.style;
+    const text = pool.create(css.Text) orelse return error.OutOfMemory;
+    text.* = own.text.*;
+    text.writing_mode = .vertical_rl;
+    const style = pool.create(css.Style) orelse return error.OutOfMemory;
+    style.* = own.*;
+    style.text = text;
+    box.style = style;
+    var at = box.first;
+    while (at) |kid| : (at = kid.next) {
+        if (kid.style == own) kid.style = style;
+    }
+}
+
+/// How an inter-character annotation `b` (`makeInter`), its margin box
+/// `outer` high, sits on its line: its middle on that of the content box
+/// of the base before it, the column `column`'s font's - its top on that
+/// box's for `ruby-align: start` (CSS Ruby 1's 3.2). Since 1.39.
+pub fn interVertical(verticals: []const line.Vertical, column: u32, b: *const Box, outer: i32) line.Vertical {
+    const cv = verticals[column];
+    const ascent = if (b.style.text.ruby_align == .start)
+        cv.font_ascent + b.margin[box_mod.top] + b.border[box_mod.top] + b.padding[box_mod.top]
+    else
+        @divFloor(cv.font_ascent - cv.font_descent + outer, 2);
+    return .{ .parent = column, .shift = cv.shift, .ascent = ascent, .descent = outer - ascent, .font_ascent = ascent, .font_descent = outer - ascent };
+}
+
 // --- on the line ---------------------------------------------------------------
 
 /// Whether `item` is an annotation of the column `column`.
@@ -541,12 +632,15 @@ fn annotationOf(item: Item, column: *const Box) bool {
     return item.kind == .atomic and item.box.flags.ruby_annotation and item.box.parent == column;
 }
 
-/// How an annotation sits on its line: on the base of the column it is
-/// in, whose `open` item is `column` and whose content is the items
+/// How an annotation `a` sits on its line: on the base of the column it
+/// is in, whose `open` item is `column` and whose content is the items
 /// after it - over their content areas, the column's own font among
 /// them, the annotations of rubies in it and those before it in the
-/// column too, or under them -; `outer` its margin box's height.
-pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u32, outer: i32, under: bool) line.Vertical {
+/// column too, or under them -; `outer` its margin box's height. Of the
+/// columns of the bases a spanning annotation spans, it goes over their
+/// annotations of the levels before its own alone (since 1.39,
+/// `stackOutside`).
+pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u32, a: *const Box, outer: i32, under: bool) line.Vertical {
     const cv = verticals[column];
     // From the block's baseline, up and down.
     var above: i32 = cv.font_ascent - cv.shift;
@@ -563,6 +657,7 @@ pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u
             },
             .atomic => switch (v.edge) {
                 .no => {
+                    if (outside(item.box, a, under)) continue;
                     above = @max(above, v.ascent - v.shift);
                     below = @max(below, v.descent + v.shift);
                 },
@@ -578,6 +673,228 @@ pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u
     if (bottom > 0) return .{ .parent = column, .edge = .bottom, .descent = bottom + outer };
     if (under) return .{ .parent = column, .shift = cv.shift, .ascent = cv.shift - below, .descent = below + outer - cv.shift };
     return .{ .parent = column, .shift = cv.shift, .ascent = above + cv.shift + outer, .descent = -above - cv.shift };
+}
+
+/// How high an annotation laid out stands on its base: its margin box,
+/// what it holds none where that is out of the flow alone - a float in
+/// an `rtc` is no annotation's height, as Gecko has it (since 1.39).
+pub fn outerOf(b: *const Box) i32 {
+    const edges = b.margin[box_mod.top] + b.margin[box_mod.bottom];
+    const ls = b.lines orelse return edges + b.height;
+    for (ls.lines) |ln| {
+        if (ln.height != 0) return edges + b.height;
+    }
+    if (ls.lines.len == 0) return edges + b.height;
+    return edges + b.border[box_mod.top] + b.padding[box_mod.top] + b.padding[box_mod.bottom] + b.border[box_mod.bottom];
+}
+
+/// Whether `x`, an item's box in the base of annotation `a`'s column, is
+/// an annotation of a column in that base on `a`'s side (`under`) of a
+/// level past `a`'s: one stacked outside it (CSS Ruby 1's 4.1).
+fn outside(x: *const Box, a: *const Box, under: bool) bool {
+    if (!x.flags.ruby_annotation or x.parent == a.parent) return false;
+    return x.flags.ruby_level > a.flags.ruby_level and (x.style.text.ruby_position == .under) == under;
+}
+
+/// The annotations of the columns in the base of annotation `a`'s that
+/// are stacked outside it (`outside`) moved out past it, `v` how it
+/// sits: each past it and past those before it in its own column.
+/// Since 1.39.
+pub fn stackOutside(items: []const Item, verticals: []line.Vertical, v: line.Vertical, a: *const Box, under: bool) void {
+    if (v.parent == std.math.maxInt(u32) or v.edge != .no) return;
+    // How far out it reaches from the block's baseline, up or down.
+    const out_to = if (under) v.descent + v.shift else v.ascent - v.shift;
+    var column: u32 = std.math.maxInt(u32);
+    var floor = out_to;
+    for (items[v.parent + 1 ..], verticals[v.parent + 1 ..]) |item, *x| {
+        if (item.kind != .atomic or x.edge != .no or !outside(item.box, a, under)) continue;
+        if (x.parent != column) {
+            column = x.parent;
+            floor = out_to;
+        }
+        // Its inner edge, and how far it goes out past the floor.
+        const inner = if (under) x.shift - x.ascent else -(x.descent + x.shift);
+        const by = @max(0, floor - inner);
+        if (under) {
+            x.ascent -= by;
+            x.descent += by;
+            floor = x.descent + x.shift;
+        } else {
+            x.ascent += by;
+            x.descent -= by;
+            floor = x.ascent - x.shift;
+        }
+    }
+}
+
+/// Whether `x`, how the item `item` sits, is an annotation of another
+/// column of the ruby annotation `a`'s column is in, of `a`'s level and on
+/// its side (`under`), and not at the line's top or bottom.
+fn sameRow(item: Item, x: line.Vertical, a: *const Box, under: bool) bool {
+    if (item.kind != .atomic or x.edge != .no) return false;
+    const b = item.box;
+    if (!b.flags.ruby_annotation or b.parent == a.parent or b.flags.ruby_level != a.flags.ruby_level) return false;
+    if ((b.style.text.ruby_position == .under) != under) return false;
+    const column = b.parent orelse return false;
+    return column.parent != null and column.parent == a.parent.?.parent;
+}
+
+/// How far from the block's baseline the inner edge of an annotation
+/// sitting as `x` is: up to its bottom over the base, or down to its top
+/// under it.
+fn innerOf(x: line.Vertical, under: bool) i32 {
+    return if (under) x.shift - x.ascent else -(x.descent + x.shift);
+}
+
+/// An annotation sitting as `x` moved out from the base by `by`.
+fn moveOut(x: *line.Vertical, by: i32, under: bool) void {
+    if (under) {
+        x.ascent -= by;
+        x.descent += by;
+    } else {
+        x.ascent += by;
+        x.descent -= by;
+    }
+}
+
+/// The annotations of one level on one side of a ruby's columns set
+/// flush, their inner edges as far out as the farthest's, as Blink and
+/// Gecko lay a level out as one row (CSS Ruby 1's 4.1): `v`, how
+/// annotation `a` sits, moved out to those before it, or they - and those
+/// stacked out past them in their columns - to it. Since 1.39.
+pub fn alignLevel(items: []const Item, verticals: []line.Vertical, v: *line.Vertical, a: *const Box, under: bool) void {
+    if (v.parent == std.math.maxInt(u32) or v.edge != .no or a.parent == null or a.parent.?.parent == null) return;
+    // Its ruby's items alone: from where the box its column is in opens.
+    const holder = a.parent.?.parent.?;
+    var from = v.parent;
+    while (from > 0 and !(items[from].kind == .open and items[from].box == holder)) from -= 1;
+    const own = items[from..];
+    const own_verticals = verticals[from..items.len];
+    var inner = innerOf(v.*, under);
+    var any = false;
+    for (own, own_verticals) |item, x| {
+        if (!sameRow(item, x, a, under)) continue;
+        inner = @max(inner, innerOf(x, under));
+        any = true;
+    }
+    if (!any) return;
+    moveOut(v, inner - innerOf(v.*, under), under);
+    for (own, own_verticals, 0..) |item, *x, i| {
+        if (!sameRow(item, x.*, a, under)) continue;
+        const by = inner - innerOf(x.*, under);
+        if (by <= 0) continue;
+        moveOut(x, by, under);
+        // Those of its column's later levels on its side with it.
+        for (own[i + 1 ..], own_verticals[i + 1 ..]) |later, *y| {
+            const lb = later.box;
+            if (later.kind != .atomic or y.edge != .no or !lb.flags.ruby_annotation or lb.parent != item.box.parent) continue;
+            if (lb.flags.ruby_level <= item.box.flags.ruby_level or (lb.style.text.ruby_position == .under) != under) continue;
+            moveOut(y, by, under);
+        }
+    }
+}
+
+/// The annotations on a line past its block's first, laid out before it
+/// was known which line they would go on, out of the first line's style
+/// (`::first-line`, CSS Pseudo 4's 2.3): what their own lines hold drawn
+/// in its own style, as laid out (a first line's sizes kept). Since 1.39.
+pub fn offFirstLine(items: []const Item, frags: []const Fragment) void {
+    for (frags) |f| {
+        if (f.kind != .atomic) continue;
+        const b = items[f.item].box;
+        if (!b.flags.ruby_annotation and !b.flags.ruby_inter) continue;
+        const ls = b.lines orelse continue;
+        for (ls.items) |*item| {
+            if (item.box.line != null and item.style == item.box.line.?) item.style = item.box.style;
+        }
+        for (ls.fragments) |*g| g.first_line = false;
+    }
+}
+
+/// The line grown for the emphasis marks of a column's base that go on
+/// the side of its annotation `v` (CSS Text Decoration 3's 3.5): past
+/// it (`reach`), the column reaching on that side as far as the
+/// annotation and their band beyond it. `mode` the block's writing
+/// mode. Since 1.39.
+pub fn growForMarks(unicode_base: *UnicodeBase, items: []const Item, verticals: []line.Vertical, v: line.Vertical, under: bool, mode: css.WritingMode) void {
+    if (v.parent == std.math.maxInt(u32) or v.edge != .no) return;
+    var band: i32 = 0;
+    for (items[v.parent + 1 ..]) |item| {
+        if (item.kind != .text or emphasis.markOf(unicode_base, item.style) == null) continue;
+        if (emphasis.overSide(item.style, mode, item.box.node) == under) continue;
+        band = @max(band, emphasis.room(item.style));
+    }
+    if (band == 0) return;
+    const cv = &verticals[v.parent];
+    if (under) {
+        cv.descent = @max(cv.descent, v.descent + band);
+    } else cv.ascent = @max(cv.ascent, v.ascent + band);
+}
+
+/// How far the annotations beside the text of fragment `index` of a
+/// block's lines reach on one side, for its emphasis marks to go past
+/// them (CSS Text Decoration 3's 3.5): those of the ruby columns its
+/// box is in, on its line, on the line's over side (`over`) or its under
+/// side. From the block's content box: across, the top of the highest
+/// over it, or the bottom of the lowest under it - the line put back
+/// in a column, the farthest right of them where `rightward`, else the
+/// farthest left. Null where none is. Since 1.39.
+pub fn reach(ls: *const box_mod.Lines, index: u32, over: bool, rightward: bool) ?i32 {
+    const text_box = ls.items[ls.fragments[index].item].box;
+    if (!inColumn(text_box)) return null;
+    const ln = lineOf(ls, index) orelse return null;
+    const across = !ls.frame.vertical();
+    var edge: ?i32 = null;
+    for (ls.fragments[ln.first..][0..ln.count]) |g| {
+        if (g.kind != .atomic) continue;
+        const b = ls.items[g.item].box;
+        if (!b.flags.ruby_annotation or b.style.text.visibility == .collapse) continue;
+        if ((b.style.text.ruby_position == .under) == over) continue;
+        if (!encloses(b.parent, text_box)) continue;
+        const e = if (across)
+            ln.top + (if (over) g.y - b.margin[box_mod.top] else g.y + g.height + b.margin[box_mod.bottom])
+        else if (rightward) g.x + g.width + b.margin[right] else g.x - b.margin[left];
+        const farther = if (across) over else !rightward;
+        edge = if (edge) |was| (if (farther) @min(was, e) else @max(was, e)) else e;
+    }
+    return edge;
+}
+
+/// Whether `box` is in a ruby column, in the block whose lines hold it.
+fn inColumn(box: *const Box) bool {
+    var at = box.parent;
+    while (at) |b| : (at = b.parent) {
+        if (b.kind != .@"inline") return false;
+        if (b.flags.ruby_column) return true;
+    }
+    return false;
+}
+
+/// Whether `box` is `column` or in it.
+fn encloses(column: ?*const Box, box: *const Box) bool {
+    const c = column orelse return false;
+    var at: ?*const Box = box;
+    while (at) |b| : (at = b.parent) {
+        if (b == c) return true;
+        if (b.kind != .@"inline" and b.kind != .text) return false;
+    }
+    return false;
+}
+
+/// The line that holds fragment `index`.
+fn lineOf(ls: *const box_mod.Lines, index: u32) ?*const box_mod.Line {
+    var lo: usize = 0;
+    var hi: usize = ls.lines.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        const ln = &ls.lines[mid];
+        if (index < ln.first) {
+            hi = mid;
+        } else if (index >= ln.first + ln.count) {
+            lo = mid + 1;
+        } else return ln;
+    }
+    return null;
 }
 
 /// How the room a column's annotation leaves past its base is shared

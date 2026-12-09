@@ -705,6 +705,8 @@ const Content = struct {
                     v.font_descent = v.descent;
                     const parent = c.parentVertical().*;
                     placeVertically(c.l, &v, b.style, &parent, c.parentFace());
+                    // Ruby: an inter-character annotation beside its base.
+                    if (b.flags.ruby_inter and v.parent != none) v = ruby.interVertical(c.vertical.items(), v.parent, b, outer);
                 }
                 const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = @intCast(c.text.len), .width = width }, v);
                 c.least.items()[index] = least;
@@ -731,8 +733,17 @@ const Content = struct {
         } else {
             try flow.layoutAtomic(c.l, b, c.inner);
             if (!collapsed) width = b.margin[left] + b.width + b.margin[right];
-            const outer = if (collapsed) 0 else b.margin[top] + b.height + b.margin[bottom];
-            if (v.parent != none) v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, outer, c.styleOf(b).text.ruby_position == .under);
+            const outer = if (collapsed) 0 else ruby.outerOf(b);
+            if (v.parent != none) {
+                const under = c.styleOf(b).text.ruby_position == .under;
+                v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, b, outer, under);
+                // Flush with its level's in the ruby's other columns.
+                ruby.alignLevel(c.items.items(), c.vertical.items(), &v, b, under);
+                // The annotations of later levels in the bases it spans
+                // out past it, its base's emphasis marks on its side too.
+                ruby.stackOutside(c.items.items(), c.vertical.items(), v, b, under);
+                ruby.growForMarks(c.l.unicode_base, c.items.items(), c.vertical.items(), v, under, c.block.style.text.writing_mode);
+            }
         }
         const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = at }, v);
         c.least.items()[index] = width;
@@ -2126,7 +2137,7 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
             const on_first = styled_first and index == 0;
             if (on_first) {
                 for (frags) |*f| f.first_line = true;
-            }
+            } else if (styled_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
             const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first);
             if (taken) {
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
@@ -2407,6 +2418,8 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 f.x += shift;
                 if (on_first) f.first_line = true;
             }
+            // Ruby: annotations past the first line out of its style.
+            if (styled_first and !on_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
             if (taken) {
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;

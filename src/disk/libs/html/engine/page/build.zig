@@ -503,6 +503,11 @@ pub const Builder = struct {
             // A block in a ruby's context is an inline block (CSS Ruby
             // 1's 2.1, `ruby.zig`); one out of the flow a block again.
             if (box.kind == .block and display.internal == .none and parent != null and ruby.inContext(parent.?.into)) box.kind = .inline_block;
+            // An inline box of another writing mode than the box it is
+            // in is an inline block (CSS Writing Modes 3's 3.1, as Blink
+            // makes it), since 1.39.
+            if (box.kind == .@"inline" and display.internal == .none and display.inside == .flow and parent != null and
+                parent.?.into.style.text.writing_mode != style.text.writing_mode) box.kind = .inline_block;
             if (box.kind == .inline_block) box.flags.flow_root = true;
             if (box.kind == .block and establishesFlowRoot(style, parent == null, !to_viewport)) box.flags.flow_root = true;
             box.part = partOf(display);

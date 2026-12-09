@@ -187,7 +187,17 @@ pub const Flags = packed struct(u32) {
     /// place kept from that block's border box till the page is put
     /// onto the physical frame.
     placed_across: bool = false,
-    _: u5 = 0,
+    /// A ruby annotation's level in its segment, from 0 at the base out
+    /// - 3 for the fourth and those past it -: annotations on one side
+    /// are stacked out from the base in this order, a spanning one's
+    /// among those of the bases it spans (since 1.39).
+    ruby_level: u2 = 0,
+    /// A ruby annotation of `ruby-position: inter-character` in a
+    /// horizontal ruby (CSS Ruby 1's 3.2): an inline block set down a
+    /// column right of its base, on the line as the base is (since
+    /// 1.39).
+    ruby_inter: bool = false,
+    _: u2 = 0,
 };
 
 /// Whether a box and what it holds lay out the same whatever height

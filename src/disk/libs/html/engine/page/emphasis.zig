@@ -19,15 +19,16 @@
 //! (`overSide`), its own font's line in it as an `rt`'s line box has it
 //! (`inset`); the line grows where the band reaches past the text's
 //! half-leading (`line.zig`), as ruby's annotations grow it. In a
-//! column the marks stand upright, right or left of it.
+//! column the marks stand upright, right or left of it - since 1.39
+//! turned with the text where it is set sideways. Since 1.39 marks
+//! beside a ruby's base go past its annotations on their side, the line
+//! grown for them too (`ruby.zig`'s `growForMarks` and `reach`).
 //!
 //! What a mark draws is a run of text of its own (`paint.zig`), so
 //! DrawPage and a host draw it as any other; it is neither found by a
 //! hit nor marked.
 //!
-//! Not yet: marks beside a ruby's base go outside its annotations
-//! (they sit where the annotation is), and a text's shadow is not cast
-//! by its marks.
+//! Not yet: a text's shadow is not cast by its marks.
 
 const std = @import("std");
 const css = @import("sdk").css;

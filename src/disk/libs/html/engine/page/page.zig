@@ -2389,6 +2389,12 @@ const Hitter = struct {
         }
         const point = if (up) cy + high - h.y else h.y - cy;
         const frags = ls.fragments[ln.first..][0..ln.count];
+        // Ruby: an annotation beside its base's text, found before it
+        // as across (since 1.39).
+        for (frags) |f| {
+            const b = ls.items[f.item].box;
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+        }
         var in: ?box_mod.Fragment = null;
         var before: ?box_mod.Fragment = null;
         var after: ?box_mod.Fragment = null;
