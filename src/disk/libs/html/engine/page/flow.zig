@@ -1810,6 +1810,13 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
         var inner = [2]i32{ x, y };
         reachInside(box, x, y, &inner);
         for (m.pieces) |p| {
+            // Its flow across the page: its pieces' bands across it
+            // (since 1.38).
+            if (m.across) {
+                reach[0] = @max(reach[0], x +| p.bottom +| p.dx);
+                reach[1] = @max(reach[1], inner[1] +| p.dy);
+                continue;
+            }
             reach[0] = @max(reach[0], inner[0] +| p.dx);
             reach[1] = @max(reach[1], y +| p.bottom +| p.dy);
         }
@@ -1860,6 +1867,16 @@ pub fn leftmostOf(box: *const Box, x: i32, least: i32) i32 {
     if (box.flags.skipped or box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return most_left;
     if (box.flags.scrolls) return most_left;
     if (box.flags.clips and (box_mod.containOf(box) & css.CSSCN_PAINT != 0 or box.style.box.overflow_x == .clip)) return most_left;
+    // A multi-column container whose flow runs across the page: as far
+    // left as its pieces are shown, not as its flow is laid out (since
+    // 1.38).
+    if (box.multicol) |m| {
+        if (m.across) {
+            var shown = most_left;
+            for (m.pieces) |p| shown = @min(shown, x +| p.top +| p.dx);
+            return shown;
+        }
+    }
     return leftmostInside(box, x, most_left);
 }
 
@@ -2684,6 +2701,10 @@ pub fn shiftContent(box: *Box, dy: i32) void {
     // A multi-column container's pieces and rules with its flow.
     if (box.multicol) |m| {
         for (m.pieces) |*p| {
+            if (m.across) {
+                p.left += dy;
+                continue;
+            }
             p.top += dy;
             p.bottom += dy;
         }

@@ -21,9 +21,10 @@
 //! frame's right). A picture's natural size is turned as it is looked
 //! at (`flow.naturalOf`). The copies are kept per style and frame, as
 //! the faces are, till the page is styled again. Painting, hit testing
-//! and scrolling see the box's own style. A multi-column container is
-//! one column for now: its columns' pieces would be cut across, which
-//! painting and hit testing do not do yet.
+//! and scrolling see the box's own style. A multi-column container's
+//! columns are laid out as across, its flow then running across the page
+//! and its columns down it - from the right in `vertical-rl` (since
+//! 1.38; one column before).
 //!
 //! **The put-back.** What the layout leaves stays in the frame it was
 //! laid out in while the page is laid out - a box given again from its
@@ -32,7 +33,8 @@
 //! onto the physical frame once the root is placed (`settle`): each
 //! box's place, size and edges, its lines and their pieces, its scroll
 //! state - a `vertical-rl` scroller's origin at its right -, a table's
-//! grid. Then every box has its own style again.
+//! grid, a multi-column container's pieces and rules. Then every box has
+//! its own style again.
 //!
 //! **Which frame.** The root's writing mode is the principal one:
 //! `<body>`'s where the root holds one, else its own (CSS Writing Modes
@@ -184,7 +186,6 @@ const Turned = struct {
     position: css.Position,
     containment: css.Containment,
     layout: css.Layout,
-    columns: css.Columns,
     text: css.Text,
 
     fn fill(t: *Turned, own: *const css.Style, f: Frame) void {
@@ -228,15 +229,6 @@ const Turned = struct {
             t.text = tx.*;
             t.text.direction = .ltr;
             t.style.text = &t.text;
-        }
-        // A multi-column container one column: its columns would be cut
-        // across, which what draws them does not do yet.
-        const co = own.columns;
-        if (!co.width_auto or co.count > 1) {
-            t.columns = co.*;
-            t.columns.width_auto = true;
-            t.columns.count = 1;
-            t.style.columns = &t.columns;
         }
     }
 };
@@ -674,8 +666,7 @@ fn settle(l: *Layout, b: *Box) Error!void {
     if (f.vertical()) {
         if (b.lines) |ls| linesBack(b, ls, f);
         if (b.grid) |g| try gridBack(l, b, g, f);
-        // Its one column shown where it is laid out.
-        b.multicol = null;
+        if (b.multicol) |m| multicolBack(b, m, f);
     }
     try settleIn(l, b, b, f);
     if (b.marker) |m| {
@@ -831,12 +822,22 @@ fn scrollBack(b: *Box, s: *box_mod.Scroll, f: Frame) void {
 
 /// What `container` holds and scrolls moved right by `dx`: its lines'
 /// pieces, the boxes kept in its border box but those positioned in a
-/// block outside it, which do not scroll with it.
+/// block outside it, which do not scroll with it; a multi-column
+/// container's pieces and rules with its flow.
 fn moveContent(container: *Box, parent: *Box, dx: i32) void {
     if (parent == container) {
         if (container.lines) |ls| {
             for (ls.lines) |*ln| ln.x += dx;
             for (ls.fragments) |*g| g.x += dx;
+        }
+        if (container.multicol) |m| {
+            for (m.pieces) |*p| {
+                if (m.across) {
+                    p.top += dx;
+                    p.bottom += dx;
+                } else p.left += dx;
+            }
+            for (m.rules) |*r| r.x += dx;
         }
     }
     var at = parent.first;
@@ -860,6 +861,35 @@ fn holdsWithin(container: *const Box, c: *const Box) bool {
         if (a == container) return true;
     }
     return false;
+}
+
+/// A multi-column container's pieces and rules put onto the physical
+/// frame (since 1.38): each piece a band of its flow across the page -
+/// the first at the right in `vertical-rl`, which runs back
+/// (`Multicol.back`) -, shown moved across and down as its turned shift
+/// says, the columns down the page; the rules between them across it.
+fn multicolBack(b: *const Box, m: *box_mod.Multicol, f: Frame) void {
+    const w = b.width;
+    const h = b.height;
+    const origin = back(f, .{ .x = 0, .y = 0, .width = 0, .height = 0 }, w, h);
+    for (m.pieces) |*p| {
+        const band = back(f, .{ .x = p.left, .y = p.top, .width = p.width, .height = p.bottom - p.top }, w, h);
+        const shift = back(f, .{ .x = p.dx, .y = p.dy, .width = 0, .height = 0 }, w, h);
+        p.* = .{
+            .top = band.x,
+            .bottom = band.x + band.width,
+            .dx = shift.x - origin.x,
+            .dy = shift.y - origin.y,
+            .left = band.y,
+            .width = band.height,
+        };
+    }
+    for (m.rules) |*r| {
+        const turned_back = back(f, .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, w, h);
+        r.* = .{ .x = turned_back.x, .y = turned_back.y, .width = turned_back.width, .height = turned_back.height };
+    }
+    m.across = true;
+    m.back = f == .rl;
 }
 
 /// A table box's grid put onto the physical frame: its columns rows and

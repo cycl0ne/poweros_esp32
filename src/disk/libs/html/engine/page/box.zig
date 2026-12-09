@@ -623,12 +623,40 @@ pub const Face = struct {
 pub const Multicol = struct {
     pieces: []Piece = &.{},
     rules: []Rule = &.{},
+    /// Its flow runs across the page, its pieces bands of it from left
+    /// to right - from right to left where `back` -: a container laid out
+    /// in a vertical frame, put back (`frame.settle`, since 1.38).
+    across: bool = false,
+    back: bool = false,
+
+    /// Where along its flow a box from (`x`, `y`) in its border box,
+    /// `width` wide, begins: its top - where the flow runs across, its
+    /// left, or its right where the flow runs right to left.
+    pub fn startOf(m: *const Multicol, x: i32, y: i32, width: i32) i32 {
+        if (!m.across) return y;
+        return if (m.back) x +| @max(width, 1) - 1 else x;
+    }
+
+    /// Whether a piece's band of the flow, the first reaching back and
+    /// the last on without end, holds anything of what reaches from `a`
+    /// to `b` along it.
+    pub fn bandHolds(m: *const Multicol, i: usize, a: i32, b: i32) bool {
+        const far = std.math.maxInt(i32);
+        const p = m.pieces[i];
+        const first = i == 0;
+        const last = i + 1 == m.pieces.len;
+        const lo = if ((if (m.back) last else first)) -far else p.top;
+        const hi = if ((if (m.back) first else last)) far else p.bottom;
+        return a < hi and b > lo;
+    }
 };
 
 /// A piece of a multi-column container's flow, from `top` to `bottom`
-/// down its border box: shown moved across by `dx` and down by `dy`, a
-/// column's from `left` - in its border box too - `width` across, a
-/// spanner's across its content box.
+/// down its border box - across it, from its left, where the flow runs
+/// across (`Multicol.across`) -: shown moved across by `dx` and down by
+/// `dy`, a column's from `left` - in its border box too - `width` across
+/// - down, where the flow runs across -, a spanner's across its content
+/// box.
 pub const Piece = struct {
     top: i32,
     bottom: i32,
@@ -642,13 +670,15 @@ pub const Piece = struct {
 /// the container's border box.
 pub const Rule = struct { x: i32, y: i32, width: i32, height: i32 };
 
-/// The piece a place `y` down a multi-column container's flow is in -
-/// the first or the last where it is before or after them all -, as how
-/// far it is shown moved: across and down.
-pub fn shiftOf(m: *const Multicol, y: i32) [2]i32 {
+/// The piece a place (`x`, `y`) in a multi-column container's flow is
+/// in - `y` down it, or `x` across it where it runs across
+/// (`Multicol.across`); the first or the last where it is before or after
+/// them all -, as how far it is shown moved: across and down.
+pub fn shiftOf(m: *const Multicol, x: i32, y: i32) [2]i32 {
     if (m.pieces.len == 0) return .{ 0, 0 };
+    const at = if (m.across) x else y;
     for (m.pieces) |p| {
-        if (y < p.bottom) return .{ p.dx, p.dy };
+        if (if (m.back) at >= p.top else at < p.bottom) return .{ p.dx, p.dy };
     }
     const last = m.pieces[m.pieces.len - 1];
     return .{ last.dx, last.dy };
@@ -660,11 +690,14 @@ pub fn shiftOf(m: *const Multicol, y: i32) [2]i32 {
 pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
     var best: ?Piece = null;
     var best_far: i64 = std.math.maxInt(i64);
+    // Along the flow and across it.
+    const a = if (m.across) x else y;
+    const c = if (m.across) y else x;
     for (m.pieces) |p| {
-        const t = p.top + p.dy;
-        const b = p.bottom + p.dy;
-        const far_y: i64 = if (y < t) t - y else if (y >= b) y - b + 1 else 0;
-        const far_x: i64 = if (x < p.left) p.left - x else if (x >= p.left + p.width) x - (p.left + p.width) + 1 else 0;
+        const t = p.top + (if (m.across) p.dx else p.dy);
+        const b = p.bottom + (if (m.across) p.dx else p.dy);
+        const far_y: i64 = if (a < t) t - a else if (a >= b) a - b + 1 else 0;
+        const far_x: i64 = if (c < p.left) p.left - c else if (c >= p.left + p.width) c - (p.left + p.width) + 1 else 0;
         const far = far_x + far_y * 4;
         if (far < best_far) {
             best_far = far;

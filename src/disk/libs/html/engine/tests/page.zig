@@ -4261,7 +4261,7 @@ test "vertical-rl (row 17): a float at the line-left end is at the top, the bloc
     try expectRect(&laid, "t", .{ 310, 0, 20, 40 });
 }
 
-test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained root's; a column set is one column; a box of the other vertical mode starts at its own side" {
+test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained root's; a column set's columns down the page; a box of the other vertical mode starts at its own side" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { writing-mode: vertical-rl; margin: 0 } div { width: 50px }
@@ -4271,9 +4271,12 @@ test "vertical-rl (row 17): <body>'s writing mode is the page's, not a contained
     , 400, 300);
     defer laid.deinit();
     try expectRect(&laid, "a", .{ 350, 0, 50, 300 });
-    // One column as high as the set: its blocks one after the other.
-    try expectRect(&laid, "c1", .{ 340, 0, 10, 90 });
-    try expectRect(&laid, "c2", .{ 330, 0, 10, 90 });
+    // Three columns down the set, 19 1/3 high, balanced 6 2/3 wide as
+    // Chrome balances them (1.38; one column before): each block found
+    // where it begins, c2 in the second column, its right edge 3 1/3
+    // left of the set's.
+    try expectRect(&laid, "c1", .{ 340, 0, 10, 19 });
+    try expectRect(&laid, "c2", .{ 336, 35, 10, 19 });
     // vertical-lr in vertical-rl: its blocks from its left.
     try expectRect(&laid, "lr", .{ 200, 0, 100, 300 });
     try expectRect(&laid, "l1", .{ 200, 0, 30, 300 });
@@ -5327,4 +5330,52 @@ test "a box broken down columns (row 17's leftovers, 1.38): its background place
     try testing.expectEqual(-@as(f32, @floatFromInt(px(parts[0].height))), second.y);
     // One gradient as long as both parts.
     try testing.expectEqual(@as(f32, @floatFromInt(px(parts[0].height) + px(parts[1].height))), second.step_y);
+}
+
+test "columns down a vertical-rl page (row 17's leftovers, 1.38): the flow across it from the right, its columns below one another, a spanner parting it; each line drawn once, in its column, and found there; the rules across between the columns; so laid out again" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 20px/20px sans-serif } .m { writing-mode: vertical-rl; columns: 3; column-gap: 10px; height: 320px; column-rule: 4px solid rgb(255, 0, 0) }</style>
+        \\<div id=m class=m>a1<br>a2<br>a3<br>a4<br>a5<br>a6<h2 id=s style="column-span: all; margin: 0; width: 30px">S</h2><div id=t style="width: 90px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    for (0..2) |round| {
+        if (round == 1) try laid.page.layOutAsked(390, 300);
+        // Two lines in each column, 100 high, from the right; the
+        // spanner left of them, then the block's 90 shared out as 30 in
+        // each.
+        try expectRect(&laid, "m", .{ 0, 0, 100, 320 });
+        try expectRect(&laid, "s", .{ 30, 0, 30, 320 });
+        var drawn: usize = 0;
+        for (laid.page.display.items()) |item| {
+            if (item.kind == .text and mem.eql(u8, item.text, "a3")) drawn += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), drawn);
+        const a1 = drawnItem(&laid, "a1").?;
+        const a3 = drawnItem(&laid, "a3").?;
+        const a5 = drawnItem(&laid, "a5").?;
+        try testing.expectEqual(a1.x, a3.x);
+        try testing.expectEqual(a1.x, a5.x);
+        try testing.expectEqual(a1.y + 110 * 64, a3.y);
+        try testing.expectEqual(a1.y + 220 * 64, a5.y);
+        // The sixth line, in the third column's second line.
+        var a6: ?*const Node = tree.findId(laid.doc.public.node, "m").?.first;
+        for (0..10) |_| a6 = a6.?.next;
+        try testing.expectEqual(a6, laid.page.hit(70 * 64, 230 * 64).?.place.node);
+        // The rules: two across each set, in the gaps' middles.
+        var rules: usize = 0;
+        for (laid.page.display.items()) |item| {
+            if (item.kind != .rect or item.colour != 0xFFFF0000) continue;
+            rules += 1;
+            try testing.expectEqual(@as(i32, 4), px(item.height));
+            if (px(item.x) == 60) {
+                try testing.expectEqual(@as(i32, 40), px(item.width));
+                try testing.expect(px(item.y) == 103 or px(item.y) == 213);
+            } else {
+                try testing.expectEqual(@as(i32, 0), px(item.x));
+                try testing.expectEqual(@as(i32, 30), px(item.width));
+            }
+        }
+        try testing.expectEqual(@as(usize, 4), rules);
+    }
 }

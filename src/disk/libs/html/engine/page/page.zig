@@ -2096,7 +2096,9 @@ const Finder = struct {
             f.found = null;
             f.inside(box, x, y);
             if (f.found) |r| {
-                const d = box_mod.shiftOf(m, r.y - y);
+                // Where it begins: its right where the flow runs right to
+                // left (since 1.38).
+                const d = box_mod.shiftOf(m, if (m.back) r.x - x +| @max(r.width, 1) - 1 else r.x - x, r.y - y);
                 const shown = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
                 f.found = if (before) |b| join(b, shown) else shown;
             } else f.found = before;

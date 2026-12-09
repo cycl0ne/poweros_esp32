@@ -1110,15 +1110,21 @@ pub fn isLayer(b: *const Box) bool {
 }
 
 /// The band piece `i` of a multi-column container's flow is shown in,
-/// the container's border box `y` down the page: the first reaching up
-/// and the last down without end, so that what overflows them shows.
-fn bandOf(box: *const Box, m: *const box_mod.Multicol, i: usize, y: i32) ?Link {
+/// the container's border box at (`x`, `y`) on the page: the first
+/// reaching up and the last down without end, so that what overflows
+/// them shows - across the page, where its flow runs across
+/// (`Multicol.across`, since 1.38).
+fn bandOf(box: *const Box, m: *const box_mod.Multicol, i: usize, x: i32, y: i32) ?Link {
     const far = std.math.maxInt(i32) / 4;
     const piece = m.pieces[i];
-    const from = if (i == 0) -far else y +| piece.top +| piece.dy;
-    const to = if (i + 1 == m.pieces.len) far else y +| piece.bottom +| piece.dy;
+    const first = i == 0;
+    const last = i + 1 == m.pieces.len;
+    const o = if (m.across) x +| piece.dx else y +| piece.dy;
+    const from = if (if (m.back) last else first) -far else o +| piece.top;
+    const to = if (if (m.back) first else last) far else o +| piece.bottom;
     if (to <= from) return null;
-    return .{ .box = box, .kind = .clip, .area = .{ .x = -far, .y = from, .width = 2 * far, .height = to - from } };
+    const area: Area = if (m.across) .{ .x = from, .y = -far, .width = to - from, .height = 2 * far } else .{ .x = -far, .y = from, .width = 2 * far, .height = to - from };
+    return .{ .box = box, .kind = .clip, .area = area };
 }
 
 /// A spanner (`column-span: all`) painted as the blocks in the flow
@@ -1434,6 +1440,8 @@ pub const Painter = struct {
     /// painted in the piece it begins in, all of it - what overflows the
     /// column too (`columns`).
     slice: ?[2]i32 = null,
+    /// The multi-column container whose piece `slice` is (since 1.38).
+    slice_of: ?*const box_mod.Multicol = null,
     /// What was done to the page's fields; none, and they are drawn as
     /// the page was read.
     forms: ?*const forms_mod.Forms = null,
@@ -2922,18 +2930,26 @@ pub const Painter = struct {
         if (!box.flags.hidden) {
             const c = box.style.columns;
             const colour = colourOf(box.style, c.rule_color);
+            // Across the page between columns stacked down it, where its
+            // flow runs across (since 1.38).
             for (m.rules) |r| {
-                if (c.rule_style == .double and r.width >= 3 * seam.unit) {
-                    const third = @divTrunc(r.width, 3);
-                    try p.rect(box, x + r.x, y + r.y, third, r.height, colour);
-                    try p.rect(box, x + r.x + r.width - third, y + r.y, third, r.height, colour);
-                } else try p.rule(box, x + r.x, y + r.y, r.width, r.height, colour, lineStroke(c.rule_style), true);
+                const thick = if (m.across) r.height else r.width;
+                if (c.rule_style == .double and thick >= 3 * seam.unit) {
+                    const third = @divTrunc(thick, 3);
+                    if (m.across) {
+                        try p.rect(box, x + r.x, y + r.y, r.width, third, colour);
+                        try p.rect(box, x + r.x, y + r.y + r.height - third, r.width, third, colour);
+                    } else {
+                        try p.rect(box, x + r.x, y + r.y, third, r.height, colour);
+                        try p.rect(box, x + r.x + r.width - third, y + r.y, third, r.height, colour);
+                    }
+                } else try p.rule(box, x + r.x, y + r.y, r.width, r.height, colour, lineStroke(c.rule_style), !m.across);
             }
         }
         for (m.pieces, 0..) |piece, i| {
-            const band = bandOf(box, m, i, y) orelse continue;
-            const from = band.area.y;
-            const to = band.area.y +| band.area.height;
+            const band = bandOf(box, m, i, x, y) orelse continue;
+            const from = if (m.across) band.area.x else band.area.y;
+            const to = from +| (if (m.across) band.area.width else band.area.height);
             const px = x +| piece.dx;
             const py = y +| piece.dy;
             const outlined = p.outlines.len;
@@ -2945,19 +2961,28 @@ pub const Painter = struct {
             try p.floatsOf(box, px, py);
             p.walk.len = base;
             const was = p.slice;
+            const was_of = p.slice_of;
             p.slice = .{ from, to };
+            p.slice_of = m;
             try p.inlines(box, px, py);
             p.slice = was;
+            p.slice_of = was_of;
             // The outlines of what is shown in the piece, round what of
             // it is: a box broken has one round each of its parts.
             var kept = outlined;
             for (p.outlines.items()[outlined..]) |o| {
-                const t = @max(o.area.y, from);
-                const b = @min(o.area.y +| o.area.height, to);
+                const start = if (m.across) o.area.x else o.area.y;
+                const t = @max(start, from);
+                const b = @min(start +| (if (m.across) o.area.width else o.area.height), to);
                 if (b <= t) continue;
                 var part = o;
-                part.area.y = t;
-                part.area.height = b - t;
+                if (m.across) {
+                    part.area.x = t;
+                    part.area.width = b - t;
+                } else {
+                    part.area.y = t;
+                    part.area.height = b - t;
+                }
                 p.outlines.items()[kept] = part;
                 kept += 1;
             }
@@ -2965,11 +2990,14 @@ pub const Painter = struct {
         }
     }
 
-    /// Whether what begins `y` down the page is outside the piece of a
-    /// multi-column container's flow painted (`slice`).
-    fn outsideSlice(p: *const Painter, y: i32) bool {
+    /// Whether what is at (`x`, `y`) on the page, `width` wide, begins
+    /// outside the piece of a multi-column container's flow painted
+    /// (`slice`): its top - or its left, or right, where the flow runs
+    /// across (`box.Multicol.startOf`, since 1.38).
+    fn outsideSlice(p: *const Painter, x: i32, y: i32, width: i32) bool {
         const sl = p.slice orelse return false;
-        return y < sl[0] or y >= sl[1];
+        const at = if (p.slice_of) |m| m.startOf(x, y, width) else y;
+        return at < sl[0] or at >= sl[1];
     }
 
     /// Where a box whose border box is at (`x`, `y`) in the flow of the
@@ -2987,7 +3015,7 @@ pub const Painter = struct {
         while (i > 0) {
             i -= 1;
             const f = p.multicols[i];
-            const d = box_mod.shiftOf(f.box.multicol.?, at[1] - f.y);
+            const d = box_mod.shiftOf(f.box.multicol.?, at[0] - f.x, at[1] - f.y);
             at[0] +|= d[0];
             at[1] +|= d[1];
         }
@@ -2996,19 +3024,19 @@ pub const Painter = struct {
 
     /// The pieces of the innermost multi-column container the walk is in
     /// that a layer reaches into, its border box (`x`, `y`) in the flow
-    /// and `height` high: from which to which, where more than one.
-    fn piecesOver(p: *const Painter, y: i32, height: i32) ?[2]usize {
-        if (p.multicol_depth == 0 or height <= 0) return null;
+    /// and `width` by `height`: from which to which, where more than one.
+    fn piecesOver(p: *const Painter, x: i32, y: i32, width: i32, height: i32) ?[2]usize {
+        if (p.multicol_depth == 0) return null;
         const f = p.multicols[p.multicol_depth - 1];
         const m = f.box.multicol.?;
-        const top_ = y - f.y;
-        const end = top_ +| height;
+        const long = if (m.across) width else height;
+        if (long <= 0) return null;
+        const top_ = if (m.across) x - f.x else y - f.y;
+        const end = top_ +| long;
         var first: ?usize = null;
         var last: usize = 0;
         for (m.pieces, 0..) |piece, i| {
-            const after_top = i + 1 == m.pieces.len or top_ < piece.bottom;
-            const before_end = i == 0 or end > piece.top;
-            if (!after_top or !before_end or piece.bottom <= piece.top) continue;
+            if (!m.bandHolds(i, top_, end) or piece.bottom <= piece.top) continue;
             if (first == null) first = i;
             last = i;
         }
@@ -3102,7 +3130,7 @@ pub const Painter = struct {
     /// formatting contexts of their own painted whole, where they stand.
     fn inlines(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.marker) |marker| {
-            const shown = !p.outsideSlice(y + marker.y);
+            const shown = !p.outsideSlice(x + marker.x, y + marker.y, marker.width);
             if (box.flags.marker_outside and shown) try p.markerOf(box, marker, x, y);
         }
         if (box.flags.replaced) return p.replacedContent(box, x, y);
@@ -3122,7 +3150,7 @@ pub const Painter = struct {
         const cy = y + c.y;
         if ((c.flags.flow_root and !spanned(c)) or c.flags.replaced) {
             // In the piece of the columns it begins in, all of it.
-            if (p.outsideSlice(cy)) return;
+            if (p.outsideSlice(cx, cy, c.width)) return;
             const was = p.slice;
             p.slice = null;
             defer p.slice = was;
@@ -3203,13 +3231,13 @@ pub const Painter = struct {
                 const z = if (c.flags.top_layer) std.math.maxInt(i32) else if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0;
                 // Broken across the pieces of the multi-column container
                 // it is in: one in each, within its band there.
-                const reach: [2]i32 = if (inline_) .{ oy, container.height } else .{ cy, c.height };
-                if (p.piecesOver(reach[0], reach[1])) |range| {
+                const reach: [4]i32 = if (inline_) .{ ox, oy, container.width, container.height } else .{ cx, cy, c.width, c.height };
+                if (p.piecesOver(reach[0], reach[1], reach[2], reach[3])) |range| {
                     const f = p.multicols[p.multicol_depth - 1];
                     const m = f.box.multicol.?;
                     const shown_m = p.shownThrough(f.x, f.y, p.multicol_depth - 1);
                     for (range[0]..range[1]) |k| {
-                        const band = bandOf(f.box, m, k, shown_m[1]) orelse continue;
+                        const band = bandOf(f.box, m, k, shown_m[0], shown_m[1]) orelse continue;
                         const piece = m.pieces[k];
                         const s0 = p.links.len;
                         try p.links.reserve(p.memory, chain[1] + 1);
@@ -4018,6 +4046,8 @@ pub const Painter = struct {
         const shown = @min(ls.lines.len, @as(usize, block.clamp_lines));
         const overflow_mark = textOverflowOf(block);
         for (ls.lines[0..shown], 0..) |ln, line_index| {
+            // In the piece of the columns it begins in (since 1.38).
+            if (p.outsideSlice(cx + ln.x, cy, ln.width)) continue;
             const frags = ls.fragments[ln.first..][0..ln.count];
             const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
             const mark_column = line.orientationIn(block.style.text.writing_mode, line_style);
@@ -4413,7 +4443,7 @@ pub const Painter = struct {
         for (ls.lines[0..shown], 0..) |ln, line_index| {
             const ly = cy + ln.top;
             // In the piece of the columns it begins in.
-            if (p.outsideSlice(ly)) continue;
+            if (p.outsideSlice(cx, ly, 0)) continue;
             const frags = ls.fragments[ln.first..][0..ln.count];
             var cut: ?Cut = null;
             // The mark in the line's style: `::first-line`'s on the first.
