@@ -284,10 +284,13 @@ const Laid = struct {
     const With = struct {
         system: ?look.System = null,
         dark: bool = false,
+        /// The fonts' gap between lines (`seam.Fixed.gap`).
+        gap: i32 = 0,
     };
 
     fn initWith(laid: *Laid, html: []const u8, width: u32, height: u32, with: With) !void {
         laid.* = .{ .doc = undefined, .page = undefined };
+        laid.fixed.gap = with.gap;
         laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
         errdefer laid.doc.destroy();
         laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
@@ -2891,6 +2894,40 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
         if (item.kind == .rect and item.box.node == byId(&laid, "o") and item.colour == dark and grip == null) grip = i;
     }
     try testing.expect(yellow.? < grip.?);
+}
+
+test "forms used: a select's arrow keeping 16 pixels at its end whatever its font's size (1.46), as Chrome's from 10 to 40 pixels - 4 at its start -, neither under appearance: none" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } select { border: 0; padding: 0; margin: 0; vertical-align: top }</style>
+        \\<div><select id=a style="font: 10px/1 monospace"><option>abc</select></div><div><select id=b style="font: 40px/1 monospace"><option>abc</select></div><div><select id=c style="font: 10px/1 monospace; appearance: none"><option>abc</select></div>
+    , 400, 400);
+    defer laid.deinit();
+    // Three of its font's '0' of half its size, and 4 and 16.
+    try testing.expectEqual(@as(i32, 15 + 4 + 16), (try laid.rectOf("a"))[2]);
+    try testing.expectEqual(@as(i32, 60 + 4 + 16), (try laid.rectOf("b"))[2]);
+    // Neither without its look, as Blink's `MenuListInternalPadding`.
+    try testing.expectEqual(@as(i32, 15), (try laid.rectOf("c"))[2]);
+}
+
+test "forms used: a select's line as high as its font's ascent and descent without the gap between lines (1.46), as Chrome's; its line-height taken as normal where it looks as the system draws it" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px sans-serif } select { margin: 0; vertical-align: top; font-size: 16px } .n { appearance: none; border: 0; padding: 0 }</style>
+        \\<div id=d>eins</div><div><select id=a class=n><option>eins</select></div><div><select id=b><option>eins</select></div><div><select id=c style="line-height: 30px"><option>eins</select></div><div><select id=e class=n style="line-height: 30px"><option>eins</select></div><div style="line-height: 30px"><select id=f class=n><option>eins</select></div>
+    , 400, 300, .{ .gap = 8 });
+    defer laid.deinit();
+    // A block's line: 16 and the font's gap of 2.
+    try testing.expectEqual(@as(i32, 18), (try laid.rectOf("d"))[3]);
+    // A select's without it: 16; its borders and its pixel above and
+    // below about it.
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("a"))[3]);
+    try testing.expectEqual(@as(i32, 16 + 4), (try laid.rectOf("b"))[3]);
+    try testing.expectEqual(@as(i32, 16 + 4), (try laid.rectOf("c"))[3]);
+    // As its own says without its look; one inherited not taken over
+    // HTML's sheet's `initial`.
+    try testing.expectEqual(@as(i32, 30), (try laid.rectOf("e"))[3]);
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("f"))[3]);
 }
 
 test "forms used: a line of text's, a textarea's and a select's frame (1.45) as Chrome's theme strokes it without smoothing - a line of its border's colour each side, each corner's pixel left out, the ground square within" {

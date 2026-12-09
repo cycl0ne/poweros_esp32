@@ -385,11 +385,12 @@ pub fn fieldLength(metrics: seam.Metrics, size: i32, n: u32, line: bool) i32 {
     return @as(i32, @intFromFloat(@ceil(length - 1e-6))) * seam.unit;
 }
 
-/// The room a select's arrow takes at its end, in 64ths: as Blink's
-/// menu list has it for a font of `size`.
-pub fn arrowRoom(size: i32) i32 {
-    return @max(16 * seam.unit, @divTrunc(size * 3, 2));
-}
+/// The room a select's arrow takes at its end, in 64ths, as Blink's menu
+/// list has it (`LayoutThemeDefault::PopupInternalPaddingEnd`): a pixel
+/// and a scroll bar's arrow, 15 - whatever its font's size, as measured
+/// in Chrome from 10 to 40 pixels (since 1.46; 1.5 times the font's size
+/// before, at least 16).
+pub const arrow_room: i32 = 16 * seam.unit;
 
 /// 64ths as CSS pixels.
 pub fn px(v: i32) f32 {

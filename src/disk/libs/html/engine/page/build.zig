@@ -1788,17 +1788,31 @@ pub const Builder = struct {
             style.box = box;
             const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
             edges.* = .{};
-            const rtl = parent.text.direction == .rtl;
-            const size = seam.fromPx(parent.font.size);
-            // Seen along its lines - down its column in a vertical
-            // writing mode (since 1.32) -, put onto the physical sides.
-            var room: [4]css.LengthPercentage = edges.padding;
-            room[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
-            room[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrowRoom(size)) };
-            // And a pixel above and below (Blink's `PopupInternalPadding`).
-            room[0] = .{ .kind = .length, .px = 1 };
-            room[2] = .{ .kind = .length, .px = 1 };
-            edges.padding = frame_mod.physical(css.LengthPercentage, room, box_mod.Frame.of(parent.text.writing_mode));
+            // Where it looks as the system draws it - none of it under
+            // `appearance: none`, as Blink's `MenuListInternalPadding`
+            // (since 1.46) -:
+            if (parent.ui.appearance != .none) {
+                // its line `normal` whatever its `line-height` (Blink's
+                // `LayoutThemeDefault::AdjustMenuListStyle`, since 1.46);
+                if (parent.font.line_height.kind != .normal) {
+                    const font = b.pool.create(css.Font) orelse return error.OutOfMemory;
+                    font.* = parent.font.*;
+                    font.line_height = .{};
+                    style.font = font;
+                }
+                // its room, seen along its lines - down its column in a
+                // vertical writing mode (since 1.32) -, put onto the
+                // physical sides,
+                const rtl = parent.text.direction == .rtl;
+                var room: [4]css.LengthPercentage = edges.padding;
+                room[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
+                room[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrow_room) };
+                // and a pixel above and below (Blink's
+                // `PopupInternalPadding`).
+                room[0] = .{ .kind = .length, .px = 1 };
+                room[2] = .{ .kind = .length, .px = 1 };
+                edges.padding = frame_mod.physical(css.LengthPercentage, room, box_mod.Frame.of(parent.text.writing_mode));
+            }
             style.edges = edges;
         }
         return style;

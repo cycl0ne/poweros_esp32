@@ -1868,7 +1868,7 @@ pub const Painter = struct {
     /// (`fields.arrowRoom`), in its text's colour: at the end of its
     /// column in a vertical writing mode (since 1.32).
     fn selectArrow(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!void {
-        const room = fields.arrowRoom(seam.fromPx(st.font.size));
+        const room = fields.arrow_room;
         const inner_top = y + box.border[top] + box.padding[top];
         const inner_h = box.height - box.border[top] - box.padding[top] - box.border[bottom] - box.padding[bottom];
         const arrow = fx_mod.Widget{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb };

@@ -515,6 +515,18 @@ const Content = struct {
         return c.combines and item.kind == .text and combinedIn(c.block.style.text.writing_mode, item.style);
     }
 
+    /// Whether `style` is the line's own in a select's inner block, its
+    /// `line-height` `normal`: as high as its font's ascent and descent
+    /// without the gap the font asks between lines, as Chrome's select's
+    /// line is, whatever it looks like (measured in Liberation Sans and
+    /// Serif from 13.33 to 40 pixels: a pixel less than a block's from
+    /// 16; since 1.46).
+    fn menuLine(c: *const Content, style: *const css.Style) bool {
+        if (style != c.block.style or !c.block.flags.field_inner or style.font.line_height.kind != .normal) return false;
+        const field = c.block.parent orelse return false;
+        return field.field == .menu;
+    }
+
     /// How a text in `style` stands in the block's columns; null where
     /// its lines run across.
     fn columnOf(c: *const Content, style: *const css.Style) ?seam.Orientation {
@@ -532,7 +544,7 @@ const Content = struct {
         var v = if (c.columnOf(style)) |o| blk: {
             const sides = o.sides(&face.metrics);
             break :blk verticalAbout(style, face, sides[0], sides[1]);
-        } else verticalOf(c.l, style, face);
+        } else if (c.menuLine(style)) verticalLed(face.metrics.ascent + face.metrics.descent, face.metrics.ascent, face.metrics.descent) else verticalOf(c.l, style, face);
         if (emphasis.markOf(c.l.unicode_base, style) != null) {
             const band = emphasis.room(style);
             if (emphasis.overSide(style, c.block.style.text.writing_mode, node)) {
@@ -1149,8 +1161,6 @@ pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32
     return @intCast(w.i);
 }
 
-/// The used line height of a box in `face`: `normal` the font's own,
-/// a number times the font's size, a length as it is.
 /// A field's baseline, whatever its overflow: its first line's - a line
 /// of text's, a select's, a button's, as Blink has them. A text field of
 /// lines and a list, which scroll, have the bottom of their margin box.
@@ -1161,6 +1171,8 @@ fn fieldBaseline(b: *const Box) ?i32 {
     };
 }
 
+/// The used line height of a box in `face`: `normal` the font's own,
+/// a number times the font's size, a length as it is.
 pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
     const lh = style.font.line_height;
     return switch (lh.kind) {
@@ -1227,7 +1239,12 @@ pub fn combinedFragment(item: *const Item, f: box_mod.Fragment) bool {
 /// `verticalOf` with the font's line split into `a` above the line its
 /// text stands on and `d` below it.
 fn verticalAbout(style: *const css.Style, face: *const Face, a: i32, d: i32) Vertical {
-    const lead = lineHeight(style, face) - (a + d);
+    return verticalLed(lineHeight(style, face), a, d);
+}
+
+/// A line `height` high about a font's `a` above and `d` below.
+fn verticalLed(height: i32, a: i32, d: i32) Vertical {
+    const lead = height - (a + d);
     const above = @divFloor(@divTrunc(lead, 2), seam.unit) * seam.unit;
     return .{ .ascent = a + above, .descent = d + (lead - above), .font_ascent = a, .font_descent = d };
 }
