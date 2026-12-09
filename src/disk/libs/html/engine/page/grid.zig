@@ -1775,8 +1775,8 @@ fn rowContributions(g: *Grid) Error!void {
             } else if (st.box.min_height.kind != .auto) k.least = k.floor;
         }
         it.contribution[row] = k;
-        it.ascent = c.margin[top] + (c.first_baseline orelse c.height);
-        it.descent = outer - (c.margin[top] + (c.last_baseline orelse c.height));
+        it.ascent = c.margin[top] + (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
+        it.descent = outer - (c.margin[top] + (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
     }
     for (g.items.items()) |*it| {
         if (it.virtual == row) virtualBaselines(g, it);
@@ -2597,8 +2597,8 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         }
         try layOutItem(g, it, w, area.width, area.height, forced, true, false);
         c.margin = kept;
-        it.ascent = c.margin[top] + (c.first_baseline orelse c.height);
-        it.descent = c.margin[top] + c.height + c.margin[bottom] - (c.margin[top] + (c.last_baseline orelse c.height));
+        it.ascent = c.margin[top] + (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
+        it.descent = c.margin[top] + c.height + c.margin[bottom] - (c.margin[top] + (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
     }
     shimBaselines(g);
     for (g.items.items()) |*it| {
@@ -2685,8 +2685,9 @@ fn offsetOf(a: Alignment, free: i32) i32 {
 
 /// The container's baselines (§10.8): its first row's items aligned by
 /// their first baselines, else the first of its items in that row; its
-/// last row's aligned by their last, else the last there - an item's
-/// border box's bottom where it has none.
+/// last row's aligned by their last, else the last there - one made up
+/// of an item's border box where it has none (`box.madeUpBaseline`: its
+/// middle in a column set on its middle line, since 1.38).
 fn baselines(g: *Grid) void {
     const box = g.box;
     box.first_baseline = null;
@@ -2717,11 +2718,11 @@ fn baselines(g: *Grid) void {
     }
     if (first_aligned orelse first) |it| {
         const c = it.box;
-        box.first_baseline = c.y + (c.first_baseline orelse c.height);
+        box.first_baseline = c.y + (c.first_baseline orelse box_mod.madeUpBaseline(box, c));
     }
     if (last_aligned orelse last) |it| {
         const c = it.box;
-        box.last_baseline = c.y + (c.last_baseline orelse c.height);
+        box.last_baseline = c.y + (c.last_baseline orelse box_mod.madeUpBaseline(box, c));
     }
 }
 

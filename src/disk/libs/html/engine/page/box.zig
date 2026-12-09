@@ -239,6 +239,20 @@ pub fn holdsItems(box: *const Box) bool {
     return isFlexContainer(box) or isGridContainer(box);
 }
 
+/// Where a flex or grid container `box` makes up a baseline for an item
+/// `item` that has none, from the item's border box's top in the frame
+/// they are laid out in: its bottom - the line-under edge -, or where the
+/// container sets its text down a column on its middle line
+/// (`text-orientation` `mixed` or `upright` in a vertical frame) its
+/// middle, the central baseline, as Blink makes one up
+/// (`FirstBaselineOrSynthesize`). Since 1.38.
+pub fn madeUpBaseline(box: *const Box, item: *const Box) i32 {
+    const tx = box.style.text;
+    const central = box.frame.vertical() and tx.text_orientation != .sideways and
+        (tx.writing_mode == .vertical_rl or tx.writing_mode == .vertical_lr);
+    return if (central) @divTrunc(item.height, 2) else item.height;
+}
+
 /// A box whose style makes it a multi-column container, `kind` its kind:
 /// a block container - not a flex or grid container, a table's part, a
 /// picture - whose `column-count` or `column-width` is not `auto` (CSS

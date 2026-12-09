@@ -58,7 +58,6 @@ const memory_mod = @import("../memory.zig");
 const List = memory_mod.List;
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
-const line_mod = @import("line.zig");
 const position = @import("position.zig");
 const table = @import("table.zig");
 
@@ -793,7 +792,7 @@ fn crossSizes(f: *Flex) Error!void {
             // vertical container whose baseline is the central one is
             // given one through its middle (since 1.29).
             const outer = it.outerCross();
-            const made_up = if (f.box.frame.vertical() and line_mod.orientationIn(f.box.style.text.writing_mode, f.box.style).central()) @divTrunc(c.height, 2) else c.height;
+            const made_up = box_mod.madeUpBaseline(f.box, c);
             const from_start = if (axes.horizontal)
                 c.margin[top] + (if (it.place == .baseline) c.first_baseline orelse made_up else c.last_baseline orelse made_up)
             else
@@ -1073,7 +1072,9 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
 /// it shows first - its last line first for `wrap-reverse`, a line's
 /// last item first for a reversed direction -, and its last the ones it
 /// shows last. A column's are those items' always: its items' baselines
-/// are not the ones they align by.
+/// are not the ones they align by. One an item has not is made up of its
+/// border box (`box.madeUpBaseline`: its middle in a column set on its
+/// middle line, since 1.38).
 fn baselines(f: *Flex) void {
     const box = f.box;
     box.first_baseline = null;
@@ -1088,7 +1089,7 @@ fn baselines(f: *Flex) void {
         at
     else fallback: {
         const it = first_line[if (axes.reversed) first_line.len - 1 else 0];
-        break :fallback it.box.y + (it.box.first_baseline orelse it.box.height);
+        break :fallback it.box.y + (it.box.first_baseline orelse box_mod.madeUpBaseline(box, it.box));
     };
     const shown_last = lines[if (axes.wrap_reverse) 0 else lines.len - 1];
     const last_line = items[shown_last.first..][0..shown_last.count];
@@ -1096,7 +1097,7 @@ fn baselines(f: *Flex) void {
         at
     else fallback: {
         const it = last_line[if (axes.reversed) 0 else last_line.len - 1];
-        break :fallback it.box.y + (it.box.last_baseline orelse it.box.height);
+        break :fallback it.box.y + (it.box.last_baseline orelse box_mod.madeUpBaseline(box, it.box));
     };
 }
 
@@ -1108,7 +1109,7 @@ fn alignedBy(f: *const Flex, line: []const Item, by: Place) ?i32 {
     for (line) |it| {
         if (!it.aligned() or it.place != by) continue;
         const b = if (by == .baseline) it.box.first_baseline else it.box.last_baseline;
-        return it.box.y + (b orelse it.box.height);
+        return it.box.y + (b orelse box_mod.madeUpBaseline(f.box, it.box));
     }
     return null;
 }

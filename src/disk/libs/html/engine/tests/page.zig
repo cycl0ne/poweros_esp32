@@ -5278,3 +5278,24 @@ test "text copied and pasted (1.37): a number field takes a number's characters 
     _ = try laid.page.insertFieldText("12345");
     try expectValue(&laid, "n", "12345");
 }
+
+test "baselines made up down a column (row 17's leftovers, 1.38): a grid item with none of its own aligned by its middle - the central baseline -, as a flex item is; an inline grid and an inline flex container whose item has none on their line's middle" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { writing-mode: vertical-rl } body { margin: 0; font: 20px/40px x }
+        \\#g { display: grid; grid-template-columns: 50px 50px; align-items: baseline } #e { width: 30px }
+        \\.i { width: 30px; height: 30px; vertical-align: baseline } #ig { display: inline-grid } #if { display: inline-flex } .i div { width: 30px }</style>
+        \\<body><div id=g><div id=t>ab</div><div id=e></div></div><div id=l>a<span class=i id=ig><div></div></span>b<span class=i id=if><div></div></span></div></body>
+    , 400, 300);
+    defer laid.deinit();
+    // The text's baseline its line's middle, 20 in from its right; the
+    // empty item's its middle, 15 in: it moved 5 left of the grid's
+    // right, the row as wide as the text's line.
+    try expectRect(&laid, "t", .{ 360, 0, 40, 50 });
+    try expectRect(&laid, "e", .{ 365, 50, 30, 50 });
+    // On the line's middle, 20 in from the line's right: each 15 either
+    // side of it.
+    const l = try laid.rectOf("l");
+    try expectRect(&laid, "ig", .{ l[0] + l[2] - 20 - 15, 10, 30, 30 });
+    try expectRect(&laid, "if", .{ l[0] + l[2] - 20 - 15, 50, 30, 30 });
+}
