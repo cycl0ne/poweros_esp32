@@ -4783,6 +4783,12 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         try skipUntaken(&reader, selection);
                     } else {
                         if (id != selection.merge) return Error.Branches;
+                        // The merge block is where the selection was, as
+                        // on the other way there (since 1.306: the walk
+                        // stayed in the arm's region, which a selection
+                        // after it was then given as its own and made the
+                        // region it is in, a loop `madeHere` never left).
+                        work.current_region = selection.parent_region;
                         selection.arms_to = @intCast(work.step_count);
                         mergeCopies(work, selection, depth);
                         flow = .merging;
@@ -34316,6 +34322,197 @@ fn wrapperLoopsOf(c: [4]f32) [4]f32 {
     acc[2] += c[3] * 0.5;
     if (!(c[2] > 0.6)) acc[3] += 0.25;
     acc[0] += 0.125;
+    return acc;
+}
+
+test "a selection after a pixel dropped, a varying read in it or past it, and a loop of a few trips that drops the pixel, unrolled: the walk ends, each region in one opened before it; a loop kept that drops the pixel refused (since 1.306)" {
+    // The walk stayed in the dropping arm's region past its merge block
+    // until 1.306. A selection after it was given that region back as its
+    // own, and with it as the region it is in: a loop of one region,
+    // which `madeHere` never left at the next varying read, nor
+    // `dominates` in nir_opt_cse's pass at the end of the read. First
+    // the read on a thread of its own, so that one that never ends fails
+    // the test and does not hold the tests up for ever.
+    for ([_][]const u32{ &reference.glslc_discard_then_if_o0, &reference.glslc_discard_local_o0 }) |words| {
+        const walk = try walkEnding(words) orelse return error.TestUnexpectedResult;
+        defer std.heap.page_allocator.destroy(walk);
+        if (walk.failed) |err| return err;
+        try expectRegionsWellFormed(&walk.work);
+    }
+    // Each pixel dropped, or its colour: a discard nir_opt_peephole_select
+    // takes as a terminate_if in the block before it (since 1.139), and
+    // in a loop the unroller takes apart, one each trip. v3dv's is a
+    // demote and a break of the loop (vtn_structured_cfg.c:1262-1273), the
+    // break of a terminator nir_is_trivial_loop_if takes
+    // (nir_loop_analyze.h:72-92): the pixels written are the same.
+    const valued = [_]struct { words: []const u32, of: *const fn ([4]f32) ?[4]f32 }{
+        .{ .words = &reference.glslc_discard_then_if, .of = &discardThenIfOf },
+        .{ .words = &reference.glslc_discard_then_if_o0, .of = &discardThenIfOf },
+        .{ .words = &reference.glslc_discard_two_ifs, .of = &discardTwoIfsOf },
+        .{ .words = &reference.glslc_discard_two_ifs_o0, .of = &discardTwoIfsOf },
+        .{ .words = &reference.glslc_discard_local, .of = &discardThenIfOf },
+        .{ .words = &reference.glslc_discard_local_o0, .of = &discardThenIfOf },
+        .{ .words = &reference.glslc_loop_discard, .of = &loopDiscardOf },
+        .{ .words = &reference.glslc_loop_discard_o0, .of = &loopDiscardOf },
+        .{ .words = &reference.glslc_loop_discard_first, .of = &loopDiscardFirstOf },
+        .{ .words = &reference.glslc_loop_discard_first_o0, .of = &loopDiscardFirstOf },
+        .{ .words = &reference.glslc_discard_selections, .of = &discardSelectionsOf },
+        .{ .words = &reference.glslc_discard_selections_o0, .of = &discardSelectionsOf },
+    };
+    for (valued) |program| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, program.words);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        try expectRegionsWellFormed(&work);
+        var kept: usize = 0;
+        for (0..8) |column| for (0..8) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 8.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 8.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 + y * 0.25 };
+            const expected = program.of(color);
+            try testing.expectEqual(expected == null, droppedOf(&work, color));
+            const wanted = expected orelse continue;
+            kept += 1;
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |k| try testing.expectApproxEqAbs(wanted[k], found[k], 1e-5);
+        };
+        // Each drops some of the 64 colours and keeps some.
+        try testing.expect(kept > 0 and kept < 64);
+    }
+    // A loop over the cost, kept as a loop, whose discard v3dv makes a
+    // demote and a break: refused, as a kept loop takes no discard.
+    for ([_][]const u32{ &reference.glslc_kept_discard, &reference.glslc_kept_discard_o0 }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+/// A read on a thread of its own: its `Work`, and whether it has come
+/// back, kept where the thread may write them after the test has gone on
+/// (since 1.306).
+const Walk = struct {
+    work: Work = undefined,
+    words: []const u32,
+    ended: std.atomic.Value(bool) = .init(false),
+    failed: ?anyerror = null,
+
+    fn run(walk: *Walk) void {
+        readAlone(&walk.work, walk.words) catch |err| {
+            walk.failed = err;
+        };
+        walk.ended.store(true, .release);
+    }
+};
+
+/// The read of `words` on a thread of its own, or none where it has not
+/// come back after many turns given up to it: a read that never ends is
+/// left in a `Walk` never freed until the tests end, and the test fails
+/// rather than waits for ever (since 1.306).
+fn walkEnding(words: []const u32) !?*Walk {
+    const walk = try std.heap.page_allocator.create(Walk);
+    walk.* = .{ .words = words };
+    const reading = try std.Thread.spawn(.{ .stack_size = 64 * 1024 * 1024 }, Walk.run, .{walk});
+    for (0..50_000_000) |_| {
+        if (walk.ended.load(.acquire)) {
+            reading.join();
+            return walk;
+        }
+        std.Thread.yield() catch {};
+    }
+    reading.detach();
+    return null;
+}
+
+/// The read of a fragment program, which ends in nir_opt_cse's pass
+/// (`algebraic`), and none of the passes after it (since 1.306).
+fn readAlone(work: *Work, words: []const u32) !void {
+    work.* = .{ .stage = .fragment };
+    const seen = switch (spirv.look(words, profile)) {
+        .seen => |each| each,
+        .fault => return error.TestUnexpectedResult,
+    };
+    try read(work, words, seen);
+}
+
+/// Every region opened in a region opened before it, and the walk back
+/// in none where it ends (since 1.306).
+fn expectRegionsWellFormed(work: *const Work) !void {
+    try testing.expectEqual(@as(Region, 0), work.current_region);
+    for (work.region_parent[1..], 1..) |parent, region| try testing.expect(parent < region);
+}
+
+/// Whether the program drops the pixel of the colour `color`: one of its
+/// discards on a true, worked out on the host (since 1.306).
+fn droppedOf(work: *const Work, color: [4]f32) bool {
+    for (work.program()) |each| {
+        if (each.tag == .discard and evaluatedOf(work, each.a, color, 0)[0] != 0) return true;
+    }
+    return false;
+}
+
+/// What glslc_discard_then_if and glslc_discard_local compute: none
+/// where x < 1/8, the pixel dropped; else the colour, doubled where
+/// y < 1/2.
+fn discardThenIfOf(c: [4]f32) ?[4]f32 {
+    if (c[0] < 0.125) return null;
+    var acc = c;
+    if (c[1] < 0.5) {
+        for (&acc) |*each| each.* *= 2.0;
+    }
+    return acc;
+}
+
+/// What glslc_discard_two_ifs computes: none where w < 0.6; else the
+/// colour, doubled where y < 1/2, its w a half where x < 1/2.
+fn discardTwoIfsOf(c: [4]f32) ?[4]f32 {
+    if (c[3] < 0.6) return null;
+    var acc = c;
+    if (c[1] < 0.5) {
+        for (&acc) |*each| each.* *= 2.0;
+    }
+    if (c[0] < 0.5) acc[3] = 0.5;
+    return acc;
+}
+
+/// What glslc_loop_discard computes: the colour added four times, none
+/// where the sum's x passes 1.5 after a trip.
+fn loopDiscardOf(c: [4]f32) ?[4]f32 {
+    var acc: [4]f32 = @splat(0);
+    for (0..4) |_| {
+        wrapperAdd(&acc, c, 1.0);
+        if (acc[0] > 1.5) return null;
+    }
+    return acc;
+}
+
+/// What glslc_loop_discard_first computes: none where x is under an
+/// eighth of a trip's number, before its add; else the colour added
+/// four times.
+fn loopDiscardFirstOf(c: [4]f32) ?[4]f32 {
+    var acc: [4]f32 = @splat(0);
+    for (0..4) |trip| {
+        if (c[0] < 0.125 * @as(f32, @floatFromInt(trip))) return null;
+        wrapperAdd(&acc, c, 1.0);
+    }
+    return acc;
+}
+
+/// What glslc_discard_selections computes, `Shipped.DiscardSelections`
+/// in FacetBoth 1.152: none where x < 1/4, or where a quarter of y added
+/// up and x pass 1.5 on a trip of four; else x, y, a half (a quarter where
+/// y < 1/2) and a quarter of the sum, and 1.
+fn discardSelectionsOf(c: [4]f32) ?[4]f32 {
+    const x = c[0];
+    const y = c[1];
+    if (x < 0.25) return null;
+    var acc = [4]f32{ x, y, 0.5, 1.0 };
+    if (y < 0.5) acc[2] = 0.25;
+    var s: f32 = 0.0;
+    for (0..4) |_| {
+        s += y * 0.25;
+        if (s + x > 1.5) return null;
+    }
+    acc[2] += s * 0.25;
     return acc;
 }
 

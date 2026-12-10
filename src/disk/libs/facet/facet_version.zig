@@ -10263,4 +10263,37 @@ pub const LIBRARY_VERSION = 1;
 ///   here, of the same values (*facet-wide*).
 /// - As since 304, the rest of its list but this (*facet-wide*); the
 ///   hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 305;
+/// 306: **A selection after a discard.** A program that drops the pixel
+/// and then branches again is compiled: the walk never came back from it.
+/// - Why (*facet-wide*): past the merge block of a selection whose arm
+///   drops the pixel the walk stayed in that arm's region (since 171).
+///   Since 207 a selection after it could be given that region back as
+///   its own, and with it as the region it is in; since 291 `madeHere`
+///   walks the regions at each varying read, and `dominates` in the
+///   passes after the read: neither ended. No program FacetBoth ships had
+///   a selection after a discard.
+/// - The merge block is where the selection was, as on the other way
+///   there: nir_opt_peephole_select's terminate_if is in the block the if
+///   was in (since 139).
+/// - A loop of a few trips that drops the pixel, which v3dv's NIR has as
+///   a demote and a break of the loop (vtn_structured_cfg.c:1262-1273),
+///   a terminator nir_is_trivial_loop_if takes, as it looks at jumps
+///   alone (nir_loop_analyze.h:72-92), is unrolled here with a
+///   terminate_if each trip: the pixels written are the same.
+/// - 14 references, 1 new host test (V3D: 705): each region opened in
+///   one before it, and the first reads on a thread of their own, so a
+///   read that never ends fails the test rather than holds the tests up.
+///   Of 2 mutants 1 fails it, the fix taken out; 1, the region set to
+///   none, is equivalent: the walk takes a discard only in a selection
+///   of the top or one that is all of another's arm, where no step comes
+///   between its merge block and the other's.
+///   FacetBoth 1.152: "shipped discard selections".
+/// Left out:
+/// - A loop kept as a loop that drops the pixel, a demote and a break
+///   in v3dv: refused (glslc_kept_discard; *facet-wide*).
+/// - A derivative past an unrolled loop that drops the pixel, of a value
+///   the loop makes: in v3dv a demoted helper pixel's break leaves it at
+///   its trip, here it runs every trip. Not compared (*facet-wide*).
+/// - As since 305: the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 306;

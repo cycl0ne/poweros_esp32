@@ -384,7 +384,10 @@
 //! at -O: a do ... while (false) with two breaks on the colour, a for
 //! (;;) whose body ends in a break with one more on the colour, and a do
 //! ... while (false) of no break, each taken out as wrapper_unroll takes
-//! it (facet 1.305).
+//! it (facet 1.305). The discard then selections case (since 1.152) drops
+//! the pixel, then reads the varying in a selection after it and in a
+//! loop of four trips that drops the pixel too: until facet 1.306 the
+//! V3D's compiler never came back from such a program.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -399,7 +402,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.151 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.152 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1828,6 +1831,27 @@ const Shipped = struct {
             const half = b.scalar(0.5);
             b.discardIf(b.either(b.lessThan(x, half), b.greaterEqual(x, half)));
             b.color(b.vector(&.{ x, b.component(v, 1), b.scalar(0.125), b.scalar(1) }));
+        }
+    });
+    /// What `shipped_discard_selections` computes, for the cores: the
+    /// pixel dropped where x < 1/4, or where a quarter of y added up and
+    /// x pass 1.5 on one of four trips; else x, y, a half (a quarter
+    /// where y < 1/2) and a quarter of the sum, and 1 (since 1.152).
+    const DiscardSelections = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.component(v, 0);
+            const y = b.component(v, 1);
+            const quarter = b.mul(y, b.scalar(0.25));
+            const limit = b.scalar(1.5);
+            var sums: [4]u16 = undefined;
+            sums[0] = quarter;
+            for (sums[1..], 0..) |*sum, before| sum.* = b.add(sums[before], quarter);
+            var far = b.greaterThan(b.add(sums[0], x), limit);
+            for (sums[1..]) |sum| far = b.either(far, b.greaterThan(b.add(sum, x), limit));
+            b.discardIf(b.either(b.lessThan(x, b.scalar(0.25)), far));
+            const third = b.select(b.lessThan(y, b.scalar(0.5)), b.scalar(0.25), b.scalar(0.5));
+            b.color(b.vector(&.{ x, y, b.add(third, b.mul(sums[3], b.scalar(0.25))), b.scalar(1) }));
         }
     });
     /// What `shipped_bool_vectors` computes, for the cores: of low, x and
@@ -6848,6 +6872,9 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped nested breaks", &nestedBreaksFragment, 4),
     // Loops that never come back, at -O (since 1.151).
     shader.fragment("shipped wrapper loops", &wrapperLoopsFragment, 4),
+    // A selection after a pixel dropped, and a loop that drops it (since
+    // 1.152).
+    Shipped.DiscardSelections.entry("shipped discard selections"),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -7230,7 +7257,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_divergent_loops),       shader.Spirv.of(&shipped_nested_loops),      shader.Spirv.of(&shipped_loop_switches),       shader.Spirv.of(&shipped_loop_returns),
     shader.Spirv.of(&shipped_complex_loops),         shader.Spirv.of(&shipped_continues),         shader.Spirv.of(&shipped_kept_continues),      shader.Spirv.of(&shipped_logical_loops),
     shader.Spirv.of(&shipped_unrolled_loops),        shader.Spirv.of(&shipped_merged_loops),      shader.Spirv.of(&shipped_three_ways),          shader.Spirv.of(&shipped_deleted_breaks),
-    shader.Spirv.of(&shipped_do_while_breaks),       shader.Spirv.of(&shipped_nested_breaks),     shader.Spirv.of(&shipped_wrapper_loops),
+    shader.Spirv.of(&shipped_do_while_breaks),       shader.Spirv.of(&shipped_nested_breaks),     shader.Spirv.of(&shipped_wrapper_loops),       shader.Spirv.of(&shipped_discard_selections),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -17364,6 +17391,93 @@ const shipped_wrapper_loops = [_]u32{
     0x00000051, 0x0003003E, 0x00000059, 0x00000066, 0x000100FD, 0x00010038,
 };
 
+/// "shipped discard selections", whose cores' half is
+/// `Shipped.DiscardSelections`: a pixel dropped, a selection after it that
+/// reads the varying, and a loop of four trips that drops the pixel, at
+/// -O, which the V3D's compiler never came back from until facet 1.306
+/// (since 1.152).
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec2 v;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     if (v.x < 0.25)
+///         discard;
+///     vec4 acc = vec4(v.x, v.y, 0.5, 1.0);
+///     if (v.y < 0.5)
+///         acc.z = 0.25;
+///     float s = 0.0;
+///     for (int i = 0; i < 4; i++) {
+///         s += v.y * 0.25;
+///         if (s + v.x > 1.5)
+///             discard;
+///     }
+///     o = vec4(acc.x, acc.y, acc.z + s * 0.25, acc.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag discard_selections.frag -o discard_selections.spv   # 320 words
+/// spirv-val --target-env vulkan1.0 discard_selections.spv   # no output, and 0
+/// ```
+const shipped_discard_selections = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000060, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000048, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000048, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040020, 0x00000008,
+    0x00000001, 0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000001,
+    0x00040015, 0x0000000A, 0x00000020, 0x00000000, 0x0004002B, 0x0000000A,
+    0x0000000B, 0x00000000, 0x00040020, 0x0000000C, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x0000000F, 0x3E800000, 0x00020014, 0x00000010,
+    0x00040017, 0x00000015, 0x00000006, 0x00000004, 0x0004002B, 0x0000000A,
+    0x0000001A, 0x00000001, 0x0004002B, 0x00000006, 0x0000001D, 0x3F000000,
+    0x0004002B, 0x00000006, 0x0000001E, 0x3F800000, 0x0004002B, 0x00000006,
+    0x00000029, 0x00000000, 0x00040015, 0x0000002A, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000002A, 0x0000002D, 0x00000000, 0x0004002B, 0x0000002A,
+    0x00000034, 0x00000004, 0x0004002B, 0x00000006, 0x0000003F, 0x3FC00000,
+    0x0004002B, 0x0000002A, 0x00000045, 0x00000001, 0x00040020, 0x00000047,
+    0x00000003, 0x00000015, 0x0004003B, 0x00000047, 0x00000048, 0x00000003,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x00050041, 0x0000000C, 0x0000000D, 0x00000009, 0x0000000B,
+    0x0004003D, 0x00000006, 0x0000000E, 0x0000000D, 0x000500B8, 0x00000010,
+    0x00000011, 0x0000000E, 0x0000000F, 0x000300F7, 0x00000013, 0x00000000,
+    0x000400FA, 0x00000011, 0x00000012, 0x00000013, 0x000200F8, 0x00000012,
+    0x000100FC, 0x000200F8, 0x00000013, 0x00050041, 0x0000000C, 0x0000001B,
+    0x00000009, 0x0000001A, 0x0004003D, 0x00000006, 0x0000001C, 0x0000001B,
+    0x00070050, 0x00000015, 0x0000001F, 0x0000000E, 0x0000001C, 0x0000001D,
+    0x0000001E, 0x000500B8, 0x00000010, 0x00000022, 0x0000001C, 0x0000001D,
+    0x000300F7, 0x00000024, 0x00000000, 0x000400FA, 0x00000022, 0x00000023,
+    0x00000024, 0x000200F8, 0x00000023, 0x00060052, 0x00000015, 0x00000057,
+    0x0000000F, 0x0000001F, 0x00000002, 0x000200F9, 0x00000024, 0x000200F8,
+    0x00000024, 0x000700F5, 0x00000015, 0x0000005E, 0x0000001F, 0x00000013,
+    0x00000057, 0x00000023, 0x000200F9, 0x0000002E, 0x000200F8, 0x0000002E,
+    0x000700F5, 0x00000006, 0x0000005F, 0x00000029, 0x00000024, 0x0000003A,
+    0x00000031, 0x000700F5, 0x0000002A, 0x0000005C, 0x0000002D, 0x00000024,
+    0x00000046, 0x00000031, 0x000500B1, 0x00000010, 0x00000035, 0x0000005C,
+    0x00000034, 0x000400F6, 0x00000030, 0x00000031, 0x00000000, 0x000400FA,
+    0x00000035, 0x0000002F, 0x00000030, 0x000200F8, 0x0000002F, 0x00050085,
+    0x00000006, 0x00000038, 0x0000001C, 0x0000000F, 0x00050081, 0x00000006,
+    0x0000003A, 0x0000005F, 0x00000038, 0x00050081, 0x00000006, 0x0000003E,
+    0x0000003A, 0x0000000E, 0x000500BA, 0x00000010, 0x00000040, 0x0000003E,
+    0x0000003F, 0x000300F7, 0x00000042, 0x00000000, 0x000400FA, 0x00000040,
+    0x00000041, 0x00000042, 0x000200F8, 0x00000041, 0x000100FC, 0x000200F8,
+    0x00000042, 0x000200F9, 0x00000031, 0x000200F8, 0x00000031, 0x00050080,
+    0x0000002A, 0x00000046, 0x0000005C, 0x00000045, 0x000200F9, 0x0000002E,
+    0x000200F8, 0x00000030, 0x00050051, 0x00000006, 0x0000004A, 0x0000005E,
+    0x00000000, 0x00050051, 0x00000006, 0x0000004C, 0x0000005E, 0x00000001,
+    0x00050051, 0x00000006, 0x0000004E, 0x0000005E, 0x00000002, 0x00050085,
+    0x00000006, 0x00000050, 0x0000005F, 0x0000000F, 0x00050081, 0x00000006,
+    0x00000051, 0x0000004E, 0x00000050, 0x00050051, 0x00000006, 0x00000054,
+    0x0000005E, 0x00000003, 0x00070050, 0x00000015, 0x00000055, 0x0000004A,
+    0x0000004C, 0x00000051, 0x00000054, 0x0003003E, 0x00000048, 0x00000055,
+    0x000100FD, 0x00010038,
+};
+
 /// The values the V3D's pipelines of the specialized cases are given, by
 /// SpecId, and which the cores' functions hold: `shipped_specialized`'s
 /// scale 0.375, count 4, flip true and mask 7 (since 1.120).
@@ -26460,7 +26574,8 @@ const debug_throughs = [_]Through{
 /// Bool constants drawn through the V3D's `shipped_known_bools`,
 /// `shipped_bool_rules`, `shipped_bool_loop`, `shipped_known_discard`
 /// and `shipped_terminate`, each beside its `Shipped` twin on the cores:
-/// the texture bound is not read (facet 1.273; since 1.119).
+/// the texture bound is not read (facet 1.273; since 1.119). Since 1.152
+/// also `shipped_discard_selections`.
 const truth_throughs = [_]Through{
     .{
         .label = "shipped known bools",
@@ -26494,6 +26609,15 @@ const truth_throughs = [_]Through{
         .label = "shipped terminate",
         .what = "every pixel dropped, SETMSF under no condition",
         .fragment = "shipped terminate",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    // Since 1.152: a selection after a pixel dropped, which the V3D's
+    // compiler never came back from until facet 1.306.
+    .{
+        .label = "shipped discard selections",
+        .what = "a pixel dropped, a selection on the varying after it, and a loop of four trips that drops it",
+        .fragment = "shipped discard selections",
         .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
         .vertex = "texture",
     },
