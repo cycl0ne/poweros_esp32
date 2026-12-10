@@ -9652,4 +9652,67 @@ pub const LIBRARY_VERSION = 1;
 ///   known count, arrays and scratch in a kept loop, nir_opt_loop's other
 ///   passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no
 ///   loop (*V3D-only*).
-pub const LIBRARY_REVISION = 294;
+/// 295: **Returns in loops, a break before a case's end, and bools past
+/// a loop.** The rest of item 3.
+/// - A return in a loop (*facet-wide*): nir_lower_returns' break
+///   (lower_returns_in_block, nir_lower_returns.c:216-223), the value
+///   stored to the return variable and the flag set, in the inlined
+///   words; what follows the loop predicated on the flag
+///   (lower_returns_in_loop, :83-102; predicate_following, :48-80). In a
+///   loop in a loop, the loop around is broken on the flag in a block of
+///   its own, which the inner loop's breaks go to ahead of its merge
+///   block, whatever that block heads; past a loop in a case of a switch
+///   in a loop, in its merge block. A return in a case of a switch in a
+///   loop, or in an if there, breaks the same way, and glslc -O's
+///   merge-return comes to the same code.
+/// - A break out of a case before its end (*facet-wide*): vtn's loop of
+///   the case (needs_nloop, vtn_structured_cfg.c:869-876, :1729-1733) is
+///   taken away as v3d's nir_opt_loop and nir_opt_loop_unroll take it
+///   (opt_loop_merge_break_continue, opt_loop_last_block,
+///   is_block_singular; nir_opt_loop.c:69-98, :208-299, :18-24;
+///   wrapper_unroll, nir_opt_loop_unroll.c:547-608): what follows an if
+///   with an arm that breaks goes into its other arm, and the breaks left
+///   at the arms' ends go. vtn's break at the loop's end is not made:
+///   opt_loop_last_block takes it away as trivial, then walks the block
+///   as one that ends in no jump (:219-232), which `lastBlock` does at
+///   once. An inner if whose then arm is empty, which
+///   nir_opt_collapse_if does not take (nir_opt_peephole_select.c:
+///   426-428), is flattened.
+/// - Bools in kept loops (*facet-wide*): one stored in a kept loop, as
+///   vtn's fallthrough variable or a flag is, and a phi of bools past a
+///   loop, each break's ~0 or 0 moved into the phi's register under the
+///   execute mask (*V3D-only*: the moves).
+/// Correction to 294 and 292: glslc_switch_return_in_loop and its _o0,
+/// glslc_switch_mid_break_in_loop_o0, glslc_switch_loop_falls_o0 and
+/// glslc_divergent_bool_exit, refused, are kept; glslc_switch_mid_break
+/// and glslc_switch_merged_returns (279) come to what GLSL says, cell by
+/// cell.
+/// Left out:
+/// - A return or a break in a loop of a count: a second terminator,
+///   which only complex_unroll would take, as since 292
+///   (glslc_return_in_loop, glslc_broken; *facet-wide*).
+/// - A kept loop with a loop in it that a return or a break leaves
+///   (`loopScan`): refused, the inlined words made all the same
+///   (*facet-wide*).
+/// - A case that breaks before its end and returns, or holds a loop's
+///   jump: refused (*facet-wide*).
+/// - A case whose break is left after nir_opt_loop, as where the block
+///   past an if holds a phi, which is_block_singular does not take: Mesa
+///   keeps the loop, a complex one; refused (*facet-wide*).
+/// - A constant stored in an inner arm of a collapse-shaped if, a phi of
+///   bools at a loop's header, and a kept selection's phi of bools:
+///   refused as before (*facet-wide*).
+/// - The inlined words keep the OpNames of an inlined helper, as since
+///   278: names of ids no longer defined, which spirv-val reports;
+///   facet's compiler reads no name (*facet-wide*).
+/// - As since 294: a switch in a loop whose merge block no case reaches,
+///   and a continue in an if in a case; as since 293: an outer loop's
+///   counter stepped in a loop Mesa unrolls, an unsigned loop from a
+///   start that is no constant with a loop in it unrolled, and a
+///   conditional branch of no selection past a loop in an arm; as since
+///   292: a test of a logical operation, an unsigned test from a start
+///   that is no constant, a phi of more than four breaks, complex_
+///   unroll's loops of a known count, arrays and scratch in a kept loop,
+///   nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 295;

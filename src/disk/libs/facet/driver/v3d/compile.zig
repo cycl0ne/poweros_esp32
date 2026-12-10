@@ -1537,6 +1537,11 @@ pub fn isBool(work: *const Work, at: u16) bool {
         .system => each.at == @intFromEnum(SystemValue.front_face) or each.at == @intFromEnum(SystemValue.helper_invocation),
         .select => isBool(work, each.b),
         .phi => isBool(work, each.a),
+        // A kept loop's phi of a bool variable, of what it held on the
+        // way in, and the phi past the loop of what its breaks left it
+        // (since 1.295).
+        .loop_phi => isBool(work, each.a),
+        .exit_phi => isBool(work, each.from[0]),
         else => false,
     };
 }
@@ -3558,6 +3563,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             if (depth > 0) {
                 const outer = &nest[depth - 1];
                 outer.lone = inner.no == inner.merge or inner.quiet_no;
+                outer.inner_empty = inner.yes == inner.merge or (inner.quiet_yes and !inner.constant_yes and !inner.killed);
                 // One on a known bool is no selection by the time
                 // nir_opt_collapse_if looks (nir_to_vir.c:2264-2279): its
                 // arm taken is work in the outer arm (since 1.273).
@@ -4612,13 +4618,19 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // either (since 1.159). Where the inner selection
                         // or the outer has a false arm that leaves nothing
                         // in NIR, whether NIR's block is empty is not known
-                        // here, and the shape is refused as before.
+                        // here, and the shape is refused as before; but
+                        // for an inner one whose true arm is empty too,
+                        // which the collapse does not take (:426-428) and
+                        // nir_opt_peephole_select flattens, as it does
+                        // what vtn's loop around a case that breaks before
+                        // its end leaves (since 1.295).
                         const no_else = selection.no == selection.merge or selection.quiet_no;
                         // nir_opt_dead_cf has taken one on a known bool out
                         // before (nir_to_vir.c:2264-2279; since 1.273).
                         if (selection.known == null and selection.collapses and no_else and !selection.kept_first) {
-                            if (selection.held.iand == none) return Error.Branches;
-                            selection.collapsed = try collapseOf(work, selection, level, reader);
+                            if (selection.held.iand != none) {
+                                selection.collapsed = try collapseOf(work, selection, level, reader);
+                            } else if (!selection.inner_empty) return Error.Branches;
                         }
                         // A discard nested in an arm is terminate_if of
                         // the iand, which only the collapse makes.
@@ -7526,7 +7538,8 @@ fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: 
                 else
                     null;
                 if (local) |each| {
-                    if (work.local_bool[each]) return false;
+                    // A bool's too, ~0 or 0 as any value, its phis
+                    // `isBool`'s (since 1.295; refused before).
                     plan.stored.set(each);
                     stores.count[each] +|= 1;
                     stores.value[each] = idOf(operands[1]) catch 0;
@@ -8082,7 +8095,8 @@ fn closeLoop(work: *Work, loop: *Loop, named: std.StaticBitSet(most_locals)) Err
 /// A phi of a kept loop's merge block, of what its breaks brought: the
 /// one value they agree on (since 1.291), or a phi of each float of
 /// values that differ, each break's by the block it leaves from (since
-/// 1.292). Of bools that differ, not yet.
+/// 1.292), of bools too, ~0 and 0 as nir_lower_bool_to_int32 makes them
+/// (since 1.295).
 fn exitPhiOf(work: *Work, operands: []const u32) Error!void {
     if (operands.len < 4 or operands.len % 2 != 0) return Error.Branches;
     const type_id = try idOf(operands[0]);
@@ -8101,14 +8115,14 @@ fn exitPhiOf(work: *Work, operands: []const u32) Error!void {
         work.step_of[try idOf(operands[1])] = value;
         return;
     }
-    if (boolean or work.closed_exits > most_exits or operands.len / 2 - 1 != work.closed_exits) return Error.Branches;
+    if (work.closed_exits > most_exits or operands.len / 2 - 1 != work.closed_exits) return Error.Branches;
     var brought: [most_exits]u16 = undefined;
     for (0..work.closed_exits) |exit| {
         at = 2;
         const found = while (at < operands.len) : (at += 2) {
             if (operands[at + 1] == work.closed_label[exit]) break operands[at];
         } else return Error.Branches;
-        brought[exit] = try operand(work, found, kind);
+        brought[exit] = if (boolean) try boolOf(work, found) else try operand(work, found, kind);
     }
     var made = Step{ .tag = .construct, .kind = kind };
     for (0..kind.parts()) |k| {
@@ -8271,6 +8285,10 @@ const Selection = struct {
     lone: bool = false,
     collapses: bool = false,
     quiet_no: bool = false,
+    /// Whether the true arm of the last selection nested in it is a block
+    /// NIR has empty: none, or nothing NIR keeps and no constant stored,
+    /// whose load_const would be there (since 1.295).
+    inner_empty: bool = false,
     /// Its SelectionControl, which sets the limit it is flattened under
     /// (since 1.159).
     control: u32 = 0,
@@ -23095,10 +23113,11 @@ const recursive_call = [_]u32{
     0x000200FE, 0x00000010, 0x00010038,
 };
 
-test "a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+test "a return in a loop of four trips, a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
     var work: Work = .{};
     // nir_lower_returns makes the return a break (nir_lower_returns.c:
-    // 216-222), which the walk refuses as every break.
+    // 216-223; since 1.295), a second terminator of a loop of a count:
+    // what only complex_unroll would take, as `glslc_broken`'s.
     try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_return_in_loop));
     work = .{};
     try expectRefusal(Error.Discards, throughMesa(&work, &reference.glslc_discarding_calls));
@@ -23187,49 +23206,140 @@ test "a default that falls into a case is emitted right before it, a case that f
     for (0..8) |column| {
         for (0..8) |row| {
             const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
-            var c = [4]f32{ 0, 0, 0, 1 };
-            switch (column & 3) {
-                1 => c[0] = 0.5,
-                2 => c[2] = 0.5,
-                else => {
-                    c[1] = 0.25;
-                    c[2] = 0.5;
-                },
-            }
-            switch (row & 3) {
-                0 => if (column == 7) {
-                    c[1] += 0.5;
-                },
-                3 => {
-                    c[3] = 0.75;
-                    c[0] += 0.125;
-                },
-                else => c[0] += 0.125,
-            }
-            const picked: f32 = switch (column + row) {
-                0 => 0.125,
-                2, 5 => 0.375,
-                else => 0.625,
-            };
-            c[1] += picked * 0.25;
-            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(fallsColour(@intCast(column), @intCast(row)), evaluatedOf(&work, work.stored[0], color, 0));
         }
     }
 }
 
-test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, is refused; a switch in a loop is not since 1.294" {
-    // needs_nloop (vtn_structured_cfg.c:868-876): a loop with a break,
-    // which the walk refuses as every break (since 1.279).
+/// What `glslc_switch_falls` writes at the cell (column, row), as GLSL
+/// says: its switches' cases falling through, and its helper's returns.
+fn fallsColour(column: u32, row: u32) [4]f32 {
+    var c = [4]f32{ 0, 0, 0, 1 };
+    switch (column & 3) {
+        1 => c[0] = 0.5,
+        2 => c[2] = 0.5,
+        else => {
+            c[1] = 0.25;
+            c[2] = 0.5;
+        },
+    }
+    switch (row & 3) {
+        0 => if (column == 7) {
+            c[1] += 0.5;
+        },
+        3 => {
+            c[3] = 0.75;
+            c[0] += 0.125;
+        },
+        else => c[0] += 0.125,
+    }
+    const picked: f32 = switch (column + row) {
+        0 => 0.125,
+        2, 5 => 0.375,
+        else => 0.625,
+    };
+    c[1] += picked * 0.25;
+    return c;
+}
+
+test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, comes to what GLSL says once nir_opt_loop takes that loop away (since 1.295; refused before); a switch in a loop is unrolled since 1.294" {
+    // needs_nloop (vtn_structured_cfg.c:869-876): a loop of one trip, its
+    // breaks moved into arms (opt_loop_last_block, opt_loop_merge_break_
+    // continue; nir_opt_loop.c:208-299, :69-98), the loop then a block
+    // and taken away.
     var work: Work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_merged_returns));
-    work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break));
+    var mid_twin: Work = .{};
+    try expectSameCode(try throughMesa(&mid_twin, &reference.glslc_switch_mid_break_twin_o0), try throughMesa(&work, &reference.glslc_switch_mid_break));
+    var merged: Work = .{};
+    _ = try throughMesa(&merged, &reference.glslc_switch_merged_returns);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop) + stepsOf(&merged, .begin_loop));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var c: [4]f32 = @splat(0.25);
+            if (column != 3) {
+                c[0] = 0.5;
+            } else if (row <= 2) c[1] = 0.75;
+            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(fallsColour(@intCast(column), @intCast(row)), evaluatedOf(&merged, merged.stored[0], color, 0));
+        }
+    }
     // A loop of three trips: process_loops' three copies, each case an
     // if on a constant, as the copies written out make them.
     work = .{};
     var twin: Work = .{};
     try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loop_unrolled_twin), try throughMesa(&work, &reference.glslc_switch_in_loop));
     try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+}
+
+test "a case that breaks before its end comes to what GLSL says where it falls into the next, where its last if breaks in both arms and where it breaks in an if in an if; where it returns too it is refused, and the shapes of nested ifs the walk refuses are made all the same (since 1.295)" {
+    // opt_loop_last_block's walk and is_block_singular, and
+    // opt_loop_merge_break_continue (nir_opt_loop.c:208-299, :69-98).
+    var falls: Work = .{};
+    _ = try throughMesa(&falls, &reference.glslc_switch_mid_break_falls_o0);
+    var both: Work = .{};
+    _ = try throughMesa(&both, &reference.glslc_switch_mid_break_both_o0);
+    var nested: Work = .{};
+    _ = try throughMesa(&nested, &reference.glslc_switch_mid_break_nested_o0);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&falls, .begin_loop) + stepsOf(&both, .begin_loop) + stepsOf(&nested, .begin_loop));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var a: [4]f32 = @splat(0.25);
+            var c: [4]f32 = @splat(0.25);
+            var d: [4]f32 = @splat(0.25);
+            switch (column) {
+                3 => {
+                    if (row <= 2) {
+                        a[1] = 0.75;
+                        a[2] = 0.5;
+                    }
+                    if (row > 2) {
+                        c[2] = @as(f32, @floatFromInt(row)) * 0.125;
+                    } else c[1] = 3.0 * 0.0625;
+                    if (row > 1 and row <= 4) d[1] = 0.75;
+                },
+                4 => {
+                    a[2] = 0.5;
+                    c[0] = 0.5;
+                    d[0] = 0.5;
+                },
+                else => {
+                    a[0] = 0.5;
+                    c[0] = 0.5;
+                    d[0] = 0.5;
+                },
+            }
+            try testing.expectEqual(a, evaluatedOf(&falls, falls.stored[0], color, 0));
+            try testing.expectEqual(c, evaluatedOf(&both, both.stored[0], color, 0));
+            try testing.expectEqual(d, evaluatedOf(&nested, nested.stored[0], color, 0));
+        }
+    }
+    // vtn's loop of the case with a return in it, which nir_lower_returns
+    // breaks on its flag: refused.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break_return_o0));
+    // An if in an if whose arms both break, with code past the outer one;
+    // and at -O, the outer if's merge block empty but for the phi it
+    // feeds: no break left, the cases' ifs alone; then the walk refuses
+    // the nested ifs.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const shapes = [_][]const u32{ &reference.glslc_switch_mid_break_both_nested_o0, &reference.glslc_switch_mid_break_empty_block };
+    for (shapes) |shape| {
+        const words = try functions.inlined(shape, arena.allocator(), most_ids);
+        var reader = spirv.Reader.of(words);
+        var loops: usize = 0;
+        var switches: usize = 0;
+        while (try reader.next()) |each| switch (each.op) {
+            .loop_merge => loops += 1,
+            .switch_on => switches += 1,
+            else => {},
+        };
+        try testing.expectEqual(@as(usize, 0), loops + switches);
+        work = .{};
+        try expectFailure(Error.Branches, throughMesa(&work, shape));
+    }
 }
 
 test "a Private variable is the entry point's own, as nir_lower_global_vars_to_local makes it, its initializer stored at its top: glslc's store at main's top compiles to the code of an initializer, and both come to what glslc -O's Function variables do" {
@@ -32079,13 +32189,11 @@ test "kept in 1.292: phis past a uniform loop, a continue's divergent arm in a u
     try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
 }
 
-test "refused in 1.292: a test of a logical and, a bool the breaks leave different, a phi past a loop of more than four breaks, and an unsigned count from a varying" {
+test "refused in 1.292: a test of a logical and, a phi past a loop of more than four breaks, and an unsigned count from a varying (a bool the breaks leave different is kept since 1.295)" {
     var work: Work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_unsigned_start));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_logical_test));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_bool_exit));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_five_exits));
 }
@@ -32769,25 +32877,12 @@ test "a phi past a loop reads each break's float where a rule put another step i
     try expectSameCode(try throughMesa(&twin, &reference.glslc_loop_break_after_select_o0), try throughMesa(&work, &reference.assembled_switch_case_break));
 }
 
-test "refused in 1.294: a case falling into the next in a kept loop, a return or a break before a case's end in a loop, a switch whose merge block no case reaches, and a continue in an if in a case" {
-    // vtn's fallthrough variable, a bool stored in a kept loop
-    // (vtn_structured_cfg.c:1708-1709).
-    var work: Work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_loop_falls_o0));
-    // spirv-opt's merge-return: a switch of a default alone, a loop
-    // break and a bool phi past the loop; and needs_nloop's loop
-    // (:868-876). 1.295's.
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_loop));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_loop_o0));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break_in_loop_o0));
+test "refused in 1.294: a switch whose merge block no case reaches, and a continue in an if in a case (a case falling into the next in a kept loop, and a return or a break before a case's end in a loop, are kept since 1.295)" {
     // A switch each case of which continues: its merge block
     // OpUnreachable, or a block no case reaches, which vtn never reads.
     // With one case breaking, the walk would take the two jumps; the
     // merge block is what is refused.
-    work = .{};
+    var work: Work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_all_continue_o0));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_merge));
@@ -32819,6 +32914,156 @@ test "refused in 1.294: a case falling into the next in a kept loop, a return or
     try testing.expectEqual(@as(usize, 2), continues);
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_jump_continue));
+}
+
+test "a return in a kept loop is the flag set and a break of the loop, and what follows the loop an if on the flag, as nir_lower_returns makes them: in main, in a helper through its return variable, in a case of a switch in a loop and in an if there; spirv-opt's merge-return at -O comes to the same (since 1.295)" {
+    // lower_returns_in_block in a loop, predicate_following
+    // (nir_lower_returns.c:216-223, :48-80), each twin written with a flag
+    // and a break.
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_return_in_kept_loop_twin_o0, &reference.glslc_return_in_kept_loop_o0 },
+        .{ &reference.glslc_return_in_kept_loop_twin_o0, &reference.glslc_return_in_kept_loop },
+        .{ &reference.glslc_helper_return_in_kept_loop_twin_o0, &reference.glslc_helper_return_in_kept_loop_o0 },
+        .{ &reference.glslc_helper_return_in_kept_loop_twin_o0, &reference.glslc_helper_return_in_kept_loop },
+        .{ &reference.glslc_switch_if_return_in_loop_twin_o0, &reference.glslc_switch_if_return_in_loop_o0 },
+        .{ &reference.glslc_switch_return_in_loop_twin_o0, &reference.glslc_switch_return_in_loop_o0 },
+    };
+    for (pairs) |pair| {
+        var twin: Work = .{};
+        var work: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[0]), try throughMesa(&work, pair[1]));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    }
+    // spirv-opt's merge-return of a return in a case: a switch of a
+    // default alone around the loop, and a bool phi past it, ~0 or 0, on
+    // which the colour each break stored is chosen.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_switch_return_in_loop);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // Two compares' ~0 under their flags, and the break's.
+    try testing.expectEqual(@as(usize, 3), countOf(code, ", -1"));
+    // FacetBoth 1.141's "shipped loop returns": five loops kept.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_shipped_loop_returns_o0);
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .begin_loop));
+}
+
+test "a break out of a case before its end in a kept loop, vtn's loop of the case taken away; a case falling into the next there, vtn's fallthrough variable a bool of the loop's; and a bool the breaks leave different, carried past the loop (since 1.295)" {
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_mid_break_in_loop_twin_o0), try throughMesa(&work, &reference.glslc_switch_mid_break_in_loop_o0));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    twin = .{};
+    work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_falls_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_falls_o0));
+    // The hit, ~0 at the break and 0 where the count ends the loop, moved
+    // into the exit phi's float under the execute mask, and hit ? 1.0 :
+    // 0.0 its iand with 1.0's bits.
+    work = .{};
+    const code = try throughMesa(&work, &reference.glslc_divergent_bool_exit);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), countOf(code, ", -1"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "and rf"));
+}
+
+/// The breaks `breakOnFlag` makes in `words`: each an OpLoad, an
+/// OpSelectionMerge and an OpBranchConditional on that load to the merge
+/// block of a loop begun before it, otherwise to the selection's merge,
+/// in a block that is a loop's merge block itself; how many of those
+/// selections' merges head a loop; and the branches to one of them from
+/// ahead of it but the break's, which go past the break (since 1.295).
+fn flagBreaksOf(words: []const u32) !struct { breaks: usize, to_headers: usize, past: usize } {
+    var merges: [16]u32 = undefined;
+    var merge_count: usize = 0;
+    var afters: [16]u32 = undefined;
+    var breaks: usize = 0;
+    var to_headers: usize = 0;
+    var label: u32 = 0;
+    var last: [2]?spirv.Instruction = .{ null, null };
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        switch (each.op) {
+            .label => label = each.operands()[0],
+            .loop_merge => {
+                merges[merge_count] = each.operands()[0];
+                merge_count += 1;
+                for (afters[0..breaks]) |after| {
+                    if (after == label) to_headers += 1;
+                }
+            },
+            .branch_conditional => if (last[0] != null and last[0].?.op == .load and last[1].?.op == .selection_merge) {
+                const operands = each.operands();
+                const loaded = last[0].?.operands()[1] == operands[0];
+                const merged = last[1].?.operands()[0] == operands[2];
+                const looped = std.mem.indexOfScalar(u32, merges[0..merge_count], label) != null;
+                if (loaded and merged and looped and std.mem.indexOfScalar(u32, merges[0..merge_count], operands[1]) != null) {
+                    afters[breaks] = operands[2];
+                    breaks += 1;
+                }
+            },
+            else => {},
+        }
+        last = .{ last[1], each };
+    }
+    // The branches to each selection's merge ahead of its label: the
+    // break's alone.
+    var past: usize = 0;
+    for (afters[0..breaks]) |after| {
+        var ahead: usize = 0;
+        var walk = spirv.Reader.of(words);
+        while (try walk.next()) |each| {
+            if (each.op == .label and each.operands()[0] == after) break;
+            const targets: []const u32 = switch (each.op) {
+                .branch => each.operands()[0..1],
+                .branch_conditional => each.operands()[1..3],
+                else => &.{},
+            };
+            if (std.mem.indexOfScalar(u32, targets, after) != null) ahead += 1;
+        }
+        past += ahead - 1;
+    }
+    return .{ .breaks = breaks, .to_headers = to_headers, .past = past };
+}
+
+test "a return in a loop in a kept loop breaks the inner one, and the outer one on the flag in a block of its own the inner one's breaks go to, ahead of its merge block, which may head a loop; in a loop in a case of a switch in a loop, past the inner loop in the case (since 1.295)" {
+    // predicate_following in a loop (nir_lower_returns.c:60-67).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const nested = try flagBreaksOf(try functions.inlined(&reference.glslc_return_in_nested_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), nested.breaks);
+    try testing.expectEqual(@as(usize, 0), nested.to_headers + nested.past);
+    const header = try flagBreaksOf(try functions.inlined(&reference.assembled_return_inner_merge_header, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), header.breaks);
+    try testing.expectEqual(@as(usize, 1), header.to_headers);
+    try testing.expectEqual(@as(usize, 0), header.past);
+    // Three loops: the middle one broken on the flag past the innermost,
+    // the outer past the middle.
+    const third = try flagBreaksOf(try functions.inlined(&reference.glslc_return_in_third_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 2), third.breaks);
+    try testing.expectEqual(@as(usize, 0), third.to_headers + third.past);
+    // The return in a case of a switch in the inner loop.
+    const in_case = try flagBreaksOf(try functions.inlined(&reference.glslc_switch_return_in_nested_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), in_case.breaks);
+    try testing.expectEqual(@as(usize, 0), in_case.to_headers + in_case.past);
+    // The loop in a case: the flag tested in its merge block.
+    const cased = try flagBreaksOf(try functions.inlined(&reference.glslc_switch_loop_return_in_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), cased.breaks);
+    try testing.expectEqual(@as(usize, 0), cased.to_headers + cased.past);
+}
+
+test "refused in 1.295: a kept loop with a loop in it that a return breaks, as one that a break leaves" {
+    // `loopScan`: a loop in a kept loop that breaks, its twin of a flag
+    // and breaks refused as well.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_return_in_nested_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_return_inner_merge_header));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_loop_return_in_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_nested_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_return_in_third_loop_o0));
 }
 
 test "calculate_iterations: a count Mesa's bias test finds no exit for, a loop peeled, and an ine of no step" {
