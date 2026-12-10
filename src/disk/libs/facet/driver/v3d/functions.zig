@@ -91,8 +91,9 @@ pub const Error = error{ Refused, Branches, Discards } || std.mem.Allocator.Erro
 
 /// Calls nested deeper than this are refused; so are selections nested
 /// deeper than `most_nesting`, in a function or in the entry point with
-/// its calls inlined. The walk takes eight (compile.zig's most_nesting),
-/// and each level is a frame of the 32 KiB a command's stack has.
+/// its calls inlined. The walk takes eight of a program's own (compile.zig's
+/// most_nesting, which since 1.296 holds complex_unroll's copies too), and
+/// each level is a frame of the 32 KiB a command's stack has.
 pub const most_depth = 8;
 pub const most_nesting = 16;
 
@@ -474,12 +475,7 @@ fn scan(m: *Module) ScanError!bool {
                 else => {
                     // The declarations: a result at its first operand or
                     // its second (SPIR-V's logical layout, section 2.4).
-                    const result: ?usize = switch (@intFromEnum(instruction.op)) {
-                        7, 11, 73 => 0, // OpString, OpExtInstImport, OpDecorationGroup
-                        19...38 => 0, // the types
-                        1, 41...46, 48...52, 59 => 1, // OpUndef, the constants, OpVariable
-                        else => null,
-                    };
+                    const result = declarationResult(instruction.op);
                     if (result) |k| {
                         if (operands.len <= k or operands[k] >= m.bound) return error.Malformed;
                         m.global[operands[k]] = true;
@@ -636,9 +632,21 @@ fn scan(m: *Module) ScanError!bool {
     return true;
 }
 
+/// Which operand of a declaration outside the functions is the id it
+/// declares (SPIR-V's logical layout, section 2.4): its first or its
+/// second; null for an instruction that declares none.
+pub fn declarationResult(op: spirv.Op) ?usize {
+    return switch (@intFromEnum(op)) {
+        7, 11, 73 => 0, // OpString, OpExtInstImport, OpDecorationGroup
+        19...38 => 0, // the types
+        1, 41...46, 48...52, 59 => 1, // OpUndef, the constants, OpVariable
+        else => null,
+    };
+}
+
 /// Whether operand `k` of an instruction of `op` is a literal rather than
 /// an id, for each instruction of the V3D's profile a function holds.
-fn literalAt(op: spirv.Op, k: usize) bool {
+pub fn literalAt(op: spirv.Op, k: usize) bool {
     return switch (op) {
         // StorageClass.
         .variable => k == 2,

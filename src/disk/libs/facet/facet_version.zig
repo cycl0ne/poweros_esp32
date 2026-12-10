@@ -9715,4 +9715,49 @@ pub const LIBRARY_VERSION = 1;
 ///   unroll's loops of a known count, arrays and scratch in a kept loop,
 ///   nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the
 ///   hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 295;
+/// 296: **complex_unroll: loops of a count with one more way out.** A
+/// for or while loop of a count with a break or a return besides its
+/// test, refused since 292, is unrolled as Mesa unrolls it.
+/// - The unroll (*facet-wide*): complex_unroll (nir_opt_loop_unroll.c:
+///   337-456) on the words, before the walk reads them (`unroll.zig`):
+///   each copy of the body in the other arm of the second terminator's
+///   if in the copy before (complex_unroll_loop_body, :236-293;
+///   move_cf_list_into_loop_term, :211-219), the copies the trip count
+///   once peeled and one more (:355-386). The break is the arm's, or the
+///   if's own branch to the loop's merge block. Each copy has ids of its
+///   own and each decoration of the loop's ids; what the loop leaves is
+///   a phi in the merge block of each copy's if. Blocks of one
+///   predecessor ending in an OpBranch are joined first, as NIR's are.
+/// - Which loops (*facet-wide*): as process_loops chooses (:1108-1157):
+///   two terminators, the count's known (:1123-1146); a trip's cost,
+///   measured as `checkLoopCost` measures one, times the trip count,
+///   within max_unroll_iterations * 26 (check_unrolling_restrictions,
+///   :898-931), or the loop kept and the words made again without that
+///   unroll; an Unroll loop control past the cost, DontUnroll kept
+///   (:901-905); a loop with a loop in it once the loops in it are
+///   unrolled (:1112-1114, :1160). A break in an if in an arm is no
+///   trivial loop if: kept (nir_loop_analyze.c:361-364).
+/// - `most_nesting` is 8 + max_unroll_iterations + 1 = 25, the ifs a loop
+///   of 16 trips is nested in; eight such loops a program
+///   (`ComplexTrips.most_complex`). Mesa sets neither (*facet-wide*).
+/// - 34 references, 7 new host tests (V3D: 675), 28 mutants each failing
+///   a test. FacetBoth 1.142: "shipped complex loops", at -O.
+/// Left out:
+/// - Three terminators, which process_loops keeps (:1125, :1151); a break
+///   on the counter, simple_unroll's (nir_loop_analyze.c:1356-1362;
+///   :1119-1120); a do-while loop of a count with a break; a break on a
+///   bool the loop stores into, a phi, which Mesa keeps a complex loop
+///   (nir_loop_analyze.c:369-372): each refused (*facet-wide*).
+/// - spirv-opt's phi of an OpUndef at -O is 0, as before: one select
+///   more than nir_opt_undef leaves (*facet-wide*).
+/// - An Unroll loop control past the walk's 512 steps or 25 nested
+///   selections, and a ninth such loop in a program: refused, where Mesa
+///   unrolls (*facet-wide*).
+/// - As since 295: a kept loop with a loop in it that a return or a
+///   break leaves, a case that breaks before its end and returns or
+///   holds a loop's jump, a case whose break is left after nir_opt_loop,
+///   a constant stored in an inner arm of a collapse-shaped if, a kept
+///   selection's phi of bools, and the OpNames of an inlined helper; as
+///   since 294, 293 and 292, the rest of 295's list but complex_unroll's
+///   loops (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 296;
