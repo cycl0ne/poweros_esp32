@@ -16,12 +16,16 @@
 //! All in 64ths of a pixel (`seam.unit`), physical: x to the right, y
 //! down. The layout itself counts in the flow's own directions, inline
 //! and block, and puts them onto the physical ones as it stores them.
+//! A MathML box (`Box.math`, since 1.53) keeps its baseline in
+//! `first_baseline` and what it draws besides its children's text - a
+//! fraction's bar, a radical's sign, a stretched operator - in `marks`.
 
 const std = @import("std");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
 const seam = @import("seam.zig");
 const pictures = @import("pictures.zig");
+const math_marks = @import("math/marks.zig");
 
 pub const Node = tree.Node;
 
@@ -96,6 +100,42 @@ pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter, va
 /// checkboxes, radio buttons, ranges, colours, meters and progress
 /// bars. `none` for any other box.
 pub const Field = enum(u8) { none, text, textarea, button, menu, list, file, checkbox, radio, range, color, meter, progress };
+
+/// How a MathML element's box lays out what it holds (MathML Core's 3,
+/// `math/layout.zig`, since 1.53): the box of an element of the MathML
+/// namespace whose display is `math` (`block math`, `inline math`), or
+/// an `<mtd>`'s cell. `row` is an `<mrow>`'s and its kin's - `<math>`,
+/// `<mstyle>`, `<merror>`, `<mphantom>`, `<maction>`, `<semantics>`,
+/// `<menclose>`, an element MathML does not know -; `token` an `<mi>`'s,
+/// `<mn>`'s, `<mo>`'s, `<mtext>`'s or `<ms>`'s, whose content is laid out
+/// in a line; `sqrt` and `padded` lay their children out as a row first,
+/// as `cell` does in its cell. A fraction, a radical with an index or a
+/// scripted element with children of a number it cannot take is laid out
+/// as a row. `none` for any other box.
+pub const Math = enum(u8) {
+    none,
+    row,
+    token,
+    space,
+    fraction,
+    sqrt,
+    root,
+    padded,
+    sub,
+    sup,
+    subsup,
+    multiscripts,
+    under,
+    over,
+    underover,
+    cell,
+
+    /// A box that holds MathML children laid out by it: not a token,
+    /// whose content is CSS's.
+    pub fn holdsMath(m: Math) bool {
+        return m != .none and m != .token;
+    }
+};
 
 pub const Flags = packed struct(u32) {
     /// Made by CSS around inline content, or for text: it has no
@@ -468,6 +508,9 @@ pub const Box = struct {
     part: Part = .none,
     /// The form control it is, since row 10.
     field: Field = .none,
+    /// How it lays out what it holds where it is a MathML box (since
+    /// 1.53).
+    math: Math = .none,
     /// The frame it lays its content out in: set as a page whose
     /// writing mode is vertical is laid out (`frame.zig`), horizontal
     /// in any other.
@@ -536,6 +579,9 @@ pub const Box = struct {
     /// box, and its last's; null without a line.
     first_baseline: ?i32 = null,
     last_baseline: ?i32 = null,
+    /// What a MathML box draws besides its text and its CSS paint: bars,
+    /// glyphs of an operator stretched (`math/marks.zig`, since 1.53).
+    marks: []const math_marks.Mark = &.{},
     /// A table box's grid as laid out (`table.zig`); a cell's place in
     /// it.
     grid: ?*Grid = null,
@@ -599,7 +645,7 @@ pub const Box = struct {
 
     /// The width of its content box.
     pub fn contentWidth(box: *const Box) i32 {
-        return box.width - box.border[left] - box.border[right] - box.padding[left] - box.padding[right];
+        return box.width -| box.border[left] -| box.border[right] -| box.padding[left] -| box.padding[right];
     }
 
     pub fn contentHeight(box: *const Box) i32 {
@@ -717,8 +763,8 @@ pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
     for (m.pieces) |p| {
         const t = p.top + (if (m.across) p.dx else p.dy);
         const b = p.bottom + (if (m.across) p.dx else p.dy);
-        const far_y: i64 = if (a < t) t - a else if (a >= b) a - b + 1 else 0;
-        const far_x: i64 = if (c < p.left) p.left - c else if (c >= p.left + p.width) c - (p.left + p.width) + 1 else 0;
+        const far_y: i64 = if (a < t) t -| a else if (a >= b) a -| b +| 1 else 0;
+        const far_x: i64 = if (c < p.left) p.left -| c else if (c >= p.left +| p.width) c -| (p.left +| p.width) +| 1 else 0;
         const far = far_x + far_y * 4;
         if (far < best_far) {
             best_far = far;

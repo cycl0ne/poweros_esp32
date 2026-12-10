@@ -356,7 +356,9 @@ css.library/SystemColour
 	    `Canvas`, `LinkText` and the rest; the library's own without it.
 	  - `CSSA_FontHook` - a `*const css.FontHook`, which the cascade asks
 	    for a font's measures: `ex`, `cap`, `ch` and `ic`, and
-	    `font-size-adjust`. Without it they are CSS's fallbacks.
+	    `font-size-adjust`; since 1.26 for the parent's font's MATH
+	    scales, which `font-size: math` scales the size by. Without it
+	    they are CSS's fallbacks (0.71 a level of `math-depth`).
 	  - `CSSA_Quirks` - the document is in quirks mode (false), as its
 	    doctype says: ids and classes are matched in any case.
 	  - `CSSA_Language` - the document's language where its root names
@@ -1246,7 +1248,7 @@ css.library/SystemColour
 css.library/ParseHints                                  css.library/ParseHints
 
    NAME
-	ParseHints -- An element's presentational hints - SVG's presentation attributes, the values HTML's attributes map to - read into a declaration block, each value on its own as its property's.
+	ParseHints -- An element's presentational hints - SVG's presentation attributes, the values HTML's and MathML's attributes map to (`math-depth: add(1)` for `scriptlevel="+1"`, since 1.26) - read into a declaration block, each value on its own as its property's.
 
    SYNOPSIS
 	    fn ParseHints(cb: *CSSBase, hints: [*]const css.Hint, count: u32) ?*css.Declarations
@@ -1960,6 +1962,16 @@ css.library/SystemColour
 	unknown, or the small viewport's, and the style's
 	`containment.queried` says it asked: the caller styles the element
 	again once the container is laid out.
+
+	Since 1.26 MathML Core's properties are computed - `math-depth`,
+	`math-style` and `math-shift` (`css.Text`) - and `font-size: math`
+	scales the parent's size from its `math-depth` to the element's, by
+	the scales of the parent's font's MATH table the font hook gives
+	(0.71 a level without them). `display: math` and `block math` are
+	kept on an element of MathML's namespace (`namespace`); on any other
+	element, and on a pseudo-element, they compute to `inline` and
+	`block`. A math box's children are blocks, as a flex box's are -
+	`block math` for `math` -, as Blink has them.
 
    CONTEXT
 	- Waits: only if the font hook waits.

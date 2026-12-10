@@ -268,14 +268,14 @@ fn composite(h: *Held, font: *const css.Font, size: f32, rest: []const css.Famil
         _page.closeFace(h, rest_face);
         return null;
     };
-    face.* = .{ .font = rest_face.font, .web = c };
+    face.* = .{ .font = rest_face.font, .web = c, .scales = rest_face.scales };
     metrics.* = rest_metrics;
     // The first available font: the first face that holds a space.
     for (c.parts[0..c.count]) |*part| {
         if (!holds(part.face, ' ')) continue;
         if (!openPart(h, c, part)) continue;
         face.font = part.font.?;
-        measuresOf(h, c, part, metrics);
+        measuresOf(h, c, part, metrics, &face.scales);
         break;
     }
     metrics.kerned = _page.fractional(h.gb);
@@ -291,6 +291,7 @@ pub fn close(h: *Held, c: *Composite) void {
     for (c.parts[0..c.count]) |*part| {
         const tf = part.font orelse continue;
         h.outlines.forget(h, tf);
+        h.math_outlines.forget(h, tf);
         h.gb.CloseFont(tf);
     }
     _page.closeFace(h, c.rest);
@@ -298,8 +299,11 @@ pub fn close(h: *Held, c: *Composite) void {
 }
 
 /// The measures of a part opened, at the em it is drawn at: its image's
-/// ascent and descent, its outline's measures, its rule's overrides.
-fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.Metrics) void {
+/// ascent and descent - its `OS/2`'s where it asks for those
+/// (`_page.typoLine`) -, its outline's measures, its rule's overrides;
+/// what `font-size: math` scales by in it into `scales`
+/// (`_page.Face.scales`).
+fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.Metrics, scales: *[2]f32) void {
     const tf = part.font.?;
     const image = tf.image;
     const em: i32 = @intCast(emOf(c, part.face));
@@ -316,6 +320,8 @@ fn measuresOf(h: *Held, c: *const Composite, part: *const Part, metrics: *seam.M
                 tb.FontMetrics(opened.outline, &fm);
                 _page.outlineMeasures(fm, em, metrics);
                 _page.widthMeasures(fm, _page.outlineWidths(tb, opened.outline), metrics);
+                if (_page.typoLine(tb, opened.outline)) |line| _page.typoMeasures(line, fm.units_per_em, em, metrics);
+                scales.* = _page.outlineScales(tb, opened.outline);
             }
         }
     }

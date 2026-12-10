@@ -8,7 +8,16 @@
 //! the cascade puts below every rule of the page's own.
 //!
 //! The rows of the plan add theirs as they lay out what they are for:
-//! tables', a list's numbers, pictures', forms'.
+//! tables', a list's numbers, pictures', forms'. A MathML element's
+//! (`mathOf`, since 1.53) are Chrome's: `dir`, `mathsize`, `mathcolor`,
+//! `mathbackground`, `scriptlevel`, `displaystyle`, an `<mi>`'s
+//! `mathvariant="normal"`, an `<mspace>`'s and an `<mpadded>`'s sizes -
+//! each only as strict as Chrome reads it, else none. Since 1.53 an
+//! `align` is Chrome's too: a `<div>`'s, a `<p>`'s and a table part's
+//! the `-webkit-` values of `text-align` (css.library 1.26), which move
+//! the element's blocks as well, any other element's its plain
+//! `text-align`, over the `-webkit-center` the sheet gives `<center>`
+//! (`look.zig`).
 
 const std = @import("std");
 const mem = std.mem;
@@ -105,15 +114,15 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
     switch (tag) {
         .table => tableHints(node, h),
         .td, .th => {
+            // A header cell is centred where what it is in says nothing
+            // of its text's alignment - Blink's sheet's
+            // `-internal-center` -, under an `align` it gives
+            // (`partHints`, after this).
+            if (tag == .th and (parent == null or parent.?.text.text_align == .start)) h.add("text-align", "center", .{});
             partHints(node, h);
             if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, false);
             if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, false);
             if (tree.attribute(node, "nowrap") != null) h.add("white-space", "nowrap", .{});
-            // A header cell is centred where what it is in says nothing
-            // of its text's alignment (Blink's `-internal-center`).
-            if (tag == .th and tree.attributeValue(node, "align") == null) {
-                if (parent == null or parent.?.text.text_align == .start) h.add("text-align", "center", .{});
-            }
             if (tableAbove(node)) |t| cellHintsOf(t, h);
         },
         .tr => {
@@ -171,15 +180,14 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
                 }
             }
         },
-        .p, .div, .h1, .h2, .h3, .h4, .h5, .h6 => alignText(node, h),
+        .p, .div => if (tree.attributeValue(node, "align")) |v| alignBlocks(h, v, false),
         .caption => {
-            alignText(node, h);
+            // Its `text-align: -webkit-center` is the sheet's (`look.zig`);
+            // its `align` says only which side of the table it is on.
             if (tree.attributeValue(node, "align")) |v| {
                 if (ascii.eqlIgnoreCase(v, "bottom")) h.add("caption-side", "bottom", .{});
             }
         },
-        .legend => alignText(node, h),
-        .center => h.add("text-align", "center", .{}),
         .font => {
             if (tree.attributeValue(node, "color")) |v| h.addColour("color", v);
             if (tree.attributeValue(node, "face")) |v| {
@@ -239,6 +247,73 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
         },
         else => {},
     }
+    if (alignsText(tag)) alignText(node, h);
+}
+
+/// The hints of `node`, a MathML element (MathML Core's 2.1.3, as
+/// Chrome's `CollectStyleForPresentationAttribute` maps them, since
+/// 1.53): `dir` onto `direction`, `mathsize` onto `font-size`,
+/// `mathcolor` and `mathbackground` onto `color` and `background-color`,
+/// `scriptlevel` onto `math-depth` - `+n` and `-n` added (`add()`), `n`
+/// set -, `displaystyle` onto `math-style`, an `<mi>`'s `mathvariant`
+/// of `normal` onto `text-transform: none`; an `<mspace>`'s `width`
+/// onto `width` and its `height` and `depth` onto `height`, an
+/// `<mpadded>`'s `width` onto `width`. The sizes only where they are
+/// lengths as Chrome reads them (`mathLength`); any other value
+/// css.library does not take is dropped there, as Chrome drops it.
+pub fn mathOf(node: *const Node, h: *Hints) void {
+    h.count = 0;
+    h.used = 0;
+    if (tree.attributeValue(node, "dir")) |v| {
+        if (ascii.eqlIgnoreCase(v, "ltr")) h.add("direction", "ltr", .{});
+        if (ascii.eqlIgnoreCase(v, "rtl")) h.add("direction", "rtl", .{});
+    }
+    if (mathLength(tree.attributeValue(node, "mathsize"), true)) |v| h.add("font-size", "{s}", .{v});
+    if (tree.attributeValue(node, "mathbackground")) |v| h.add("background-color", "{s}", .{v});
+    if (tree.attributeValue(node, "mathcolor")) |v| h.add("color", "{s}", .{v});
+    if (tree.attributeValue(node, "scriptlevel")) |v| {
+        // `+n` or `-n` is added, a whole number `n` set, as written:
+        // nothing else, not even white space around it.
+        const signed = v.len > 0 and (v[0] == '+' or v[0] == '-');
+        const digits = v[@intFromBool(signed)..];
+        const whole = digits.len > 0 and for (digits) |c| {
+            if (!ascii.isDigit(c)) break false;
+        } else true;
+        if (whole) {
+            if (signed) h.add("math-depth", "add({s})", .{v}) else h.add("math-depth", "{s}", .{v});
+        }
+    }
+    if (tree.attributeValue(node, "displaystyle")) |v| {
+        if (ascii.eqlIgnoreCase(v, "false")) h.add("math-style", "compact", .{});
+        if (ascii.eqlIgnoreCase(v, "true")) h.add("math-style", "normal", .{});
+    }
+    const name = tree.nameOf(node);
+    if (mem.eql(u8, name, "mi")) {
+        if (tree.attributeValue(node, "mathvariant")) |v| {
+            if (ascii.eqlIgnoreCase(v, "normal")) h.add("text-transform", "none", .{});
+        }
+    } else if (mem.eql(u8, name, "mspace")) {
+        if (mathLength(tree.attributeValue(node, "width"), false)) |w| h.add("width", "{s}", .{w});
+        const height = mathLength(tree.attributeValue(node, "height"), false);
+        const depth = mathLength(tree.attributeValue(node, "depth"), false);
+        if (height != null and depth != null) {
+            h.add("height", "calc({s} + {s})", .{ height.?, depth.? });
+        } else if (height orelse depth) |one| h.add("height", "{s}", .{one});
+    } else if (mem.eql(u8, name, "mpadded")) {
+        if (mathLength(tree.attributeValue(node, "width"), false)) |w| h.add("width", "{s}", .{w});
+    }
+}
+
+/// A MathML length attribute's value as Chrome takes it for a size
+/// (`ParseMathLength`, not negative): a number and a unit of CSS's, a
+/// percentage where `percent`, or a zero alone - as written, the white
+/// space around it taken off; null for none.
+fn mathLength(value: ?[]const u8, percent: bool) ?[]const u8 {
+    const lengths = @import("math/lengths.zig");
+    const v = std.mem.trim(u8, value orelse return null, lengths.space);
+    const parsed = lengths.parse(v) orelse return null;
+    if ((parsed.unit == .percent and !percent) or parsed.value < 0) return null;
+    return v;
 }
 
 /// What a part of a table - a cell, a row, a row group, a column -
@@ -252,9 +327,7 @@ fn partHints(node: *const Node, h: *Hints) void {
             if (ascii.eqlIgnoreCase(v, word)) h.add("vertical-align", "{s}", .{word});
         }
     }
-    if (tree.attributeValue(node, "align")) |v| {
-        if (ascii.eqlIgnoreCase(v, "absmiddle")) h.add("text-align", "center", .{}) else alignText(node, h);
-    }
+    if (tree.attributeValue(node, "align")) |v| alignBlocks(h, v, true);
 }
 
 /// A table's `border`: its width in pixels - 1 where it is given and
@@ -405,32 +478,50 @@ fn cellHintsOf(table: *const Node, h: *Hints) void {
     h.add("border-color", "inherit", .{});
 }
 
-/// `align` on a block: its text's alignment.
-fn alignText(node: *const Node, h: *Hints) void {
-    const v = tree.attributeValue(node, "align") orelse return;
-    if (ascii.eqlIgnoreCase(v, "left")) h.add("text-align", "left", .{}) //
-    else if (ascii.eqlIgnoreCase(v, "right")) h.add("text-align", "right", .{}) //
-    else if (ascii.eqlIgnoreCase(v, "center") or ascii.eqlIgnoreCase(v, "middle")) h.add("text-align", "center", .{}) //
-    else if (ascii.eqlIgnoreCase(v, "justify")) h.add("text-align", "justify", .{});
+/// Whether an HTML element's `align` is its text's alignment as any
+/// element's is (`alignText`): not where it says more - a `<div>`'s, a
+/// `<p>`'s and a table part's (`alignBlocks`), a caption's side, a
+/// table's, a picture's or a rule's place - nor where Chrome reads none:
+/// a button's, a field's, a `<marquee>`'s.
+fn alignsText(tag: tree.Tag) bool {
+    return switch (tag) {
+        .p, .div, .td, .th, .tr, .thead, .tbody, .tfoot, .col, .colgroup, .caption => false,
+        .table, .img, .hr, .iframe, .object, .embed, .input, .button, .select, .textarea, .marquee => false,
+        else => true,
+    };
 }
 
-/// Which way an element with `align` puts its block-level descendants,
-/// as the standard's "align descendants" has it; null where it says
-/// nothing.
-pub const Alignment = enum(u8) { left, right, center };
-pub fn alignsDescendants(node: *const Node) ?Alignment {
-    const tag = tree.tagIn(node);
-    if (tag == .center) return .center;
-    switch (tag) {
-        .p, .div, .h1, .h2, .h3, .h4, .h5, .h6, .caption, .legend, .thead, .tbody, .tfoot, .tr, .td, .th => {},
-        else => return null,
-    }
-    const v = tree.attributeValue(node, "align") orelse return null;
-    if (ascii.eqlIgnoreCase(v, "left")) return .left;
-    if (ascii.eqlIgnoreCase(v, "right")) return .right;
-    if (ascii.eqlIgnoreCase(v, "center") or ascii.eqlIgnoreCase(v, "middle")) return .center;
-    return null;
+/// `align` on an element, as Blink's `HTMLElement` maps it: `middle` is
+/// `center`, any other value its text's alignment as CSS reads it -
+/// `left`, `justify`, `-webkit-center`, `inherit`, ` center ` -, none
+/// where CSS does not take it.
+fn alignText(node: *const Node, h: *Hints) void {
+    const v = tree.attributeValue(node, "align") orelse return;
+    if (ascii.eqlIgnoreCase(v, "middle")) h.add("text-align", "center", .{}) else h.add("text-align", "{s}", .{v});
 }
+
+/// `align` on a `<div>` or a `<p>`, or on a part of a table (`part`), as
+/// Blink maps it: `center` and `middle` are `-webkit-center`, `left`
+/// and `right` `-webkit-left` and `-webkit-right` - the element's blocks
+/// moved to that side too (`flow.alignsWithin`), and its descendants',
+/// who inherit it -, a part's `absmiddle` `center`; any other value its
+/// text's alignment as CSS reads it.
+fn alignBlocks(h: *Hints, v: []const u8, part: bool) void {
+    if (ascii.eqlIgnoreCase(v, "center") or ascii.eqlIgnoreCase(v, "middle")) {
+        h.add("text-align", "-webkit-center", .{});
+    } else if (ascii.eqlIgnoreCase(v, "left")) {
+        h.add("text-align", "-webkit-left", .{});
+    } else if (ascii.eqlIgnoreCase(v, "right")) {
+        h.add("text-align", "-webkit-right", .{});
+    } else if (part and ascii.eqlIgnoreCase(v, "absmiddle")) {
+        h.add("text-align", "center", .{});
+    } else h.add("text-align", "{s}", .{v});
+}
+
+/// A side blocks are put at (`flow.Containing.align_blocks`): what a
+/// `text-align` of `-webkit-left`, `-webkit-right` or `-webkit-center`
+/// names.
+pub const Alignment = enum(u8) { left, right, center };
 
 fn hrHints(node: *const Node, h: *Hints) void {
     if (tree.attributeValue(node, "align")) |v| {

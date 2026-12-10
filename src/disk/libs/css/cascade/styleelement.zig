@@ -69,6 +69,16 @@ const CSSBase = _base.CSSBase;
 /// `containment.queried` says it asked: the caller styles the element
 /// again once the container is laid out.
 ///
+/// Since 1.26 MathML Core's properties are computed - `math-depth`,
+/// `math-style` and `math-shift` (`css.Text`) - and `font-size: math`
+/// scales the parent's size from its `math-depth` to the element's, by
+/// the scales of the parent's font's MATH table the font hook gives
+/// (0.71 a level without them). `display: math` and `block math` are
+/// kept on an element of MathML's namespace (`namespace`); on any other
+/// element, and on a pseudo-element, they compute to `inline` and
+/// `block`. A math box's children are blocks, as a flex box's are -
+/// `block math` for `math` -, as Blink has them.
+///
 /// CONTEXT:
 /// - Waits: only if the font hook waits.
 /// - Interrupts: no.

@@ -83,6 +83,9 @@ fn px(out: *Writer, n: f64) Error!void {
 
 /// An enum's value as its keyword: `_` written `-`.
 fn keyword(out: *Writer, value: anytype) Error!void {
+    // Blink's legacy keywords, `-webkit-center` and the like, with their
+    // leading dash.
+    if (std.mem.startsWith(u8, @tagName(value), "webkit_")) try out.writeByte('-');
     for (@tagName(value)) |c| try out.writeByte(if (c == '_') '-' else c);
 }
 
@@ -564,6 +567,12 @@ fn emphasisPosition(out: *Writer, style: *const css.Style) Error!Written {
     }
     try out.writeAll(if (p.under) "under" else "over");
     if (p.left) try out.writeAll(" left");
+    return .written;
+}
+
+/// The integer it computes to (1.26).
+fn mathDepth(out: *Writer, style: *const css.Style) Error!Written {
+    try out.print("{d}", .{style.text.math_depth});
     return .written;
 }
 
@@ -2397,6 +2406,10 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-emphasis-style", &emphasisStyle },
     .{ "text-emphasis-color", colourOf("text", "text_emphasis_colour") },
     .{ "text-emphasis-position", &emphasisPosition },
+    // MathML Core's (1.26).
+    .{ "math-depth", &mathDepth },
+    .{ "math-style", keywordOf("text", "math_style") },
+    .{ "math-shift", keywordOf("text", "math_shift") },
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },

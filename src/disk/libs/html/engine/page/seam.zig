@@ -14,7 +14,11 @@
 //! (`BidiLevels`); a host tool measures with truetype.library's code and
 //! takes the levels from truetypeshaping's; the module's own tests take
 //! `Fixed`, a font of fixed advances, and no levels: every text read
-//! from left to right but where a test brings its own.
+//! from left to right but where a test brings its own. A MathML
+//! formula reads its font's tables and glyphs by number through the
+//! same seam (`table`, `glyph`, `glyphBox`, since 1.53): truetype's
+//! for an outline in html.library and in a host tool; `Fixed` has
+//! none, and a formula is laid out by MathML Core's fallbacks.
 //!
 //! **The picture seam** (`Pictures`): a picture a page names fetched
 //! and made, and its natural size. In html.library the bytes come
@@ -39,6 +43,14 @@ pub fn fromPx(px: f32) i32 {
     if (!(scaled == scaled)) return 0;
     const most: f64 = std.math.maxInt(i32) / 2;
     return @intFromFloat(@max(-most, @min(most, @trunc(scaled))));
+}
+
+/// A count of 64ths made of a float its caller rounded as it wants it,
+/// held within what 32 bits hold - none for a NaN -: a float as Blink's
+/// `LayoutUnit` takes one, saturating.
+pub fn clampUnits(v: f64) i32 {
+    if (!(v == v)) return 0;
+    return @intFromFloat(@max(@as(f64, std.math.minInt(i32)), @min(@as(f64, std.math.maxInt(i32)), v)));
 }
 
 /// A font's measures at the size it was opened at, in 64ths of a pixel.
@@ -184,7 +196,82 @@ pub const Fonts = struct {
         /// what drawing the list takes, so that a drawing opens nothing
         /// itself. Null where the seam has nothing to make.
         painted: ?*const fn (context: *anyopaque) void = null,
+        /// The bytes of the OpenType table `tag` (four letters, the
+        /// first highest, as truetype's `tableTag` makes it) of the font
+        /// `font` draws its glyphs by number in (`glyph`): the file's own
+        /// bytes, valid while `font` is open; null where it has no such
+        /// table. A MathML formula's MATH table (since 1.53). Null where
+        /// the seam reads no tables.
+        table: ?*const fn (context: *anyopaque, font: *anyopaque, tag: u32) ?[]const u8 = null,
+        /// The glyph `char` is in that font, by its character map: 0,
+        /// its glyph of none, where it has none (since 1.53).
+        glyph: ?*const fn (context: *anyopaque, font: *anyopaque, char: u32) u32 = null,
+        /// A glyph's advance and the box of its ink, by its number, in
+        /// 64ths of a pixel at the font's size (`GlyphBox`); false where
+        /// the font has no glyph of that number (since 1.53).
+        glyphBox: ?*const fn (context: *anyopaque, font: *anyopaque, glyph: u32, box: *GlyphBox) bool = null,
+        /// How far the ink of `text` reaches as it is drawn in `font`
+        /// (`Ink`): each glyph in the font it is drawn in - `font`'s
+        /// own, or the fallback that has a character `font` lacks -,
+        /// where it is laid, read from right to left and mirrored so
+        /// where `rtl`; each glyph's box's sides on the nearest 64th, as
+        /// `glyphBox` has it. False for a text of no ink (since 1.53).
+        /// Null where the seam tells none: the text's characters are
+        /// then measured in `font` alone.
+        ink: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, reach: *Ink) bool = null,
     };
+
+    /// How far the ink of a text reaches (`VTable.ink`), in 64ths of a
+    /// pixel: above its baseline, and below it - less than 0 for ink
+    /// that does not come down to it.
+    pub const Ink = struct {
+        ascent: i32 = 0,
+        descent: i32 = 0,
+    };
+
+    /// A glyph's measures in 64ths of a pixel (`VTable.glyphBox`): how
+    /// far it moves the point, and the box of its outline, y up from the
+    /// baseline - all 0 for a glyph of no outline. The box as the font
+    /// has it, scaled to the em - its advance truncated to a 64th, each
+    /// side of its box on the nearest 64th, the half away from 0, as
+    /// FreeType scales an outline's points for Chrome (whose ink boxes
+    /// are those rounded out to whole pixels).
+    pub const GlyphBox = struct {
+        advance: i32 = 0,
+        x_min: i32 = 0,
+        y_min: i32 = 0,
+        x_max: i32 = 0,
+        y_max: i32 = 0,
+    };
+
+    /// The bytes of the table `tag` of `font`; null where it has none
+    /// or the seam reads no tables.
+    pub fn table(f: Fonts, font: *anyopaque, tag: u32) ?[]const u8 {
+        const read = f.vtable.table orelse return null;
+        return read(f.context, font, tag);
+    }
+    /// The glyph `char` is in `font`; 0 for none, or where the seam
+    /// tells no glyphs.
+    pub fn glyph(f: Fonts, font: *anyopaque, char: u32) u32 {
+        const find = f.vtable.glyph orelse return 0;
+        return find(f.context, font, char);
+    }
+    /// A glyph's advance and ink box; null where `font` has no glyph of
+    /// that number, or the seam tells none.
+    pub fn glyphBox(f: Fonts, font: *anyopaque, which: u32) ?GlyphBox {
+        const find = f.vtable.glyphBox orelse return null;
+        var box: GlyphBox = .{};
+        if (!find(f.context, font, which, &box)) return null;
+        return box;
+    }
+    /// How far the ink of `text` drawn in `font` reaches; null for a
+    /// text of no ink, or where the seam tells none.
+    pub fn ink(f: Fonts, font: *anyopaque, text: []const u8, rtl: bool) ?Ink {
+        const find = f.vtable.ink orelse return null;
+        var reach: Ink = .{};
+        if (!find(f.context, font, text, rtl, &reach)) return null;
+        return reach;
+    }
 
     pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
         return f.vtable.open(f.context, font, metrics);

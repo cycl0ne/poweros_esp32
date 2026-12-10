@@ -2136,6 +2136,13 @@ word's start); between two characters up to U+00FF by the rules for
 the two alone; `word-break: break-all` and `keep-all` by Blink's
 tables and general categories; never right after a soft hyphen with
 `hyphens: none`. Since 1.9; UAX #14 alone before.
+Text tailored for Chinese and Japanese (`LineTailoring.cjk`) is broken
+by ICU's rules for the two, breaking normally or loosely: `〜` and `゠`
+may start a line, `“` and `”` open and close; loosely also the
+hyphens after an ideograph, the marks in the middle of a cell
+(`・ ！ ？ ： ； ‼`), before a wide suffix (`° ‰ ％`) and after a wide
+prefix (`€ № ￥`). Since 1.10; before, `〜` and `゠` started a line
+in every language unless breaking strictly.
 Each call reads on from where the last stopped. A byte that is no UTF-8
 is read as U+FFFD.
 
@@ -2155,10 +2162,11 @@ Nothing is allocated; `breaker` and `place` are the caller's.
 
 The text is read where it is: it stays the caller's and unchanged
 until the walk is done.
-Chrome starts its rules afresh at each line's start and lets `〜` and
-`゠` start a line only in Chinese and Japanese text; here the rules
-read from the text's start, and those two may start a line unless
-breaking strictly.
+Chrome starts its rules afresh at each line's start; here the rules
+read from the text's start. Which text is Chinese or Japanese is the
+caller's to say: Chrome asks ICU for those rules by the text's
+language - Chinese with `line-break: auto`, `normal` and `loose`,
+Japanese and Korean with `normal` and `loose`.
 On the ESP32s, whose ROM has not the line break tables, it answers
 false at once.
 

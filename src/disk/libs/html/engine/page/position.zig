@@ -20,9 +20,10 @@
 //! down from 10.6.4 and 10.6.5: what its insets, width and margins
 //! leave, an `auto` width as wide as its content asks within the room
 //! (shrink to fit), an `auto` height as high as its content, a side
-//! neither inset gives at its static position. It begins a formatting
-//! context of its own. Its place is kept, as every box's, in the border
-//! box of the box it is in in the tree.
+//! neither inset gives at its static position; between two insets, its
+//! own `justify-self` puts it across, as Chrome 158 has it. It begins a
+//! formatting context of its own. Its place is kept, as every box's, in
+//! the border box of the box it is in in the tree.
 //!
 //! **Sticky**, a box is laid out as one that is not positioned; how far
 //! it is moved is a matter of how far its scroll container is scrolled
@@ -84,9 +85,9 @@ pub const GridFrame = struct {
     fn within(g: GridFrame, padding: Frame) Frame {
         const x0 = g.left orelse padding.x;
         const y0 = g.top orelse padding.y;
-        const x1 = g.right orelse padding.x + padding.width;
-        const y1 = g.bottom orelse padding.y + padding.height;
-        return .{ .anchor = padding.anchor, .x = x0, .y = y0, .width = @max(0, x1 - x0), .height = @max(0, y1 - y0), .rtl = padding.rtl };
+        const x1 = g.right orelse padding.x +| padding.width;
+        const y1 = g.bottom orelse padding.y +| padding.height;
+        return .{ .anchor = padding.anchor, .x = x0, .y = y0, .width = @max(0, x1 -| x0), .height = @max(0, y1 -| y0), .rtl = padding.rtl };
     }
 };
 
@@ -97,12 +98,17 @@ pub const Share = enum { start, center, end };
 /// The area a box positioned absolutely is put in at its static
 /// position: a flex container's content box, where the container's only
 /// item would go (CSS Flexbox 1's 4.1) - its margin box `across` and
-/// `down` in it. Where its alignment is `safe`, `safe_across` and
-/// `safe_down` say where it goes when it is larger than the room it
-/// has in its containing block: from the area's start to the block's
-/// end, from the block's start to the area's end, or about the area's
-/// middle as far as the block lets it reach each way alike (Blink's
-/// static positions, CSS Position 3's 4.1).
+/// `down` in it; a block's content box across, where a box met in block
+/// layout goes by its `justify-self`, or a point on a line it is put
+/// about (`waitInBlock`, `waitOnLine`). What it may take is the room
+/// from the area's start to its containing block's end, from the
+/// block's start to the area's end, or about the area's middle as far
+/// as the block lets it reach each way alike (`span`: the
+/// inset-modified containing block, CSS Position 3's 4.1): an `auto`
+/// width as wide as its content asks within that. Where its alignment
+/// is `safe`, `safe_across` and `safe_down` say where it goes when it
+/// is larger than that room: at its start, or its end (Blink's static
+/// positions).
 pub const Area = struct {
     width: i32,
     height: i32,
@@ -111,28 +117,32 @@ pub const Area = struct {
     safe_across: ?Share = null,
     safe_down: ?Share = null,
 
+    /// The room a box at the area - at `at`, `size` long - put at its
+    /// side `share` may take in a frame `frame` long: from where, to
+    /// where.
+    fn span(share: Share, at: i32, size: i32, frame: i32) [2]i32 {
+        return switch (share) {
+            .start => .{ at, frame },
+            .end => .{ 0, at +| size },
+            .center => blk: {
+                const mid = at +| @divTrunc(size, 2);
+                const half = @max(0, @min(mid, frame -| mid));
+                break :blk .{ mid -| half, mid +| half };
+            },
+        };
+    }
+
     /// Where a margin box `outer` long goes along one side: the area at
     /// `at`, `size` long, in a frame `frame` long.
     fn place(share: Share, safe: ?Share, at: i32, size: i32, frame: i32, outer: i32) i32 {
         if (safe) |fallback| {
-            var lo: i32 = 0;
-            var hi: i32 = frame;
-            switch (share) {
-                .start => lo = at,
-                .end => hi = at + size,
-                .center => {
-                    const mid = at + @divTrunc(size, 2);
-                    const half = @max(0, @min(mid, frame - mid));
-                    lo = mid - half;
-                    hi = mid + half;
-                },
-            }
-            if (outer > hi - lo) return if (fallback == .end) hi - outer else lo;
+            const room = span(share, at, size, frame);
+            if (outer > room[1] -| room[0]) return if (fallback == .end) room[1] -| outer else room[0];
         }
         return switch (share) {
             .start => at,
-            .center => at + @divTrunc(size - outer, 2),
-            .end => at + size - outer,
+            .center => at +| @divTrunc(size -| outer, 2),
+            .end => at +| size -| outer,
         };
     }
 };
@@ -162,6 +172,114 @@ pub fn wait(l: *Layout, box: *Box, container: *Box, x: i32, y: i32) Error!void {
     box.x = x;
     box.y = y;
     try l.waiting.append(l.memory, .{ .box = box, .container = container, .x = x, .y = y, .cb = containingBlockOf(box) });
+}
+
+/// A box positioned absolutely met in block layout that was block-level,
+/// `container` the block it is met in: its static position that block's
+/// content box, `width` across from `x`, at `y` - its start side there,
+/// `rtl` the block's direction -, or where its `justify-self` puts it
+/// in that box (`staticSide`), as Chrome 158 has it (Blink's
+/// `InlineStaticPositionEdge`): `auto` the block's `justify-items`.
+/// Down, about the point `y` by its own `align-self` (`blockSide`).
+pub fn waitInBlock(l: *Layout, box: *Box, container: *Box, x: i32, y: i32, width: i32, rtl: bool) Error!void {
+    try wait(l, box, container, if (rtl) x +| width else x, y);
+    var al = box.style.layout.justify_self;
+    if (al.kind == .auto) {
+        // Only its own is safe or not.
+        al = if (container.flags.anonymous) css.Alignment{} else container.style.layout.justify_items;
+        al.overflow = .none;
+    }
+    putStatic(l, box, staticSide(al, box, rtl), rtl, x, width, aligned(box, container, y, 0));
+}
+
+/// One met on a line - inline-level, or block-level where the next line
+/// would begin -, at (`x`, `y`): put about that point by its own
+/// `justify-self`, as Chrome 158 puts it (`staticSide`) - its start
+/// side to the right where `rtl`, the direction it is met in, and
+/// `self-start` and `self-end` as the box runs against a line read
+/// from left to right. `across` false for one alone on its line: at
+/// the point, as Chrome puts it then. Down, by its own `align-self`
+/// in the `high` its line is from `y` (`blockSide`) - null where
+/// Chrome puts it at `y` whatever that says.
+pub fn waitOnLine(l: *Layout, box: *Box, container: *Box, x: i32, y: i32, rtl: bool, across: bool, high: ?i32) Error!void {
+    try wait(l, box, container, x, y);
+    const al: css.Alignment = if (across) box.style.layout.justify_self else .{};
+    const down: Down = if (high) |h| aligned(box, container, y, h) else .{ .y = y };
+    putStatic(l, box, staticSide(al, box, false), rtl, x, 0, down);
+}
+
+/// Where a box goes down at its static position: about the room `high`
+/// from `y`, at its side `side` there; at its containing block's start
+/// where `safe` and it is larger than the room that leaves it.
+const Down = struct { y: i32, high: i32 = 0, side: Share = .start, safe: bool = false };
+
+/// A box's own `align-self` down `high` from `y` in `container`, as
+/// Chrome 158 puts a box positioned absolutely with neither inset down
+/// at its static position - the block's `align-items` counting for
+/// nothing there, `stretch` its start, its height as its content asks.
+fn aligned(box: *const Box, container: *const Box, y: i32, high: i32) Down {
+    const al = box.style.layout.align_self;
+    return .{ .y = y, .high = high, .side = blockSide(al, box, container), .safe = al.overflow == .safe };
+}
+
+/// The side down `container`'s lines - its block axis - `align-self`
+/// `al` puts a box at: its end for `end`, `flex-end` and a last
+/// baseline, the middle for `center`, else its start; `self-start` and
+/// `self-end` as the box's own sides lie along that axis - its block's
+/// start and end, or across an orthogonal box its line's, by its
+/// direction.
+fn blockSide(al: css.Alignment, box: *const Box, container: *const Box) Share {
+    const own = box_mod.Frame.of(box.style.text.writing_mode);
+    const lie = frame_mod.axisFrom(own, container.frame, 1);
+    const turned = lie.flipped != (lie.axis == 0 and box.style.text.direction == .rtl);
+    return switch (al.kind) {
+        .center, .anchor_center => .center,
+        .end, .flex_end, .last_baseline => .end,
+        .self_start => if (turned) .end else .start,
+        .self_end => if (turned) .start else .end,
+        else => .start,
+    };
+}
+
+/// The side of its static position a box positioned absolutely with
+/// neither inset across goes at by its `justify-self` `al`, in the
+/// direction it is met in: its start for `normal`, `stretch`, `start`,
+/// a first baseline - and `left` -, its end for `end`, a last baseline
+/// - and `right`, which Chrome 158 takes for the end there whichever
+/// way the block runs -, the middle for `center`; `self-start` and
+/// `self-end` as the box runs against `rtl`.
+fn staticSide(al: css.Alignment, box: *const Box, rtl: bool) Share {
+    const turned = (box.style.text.direction == .rtl) != rtl;
+    return switch (al.kind) {
+        .center, .anchor_center => .center,
+        .end, .flex_end, .right, .last_baseline => .end,
+        .self_start => if (turned) .end else .start,
+        .self_end => if (turned) .start else .end,
+        else => .start,
+    };
+}
+
+/// The box put aside last given its static position's area where its
+/// side `side` there - in the direction `rtl` - is not the start side
+/// of the block it was met in, its side `down` not the top, or either
+/// is `safe`: `width` across from `x`, at its side; where it is larger
+/// than the room that leaves it, at its containing block's start where
+/// `safe`.
+fn putStatic(l: *Layout, box: *Box, side: Share, rtl: bool, x: i32, width: i32, down: Down) void {
+    const w = &l.waiting.items()[l.waiting.len -| 1];
+    const across = if (rtl) flipShare(side) else side;
+    const safe: ?Share = if (box.style.layout.justify_self.overflow == .safe) blk: {
+        const cb_rtl = if (w.cb) |c| c.style.text.direction == .rtl else if (l.root) |r| r.style.text.direction == .rtl else false;
+        break :blk if (cb_rtl) .end else .start;
+    } else null;
+    const safe_down: ?Share = if (down.safe) .start else null;
+    const start: Share = if (w.container.style.text.direction == .rtl) .end else .start;
+    if (across == start and safe == null and down.side == .start and safe_down == null) return;
+    w.x = x;
+    box.x = x;
+    w.y = down.y;
+    box.y = down.y;
+    w.area = .{ .width = width, .height = down.high, .across = across, .safe_across = safe, .down = down.side, .safe_down = safe_down };
 }
 
 /// The boxes a layout given again put aside (`flow.Laid`): put aside
@@ -195,7 +313,7 @@ pub fn containingBlockOf(box: *const Box) ?*Box {
 pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void {
     var i = l.waiting.len;
     while (i > mark) {
-        i -= 1;
+        i -|= 1;
         const w = l.waiting.items()[i];
         const mine = if (w.cb) |c| c == cb or (lines and c.kind == .@"inline" and containerOf(c) == cb) else false;
         if (!mine) continue;
@@ -215,7 +333,7 @@ pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void 
 pub fn layOutAtRoot(l: *Layout, root: *Box) Error!void {
     var i = l.waiting.len;
     while (i > 0) {
-        i -= 1;
+        i -|= 1;
         const w = l.waiting.items()[i];
         if (w.cb != null and w.cb != root) continue;
         l.waiting.orderedRemove(i);
@@ -249,8 +367,8 @@ pub fn originIn(b: *const Box, ancestor: ?*const Box) [2]i32 {
     while (at) |a| : (at = a.parent) {
         if (ancestor != null and a == ancestor.?) break;
         if (a.kind == .@"inline" or a.kind == .text) continue;
-        x += a.x;
-        y += a.y;
+        x +|= a.x;
+        y +|= a.y;
     }
     return .{ x, y };
 }
@@ -279,15 +397,15 @@ fn frameOf(l: *Layout, cb: ?*Box) Frame {
         var y0: i32 = std.math.maxInt(i32);
         var x1: i32 = std.math.minInt(i32);
         var y1: i32 = std.math.minInt(i32);
-        const cx = block.border[left] + block.padding[left];
-        const cy = block.border[top] + block.padding[top];
+        const cx = block.border[left] +| block.padding[left];
+        const cy = block.border[top] +| block.padding[top];
         for (ls.lines) |ln| {
             for (ls.fragments[ln.first..][0..ln.count]) |f| {
                 if (f.kind != .box or ls.items[f.item].box != c) continue;
-                const fx = cx + f.x + (if (f.left_edge) c.border[left] else 0);
-                const fy = cy + ln.top + f.y + c.border[top];
-                const fr = cx + f.x + f.width - (if (f.right_edge) c.border[right] else 0);
-                const fb = cy + ln.top + f.y + f.height - c.border[bottom];
+                const fx = cx +| f.x +| (if (f.left_edge) c.border[left] else 0);
+                const fy = cy +| ln.top +| f.y +| c.border[top];
+                const fr = cx +| f.x +| f.width -| (if (f.right_edge) c.border[right] else 0);
+                const fb = cy +| ln.top +| f.y +| f.height -| c.border[bottom];
                 x0 = @min(x0, fx);
                 y0 = @min(y0, fy);
                 x1 = @max(x1, fr);
@@ -295,14 +413,14 @@ fn frameOf(l: *Layout, cb: ?*Box) Frame {
             }
         }
         if (x0 > x1) return .{ .anchor = block, .x = cx, .y = cy, .width = 0, .height = 0, .rtl = rtl };
-        return .{ .anchor = block, .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0, .rtl = rtl };
+        return .{ .anchor = block, .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0, .rtl = rtl };
     }
     return .{
         .anchor = c,
         .x = c.border[left],
         .y = c.border[top],
-        .width = @max(0, c.width - c.border[left] - c.border[right]),
-        .height = @max(0, c.height - c.border[top] - c.border[bottom]),
+        .width = @max(0, c.width -| c.border[left] -| c.border[right]),
+        .height = @max(0, c.height -| c.border[top] -| c.border[bottom]),
         .rtl = rtl,
     };
 }
@@ -344,12 +462,12 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     const W = frame.width;
     const H = frame.height;
     flow.resolveEdges(l, box, W);
-    const bp_x = box.border[left] + box.border[right] + box.padding[left] + box.padding[right];
-    const bp_y = box.border[top] + box.border[bottom] + box.padding[top] + box.padding[bottom];
+    const bp_x = box.border[left] +| box.border[right] +| box.padding[left] +| box.padding[right];
+    const bp_y = box.border[top] +| box.border[bottom] +| box.padding[top] +| box.padding[bottom];
     // The static position, in the frame.
     const container_at = originIn(w.container, frame.anchor);
-    var static_x = container_at[0] + w.x - frame.x;
-    var static_y = container_at[1] + w.y - frame.y;
+    var static_x = container_at[0] +| w.x -| frame.x;
+    var static_y = container_at[1] +| w.y -| frame.y;
     // A grid's child: its grid area.
     var area = w.area;
     if (w.in_frame) {
@@ -378,6 +496,20 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     const mb_auto = margins[bottom].kind == .auto;
     const l_in = insetOf(l, inset[left], W);
     const r_in = insetOf(l, inset[right], W);
+    // Where no inset puts it across and its static position is an area:
+    // its width solved in the room the area leaves it (`Area.span`), as
+    // between insets at the room's sides - its place in the area after.
+    var fit_frame = frame;
+    var fit_x = static_x;
+    var fit_rtl = static_rtl;
+    if (area) |a| {
+        if (l_in == null and r_in == null) {
+            const room = Area.span(a.across, static_x, a.width, W);
+            fit_frame.width = room[1];
+            fit_x = room[0];
+            fit_rtl = false;
+        }
+    }
     const t_in = insetOf(l, inset[top], H);
     const b_in = insetOf(l, inset[bottom], H);
     // An orthogonal flow: as wide as its content makes it laid out down
@@ -385,21 +517,34 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     // margins in that room.
     const crossing_kept = l.crossing;
     defer l.crossing = crossing_kept;
-    if (frame_mod.crossing(l, box)) l.crossing = .{ .box = box, .room = @max(0, H - (t_in orelse 0) - (b_in orelse 0)) };
+    if (frame_mod.crossing(l, box)) l.crossing = .{ .box = box, .room = @max(0, H -| (t_in orelse 0) -| (b_in orelse 0)) };
 
     // --- across (10.3.7, 10.3.8) ---
+    // Its `justify-self` between two insets (`justifyOf`).
+    const justify: ?css.Alignment = if (l_in != null and r_in != null and !box.flags.placed_across) justifyOf(box) else null;
+    const stretches = if (justify) |j| j.kind == .stretch else false;
     var replaced_size: ?[2]i32 = null;
-    if (box.flags.replaced) replaced_size = flow.replacedSize(l, box, W, H, bp_x, bp_y);
+    // A picture stretched so: laid out that high.
+    var stretched_picture = false;
+    if (box.flags.replaced) {
+        replaced_size = flow.replacedSize(l, box, W, H, bp_x, bp_y);
+        if (stretches and st.box.width.kind == .auto) {
+            stretched_picture = true;
+            const ml: i32 = if (ml_auto) 0 else box.margin[left];
+            const mr: i32 = if (mr_auto) 0 else box.margin[right];
+            replaced_size = flow.stretchedSize(l, box, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x, W, H, replaced_size.?, bp_x, bp_y);
+        }
+    }
     var given_w: ?i32 = if (replaced_size) |s| s[0] else flow.specifiedSize(l, box, st.box.width, W, bp_x);
     if (replaced_size == null and given_w == null) {
         // A width of what it holds, and a table's: as wide as that, its
         // margins then as if it were given (CSS Position 3's 4.4).
         const ml: i32 = if (ml_auto) 0 else box.margin[left];
         const mr: i32 = if (mr_auto) 0 else box.margin[right];
-        const room = W - (l_in orelse 0) - (r_in orelse 0) - ml - mr - bp_x;
+        const room = if (area != null and l_in == null and r_in == null) fit_frame.width -| fit_x -| ml -| mr -| bp_x else W -| (l_in orelse 0) -| (r_in orelse 0) -| ml -| mr -| bp_x;
         if (flow.needsSizes(st.box.width)) {
-            given_w = flow.specified(l, box, st.box.width, W, bp_x, try flow.intrinsic(l, box), room + bp_x);
-        } else if (box.part == .wrapper and l_in != null and r_in != null) {
+            given_w = flow.specified(l, box, st.box.width, W, bp_x, try flow.intrinsic(l, box), room +| bp_x);
+        } else if (box.part == .wrapper and l_in != null and r_in != null and !stretches) {
             const sizes = try flow.intrinsic(l, box);
             given_w = @min(@max(sizes.min, room), sizes.max);
         }
@@ -416,7 +561,7 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
             if (from == null and st.box.height.kind == .auto and t_in != null and b_in != null and (l_in == null or r_in == null)) {
                 const mt: i32 = if (mt_auto) 0 else box.margin[top];
                 const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
-                from = @max(0, H - t_in.? - b_in.? - mt - mb - bp_y);
+                from = @max(0, H -| t_in.? -| b_in.? -| mt -| mb -| bp_y);
                 stretched_h = from;
             }
             if (from) |h| {
@@ -431,7 +576,15 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
             }
         }
     }
-    var across = try solveAcross(l, box, frame, given_w, l_in, r_in, ml_auto, mr_auto, static_x, static_rtl, bp_x);
+    // An `auto` width its `justify-self` puts somewhere: as wide as its
+    // content asks within the room its insets leave (fit-content).
+    if (justify != null and !stretches and given_w == null and st.box.width.kind == .auto) {
+        const sizes = try flow.intrinsic(l, box);
+        const ml: i32 = if (ml_auto) 0 else box.margin[left];
+        const mr: i32 = if (mr_auto) 0 else box.margin[right];
+        given_w = @min(@max(sizes.min, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x), sizes.max);
+    }
+    var across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x);
     if (replaced_size == null) {
         var most: ?i32 = if (st.box.max_width.kind != .none) flow.specifiedSize(l, box, st.box.max_width, W, bp_x) else null;
         var least = flow.specifiedSize(l, box, st.box.min_width, W, bp_x);
@@ -439,21 +592,27 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
         if (most) |m| {
             if (across.width > m) {
                 given_w = m;
-                across = try solveAcross(l, box, frame, given_w, l_in, r_in, ml_auto, mr_auto, static_x, static_rtl, bp_x);
+                across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x);
             }
         }
         if (least) |m| {
             if (across.width < m) {
                 given_w = m;
-                across = try solveAcross(l, box, frame, given_w, l_in, r_in, ml_auto, mr_auto, static_x, static_rtl, bp_x);
+                across = try solveAcross(l, box, fit_frame, given_w, l_in, r_in, ml_auto, mr_auto, fit_x, fit_rtl, bp_x);
             }
         }
+    }
+
+    // Put between its insets by its `justify-self`, where no `auto`
+    // margin takes what is left.
+    if (justify) |j| {
+        if (!ml_auto and !mr_auto) across.x = justified(j, box, frame, l_in.?, r_in.?, across.margin_left +| across.width +| bp_x +| across.margin_right);
     }
 
     // Put in its area where no inset puts it.
     if (area) |a| {
         if (l_in == null and r_in == null) {
-            const outer = across.margin_left + across.width + bp_x + across.margin_right;
+            const outer = across.margin_left +| across.width +| bp_x +| across.margin_right;
             across.x = Area.place(a.across, a.safe_across, static_x, a.width, W, outer);
         }
     }
@@ -467,19 +626,20 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     if (given_h == null and t_in != null and b_in != null and replaced_size == null and !flow.needsSizes(st.box.height)) {
         const mt: i32 = if (mt_auto) 0 else box.margin[top];
         const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
-        if (ratio == null) forced = @max(0, H - t_in.? - b_in.? - mt - mb - bp_y) else forced = stretched_h;
+        if (ratio == null) forced = @max(0, H -| t_in.? -| b_in.? -| mt -| mb -| bp_y) else forced = stretched_h;
     }
+    if (stretched_picture) forced = given_h;
     const saved_margin = box.margin;
     if (forced != null and flow.needsSizes(st.box.max_height)) {
         // At most as high as what it holds.
         const waiting_mark = l.waiting.len;
-        _ = try flow.layoutBlock(l, box, .{ .width = across.width + bp_x, .exact = true, .percent_basis = W, .height = H, .rtl = st.text.direction == .rtl });
+        _ = try flow.layoutBlock(l, box, .{ .width = across.width +| bp_x, .exact = true, .percent_basis = W, .height = H, .rtl = st.text.direction == .rtl });
         l.waiting.len = waiting_mark;
-        forced = @min(forced.?, box.height - bp_y);
+        forced = @min(forced.?, box.height -| bp_y);
         box.margin = saved_margin;
     }
     _ = try flow.layoutBlock(l, box, .{
-        .width = across.width + bp_x,
+        .width = across.width +| bp_x,
         .exact = true,
         .percent_basis = W,
         .height = H,
@@ -495,20 +655,20 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     var y: i32 = 0;
     if (t_in == null and b_in == null) {
         y = static_y;
-        if (area) |a| y = Area.place(a.down, a.safe_down, static_y, a.height, H, mt + h + mb);
+        if (area) |a| y = Area.place(a.down, a.safe_down, static_y, a.height, H, mt +| h +| mb);
     } else if (t_in == null) {
-        y = H - b_in.? - mb - h - mt;
+        y = H -| b_in.? -| mb -| h -| mt;
     } else {
         y = t_in.?;
         if (b_in != null and (mt_auto or mb_auto)) {
-            const left_over = H - t_in.? - b_in.? - h;
+            const left_over = H -| t_in.? -| b_in.? -| h;
             if (mt_auto and mb_auto) {
                 mt = @divTrunc(left_over, 2);
-                mb = left_over - mt;
+                mb = left_over -| mt;
             } else if (mt_auto) {
-                mt = left_over - mb;
+                mt = left_over -| mb;
             } else {
-                mb = left_over - mt;
+                mb = left_over -| mt;
             }
         }
     }
@@ -518,15 +678,51 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
         // Kept from its containing block's border box, in that block's
         // frame, till the page is put onto the physical frame
         // (`frame.placeBack`).
-        box.x = frame.x + across.x + across.margin_left;
-        box.y = frame.y + y + mt;
+        box.x = frame.x +| across.x +| across.margin_left;
+        box.y = frame.y +| y +| mt;
         return;
     }
     // Placed in its container - the box its place is kept in -: the
     // frame's place there, and its own in the frame.
     const container_in_anchor = originIn(w.container, frame.anchor);
-    box.x = frame.x - container_in_anchor[0] + across.x + across.margin_left;
-    box.y = frame.y - container_in_anchor[1] + y + mt;
+    box.x = frame.x -| container_in_anchor[0] +| across.x +| across.margin_left;
+    box.y = frame.y -| container_in_anchor[1] +| y +| mt;
+}
+
+/// A box positioned absolutely's `justify-self` between two insets, as
+/// Chrome 158 has it (CSS Align 3's 6.1, CSS Position 3's 4.4): its own
+/// - `auto` is `normal` here, whatever its parent's `justify-items` -,
+/// `last baseline` its end; null for `normal`, which leaves it where
+/// CSS 2 puts it.
+fn justifyOf(box: *const Box) ?css.Alignment {
+    var al = box.style.layout.justify_self;
+    switch (al.kind) {
+        .auto, .normal, .legacy => return null,
+        .last_baseline => al.kind = .end,
+        else => {},
+    }
+    return al;
+}
+
+/// Where its `justify-self` `j` puts a box positioned absolutely whose
+/// margin box is `outer` across, between its insets `l_in` and `r_in`
+/// in its frame - the inset-modified containing block -: its margin
+/// box's left edge. Where it is the wider, it sticks out at the side it
+/// is put at where `unsafe`, starts at the block's start where `safe`;
+/// else is moved in to stay in its containing block and that block
+/// together - at their start where it is wider than both (Blink's
+/// default overflow alignment).
+fn justified(j: css.Alignment, box: *const Box, frame: Frame, l_in: i32, r_in: i32, outer: i32) i32 {
+    const W = frame.width;
+    const free = W -| l_in -| r_in -| outer;
+    const offset = flow.justifyOffset(j, box, frame.rtl, free);
+    var x = if (frame.rtl) l_in +| free -| offset else l_in +| offset;
+    if (j.overflow == .none and free < 0) {
+        const lo = @min(0, l_in);
+        const hi = @max(W, W -| r_in);
+        x = if (outer > hi -| lo) (if (frame.rtl) hi -| outer else lo) else std.math.clamp(x, lo, @max(lo, hi -| outer));
+    }
+    return x;
 }
 
 /// The static position of a box placed across frames (`frame.zig`) in
@@ -555,9 +751,9 @@ fn staticAcross(l: *Layout, w: Waiting, frame: Frame) struct { x: i32, y: i32, a
             a.safe_down = fallback;
         }
     }
-    const x = r.x - frame.x;
+    const x = r.x -| frame.x;
     const rtl = a.width == 0 and a.across == .end;
-    return .{ .x = x, .y = r.y - frame.y, .area = a, .rtl = rtl };
+    return .{ .x = x, .y = r.y -| frame.y, .area = a, .rtl = rtl };
 }
 
 fn flipShare(s: Share) Share {
@@ -582,13 +778,13 @@ fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, 
     var width = width_in;
     if (left_v == null and right_v == null and width == null) {
         // Its static position on the side it starts at.
-        if (static_rtl) right_v = W - static_x else left_v = static_x;
+        if (static_rtl) right_v = W -| static_x else left_v = static_x;
     } else if (left_v != null and right_v != null and width != null) {
-        const left_over = W - left_v.? - right_v.? - width.? - bp;
+        const left_over = W -| left_v.? -| right_v.? -| width.? -| bp;
         if (ml_auto and mr_auto) {
             if (left_over >= 0) {
                 ml = @divTrunc(left_over, 2);
-                mr = left_over - ml;
+                mr = left_over -| ml;
             } else if (frame.rtl) {
                 ml = left_over;
                 mr = 0;
@@ -597,28 +793,28 @@ fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, 
                 mr = left_over;
             }
         } else if (ml_auto) {
-            ml = left_over - mr;
+            ml = left_over -| mr;
         } else if (mr_auto) {
-            mr = left_over - ml;
+            mr = left_over -| ml;
         }
         // Over-constrained: the end inset gives way.
-        const x = if (frame.rtl) W - right_v.? - mr - (width.? + bp) - ml else left_v.?;
+        const x = if (frame.rtl) W -| right_v.? -| mr -| (width.? +| bp) -| ml else left_v.?;
         return .{ .x = x, .width = width.?, .margin_left = ml, .margin_right = mr };
     } else if (left_v == null and right_v == null) {
         // A width given: its static position on its start side.
-        if (static_rtl) right_v = W - static_x else left_v = static_x;
+        if (static_rtl) right_v = W -| static_x else left_v = static_x;
     }
     if (width == null and left_v != null and right_v != null) {
         // Between its insets.
-        width = @max(0, W - left_v.? - right_v.? - ml - mr - bp);
+        width = @max(0, W -| left_v.? -| right_v.? -| ml -| mr -| bp);
     } else if (width == null) {
         // Shrink to fit, in the room the inset given leaves.
         const sizes = try flow.intrinsic(l, box);
-        const room = W - (left_v orelse 0) - (right_v orelse 0) - ml - mr - bp;
+        const room = W -| (left_v orelse 0) -| (right_v orelse 0) -| ml -| mr -| bp;
         width = @min(@max(sizes.min, room), sizes.max);
     }
     const w = width.?;
-    const x = if (left_v) |v| v else W - right_v.? - mr - (w + bp) - ml;
+    const x = if (left_v) |v| v else W -| right_v.? -| mr -| (w +| bp) -| ml;
     return .{ .x = x, .width = w, .margin_left = ml, .margin_right = mr };
 }
 
@@ -653,7 +849,7 @@ fn settleOne(l: *Layout, box: *Box) Error!void {
     if (scroller) |s| {
         const sp = s.scrollport();
         const o = originIn(s, null);
-        port = .{ o[0] + sp[0], o[1] + sp[1], sp[2], sp[3] };
+        port = .{ o[0] +| sp[0], o[1] +| sp[1], sp[2], sp[3] };
     }
     const own = originIn(box, null);
     const cb = containerOf(box) orelse return;
@@ -661,12 +857,12 @@ fn settleOne(l: *Layout, box: *Box) Error!void {
     const s = l.pool.create(box_mod.Sticky) orelse return error.OutOfMemory;
     s.* = .{
         .scroller = scroller,
-        .x = own[0] - port[0],
-        .y = own[1] - port[1],
+        .x = own[0] -| port[0],
+        .y = own[1] -| port[1],
         .width = box.width,
         .height = box.height,
-        .cb_x = cbo[0] + cb.border[left] + cb.padding[left] - port[0],
-        .cb_y = cbo[1] + cb.border[top] + cb.padding[top] - port[1],
+        .cb_x = cbo[0] +| cb.border[left] +| cb.padding[left] -| port[0],
+        .cb_y = cbo[1] +| cb.border[top] +| cb.padding[top] -| port[1],
         .cb_width = cb.contentWidth(),
         .cb_height = cb.contentHeight(),
     };
@@ -675,8 +871,8 @@ fn settleOne(l: *Layout, box: *Box) Error!void {
     if (scroller != null and scroller.? == cb) {
         if (cb.scroll) |sc| {
             const sp = cb.scrollport();
-            s.cb_width = @max(s.cb_width, sc.width - (sp[2] - s.cb_width));
-            s.cb_height = @max(s.cb_height, sc.height - (sp[3] - s.cb_height));
+            s.cb_width = @max(s.cb_width, sc.width -| (sp[2] -| s.cb_width));
+            s.cb_height = @max(s.cb_height, sc.height -| (sp[3] -| s.cb_height));
         }
     }
     const inset = box.style.position.inset;
@@ -703,8 +899,8 @@ pub fn stickyOffset(box: *const Box, viewport: [4]i32) [2]i32 {
         port = .{ sp[2], sp[3] };
     }
     return .{
-        along(s.x, s.width, s.cb_x, s.cb_x + s.cb_width, scroll[0], port[0], s.inset[left], s.inset[right]),
-        along(s.y, s.height, s.cb_y, s.cb_y + s.cb_height, scroll[1], port[1], s.inset[top], s.inset[bottom]),
+        along(s.x, s.width, s.cb_x, s.cb_x +| s.cb_width, scroll[0], port[0], s.inset[left], s.inset[right]),
+        along(s.y, s.height, s.cb_y, s.cb_y +| s.cb_height, scroll[1], port[1], s.inset[top], s.inset[bottom]),
     };
 }
 
@@ -714,12 +910,12 @@ pub fn stickyOffset(box: *const Box, viewport: [4]i32) [2]i32 {
 fn along(at: i32, length: i32, from: i32, to: i32, scroll: i32, port: i32, start: ?i32, end: ?i32) i32 {
     var d: i32 = 0;
     if (end) |e| {
-        const limit = scroll + port - e;
-        if (at + length > limit) d = @min(0, @max(limit - (at + length), from - at));
+        const limit = scroll +| port -| e;
+        if (at +| length > limit) d = @min(0, @max(limit -| (at +| length), from -| at));
     }
     if (start) |s| {
-        const limit = scroll + s;
-        if (at + d < limit) d = @max(d, @min(limit - at, to - (at + length)));
+        const limit = scroll +| s;
+        if (at +| d < limit) d = @max(d, @min(limit -| at, to -| (at +| length)));
     }
     return d;
 }

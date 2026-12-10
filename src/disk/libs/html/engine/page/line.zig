@@ -127,6 +127,11 @@
 //! soft hyphen would show, and each piece of a word between all its
 //! places, with its hyphen, counts for the least width.
 //!
+//! **MathML** (since 1.53): a math box is an atomic inline whose
+//! baseline is its own (`math/layout.zig`), not its last line's; a
+//! token's text is laid out here as a line, and `math-auto` writes an
+//! `<mi>`'s one letter in its italic (`transform.zig`).
+//!
 //! Not yet: the quirks of line height.
 
 const std = @import("std");
@@ -297,6 +302,9 @@ const Content = struct {
     /// flow's U+FFFC, a forced break's line feed.
     levels: List(u8) = .{},
     item_levels: List(u8) = .{},
+    /// The seam told the levels: else every level is 0, and only the
+    /// block's direction says which way its text reads.
+    levels_found: bool = false,
     /// The paragraphs - the content to a forced break, and after the
     /// last -, each by its first item, with its level.
     paragraphs: List(Paragraph) = .{},
@@ -444,6 +452,7 @@ const Content = struct {
         const base: seam.Base = if (block_style.box.unicode_bidi == .plaintext) .first_strong else if (block_rtl) .right_to_left else .left_to_right;
         const found = c.l.fonts.levels(bidi.items(), base, levels);
         if (found) takeNextLevels(bidi.items(), levels) else @memset(levels, 0);
+        c.levels_found = found;
         const paragraph_level: u8 = @intFromBool(block_rtl);
 
         try c.levels.reserve(m, text.len);
@@ -750,7 +759,7 @@ const Content = struct {
                 const end_face = if (end_style == st) face else try c.l.face(end_style.font);
                 const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face, b.node);
                 const end_at: u32 = @intCast(c.text.len);
-                const end = b.margin[end_side] + b.border[end_side] + b.padding[end_side];
+                const end = b.margin[end_side] +| b.border[end_side] +| b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
             },
             // Ruby: an annotation (`ruby.zig`).
@@ -768,20 +777,20 @@ const Content = struct {
                     least = s.min;
                 } else {
                     try flow.layoutAtomic(c.l, b, c.inner);
-                    width = b.margin[left] + b.width + b.margin[right];
+                    width = b.margin[left] +| b.width +| b.margin[right];
                     least = width;
-                    const outer = b.margin[top] + b.height + b.margin[bottom];
+                    const outer = b.margin[top] +| b.height +| b.margin[bottom];
                     // Its baseline: its last line's, else its bottom
                     // margin edge - a flex or grid container's first (CSS
                     // Flexbox 1's 8.5, CSS Grid 2's 10.8), whatever its
-                    // overflow, and a table's its first row's (CSS 2's
-                    // 10.8.1).
+                    // overflow, a table's its first row's (CSS 2's
+                    // 10.8.1), and a MathML box's its own (since 1.53).
                     const field_baseline = fieldBaseline(b);
-                    const baseline: i32 = if (box_mod.holdsItems(b) or b.part == .wrapper)
+                    const baseline: i32 = if (box_mod.holdsItems(b) or b.part == .wrapper or b.math != .none)
                         (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
                     else if (field_baseline != null)
                         b.margin[top] + field_baseline.?
-                    else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
+                    else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] +| b.last_baseline.? else outer;
                     // One with none of its own, down a column whose
                     // baseline is the central one: that line through its
                     // middle, the larger half toward the over side, as
@@ -912,7 +921,7 @@ const Content = struct {
         var face = try c.l.face(st.font);
         const collapse = b.style.text.white_space_collapse;
         var t = st.text.text_transform;
-        var transforming = transform.active(t);
+        var transforming = transforms(t, b);
         var v = c.textVertical();
         v.parent = c.parentIndex();
         var start: u32 = @intCast(c.text.len);
@@ -939,7 +948,7 @@ const Content = struct {
                 st = b.style;
                 face = try c.l.face(st.font);
                 t = st.text.text_transform;
-                transforming = transform.active(t);
+                transforming = transforms(t, b);
                 v = c.textVertical();
                 v.parent = c.parentIndex();
                 start = @intCast(c.text.len);
@@ -1105,6 +1114,12 @@ const Content = struct {
             if (bytes[0] == 0xCF and bytes[1] == 0x82) bytes[1] = 0x83;
             return;
         }
+    }
+
+    /// Whether `t` changes a character of `b`'s text: `math-auto` only
+    /// a text of one character it has an italic for (since 1.53).
+    fn transforms(t: css.TextTransform, b: *const Box) bool {
+        return transform.active(t) or (t.kind == .math_auto and transform.mathAuto(b.text) != null);
     }
 
     /// Whether a capital sigma before `after` ends the word the block's
@@ -1577,12 +1592,15 @@ fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
     var place: unicode.LineBreak = undefined;
     const text = c.text.items();
     const items = c.items.items();
-    // The tailorings asked for, the block's first.
+    // The tailorings asked for, the block's first; each text item's
+    // worked out once (its language looked for up the tree).
     var tailorings: [tailoring_count]unicode.LineTailoring = undefined;
-    tailorings[0] = tailoringOf(c.block.style);
+    tailorings[0] = tailoringOf(c.l, c.block, c.block.style);
     var count: usize = 1;
-    for (items) |item| {
-        if (item.kind == .text) _ = tailoringIndex(&tailorings, &count, tailoringOf(item.style));
+    const of_item = m.alloc(u8, items.len) orelse return error.OutOfMemory;
+    defer m.free(u8, of_item);
+    for (items, of_item) |item, *index| {
+        index.* = if (item.kind == .text) tailoringIndex(&tailorings, &count, tailoringOf(c.l, item.box, item.style)) else 0;
     }
     if (count == 1) {
         var breaker: unicode.LineBreaker = .{ .text = text, .tailoring = tailorings[0] };
@@ -1596,8 +1614,8 @@ fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
     const which = m.alloc(u8, text.len) orelse return error.OutOfMemory;
     defer m.free(u8, which);
     @memset(which, 0);
-    for (items) |item| {
-        if (item.kind == .text) @memset(which[item.start..item.end], tailoringIndex(&tailorings, &count, tailoringOf(item.style)));
+    for (items, of_item) |item, index| {
+        if (item.kind == .text) @memset(which[item.start..item.end], index);
     }
     const allowed = m.alloc(bool, text.len) orelse return error.OutOfMemory;
     defer m.free(bool, allowed);
@@ -1615,9 +1633,10 @@ fn unicodeBreaks(c: *Content, breaks: *List(u32)) Error!void {
 }
 
 /// As many line break tailorings as there are: each strictness with each
-/// `word-break`, soft hyphens breaking or not.
+/// `word-break`, soft hyphens breaking or not, tailored for Chinese and
+/// Japanese or not.
 const tailoring_count = @typeInfo(@FieldType(unicode.LineTailoring, "strictness")).@"enum".fields.len *
-    @typeInfo(@FieldType(unicode.LineTailoring, "word_break")).@"enum".fields.len * 2;
+    @typeInfo(@FieldType(unicode.LineTailoring, "word_break")).@"enum".fields.len * 2 * 2;
 
 /// Where `t` is in `list`, put at its end if it is not yet there.
 fn tailoringIndex(list: *[tailoring_count]unicode.LineTailoring, count: *usize, t: unicode.LineTailoring) u8 {
@@ -1629,21 +1648,45 @@ fn tailoringIndex(list: *[tailoring_count]unicode.LineTailoring, count: *usize, 
     return @intCast(count.* - 1);
 }
 
-fn tailoringOf(style: *const css.Style) unicode.LineTailoring {
+/// The line break tailoring of box `b`'s text in `style`: its
+/// `line-break`, `word-break` and `hyphens`, and its language as Chrome
+/// asks ICU's rules for one - the language's primary subtag, read as ICU
+/// reads a locale (`ja-JP`, `zh_TW`, `ZH`, `zho`; not ` zh` or
+/// `zh.utf8`). Chinese is tailored for (`cjk`) with `line-break: auto`,
+/// `normal` and `loose`; Japanese and Korean with `normal` and `loose`
+/// only: `auto` asks ICU for a language's default rules, which for
+/// Japanese are those of no language, and for Korean a file Chrome's ICU
+/// lacks, so the default language's. Korean broken strictly asks for
+/// that file too, and is broken normally.
+fn tailoringOf(l: *Layout, b: *const Box, style: *const css.Style) unicode.LineTailoring {
     const t = style.text;
+    var strictness: unicode.LineStrictness = switch (t.line_break) {
+        .strict => .strict,
+        .loose => .loose,
+        .anywhere => .anywhere,
+        .auto, .normal => .normal,
+    };
+    var cjk = false;
+    if (t.line_break != .anywhere) {
+        const language = languageOf(l, b) orelse "";
+        const primary = language[0 .. mem.indexOfAny(u8, language, "-_") orelse language.len];
+        const same = std.ascii.eqlIgnoreCase;
+        if (same(primary, "zh") or same(primary, "zho")) {
+            cjk = true;
+        } else if (same(primary, "ja") or same(primary, "jpn") or same(primary, "ko") or same(primary, "kor")) {
+            cjk = t.line_break == .normal or t.line_break == .loose;
+            if (t.line_break == .strict and (same(primary, "ko") or same(primary, "kor"))) strictness = .normal;
+        }
+    }
     return .{
-        .strictness = switch (t.line_break) {
-            .strict => .strict,
-            .loose => .loose,
-            .anywhere => .anywhere,
-            else => .normal,
-        },
+        .strictness = strictness,
         .word_break = switch (t.word_break) {
             .break_all => .break_all,
             .keep_all => .keep_all,
             else => .normal,
         },
         .soft_hyphens = t.hyphens != .none,
+        .cjk = cjk,
     };
 }
 
@@ -1897,7 +1940,7 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
         const u = units.items()[i];
         if (i > line_start and u.break_before and takes(units.items(), i, x - hang, available, candidate, line_start)) candidate = i;
         const w = widthAt(u, x);
-        x += w;
+        x +|= w;
         hang = hangAfter(u, w, hang);
         if (u.forced) {
             const end = pastForced(c, units.items(), i);
@@ -1911,7 +1954,7 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
             candidate = none;
             continue;
         }
-        while (x - hang > available) {
+        while (x -| hang > available) {
             // The word that overflows broken with a hyphen where it may
             // be, else the line at its last place to break.
             var end = candidate;
@@ -1936,13 +1979,13 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
                 const uj = units.items()[j];
                 if (j > line_start and uj.break_before and takes(units.items(), j, x - hang, available, candidate, line_start)) candidate = j;
                 const wj = widthAt(uj, x);
-                x += wj;
+                x +|= wj;
                 hang = hangAfter(uj, wj, hang);
             }
         }
         // Too wide still, with nowhere to break: inside a word, where its
         // text lets it break.
-        if (x - hang > available) {
+        if (x -| hang > available) {
             const b = try wordBreakOf(c, units.items()[0 .. i + 1], line_start, line_indent, available) orelse continue;
             if (b.at < units.items()[b.unit].end) try splitUnit(c, units, b);
             const end = b.unit + 1;
@@ -2013,20 +2056,46 @@ fn wordAround(units: []const Unit, line_start: u32, i: u32) [2]u32 {
 /// `lang` - in XML `xml:lang` - of the nearest element over it that has
 /// one, else the document's own (`documentLanguage`); null where there
 /// is none. An empty `lang` is no language.
+///
+/// The answer is kept for the element the walk up begins at
+/// (`Layout.languages`), as each of its texts asks it again - each line
+/// breaking item, each word hyphenated -; what is kept is let go as the
+/// boxes are made again, when the document's own is looked for anew.
 fn languageOf(l: *Layout, b: *const Box) ?[]const u8 {
     var box: ?*const Box = b;
-    while (box) |at| : (box = at.parent) {
-        var node: ?*const tree.Node = at.node orelse continue;
-        var document = at.node.?;
-        // Up the flat tree, as a style's locale is inherited.
-        while (node) |n| : (node = flat.parentOf(n)) {
-            document = n;
-            if (n.kind != tree.ELEMENT) continue;
-            if (states.languageOf(n)) |lang| return mem.span(lang);
-        }
-        return documentLanguage(l, document);
+    const start = while (box) |at| : (box = at.parent) {
+        if (at.node) |n| break n;
+    } else return null;
+    // The element the walk up the flat tree begins at - a text's
+    // parent -, which its texts share.
+    var element: ?*const tree.Node = start;
+    while (element) |n| : (element = flat.parentOf(n)) {
+        if (n.kind == tree.ELEMENT) break;
     }
-    return null;
+    if (!l.language_found) {
+        // The boxes made again: what was kept may be stale. The
+        // document's own language looked for now, which marks them made.
+        l.languages = @splat(.{});
+        l.languages_next = 0;
+        var document = start;
+        while (flat.parentOf(document)) |p| document = p;
+        _ = documentLanguage(l, document);
+    }
+    const key = element orelse start;
+    for (l.languages) |known| {
+        if (known.node == key) return known.language;
+    }
+    // Up the flat tree, as a style's locale is inherited.
+    var node: ?*const tree.Node = key;
+    var document = key;
+    const found: ?[]const u8 = while (node) |n| : (node = flat.parentOf(n)) {
+        document = n;
+        if (n.kind != tree.ELEMENT) continue;
+        if (states.languageOf(n)) |lang| break mem.span(lang);
+    } else documentLanguage(l, document);
+    l.languages[l.languages_next] = .{ .node = key, .language = found };
+    l.languages_next = (l.languages_next + 1) % @as(u8, l.languages.len);
+    return found;
 }
 
 /// The document's own language, HTML's pragma-set default language
@@ -2279,7 +2348,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         const u = units[j];
         const w = widthAt(u, x);
         const start_x = x;
-        x += w;
+        x +|= w;
         const item = items[u.item];
         if (item.kind != .text or u.tab != null or wordBreakingOf(item.style) == .no or c.combined(item)) continue;
         // Its clusters, up to the spaces at its end.
@@ -2638,9 +2707,9 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
             if (taken) {
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;
-                result.last_baseline = ln.top + ln.baseline;
+                result.last_baseline = ln.top +| ln.baseline;
             }
-            y += ln.height;
+            y +|= ln.height;
             try lines.append(l.memory, ln);
         }
     }
@@ -2668,6 +2737,7 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     // positioned absolutely put aside where they stand.
     const x0 = block.border[left] + block.padding[left];
     const y0 = block.border[top] + block.padding[top];
+    const only_out = onlyOutOfFlow(out.items, out.fragments);
     for (out.lines) |ln| {
         const frags = out.fragments[ln.first..][0..ln.count];
         for (frags, 0..) |f, index| {
@@ -2678,16 +2748,29 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
                     b.y = y0 + ln.top + f.y;
                 },
                 .out => if (b.out.absolutely()) {
+                    // Each put about its static position by its
+                    // `justify-self` (since 1.53).
                     if (flow.inlineLevel(b.style.layout.display_before)) {
-                        try position.wait(l, b, block, x0 + f.x, y0 + ln.top + f.y);
+                        // In the direction of the text it stands in; at
+                        // the point alone on its line, as Chrome puts it;
+                        // down in its line - not in a block of nothing in
+                        // the flow.
+                        const rtl = if (c.levels_found) c.itemLevel(f.item) & 1 != 0 else inner.rtl;
+                        try position.waitOnLine(l, b, block, x0 + f.x, y0 + ln.top + f.y, rtl, !emptyLine(frags), if (only_out) null else ln.height);
+                    } else if (only_out) {
+                        // Among nothing in the flow, as in a block of
+                        // blocks: about the block's content box across.
+                        try position.waitInBlock(l, b, block, x0, y0 + ln.top, width, inner.rtl);
                     } else {
                         // One that was block-level stands where the next
                         // line would begin, past no float: below this
                         // one where something in the flow comes before
                         // it on it (Blink's `PlaceOutOfFlowObjects`).
+                        // Down in a room as high as the line from there,
+                        // as Chrome puts it.
                         const sx = if (inner.rtl) x0 + width else x0;
                         const below = flowBefore(frags, out.items, index);
-                        try position.wait(l, b, block, sx, y0 + ln.top + if (below) ln.height else 0);
+                        try position.waitOnLine(l, b, block, sx, y0 + ln.top + if (below) ln.height else 0, inner.rtl, true, ln.height);
                     }
                 },
                 else => {},
@@ -2697,24 +2780,48 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     return result;
 }
 
+/// Whether a block's content is nothing but boxes out of the flow - and
+/// white space that collapsed away -: Blink lays such a block out as
+/// one of blocks, not of lines.
+fn onlyOutOfFlow(items: []const box_mod.Item, frags: []const box_mod.Fragment) bool {
+    for (items) |it| {
+        if (it.kind != .out and it.kind != .text) return false;
+    }
+    for (frags) |f| {
+        if (f.kind == .text and f.width != 0) return false;
+    }
+    return true;
+}
+
+/// Whether a line holds nothing that takes room: only boxes out of the
+/// flow, and inline boxes and texts of no width (Blink's empty line).
+fn emptyLine(frags: []const box_mod.Fragment) bool {
+    for (frags) |f| {
+        if (f.kind != .out and f.width != 0) return false;
+    }
+    return true;
+}
+
 /// Whether something in the flow stands before the fragment at `index`
 /// of a line, which makes the line one of a height (CSS 2's 9.4.2):
-/// text, an inline block, or a side of an inline box with a margin, a
-/// border or padding - its start side, or the end side of one that ends
-/// before.
+/// text, an inline block, the start side of an inline box with a
+/// margin, a border or padding, or an inline box that ends before it -
+/// an empty one too, as Chrome 158 has it.
 fn flowBefore(frags: []const box_mod.Fragment, items: []const Item, index: usize) bool {
-    const at = frags[index].x;
+    const met = frags[index].item;
     for (frags[0..index]) |f| {
         switch (f.kind) {
             .text => if (f.end > f.start) return true,
             .atomic => return true,
             .box => {
                 const b = items[f.item].box;
-                const rtl = b.style.text.direction == .rtl;
-                const start_side: usize = if (rtl) right else left;
-                const end_side: usize = if (rtl) left else right;
+                const start_side: usize = if (b.style.text.direction == .rtl) right else left;
                 if (f.has_start and hasEdge(b, start_side)) return true;
-                if (f.has_end and f.x + f.width <= at and hasEdge(b, end_side)) return true;
+                if (f.has_end) {
+                    for (items[f.item +| 1..@max(f.item +| 1, met)]) |it| {
+                        if (it.kind == .close and it.box == b) return true;
+                    }
+                }
             },
             .out => {},
         }
@@ -2998,16 +3105,16 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
         switch (item.kind) {
             .open => {
                 const b = item.box;
-                try fragments.append(m, .{ .kind = .box, .item = u.item, .x = x + b.margin[left] });
+                try fragments.append(m, .{ .kind = .box, .item = u.item, .x = x +| b.margin[left] });
                 try starts.append(m, .{ .item = u.item, .fragment = @intCast(fragments.len - 1) });
                 if (c.bidi and controlsOf(b.style).enter.len > 0) try controls.append(m, .{ .before = @as(u32, @intCast(fragments.len)) - line_first, .level = c.itemLevel(u.item) });
                 try open_boxes.append(m, u.item);
-                x += u.width;
+                x +|= u.width;
                 i += 1;
             },
             .close => {
                 const b = item.box;
-                x += u.width;
+                x +|= u.width;
                 if (c.bidi and controlsOf(b.style).exit.len > 0) try controls.append(m, .{ .before = @as(u32, @intCast(fragments.len)) - line_first, .level = c.itemLevel(u.item) });
                 // The part ends at its end side's border edge.
                 var s = starts.len;
@@ -3072,7 +3179,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     if (tab_at > piece) {
                         const w = c.widthOf(item, piece, tab_at, spacing);
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level });
-                        x += w;
+                        x +|= w;
                     }
                     if (tab_at == end) break;
                     const w = tabOf(c, item.style, face).width(x);
@@ -3414,12 +3521,12 @@ fn alignLine(l: *Layout, c: *Content, block: *Box, frags: []box_mod.Fragment, wi
     } else if (last and how == .justify) {
         how = .start;
     }
-    const room = width - used;
+    const room = width -| used;
     if (how == .justify and room > 0 and justify(l, c, frags, room)) return;
     var shift: i32 = switch (how) {
-        .left => 0,
-        .right => room,
-        .center => @divTrunc(room, 2),
+        .left, .webkit_left => 0,
+        .right, .webkit_right => room,
+        .center, .webkit_center => @divTrunc(room, 2),
         .start, .match_parent, .justify => if (rtl) room else 0,
         .end => if (rtl) 0 else room,
     };
@@ -3586,8 +3693,8 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         above = @max(above, v.ascent - v.shift);
         below = @max(below, v.descent + v.shift);
     }
-    ln.height = @max(above + below, edge_height);
-    if (edge_height > above + below) {
+    ln.height = @max(above +| below, edge_height);
+    if (edge_height > above +| below) {
         // A box at the top or bottom taller than the rest: the rest
         // keeps to the top.
         below = edge_height - above;
@@ -3607,7 +3714,7 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             .box => {
                 const b = item.box;
                 f.y = above + shift - v.font_ascent - b.padding[top] - b.border[top];
-                f.height = v.font_ascent + v.font_descent + b.padding[top] + b.padding[bottom] + b.border[top] + b.border[bottom];
+                f.height = v.font_ascent +| v.font_descent +| b.padding[top] +| b.padding[bottom] +| b.border[top] +| b.border[bottom];
             },
             .atomic => {
                 const b = item.box;

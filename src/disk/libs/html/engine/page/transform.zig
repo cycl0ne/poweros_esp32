@@ -19,9 +19,15 @@
 //! kept; `full-size-kana` a small kana as the large one, by CSS's own
 //! table (its Appendix G). In that order: the case, the width, the kana.
 //!
+//! `math-auto`, MathML's (since 1.53), writes a text that is one
+//! character - a text node's whole text, its white space too, of one
+//! UTF-16 unit, as Blink counts it - in its mathematical italic: Latin
+//! and Greek letters, `ı` and `ȷ`, `∇` and `∂` and the Greek symbols
+//! (`mathAuto`); any other text as it is.
+//!
 //! Not yet: the rules of a language - Turkish's dotted and dotless `i`,
 //! Lithuanian's dot kept above - CSS asks where a page names its
-//! language; `math-auto`, MathML's, is as `none`.
+//! language.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -33,7 +39,8 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const Error = memory_mod.Error;
 
-/// Whether `t` changes any character.
+/// Whether `t` changes any character - `math-auto` asked of the whole
+/// text (`mathAuto`), not character by character.
 pub fn active(t: css.TextTransform) bool {
     const cased = switch (t.kind) {
         .none, .math_auto => false,
@@ -43,7 +50,7 @@ pub fn active(t: css.TextTransform) bool {
 }
 
 /// The characters `char` comes to under `t`: as many as three by its case,
-/// each then in full width and full size. `title` says the character
+/// each then in full width and full size; under `math-auto` its italic. `title` says the character
 /// begins a word `capitalize` puts in title case (`capitals`), `final`
 /// that it is a capital sigma at the end of a word (unicode.library's
 /// `IsFinalSigma`). Written to `into`; the answer is the part written.
@@ -52,7 +59,9 @@ pub fn apply(unicode_base: *UnicodeBase, t: css.TextTransform, char: u32, title:
         .uppercase => into[0..unicode_base.FullCase(char, unicode.UNICODE_UPPER, into)],
         .lowercase => into[0..unicode_base.FullCase(char, if (final) unicode.UNICODE_LOWER_FINAL else unicode.UNICODE_LOWER, into)],
         .capitalize => if (title) into[0..unicode_base.FullCase(char, unicode.UNICODE_TITLE, into)] else one(char, into),
-        .none, .math_auto => one(char, into),
+        .none => one(char, into),
+        // Asked of a text of one character only (`mathAuto`).
+        .math_auto => one(italicOf(char), into),
     };
     if (t.full_width or t.full_size_kana) {
         for (into[0..out.len]) |*c| {
@@ -67,6 +76,65 @@ pub fn apply(unicode_base: *UnicodeBase, t: css.TextTransform, char: u32, title:
 fn one(char: u32, into: *[3]u32) []const u32 {
     into[0] = char;
     return into[0..1];
+}
+
+/// The character `math-auto` writes `text` as - a text node's whole
+/// text, where it is one character below U+10000 (Blink's
+/// `ApplyMathAutoTransform`) -, its mathematical italic letter; null
+/// where it writes it as it is.
+pub fn mathAuto(text: []const u8) ?u32 {
+    if (text.len == 0) return null;
+    const read = utf8.read(text);
+    if (read.length != text.len or read.char > 0xFFFF) return null;
+    const italic = italicOf(read.char);
+    return if (italic == read.char) null else italic;
+}
+
+/// A character's mathematical italic one (Blink's `ItalicMathVariant`,
+/// Unicode's Mathematical Alphanumeric Symbols): the character as it is
+/// where it has none.
+pub fn italicOf(char: u32) u32 {
+    return switch (char) {
+        'h' => 0x210E, // the Planck constant, the block's hole
+        'A'...'Z' => 0x1D434 + (char - 'A'),
+        'a'...'g', 'i'...'z' => 0x1D44E + (char - 'a'),
+        0x0131 => 0x1D6A4, // dotless i
+        0x0237 => 0x1D6A5, // dotless j
+        0x03A2 => char, // no Greek capital, the block's hole
+        0x0391...0x03A1, 0x03A3...0x03A9 => 0x1D6E2 + (char - 0x0391),
+        0x03F4 => 0x1D6F3, // capital theta symbol
+        0x2207 => 0x1D6FB, // nabla
+        0x03B1...0x03C9 => 0x1D6FC + (char - 0x03B1),
+        0x2202 => 0x1D715, // partial differential
+        0x03F5 => 0x1D716, // lunate epsilon
+        0x03D1 => 0x1D717, // theta symbol
+        0x03F0 => 0x1D718, // kappa symbol
+        0x03D5 => 0x1D719, // phi symbol
+        0x03F1 => 0x1D71A, // rho symbol
+        0x03D6 => 0x1D71B, // pi symbol
+        else => char,
+    };
+}
+
+test "math-auto: one character in mathematical italic" {
+    const t = std.testing;
+    try t.expectEqual(@as(?u32, 0x1D465), mathAuto("x"));
+    try t.expectEqual(@as(?u32, 0x1D434), mathAuto("A"));
+    try t.expectEqual(@as(?u32, 0x210E), mathAuto("h"));
+    try t.expectEqual(@as(?u32, 0x1D6A4), mathAuto("ı"));
+    try t.expectEqual(@as(?u32, 0x1D6FC), mathAuto("α"));
+    try t.expectEqual(@as(?u32, 0x1D70D), mathAuto("ς"));
+    try t.expectEqual(@as(?u32, 0x1D6F4), mathAuto("Σ"));
+    try t.expectEqual(@as(?u32, 0x1D6F3), mathAuto("ϴ"));
+    try t.expectEqual(@as(?u32, 0x1D6FB), mathAuto("∇"));
+    try t.expectEqual(@as(?u32, 0x1D715), mathAuto("∂"));
+    try t.expectEqual(@as(?u32, 0x1D71B), mathAuto("ϖ"));
+    // More than one character, white space too; none to map.
+    try t.expect(mathAuto("sin") == null);
+    try t.expect(mathAuto(" x") == null);
+    try t.expect(mathAuto("2") == null);
+    try t.expect(mathAuto("\u{3A2}") == null);
+    try t.expect(mathAuto("\u{1D465}") == null);
 }
 
 /// How far back the text before a box's is read for the word it is in.

@@ -95,7 +95,8 @@ pub const CSSA_FontSize = CSSA_Dummy + 10;
 /// `Canvas`, `LinkText` and the rest, light and dark.
 pub const CSSA_Palette = CSSA_Dummy + 11;
 /// CreateCascadeTagList: `*const FontHook`, a font's heights and
-/// advances for `ex`, `cap`, `ch` and `ic`.
+/// advances for `ex`, `cap`, `ch` and `ic`, and since 1.26 the scales of
+/// its MATH table for `font-size: math`.
 pub const CSSA_FontHook = CSSA_Dummy + 12;
 /// CreateCascadeTagList, ResetCascade: the document is in quirks mode
 /// (bool): ids and classes are matched in any case.
@@ -136,8 +137,9 @@ pub const Palette = extern struct {
 };
 
 /// A font's measures, as the first font of an element's list has them,
-/// for the units that need the font. Each in pixels at `size`; zero for
-/// what the font cannot say (CSS's fallbacks are used then).
+/// for the units that need the font, and since 1.26 its MATH table's
+/// scales for `font-size: math`. Each length in pixels at `size`; zero
+/// for what the font cannot say (CSS's fallbacks are used then).
 pub const FontMetrics = extern struct {
     /// The height of a lower-case x (`ex`).
     x_height: f32 = 0,
@@ -152,16 +154,32 @@ pub const FontMetrics = extern struct {
     /// `vertical-lr` with `text-orientation: upright` -, as CSS Values 4
     /// has it. Zero where the font cannot say: `ch` is an em there.
     zero_upright: f32 = 0,
+    /// What a script's size is of its base's, as a fraction - the
+    /// MATH table's `scriptPercentScaleDown` over 100 -, for
+    /// `font-size: math` one level of `math-depth` down from 0 (since
+    /// 1.26). Zero where the font cannot say: 0.71 then.
+    script_scale_down: f32 = 0,
+    /// The same two levels down - `scriptScriptPercentScaleDown` over
+    /// 100 (since 1.26). Zero where the font cannot say: 0.71 squared
+    /// then.
+    script_script_scale_down: f32 = 0,
 };
 
 /// What the cascade calls for a font's measures: the element's computed
-/// font, and its size in pixels. True when `metrics` was filled.
+/// font, and its size in pixels. True when `metrics` was filled. For
+/// `font-size: math` (since 1.26) it is called for the parent's font, at
+/// the parent's size, before the element's own size is known - at the
+/// root for the initial font (`serif`) at `medium` -, and only
+/// `script_scale_down` and `script_script_scale_down` are read of it:
+/// those of the first font of the list that is there, as Blink takes
+/// them of the parent's primary font.
 ///
 /// `metrics` is css.library's, as large as its own `FontMetrics`: a hook
 /// fills the fields of the revision it was written for, and the ones
 /// added since stay zero. Before 1.22 it ends after `ideograph_advance`,
 /// so a hook that fills `zero_upright` asks for css.library 1.22 or
-/// later.
+/// later; before 1.26 it ends after `zero_upright`, so one that fills
+/// `script_scale_down` and `script_script_scale_down` asks for 1.26.
 pub const FontHook = extern struct {
     function: *const fn (hook: *const FontHook, font: *const Font, size: f32, metrics: *FontMetrics) callconv(.c) bool,
     data: ?*anyopaque = null,
@@ -624,7 +642,7 @@ pub const OnOff = enum(u8) { auto, normal, none };
 pub const Font = extern struct {
     families: [*]const Family,
     family_count: u32,
-    /// In pixels.
+    /// In pixels, no more than 10000, as Blink keeps it (since 1.26).
     size: f32 = 16,
     weight: f32 = 400,
     style: FontStyle = .{},
@@ -736,7 +754,17 @@ pub const WritingMode = enum(u8) { horizontal_tb, vertical_rl, vertical_lr, side
 /// `sideways`, and `-webkit-text-orientation`'s `vertical-right` is
 /// `mixed`.
 pub const TextOrientation = enum(u8) { mixed, upright, sideways };
-pub const TextAlign = enum(u8) { start, end, left, right, center, justify, match_parent };
+/// `text-align`. Since 1.26 `-webkit-left`, `-webkit-right` and
+/// `-webkit-center` keep their names as they compute, as Blink keeps
+/// them: a line's content is put as by `left`, `right` and `center`,
+/// and the blocks in the box are moved the same way, which the three
+/// without the prefix do not do - an HTML `<center>`'s, a cell's of
+/// MathML's `<mtd>`. A child inherits them as they are, and
+/// `match-parent` keeps them; an HTML `table`'s, its own or inherited,
+/// is `start`, as Blink sets it back. Blink's `-webkit-match-parent` is
+/// read as `match-parent` and its `-webkit-auto` as `start` (since
+/// 1.26). `match_parent` is never a computed value.
+pub const TextAlign = enum(u8) { start, end, left, right, center, justify, match_parent, webkit_left, webkit_right, webkit_center };
 pub const TextAlignLast = enum(u8) { auto, start, end, left, right, center, justify, match_parent };
 /// `math_auto`: a word of one letter set in mathematical italic, as
 /// MathML's `<mi>` is.
@@ -904,7 +932,25 @@ pub const Text = extern struct {
     text_emphasis_position: EmphasisPosition = .{},
     /// `hyphenate-limit-chars`. Since 1.24.
     hyphenate_limit_chars: HyphenateLimitChars = .{},
+    /// `math-depth`, as it computes: an integer, its parent's with
+    /// `auto-add` (one more where the parent's `math-style` is
+    /// `compact`) or `add()` added, within -32768 to 32767 as Blink
+    /// keeps it. A `font-size` of `math` scales the parent's size by it
+    /// (`FontMetrics.script_scale_down`). Since 1.26.
+    math_depth: i32 = 0,
+    /// `math-style`. Since 1.26.
+    math_style: MathStyle = .normal,
+    /// `math-shift`. Since 1.26.
+    math_shift: MathShift = .normal,
 };
+
+/// `math-style`: a formula set as in a display, or `compact` - as in a
+/// line, its fractions' and limits' parts smaller and closer. Since 1.26.
+pub const MathStyle = enum(u8) { normal, compact };
+
+/// `math-shift`: how high a superscript is raised - `compact` as under a
+/// radical's or a fraction's bar, lower. Since 1.26.
+pub const MathShift = enum(u8) { normal, compact };
 
 pub const BoxSizing = enum(u8) { content_box, border_box };
 pub const Overflow = enum(u8) { visible, hidden, clip, scroll, auto };

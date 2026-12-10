@@ -78,6 +78,8 @@ const shape_mod = @import("shape.zig");
 const motion = @import("motion.zig");
 const emphasis = @import("emphasis.zig");
 const ruby = @import("ruby.zig");
+const math_marks = @import("math/marks.zig");
+const math_paint = @import("math/paint.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -89,7 +91,10 @@ const left = box_mod.left;
 pub const Kind = enum(u8) {
     /// A rectangle filled with `colour`.
     rect,
-    /// A run of text: `text` in `font` from (`x`, `baseline`).
+    /// A run of text: `text` in `font` from (`x`, `baseline`). Or,
+    /// where it has `glyphs`, those glyphs of `font` by their numbers,
+    /// the box of their ink `width` by `height` from (`x`, `y`): a
+    /// MathML operator drawn stretched (since 1.53).
     text,
     /// A run of text's glyphs outlined (`-webkit-text-stroke`): as a
     /// `text` item lays them down, their outlines stroked `stroke` wide,
@@ -200,6 +205,13 @@ pub const Item = struct {
     ink: bool = false,
     /// A `stroke`'s width, in 64ths of a pixel.
     stroke: i32 = 0,
+    /// A `text` item's glyphs by their numbers (`Kind.text`): a MathML
+    /// box's glyph marks (`math/marks.zig`, since 1.53), each glyph's
+    /// origin - the left end of its baseline - its place from
+    /// `glyph_origin`, which is from (`x`, `y`), in 64ths. Empty for a
+    /// run of text.
+    glyphs: []const math_marks.Glyph = &.{},
+    glyph_origin: [2]i32 = .{ 0, 0 },
     /// A `text` or `stroke` set down a column of vertical text (row 17's
     /// part C2, since html.library 1.29): the `seam.Orientation` its
     /// glyphs stand in, as graphics.library 0.65's `TEXTORIENT_` values;
@@ -1579,6 +1591,23 @@ fn spanned(b: *const Box) bool {
     return b.flags.spanner and b.part == .none and !b.flags.clips and !b.flags.multicol and !box_mod.holdsItems(b) and b.field == .none;
 }
 
+/// A child of a MathML box that lays its children out (`box.Math.
+/// holdsMath`), painted in its parent's phases as the blocks in the flow
+/// are, though it begins a formatting context: its background with its
+/// siblings', its text with theirs, as Chrome paints MathML (since 1.53).
+/// Not a table, a flex or grid container, a scroll container, a form
+/// control.
+fn inMathFlow(b: *const Box) bool {
+    const parent = b.parent orelse return false;
+    return parent.math.holdsMath() and b.part == .none and !b.flags.clips and !b.flags.multicol and !box_mod.holdsItems(b) and b.field == .none;
+}
+
+/// A block that begins a formatting context, painted whole where it
+/// stands: not a spanner, nor a MathML box's child (`inMathFlow`).
+fn rootPaintedWhole(b: *const Box) bool {
+    return b.flags.flow_root and !spanned(b) and !inMathFlow(b);
+}
+
 fn isAncestorOrSelf(a: *const Box, b: *const Box) bool {
     var at: ?*const Box = b;
     while (at) |x| : (at = x.parent) {
@@ -2430,13 +2459,13 @@ pub const Painter = struct {
         if (p.roundOf(box, st, own, sides, dashes)) |r| return p.roundBorders(box, st, r);
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
-        if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
+        if (sides[bottom]) try p.rect(box, x, y +| h -| b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
         // Its left and right sides between those drawn: the whole of it
         // where a fragment of a column has no top or bottom (since 1.29).
         const over = if (sides[top]) b[top] else 0;
         const under = if (sides[bottom]) b[bottom] else 0;
         if (sides[left]) try p.rect(box, x, y + over, b[left], h - over - under, colourOf(st, e.border_color[left]));
-        if (sides[right]) try p.rect(box, x + w - b[right], y + over, b[right], h - over - under, colourOf(st, e.border_color[right]));
+        if (sides[right]) try p.rect(box, x +| w -| b[right], y +| over, b[right], h -| over -| under, colourOf(st, e.border_color[right]));
     }
 
     /// A box's border box with its corners rounded (CSS Backgrounds 3
@@ -3714,9 +3743,9 @@ pub const Painter = struct {
         if (box.flags.lines) return;
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind != .block or isLayer(c) or c.out.floats() or (c.flags.flow_root and !spanned(c)) or c.flags.clamped) continue;
-            const cx = x + c.x;
-            const cy = y + c.y;
+            if (c.kind != .block or isLayer(c) or c.out.floats() or rootPaintedWhole(c) or c.flags.clamped) continue;
+            const cx = x +| c.x;
+            const cy = y +| c.y;
             try p.decorate(c, c.style, cx, cy, c.width, c.height, all_sides, null);
             const opened = try p.openLinksOf(c, cx, cy);
             try p.blocks(c, cx, cy);
@@ -3767,7 +3796,7 @@ pub const Painter = struct {
                 try out.append(p.memory, .{ .box = c, .x = cx, .y = cy, .chain = .{ start, p.links.len - start } });
                 continue;
             }
-            if (c.kind == .inline_block or (c.kind == .block and c.flags.flow_root and !spanned(c))) continue;
+            if (c.kind == .inline_block or (c.kind == .block and rootPaintedWhole(c))) continue;
             const base = p.walk.len;
             if (!inline_) try p.pushLinksOf(c, cx, cy);
             try p.clampLink(c, cy);
@@ -3776,11 +3805,50 @@ pub const Painter = struct {
         }
     }
 
+    /// What a MathML box draws besides its text and its CSS paint
+    /// (`Box.marks`, since 1.53): its rules filled, its glyphs drawn,
+    /// in its colour, as Chrome's `MathMLPainter` paints them in the
+    /// foreground. Nothing of a box laid out but not drawn.
+    fn mathMarks(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.flags.hidden) return;
+        const colour = box.style.text.color.argb;
+        for (box.marks) |m| switch (m) {
+            .rule => |r| {
+                // Snapped to whole pixels where it is on the page, then
+                // moved up by half its height so snapped, as Chrome's
+                // `PaintBar` draws a bar.
+                const x0 = snapped(x + r.x);
+                const y0 = snapped(y + r.y);
+                const w = snapped(x + r.x + r.width) - x0;
+                const h = snapped(y + r.y + r.height) - y0;
+                const up = @divTrunc(@divTrunc(h, seam.unit), 2) * seam.unit;
+                try p.rect(box, x0, y0 - up, w, h, colour);
+            },
+            .glyphs => |g| {
+                const d = try math_paint.drawn(p.layout, g, x, y) orelse continue;
+                if (colour >> 24 == 0 and p.coverage == null) continue;
+                try p.add(.{
+                    .kind = .text,
+                    .box = box,
+                    .x = d.x,
+                    .y = d.y,
+                    .width = d.width,
+                    .height = d.height,
+                    .colour = colour,
+                    .font = d.face.font,
+                    .glyphs = g.glyphs,
+                    .glyph_origin = .{ x - d.x, y - d.y },
+                });
+            },
+        };
+    }
+
     /// Its lines, its marker, its picture; the boxes in it that begin
     /// formatting contexts of their own painted whole, where they stand.
     fn inlines(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.marks.len > 0) try p.mathMarks(box, x, y);
         if (box.marker) |marker| {
-            const shown = !p.outsideSlice(x + marker.x, y + marker.y, marker.width);
+            const shown = !p.outsideSlice(x +| marker.x, y +| marker.y, marker.width);
             if (box.flags.marker_outside and shown) try p.markerOf(box, marker, x, y);
         }
         if (box.flags.replaced) return p.replacedContent(box, x, y);
@@ -3796,15 +3864,15 @@ pub const Painter = struct {
         // relatively, one a stacking context -, not one taken out
         // of it.
         if (isLayer(c) and (p.coverage == null or c.out.absolutely())) return;
-        const cx = x + c.x;
-        const cy = y + c.y;
-        if ((c.flags.flow_root and !spanned(c)) or c.flags.replaced) {
+        const cx = x +| c.x;
+        const cy = y +| c.y;
+        if (rootPaintedWhole(c) or c.flags.replaced) {
             // In the piece of the columns it begins in, all of it.
             if (p.outsideSlice(cx, cy, c.width)) return;
             const was = p.slice;
             p.slice = null;
             defer p.slice = was;
-            if (c.flags.flow_root and !spanned(c)) try p.atomically(c, cx, cy) else try p.inlines(c, cx, cy);
+            if (rootPaintedWhole(c)) try p.atomically(c, cx, cy) else try p.inlines(c, cx, cy);
         } else {
             const opened = try p.openLinksOf(c, cx, cy);
             try p.inlines(c, cx, cy);
@@ -3848,8 +3916,8 @@ pub const Painter = struct {
             if (c.kind == .text or c.kind == .line_break or c.flags.clamped) continue;
             if (c.out.floats() or (c.flags.clips and !c.flags.flow_root)) try p.markFloating(box);
             const inline_ = c.kind == .@"inline";
-            const cx = if (inline_) ox else ox + c.x;
-            const cy = if (inline_) oy else oy + c.y;
+            const cx = if (inline_) ox else ox +| c.x;
+            const cy = if (inline_) oy else oy +| c.y;
             // Where it is shown, and its layers and clips: through the
             // pieces of the multi-column containers it is in - those its
             // containing block is in, for a box positioned absolutely.
@@ -4118,11 +4186,11 @@ pub const Painter = struct {
             try p.add(.{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });
         }
         if (places.h) |h| {
-            try p.rect(box, x + h.x, y + h.y, h.width, h.height, track);
-            try p.add(.{ .kind = .thumb, .box = box, .x = x + h.x, .y = y + h.y, .width = h.width, .height = h.height, .colour = thumb });
+            try p.rect(box, x +| h.x, y +| h.y, h.width, h.height, track);
+            try p.add(.{ .kind = .thumb, .box = box, .x = x +| h.x, .y = y +| h.y, .width = h.width, .height = h.height, .colour = thumb });
         }
         // The corner where they meet, or beside one alone its resizer's.
-        if (places.corner) |c| try p.rect(box, x + c.x, y + c.y, c.width, c.height, track);
+        if (places.corner) |c| try p.rect(box, x +| c.x, y +| c.y, c.width, c.height, track);
     }
 
     /// A scroll container's resizer, where its `resize` gives it one
@@ -4188,7 +4256,7 @@ pub const Painter = struct {
         var group = box.first;
         while (group) |gb| : (group = gb.next) {
             if (gb.part != .row_group) continue;
-            const ga = Area{ .x = x + gb.x, .y = y + gb.y, .width = gb.width, .height = gb.height };
+            const ga = Area{ .x = x +| gb.x, .y = y +| gb.y, .width = gb.width, .height = gb.height };
             var row = gb.first;
             while (row) |rb| : (row = rb.next) {
                 const ra = Area{ .x = ga.x + rb.x, .y = ga.y + rb.y, .width = rb.width, .height = rb.height };
@@ -4221,7 +4289,7 @@ pub const Painter = struct {
                     // its own.
                     if (cb.cell.gone or isLayer(cb)) continue;
                     const cx = x + gb.x + rb.x + cb.x;
-                    const cy = y + gb.y + rb.y + cb.y;
+                    const cy = y +| gb.y +| rb.y +| cb.y;
                     if (cb.cell.clipped) try p.pushClip(cb, .{ .x = cx, .y = cy, .width = cb.width, .height = cb.height });
                     // Within its clip, scrolled where it scrolls.
                     const opened = try p.openLinksOf(cb, cx, cy);
@@ -4287,9 +4355,9 @@ pub const Painter = struct {
         const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
-        if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
+        if (sides[bottom]) try p.rect(box, x, y +| h -| b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
         if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
-        if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
+        if (sides[right]) try p.rect(box, x +| w -| b[right], y +| b[top], b[right], h -| b[top] -| b[bottom], colourOf(st, e.border_color[right]));
     }
 
     /// A box's `border-image` (CSS Backgrounds 3 §6), drawn in place of
@@ -4699,13 +4767,13 @@ pub const Painter = struct {
             .kind = .text,
             .box = marker,
             .x = x + marker.x,
-            .y = y + marker.y,
+            .y = y +| marker.y,
             .width = marker.width,
             .height = marker.height,
             .colour = textColourOf(marker.style),
             .font = f.font,
             .text = run.text,
-            .baseline = y + marker.y + (marker.first_baseline orelse 0),
+            .baseline = y +| marker.y +| (marker.first_baseline orelse 0),
         });
     }
 
@@ -5129,9 +5197,14 @@ pub const Painter = struct {
     /// `open` item of such a box, what is inside it alone (`ownersOf`).
     fn lines(p: *Painter, block: *const Box, x: i32, y: i32, only: ?u32) Error!void {
         const ls = block.lines orelse return;
+        // An operator drawn as glyphs of its own: they stand for its
+        // text (since 1.53).
+        if (block.marks.len > 0 or block.node == null) {
+            if (math_paint.hidesText(block)) return;
+        }
         if (ls.frame.vertical()) return p.columnLines(block, ls, x, y, only);
-        const cx = x + block.border[left] + block.padding[left];
-        const cy = y + block.border[top] + block.padding[top];
+        const cx = x +| block.border[left] +| block.padding[left];
+        const cy = y +| block.border[top] +| block.padding[top];
         const was_block = p.line_block;
         p.line_block = .{ .box = block, .x = x, .y = y };
         defer p.line_block = was_block;
@@ -5245,14 +5318,14 @@ pub const Painter = struct {
                         const text = Item{
                             .kind = .text,
                             .box = b,
-                            .x = cx + fx,
-                            .y = ly + f.y - face.metrics.ascent,
+                            .x = cx +| fx,
+                            .y = ly +| f.y -| face.metrics.ascent,
                             .width = width,
                             .height = face.metrics.ascent + face.metrics.descent,
                             .colour = colour,
                             .font = face.font,
                             .text = ls.text[start..end],
-                            .baseline = ly + f.y,
+                            .baseline = ly +| f.y,
                             .spacing = spacing,
                             .lines = ls,
                             .fragment = @intCast(index),
@@ -5274,16 +5347,16 @@ pub const Painter = struct {
                             }
                         }
                         // As coverage the glyphs and their lines, no shadow.
-                        if (p.coverage == null) try p.textShadows(b, st, drawn, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
+                        if (p.coverage == null) try p.textShadows(b, st, drawn, !f.tab, face, cx +| fx, ly +| f.y, width, f.first_line);
                         const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
                         // A tab is room, with the text's lines across it.
                         if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
-                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx + fx, ly + f.y, width, false, @intCast(index));
+                        if (!f.tab) try p.emphasisMarks(b, st, face, text.text, spacing, f.rtl(), cx +| fx, ly +| f.y, width, false, @intCast(index));
                         if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;
-                        try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
+                        try p.decorations(b, face, cx +| fx, ly +| f.y, width, f.first_line);
                     },
                 }
             }

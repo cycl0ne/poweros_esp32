@@ -279,7 +279,7 @@ pub const table = [_]Property{
     long("background-clip", false, "border-box", "<bg-clip>#"),
 
     // Text (CSS Text 4) and its decorations (CSS Text Decoration 4).
-    long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center"),
+    long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center | -webkit-match-parent | -webkit-auto"),
     long("text-align-last", true, "auto", "auto | start | end | left | right | center | justify | match-parent"),
     long("text-indent", true, "0", "<length-percentage> && hanging? && each-line?"),
     long("text-transform", true, "none", "none | math-auto | [ capitalize | uppercase | lowercase ] || full-width || full-size-kana"),
@@ -393,10 +393,13 @@ pub const table = [_]Property{
     long("flex-basis", false, "auto", "content | <'width'>"),
     long("order", false, "0", "<integer>"),
     long("justify-content", false, "normal", "normal | <content-distribution> | <overflow-position>? [ <content-position> | left | right ]"),
-    long("align-items", false, "normal", "normal | stretch | <baseline-position> | <overflow-position>? <self-position> | anchor-center"),
-    long("align-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? <self-position> | anchor-center"),
-    long("justify-items", false, "legacy", "legacy && [ left | right | center ] | legacy | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ] | anchor-center"),
-    long("justify-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ] | anchor-center"),
+    // `anchor-center` a box's own alignment, not its children's, and
+    // `safe` or `unsafe` before it read (and dropped), as Chrome 158
+    // reads them.
+    long("align-items", false, "normal", "normal | stretch | <baseline-position> | <overflow-position>? <self-position>"),
+    long("align-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | anchor-center ]"),
+    long("justify-items", false, "legacy", "legacy && [ left | right | center ] | legacy | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ]"),
+    long("justify-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right | anchor-center ]"),
     long("row-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
     long("column-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
     long("-webkit-box-orient", false, "horizontal", "horizontal | vertical | inline-axis | block-axis"),
@@ -559,6 +562,12 @@ pub const table = [_]Property{
     long("text-emphasis-style", true, "none", "none | [ [ filled | open ] || [ dot | circle | double-circle | triangle | sesame ] ] | <string>"),
     long("text-emphasis-color", true, "currentcolor", "<color>"),
     long("text-emphasis-position", true, "over right", "auto | [ over | under ] && [ right | left ]?"),
+    // MathML Core's (row 20), all inherited: the depth a formula's part
+    // is at, which `font-size: math` scales the size by, whether it is
+    // set as in a display, and how high its superscripts go.
+    long("math-depth", true, "0", "auto-add | add( <integer> ) | <integer>"),
+    long("math-style", true, "normal", "normal | compact"),
+    long("math-shift", true, "normal", "normal | compact"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -867,8 +876,10 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "baseline-position", compile("[ first | last ]? baseline") },
     .{ "content-distribution", compile("space-between | space-around | space-evenly | stretch") },
     .{ "overflow-position", compile("unsafe | safe") },
-    .{ "content-position", compile("center | start | end | flex-start | flex-end") },
-    .{ "self-position", compile("center | start | end | self-start | self-end | flex-start | flex-end") },
+    // `flow-start` and `flow-end`: Chrome 158's names of `flex-start`
+    // and `flex-end`, read as them.
+    .{ "content-position", compile("center | start | end | flex-start | flex-end | flow-start | flow-end") },
+    .{ "self-position", compile("center | start | end | self-start | self-end | flex-start | flex-end | flow-start | flow-end") },
     // CSS Grid 2's tracks, lines and areas (E44).
     .{ "line-names", compile("'[' <custom-ident !span !auto>* ']'") },
     .{ "track-breadth", compile("<length-percentage [0,∞]> | <flex [0,∞]> | min-content | max-content | auto") },

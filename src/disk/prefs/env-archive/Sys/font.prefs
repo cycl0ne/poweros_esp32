@@ -7,10 +7,11 @@
 # with a P after it: spleen.font/16, spleen.font/10P. One of the first
 # three left out, or no line at all, is pospaz from the ROM; ICON left
 # out is DEFAULT's, DOCUMENT DEFAULT's and CODE FIXED's. SERIF, SANS,
-# MONO, CURSIVE and FANTASY name a family each, without a size, for the
-# generic families a document asks for - a picture's text: left out,
-# the first three are serif.font, sans.font and mono.font, the other two
-# none. FALLBACK names
+# MONO, CURSIVE, FANTASY and MATH name a family each, without a size,
+# for the generic families a document asks for - a picture's text, a
+# web page's mathematics: left out, the first three are serif.font,
+# sans.font and mono.font, MATH is math.font, CURSIVE and FANTASY none.
+# FALLBACK names
 # the families a character is looked for in that the font of a text has
 # no glyph for, in the order written, with commas between and no sizes:
 # FALLBACK=sans.font,mono.font. diskfont.library reads it as it opens a

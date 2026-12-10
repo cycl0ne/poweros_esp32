@@ -21,7 +21,12 @@ pub const LIBRARY_VERSION = 1;
 /// 158's rules: after spaces, Blink's own ASCII and Latin-1 tables,
 /// ICU 78's rules and loose, `break-all` and `keep-all` as Blink has
 /// them).
-pub const LIBRARY_REVISION = 9;
+/// 10: Chinese and Japanese text broken as ICU's rules for the two break
+/// it (`LineTailoring.cjk`): `〜` and `゠` start a line there only, `“`
+/// and `”` open and close, and breaking loosely the hyphens after an
+/// ideograph, the marks in the middle of a cell and the wide prefixes
+/// and suffixes part as Chrome 158 parts them.
+pub const LIBRARY_REVISION = 10;
 const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

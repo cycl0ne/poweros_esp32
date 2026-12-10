@@ -116,7 +116,7 @@ pub const Context = struct {
     /// to `to`: for a line where `lines`, around the floats' shapes.
     pub fn room(c: *const Context, top: i32, bottom: i32, from: i32, to: i32, lines: bool) Room {
         var r = Room{ .left = from, .right = to };
-        const low = @max(bottom, top + 1);
+        const low = @max(bottom, top +| 1);
         for (c.floats.items()) |f| {
             const edge = f.reach(top, low, lines) orelse continue;
             if (lines and f.shape != null) r.shaped = true;
@@ -198,7 +198,7 @@ pub const Context = struct {
         var at = @max(y, c.lowest_top);
         var tries: usize = 0;
         while (true) : (tries += 1) {
-            const r = c.room(at, at + @max(height, 1), from, to, false);
+            const r = c.room(at, at +| @max(height, 1), from, to, false);
             if (width <= r.width() or !r.intruded or tries > c.floats.len) {
                 const x = if (side == .left) r.left else r.right - width;
                 return .{ x, at };
@@ -213,7 +213,7 @@ pub const Context = struct {
     /// A float placed: its margin box from (`x`, `y`), `width` by
     /// `height`.
     pub fn add(c: *Context, memory: Memory, side: Side, x: i32, y: i32, width: i32, height: i32, shape: ?*const shape_mod.Shape) Error!void {
-        try c.floats.append(memory, .{ .left = x, .top = y, .right = x + width, .bottom = y + height, .side = side, .shape = shape });
+        try c.floats.append(memory, .{ .left = x, .top = y, .right = x +| width, .bottom = y +| height, .side = side, .shape = shape });
         c.lowest_top = @max(c.lowest_top, y);
     }
 

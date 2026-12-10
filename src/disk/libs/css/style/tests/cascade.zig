@@ -1490,3 +1490,182 @@ test "East Asian text (1.21): the six properties as getComputedStyle answers the
         };
     }
 }
+
+test "font-size: math (1.26) never not a number: a font's scales of 0 or past a float's range taken as ones it cannot say, a size of 0 scaled many levels up kept 0" {
+    const Hook = struct {
+        fn measures(_: *const css.FontHook, _: *const css.Font, _: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+            metrics.script_scale_down = std.math.inf(f32);
+            metrics.script_script_scale_down = 0;
+            return true;
+        }
+    };
+    const hook = css.FontHook{ .function = Hook.measures };
+    const sheets = [_]Sheet{.{ .text =
+        \\.z { font-size: 0 }
+        \\.m { font-size: math; math-depth: 1 }
+        \\.mm { font-size: math; math-depth: 2 }
+        \\.down { font-size: math; math-depth: 32767 }
+        \\.up { font-size: math; math-depth: -32768 }
+    }};
+    var page = try Page.init(&sheets, .{ .font_hook = &hook });
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "root", .children = &.{
+            .{ .label = "m", .classes = &.{"m"} },
+            .{ .label = "mm", .classes = &.{"mm"} },
+            .{ .label = "down", .classes = &.{"down"}, .children = &.{
+                .{ .label = "up", .classes = &.{"up"} },
+            } },
+            .{ .label = "z", .classes = &.{"z"}, .children = &.{
+                .{ .label = "z down", .classes = &.{"down"}, .children = &.{
+                    .{ .label = "z up", .classes = &.{"up"} },
+                } },
+            } },
+        } },
+    };
+    try page.walk(&tree);
+    // The font's scales not taken: 0.71 a level, and 0.71 squared for two.
+    try testing.expectApproxEqRel(@as(f32, 16 * 0.71), page.style("m").font.size, 1e-5);
+    try testing.expectApproxEqRel(@as(f32, 16 * 0.71 * 0.71), page.style("mm").font.size, 1e-5);
+    for ([_][]const u8{ "down", "up", "z", "z down", "z up" }) |label| {
+        const size = page.style(label).font.size;
+        try testing.expect(!std.math.isNan(size) and size >= 0 and size <= 10000);
+    }
+    try testing.expectEqual(@as(f32, 0), page.style("down").font.size);
+    try testing.expectEqual(@as(f32, 0), page.style("z up").font.size);
+}
+
+test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Chrome 158: kept and inherited as they are, match-parent and -webkit-match-parent of them, -webkit-auto as start, an HTML table's set back to start, flipped half way" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.c { text-align: -webkit-center }
+        \\.l { text-align: -WEBKIT-LEFT }
+        \\.r { text-align: -webkit-right }
+        \\.m { text-align: match-parent }
+        \\.wm { text-align: -webkit-match-parent }
+        \\.auto { text-align: -webkit-auto }
+        \\.flip { animation: flip 1s linear }
+        \\@keyframes flip { from { text-align: left } to { text-align: -webkit-center } }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "c", .classes = &.{"c"}, .children = &.{
+            .{ .label = "c child" },
+            .{ .label = "c match", .classes = &.{"m"}, .rtl = true },
+            .{ .label = "c table", .name = "table", .children = &.{
+                .{ .label = "c tbody", .name = "tbody" },
+            } },
+            .{ .label = "c table ruled", .name = "table", .classes = &.{"r"} },
+        } },
+        .{ .label = "l", .classes = &.{"l"}, .rtl = true, .children = &.{
+            .{ .label = "l match", .classes = &.{"wm"} },
+        } },
+        .{ .label = "r", .classes = &.{"r"} },
+        .{ .label = "auto", .classes = &.{"auto"} },
+        .{ .label = "td", .name = "td", .hints = "text-align: -webkit-center" },
+    };
+    try page.walk(&tree);
+    const Case = struct { label: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "c", .text = "-webkit-center" },
+        .{ .label = "c child", .text = "-webkit-center" },
+        .{ .label = "c match", .text = "-webkit-center" },
+        // An HTML table's, its own or inherited, is start (Blink's style
+        // adjuster); what is in it inherits that.
+        .{ .label = "c table", .text = "start" },
+        .{ .label = "c tbody", .text = "start" },
+        .{ .label = "c table ruled", .text = "start" },
+        .{ .label = "l", .text = "-webkit-left" },
+        .{ .label = "l match", .text = "-webkit-left" },
+        .{ .label = "r", .text = "-webkit-right" },
+        .{ .label = "auto", .text = "start" },
+        .{ .label = "td", .text = "-webkit-center" },
+    };
+    for (cases) |case| {
+        var buffer: [64]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup("text-align").?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s}\n", .{case.label});
+            return err;
+        };
+    }
+    try testing.expectEqual(css.TextAlign.webkit_center, page.style("c child").text.text_align);
+
+    // Discrete: the first value until half way, the second from there.
+    const c = page.cascade;
+    c.restart();
+    const classes = [_][*:0]const u8{"flip"};
+    var times = [_]f64{0.49};
+    const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    try testing.expectEqual(css.TextAlign.left, (try styleAlone(c, &e)).text.text_align);
+    c.restart();
+    times = .{0.5};
+    try testing.expectEqual(css.TextAlign.webkit_center, (try styleAlone(c, &e)).text.text_align);
+}
+
+test "justify-self and justify-items (1.26) as getComputedStyle answers them in Chrome 158: flow-start and flow-end read as flex-start and flex-end, anchor-center a box's own alone and safe before it dropped, legacy with a position inherited, legacy alone the parent's legacy or normal" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.fs { justify-self: flow-start; justify-items: flow-end; align-self: flow-end; align-items: flow-start; justify-content: flow-end; align-content: flow-start }
+        \\.sfs { justify-self: safe flow-start }
+        \\.ac { justify-self: safe anchor-center; align-self: unsafe anchor-center; justify-items: anchor-center; align-items: anchor-center }
+        \\.lc { justify-items: center legacy }
+        \\.lg { justify-items: legacy }
+        \\.c { justify-items: center }
+        \\.bad { justify-self: left safe; justify-items: legacy start }
+        \\.bad2 { justify-self: legacy center; justify-items: baseline last }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "fs", .classes = &.{"fs"} },
+        .{ .label = "sfs", .classes = &.{"sfs"} },
+        .{ .label = "ac", .classes = &.{"ac"} },
+        .{ .label = "lc", .classes = &.{"lc"}, .children = &.{
+            .{ .label = "lc child", .children = &.{
+                .{ .label = "lc grandchild", .classes = &.{"lg"} },
+            } },
+            .{ .label = "lc c", .classes = &.{"c"}, .children = &.{
+                .{ .label = "lc c child" },
+            } },
+        } },
+        .{ .label = "lg", .classes = &.{"lg"} },
+        .{ .label = "bad", .classes = &.{ "bad", "bad2" } },
+    };
+    try page.walk(&tree);
+    const Case = struct { label: []const u8, property: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "fs", .property = "justify-self", .text = "flex-start" },
+        .{ .label = "fs", .property = "justify-items", .text = "flex-end" },
+        .{ .label = "fs", .property = "align-self", .text = "flex-end" },
+        .{ .label = "fs", .property = "align-items", .text = "flex-start" },
+        .{ .label = "fs", .property = "justify-content", .text = "flex-end" },
+        .{ .label = "fs", .property = "align-content", .text = "flex-start" },
+        .{ .label = "sfs", .property = "justify-self", .text = "safe flex-start" },
+        .{ .label = "ac", .property = "justify-self", .text = "anchor-center" },
+        .{ .label = "ac", .property = "align-self", .text = "anchor-center" },
+        .{ .label = "ac", .property = "justify-items", .text = "normal" },
+        .{ .label = "ac", .property = "align-items", .text = "normal" },
+        .{ .label = "lc", .property = "justify-items", .text = "legacy center" },
+        .{ .label = "lc child", .property = "justify-items", .text = "legacy center" },
+        .{ .label = "lc grandchild", .property = "justify-items", .text = "legacy center" },
+        .{ .label = "lc c", .property = "justify-items", .text = "center" },
+        .{ .label = "lc c child", .property = "justify-items", .text = "normal" },
+        .{ .label = "lg", .property = "justify-items", .text = "normal" },
+        .{ .label = "bad", .property = "justify-self", .text = "auto" },
+        .{ .label = "bad", .property = "justify-items", .text = "normal" },
+    };
+    for (cases) |case| {
+        var buffer: [64]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup(case.property).?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s} {s}\n", .{ case.label, case.property });
+            return err;
+        };
+    }
+}

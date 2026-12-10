@@ -35,7 +35,9 @@ const CSSBase = _base.CSSBase;
 ///     `Canvas`, `LinkText` and the rest; the library's own without it.
 ///   - `CSSA_FontHook` - a `*const css.FontHook`, which the cascade asks
 ///     for a font's measures: `ex`, `cap`, `ch` and `ic`, and
-///     `font-size-adjust`. Without it they are CSS's fallbacks.
+///     `font-size-adjust`; since 1.26 for the parent's font's MATH
+///     scales, which `font-size: math` scales the size by. Without it
+///     they are CSS's fallbacks (0.71 a level of `math-depth`).
 ///   - `CSSA_Quirks` - the document is in quirks mode (false), as its
 ///     doctype says: ids and classes are matched in any case.
 ///   - `CSSA_Language` - the document's language where its root names

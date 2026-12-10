@@ -534,6 +534,16 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
             },
             .text => {
+                // A MathML operator's glyphs by their numbers (1.53).
+                if (item.glyphs.len > 0) {
+                    if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
+                    if (effects == null) {
+                        if (_page.vectorOf(h)) |vb| effects = .{ .gb = gb, .vb = vb };
+                    }
+                    const e = if (effects) |*it| it else continue;
+                    @call(.never_inline, glyphItem, .{ h, to, e, &strokes, &item, ox, oy, &current });
+                    continue;
+                }
                 // A glyph's ink may reach past the line's room by half
                 // its height either way.
                 const reach = @divTrunc(bottom - top, 2) + 1;
@@ -1012,6 +1022,13 @@ pub fn ready(h: *_page.Held) void {
         if (!stroked and item.kind != .text) continue;
         const f = item.font orelse continue;
         const face: *const _page.Face = @ptrCast(@alignCast(f));
+        // A MathML operator's glyphs by their numbers: its face's
+        // outline (1.53).
+        if (item.glyphs.len > 0 and !face.none) {
+            needs = true;
+            if (h.tb != null) h.outlines.open(h, face.font, face.font);
+            continue;
+        }
         if (face.none or item.text.len == 0) continue;
         if (stroked) {
             if (item.colour >> 24 == 0 or !told) continue;
@@ -1040,6 +1057,49 @@ pub fn ready(h: *_page.Held) void {
         }
     }
     if (needs) _ = _page.vectorOf(h);
+}
+
+/// A `text` item of glyphs by their numbers (`paint.Item.glyphs`, since
+/// 1.53): a MathML operator stretched, or a radical's sign. Their
+/// outlines - its face's font's, opened as it was painted (`ready`) -
+/// filled by vector.library on a layer of their own, laid over what is
+/// there, in the item's colour; each glyph's origin on the whole pixel
+/// its place rounds to, as `Text` draws a glyph.
+fn glyphItem(h: *_page.Held, to: *graphics.RastPort, e: *Effects, strokes: *Strokes, item: *const paint.Item, ox: i32, oy: i32, current: *const graphics.Rect) void {
+    if (item.colour >> 24 == 0) return;
+    const f = item.font orelse return;
+    const face: *const _page.Face = @ptrCast(@alignCast(f));
+    if (face.none) return;
+    const tb = h.tb orelse return;
+    const o = strokes.outlineOf(face.font) orelse return;
+    const outline = o.held.?.outline;
+    // A pixel more about the ink's box, for the coverage of its edges.
+    const dest = graphics.Rect{
+        .min_x = @max(current.min_x, ox + pixels(item.x) - 1),
+        .min_y = @max(current.min_y, oy + pixels(item.y) - 1),
+        .max_x = @min(current.max_x, ox + pixels(item.x + item.width) + 2),
+        .max_y = @min(current.max_y, oy + pixels(item.y + item.height) + 2),
+    };
+    if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) return;
+    const path = e.pathOf() orelse return;
+    e.vb.ClearPath(path);
+    var any = false;
+    for (item.glyphs) |g| {
+        const segments = strokes.segmentsOf(tb, outline, g.id) orelse continue;
+        const gx: f32 = @floatFromInt(ox + pixels(item.x + item.glyph_origin[0] + g.x) - dest.min_x);
+        const gy: f32 = @floatFromInt(oy + pixels(item.y + item.glyph_origin[1] + g.y) - dest.min_y);
+        for (segments.points[0..segments.point_count]) |*q| q.* = .{ .x = gx + q.x * o.scale, .y = gy - q.y * o.scale };
+        _ = e.vb.AddSegments(path, segments.verbs, segments.verb_count, segments.points, segments.point_count);
+        any = true;
+    }
+    if (!any) return;
+    const width: u32 = @intCast(dest.max_x - dest.min_x);
+    const height: u32 = @intCast(dest.max_y - dest.min_y);
+    const layer = Layer.make(e, width, height) orelse return;
+    defer layer.free(e);
+    const ink = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = fx.colourOf(item.colour) };
+    _ = e.vb.FillPath(layer.canvas, path, null, &ink, vector.RULE_NONZERO);
+    layer.lay(e, to, &dest);
 }
 
 /// Whether a face draws a run in a font of glyphs in colour: its own, a

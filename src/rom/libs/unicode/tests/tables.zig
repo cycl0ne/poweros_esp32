@@ -357,6 +357,46 @@ test "unicode.lineBreaks: as the browsers break, where UAX #14 alone would not" 
     try expectBreaks("x\u{AD}\u{4E2D}", .{ .soft_hyphens = false }, "6!");
 }
 
+test "unicode.lineBreaks: Chinese and Japanese, as ICU's rules for the two break them (cjk)" {
+    // Each as Chrome 158 breaks it, the language and `line-break` in the
+    // comment; the tailoring is what html.library asks for them.
+    // The wave dash starts a line in Chinese and Japanese only (zh auto,
+    // ja normal, en normal), and not breaking strictly (ja strict, and
+    // the tailoring set breaking strictly: zh strict) nor in Japanese's
+    // default rules (ja auto).
+    try expectBreaks("中〜中", .{ .strictness = .normal, .cjk = true }, "3 6 9!");
+    try expectBreaks("中〜中", .{ .strictness = .normal }, "6 9!");
+    try expectBreaks("中〜中", .{}, "6 9!");
+    try expectBreaks("中〜中", .{ .cjk = true }, "6 9!");
+    try expectBreaks("中〜中", .{ .strictness = .anywhere, .cjk = true }, "3 6 9!");
+    // The double hyphen of kana after a letter (ja normal, en normal).
+    try expectBreaks("a゠a", .{ .strictness = .normal, .cjk = true }, "1 4 5!");
+    try expectBreaks("a゠a", .{ .strictness = .normal }, "4 5!");
+    // In no class: no prefix keeps it, it keeps no suffix (ja normal).
+    try expectBreaks("$〜a 中〜%", .{ .strictness = .normal, .cjk = true }, "1 4 6 9 12 13!");
+    // The double quotation marks open and close (ja normal, en normal).
+    try expectBreaks("中“a”中", .{ .strictness = .normal, .cjk = true }, "3 10 13!");
+    try expectBreaks("中“a”中", .{ .strictness = .normal }, "13!");
+    // Breaking loosely: a hyphen after an ideograph, which then keeps
+    // the letter after it (ja loose, en loose).
+    try expectBreaks("中‐a中‐中", .{ .strictness = .loose, .cjk = true }, "3 7 10 13 16!");
+    try expectBreaks("中‐a中‐中", .{ .strictness = .loose }, "6 7 13 16!");
+    // The marks in the middle of a cell (ja loose, ja normal).
+    try expectBreaks("中・中！中", .{ .strictness = .loose, .cjk = true }, "3 6 9 12 15!");
+    try expectBreaks("中・中！中", .{ .strictness = .normal, .cjk = true }, "6 12 15!");
+    // A wide suffix keeps with a number after it, not before it; a wide
+    // prefix with one before it, not after it (ja loose, en loose).
+    try expectBreaks("中1‰中‰1中", .{ .strictness = .loose, .cjk = true }, "3 4 7 10 14 17!");
+    try expectBreaks("中1‰中‰1中", .{ .strictness = .loose }, "3 7 14 17!");
+    try expectBreaks("a￥1中￥中", .{ .strictness = .loose, .cjk = true }, "1 4 5 8 11 14!");
+    try expectBreaks("a￥1中￥中", .{ .strictness = .loose }, "5 8 14!");
+    // An iteration mark parts loosely in every language (ja loose).
+    try expectBreaks("〜々〜", .{ .strictness = .loose, .cjk = true }, "3 6 9!");
+    // Korean broken strictly, as Chrome breaks it normally (ko strict).
+    try expectBreaks("中ぁ中", .{ .strictness = .normal }, "3 6 9!");
+    try expectBreaks("中ぁ中", .{}, "6 9!");
+}
+
 test "unicode.lineBreaks: every line of Unicode's LineBreakTest.txt" {
     const unicode = @import("unicode_tables");
     const test_options = @import("test_options");

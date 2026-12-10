@@ -7,7 +7,7 @@
 //! A property's computed value is fields of a group (computed.zig's
 //! slot), and each field is mixed by its type: a number, a length or a
 //! percentage (a length and a percentage as their sum) in a straight
-//! line, an integer rounded; a colour in sRGB where both are sRGB's
+//! line, an integer rounded (a half up); a colour in sRGB where both are sRGB's
 //! legacy colours, in Oklab otherwise, premultiplied (CSS Color 4 §12);
 //! a list item by item where both have as many items - shadows padded
 //! with transparent ones, transforms and filters with the functions that
@@ -21,6 +21,8 @@
 //! value up to half way, the second from there (CSS Values 4 §3.1.1);
 //! `visibility`, `display` and `content-visibility` show between the two
 //! the one that is shown (CSS Display 4 §5, CSS Containment 2 §4.1).
+//! `math-depth` is an integer only between two keyframes that give one,
+//! and `font-size: math` in a keyframe flips, as Blink has them (1.26).
 //!
 //! A transition keeps its two values past the cascade's styles: they are
 //! copied into its own memory (`copy`), and what is mixed of them is
@@ -124,7 +126,9 @@ fn Ops(comptime T: type) type {
                     return true;
                 },
                 .int => |info| if (info.signedness == .signed) {
-                    const v = @round(lerp(@floatFromInt(x.*), @floatFromInt(y.*), p));
+                    // To the nearest, a half towards +infinity, as Blink
+                    // rounds `z-index`, `order` and `math-depth`.
+                    const v = @floor(lerp(@floatFromInt(x.*), @floatFromInt(y.*), p) + 0.5);
                     out.* = @intFromFloat(std.math.clamp(v, @as(f64, @floatFromInt(std.math.minInt(T))), @as(f64, @floatFromInt(std.math.maxInt(T)))));
                     return true;
                 },
@@ -531,11 +535,28 @@ fn groupOf(b: *const Builder, group: Group) *const anyopaque {
     };
 }
 
+/// `math-depth` (1.26), which Blink mixes as an integer only between two
+/// keyframes that each give one (`mixByType`): between computed values -
+/// a transition's ends, the value beneath a keyframe - it flips half
+/// way, and it is not put over the value beneath (`compose`).
+const math_depth = properties.id("math-depth");
+
 /// The property's value `x` to `y` at `p` into the builder; false where
 /// it was not interpolated but flipped (or the property has no value).
 /// `foreign`: the values are copies a transition keeps, whose lists and
 /// names what is mixed is to have in the cascade's memory.
 pub fn mix(b: *Builder, property: properties.Id, x: Value, y: Value, p: f64, foreign: bool) Error!bool {
+    if (property == math_depth) {
+        _ = try mixByType(b, property, x, y, if (p < 0.5) 0 else 1, foreign);
+        return false;
+    }
+    return mixByType(b, property, x, y, p, foreign);
+}
+
+/// `mix`, each field mixed by its type even where `mix` flips the
+/// property: what two keyframes that give `math-depth` an integer each
+/// are mixed by (1.26).
+pub fn mixByType(b: *Builder, property: properties.Id, x: Value, y: Value, p: f64, foreign: bool) Error!bool {
     const slot = computed.slotOf(property) orelse return false;
     var smooth_all = try mixRange(slot.group, b, x.main, y.main, slot.offset, slot.size, p, foreign);
     if (slot.also) |a| smooth_all = try mixRange(a.group, b, x.also.?, y.also.?, a.offset, a.size, p, foreign) and smooth_all;
@@ -555,6 +576,7 @@ pub fn same(property: properties.Id, x: Value, y: Value) bool {
 /// transition of `transition-behavior: normal` needs (CSS Transitions 2
 /// §3.1).
 pub fn smooth(property: properties.Id, x: Value, y: Value) bool {
+    if (property == math_depth) return false;
     const slot = computed.slotOf(property) orelse return false;
     if (!smoothRange(slot.group, x.main, y.main, slot.offset, slot.size)) return false;
     if (slot.also) |a| if (!smoothRange(a.group, x.also.?, y.also.?, a.offset, a.size)) return false;
@@ -787,8 +809,9 @@ fn copyRange(group: Group, k: *Keeper, from: *const anyopaque, out: []align(8) u
 /// the other -, or `accumulate` - transforms of the same functions
 /// summed function by function, a scale's factors as 1 more than their
 /// sum's excess. A value that cannot be put over its underlying value is
-/// left as it is, replacing it.
+/// left as it is, replacing it; so is `math-depth` (1.26).
 pub fn compose(b: *Builder, property: properties.Id, under: Value, accumulate: bool) Error!void {
+    if (property == math_depth) return;
     const slot = computed.slotOf(property) orelse return;
     try composeRange(slot.group, b, under.main, slot.offset, slot.size, accumulate);
     if (slot.also) |a| try composeRange(a.group, b, under.also.?, a.offset, a.size, accumulate);

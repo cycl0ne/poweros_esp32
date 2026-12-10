@@ -37,8 +37,15 @@
 //! letters and digits break as ideographs do (`break_all`), or
 //! ideographs, Hangul, letters and digits do not break between one
 //! another (`keep_all`); `hyphens: none` - a soft hyphen goes with the
-//! letters round it. Where a line must break it must, however tailored;
-//! the browsers tailor a little otherwise (below).
+//! letters round it; and `cjk`, Chinese and Japanese text as ICU's rules
+//! for the two break it (CSS Text 3's breaks "if the writing system is
+//! Chinese or Japanese"), breaking normally or loosely - the wave dash
+//! and the double hyphen of kana may start a line, and the double
+//! quotation marks `“ ”` open and close; breaking loosely the hyphens
+//! after an ideograph, the marks in the middle of a cell, and before a
+//! wide suffix and after a wide prefix too (`classless`, `wideSign`,
+//! `idHyphen`). Where a line must break it must, however tailored; the
+//! browsers tailor a little otherwise (below).
 //!
 //! **As the browsers break** (`next`, the library's `NextLineBreak`): the
 //! rules a browser lays a page out by, Chrome's (158, measured), which
@@ -61,6 +68,14 @@
 //! - `line-break: loose` as ICU's loose rules have it: the leaders and
 //!   the ellipsis part from one another only, and an iteration mark keeps
 //!   no currency sign or percent with it;
+//! - `cjk` as ICU's rules for Chinese and Japanese have it (78's
+//!   `line_normal_cj` and `line_loose_cj`): a character they take out of
+//!   its class - the wave dash, the marks in the middle of a cell - is an
+//!   ideograph no prefix keeps and that keeps no suffix; a hyphen a
+//!   line may break before keeps the letter after it, as at a text's
+//!   start (ICU's LB20a after any break, not only a space's); the
+//!   pairs of characters up to U+00FF break as in any other language,
+//!   by Blink's table;
 //! - `word-break: break-all` adds the places of a table of Blink's
 //!   (`breakAllBreaks`) to those above: between letters, digits and
 //!   most punctuation by their classes, never after a hyphen but before
@@ -70,16 +85,17 @@
 //!   classes does -, but not those Blink's own answer gives;
 //! - `hyphens: none`: no break right after a soft hyphen, which the rules
 //!   still read as a BA.
-//! What stays as it is: the breaks that must be made and `anywhere` -
-//! and that `〜` and `゠` may start a line unless breaking strictly,
-//! which Chrome lets them only in Chinese and Japanese text, a language
-//! a tailoring does not know. Chrome restarts the rules at the start of
-//! each line (a hyphen at the start of one keeps with the letter after
-//! it); here they read the text from its start. Blink asked at a place
-//! just after a mark does not look past it for `break-all` - as here -,
-//! but scanning on from an earlier place does; and where the writing
-//! direction changes before a character beyond U+FFFF, it does not
-//! break there for `break-all`.
+//! What stays as it is: the breaks that must be made and `anywhere`.
+//! Which rules a language gets is the caller's to say (`cjk`): Chrome
+//! asks ICU for Chinese's with `line-break: auto`, `normal` and
+//! `loose`, for Japanese's and Korean's with `normal` and `loose`.
+//! Chrome restarts the rules at the start of each line (a hyphen at the
+//! start of one keeps with the letter after it); here they read the
+//! text from its start. Blink asked at a place just after a mark does
+//! not look past it for `break-all` - as here -, but scanning on from
+//! an earlier place does; and where the writing direction changes
+//! before a character beyond U+FFFF, it does not break there for
+//! `break-all`.
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
@@ -277,6 +293,8 @@ fn pairBreaks(lb: *const LineBreaker, from: usize, at: usize) bool {
     const length = utf8.read(lb.text[at..]).length;
     var pair: LineBreaker = .{ .text = lb.text[from .. at + length], .tailoring = lb.tailoring };
     pair.tailoring.word_break = .normal;
+    // Blink's table is the same in every language.
+    pair.tailoring.cjk = false;
     const found = nextBy(&pair, .icu) orelse return false;
     return found.at == at - from;
 }
@@ -463,7 +481,9 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit, rules: Rules) Decision {
     }
     // LB20.
     if (cc == .cb or pc == .cb) return .allowed;
-    // LB20a.
+    // LB20a - and ICU's after a hyphen a line may break before
+    // (`idHyphen`), as after a space.
+    if ((cc == .al or cc == .hl) and lb.before_that != null and idHyphen(lb, lb.before_that.?, p, rules)) return .none;
     if ((cc == .al or cc == .hl) and (pc == .hy or pc == .hh)) {
         const pp = lb.before_that orelse return .none;
         switch (pp.class) {
@@ -471,7 +491,9 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit, rules: Rules) Decision {
             else => {},
         }
     }
-    // LB21.
+    // LB21 - breaking loosely, Chinese and Japanese let a hyphen or an en
+    // dash start a line after an ideograph.
+    if (idHyphen(lb, p, c, rules)) return .allowed;
     switch (cc) {
         .ba, .hy, .hh, .ns => return .none,
         else => {},
@@ -490,13 +512,15 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit, rules: Rules) Decision {
     // currency sign or a percent.
     if (isLetter(pc) and cc == .nu) return .none;
     if (pc == .nu and isLetter(cc)) return .none;
-    if (pc == .pr and (cc == .id or cc == .eb or cc == .em) and !(iterationMark(c.char) and icuLoose(lb, rules))) return .none;
-    if ((pc == .id or pc == .eb or pc == .em) and cc == .po and !(iterationMark(p.char) and icuLoose(lb, rules))) return .none;
-    if ((pc == .pr or pc == .po) and isLetter(cc)) return .none;
-    if (isLetter(pc) and (cc == .pr or cc == .po)) return .none;
+    const prefix = pc == .pr and !wideSign(lb, p);
+    const suffix = cc == .po and !wideSign(lb, c);
+    if (prefix and (cc == .id or cc == .eb or cc == .em) and !classless(lb, c, rules)) return .none;
+    if ((pc == .id or pc == .eb or pc == .em) and suffix and !classless(lb, p, rules)) return .none;
+    if ((prefix or pc == .po) and isLetter(cc)) return .none;
+    if (isLetter(pc) and ((cc == .pr and !wideSign(lb, c)) or cc == .po)) return .none;
     // LB25.
-    if ((cc == .po or cc == .pr) and lb.number != .none) return .none;
-    if (pc == .po or pc == .pr) {
+    if ((suffix or cc == .pr) and lb.number != .none) return .none;
+    if (pc == .po or prefix) {
         if (cc == .nu) return .none;
         if (cc == .op) {
             if (peek(lb, lb.at, cc, rules)) |after| {
@@ -515,8 +539,8 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit, rules: Rules) Decision {
     if (pc == .jl and (cc == .jl or cc == .jv or cc == .h2 or cc == .h3)) return .none;
     if ((pc == .jv or pc == .h2) and (cc == .jv or cc == .jt)) return .none;
     if ((pc == .jt or pc == .h3) and cc == .jt) return .none;
-    if (isKorean(pc) and cc == .po) return .none;
-    if (pc == .pr and isKorean(cc)) return .none;
+    if (isKorean(pc) and suffix) return .none;
+    if (prefix and isKorean(cc)) return .none;
     // LB28.
     if (isLetter(pc) and isLetter(cc)) return .none;
     // LB28a.
@@ -596,9 +620,20 @@ fn resolved(char: u32, tailoring: Tailoring, rules: Rules) Unit {
     };
     // `hyphens: none` - the browsers keep it a BA (`browser`).
     if (char == 0xAD and !tailoring.soft_hyphens and rules != .browser) unit.class = .cm;
-    if (tailoring.strictness != .strict) {
-        // The wave dash and the double hyphen of kana.
-        if (char == 0x301C or char == 0x30A0) unit.class = .id;
+    if (cjkTailored(tailoring)) {
+        switch (char) {
+            // Out of their classes (`classless`): the wave dash and the
+            // double hyphen of kana, and breaking loosely the marks set
+            // in the middle of a cell.
+            0x301C, 0x30A0 => unit.class = .id,
+            0x203C, 0x2047, 0x2048, 0x2049, 0x30FB, 0xFF1A, 0xFF1B, 0xFF65, 0xFF01, 0xFF1F => if (tailoring.strictness == .loose) {
+                unit.class = .id;
+            },
+            // The double quotation marks open and close.
+            0x201C => unit.class = .op,
+            0x201D => unit.class = .cl,
+            else => {},
+        }
     }
     if (tailoring.strictness == .loose) {
         if (iterationMark(char)) unit.class = .id;
@@ -620,6 +655,56 @@ fn iterationMark(char: u32) bool {
         0x3005, 0x303B, 0x309D, 0x309E, 0x30FD, 0x30FE => true,
         else => false,
     };
+}
+
+/// Chinese and Japanese tailored for (`LineTailoring.cjk`): breaking
+/// normally or loosely; breaking strictly or anywhere is the same in
+/// every language.
+fn cjkTailored(t: Tailoring) bool {
+    return t.cjk and (t.strictness == .normal or t.strictness == .loose);
+}
+
+/// Chinese and Japanese broken loosely.
+fn cjkLoose(t: Tailoring) bool {
+    return t.cjk and t.strictness == .loose;
+}
+
+/// Whether `unit`, read as an ideograph, is in no class of ICU's rules,
+/// which name the classes of the rules leaving it out: then no prefix
+/// keeps it, and it keeps no suffix (LB23a). The iteration marks breaking
+/// loosely; the wave dash, the double hyphen of kana and loosely the
+/// marks in the middle of a cell in Chinese and Japanese.
+fn classless(lb: *const LineBreaker, unit: Unit, rules: Rules) bool {
+    if (iterationMark(unit.char) and icuLoose(lb, rules)) return true;
+    if (!cjkTailored(lb.tailoring)) return false;
+    return switch (unit.char) {
+        0x301C, 0x30A0 => true,
+        0x203C, 0x2047, 0x2048, 0x2049, 0x30FB, 0xFF1A, 0xFF1B, 0xFF65, 0xFF01, 0xFF1F => lb.tailoring.strictness == .loose,
+        else => false,
+    };
+}
+
+/// A prefix or a suffix of East Asian width A, F or W - ICU's list of
+/// them - which Chinese and Japanese broken loosely let a line break
+/// after (a prefix) or before (a suffix), and which keep with a number
+/// only on its other side.
+fn wideSign(lb: *const LineBreaker, unit: Unit) bool {
+    if (!cjkLoose(lb.tailoring)) return false;
+    return switch (unit.char) {
+        // Prefixes.
+        0xA4, 0xB1, 0x20AC, 0x2116, 0xFE69, 0xFF04, 0xFFE1, 0xFFE5, 0xFFE6 => unit.class == .pr,
+        // Suffixes.
+        0xB0, 0x2030, 0x2032, 0x2033, 0x2035, 0x2103, 0x2109, 0xFE6A, 0xFF05, 0xFFE0 => unit.class == .po,
+        else => false,
+    };
+}
+
+/// Whether Chinese and Japanese broken loosely break between the
+/// ideograph `p` and the hyphen (HH) or en dash `c`.
+fn idHyphen(lb: *const LineBreaker, p: Unit, c: Unit, rules: Rules) bool {
+    if (!cjkLoose(lb.tailoring)) return false;
+    if (c.class != .hh and c.char != 0x2013) return false;
+    return p.class == .id and !classless(lb, p, rules);
 }
 
 /// Breaking loosely as ICU does (`line_loose`), by its rules or the

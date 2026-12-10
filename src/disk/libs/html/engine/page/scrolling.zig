@@ -169,7 +169,7 @@ pub fn reveal(page: *Page, node: *const Node) Error!?Target {
                 .center => start + @divTrunc(size, 2) - pad[0] - @divTrunc(view, 2),
                 // Its start at the start, as a fragment or a focus is
                 // gone to; along x only as far as shows it.
-                else => if (axis == 1 or start - pad[0] < s.at[0] or start + size > s.at[0] + view) start - pad[0] else s.at[0],
+                else => if (axis == 1 or start -| pad[0] < s.at[0] or start +| size > s.at[0] +| view) start -| pad[0] else s.at[0],
             };
             const dest = std.math.clamp(want, 0, s.most[axis]);
             to[axis] = try snap(page, &s, axis, s.at[axis], dest, 0);

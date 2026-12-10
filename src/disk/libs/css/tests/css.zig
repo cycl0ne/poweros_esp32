@@ -2378,3 +2378,614 @@ test "ch of an element set upright down a column: its 0 upright, an em without t
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+const mathml_namespace: [*:0]const u8 = "http://www.w3.org/1998/Math/MathML";
+
+test "MathML Core's properties (1.26): math-depth as it computes - auto-add, add(), an integer within -32768 to 32767 -, math-style and math-shift, inherited, and the hints MathML's attributes are sent as" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\.d11 { math-depth: 11 } .c { math-style: compact; math-shift: compact } .n { math-style: normal }
+        \\.auto { math-depth: auto-add } .add { math-depth: add(-15) } .add2 { math-depth: ADD(+2) }
+        \\.big { math-depth: 2147483648 } .low { math-depth: -9223372036854775808 } .more { math-depth: add(2147483647) }
+        \\.calc { --v: 3; math-depth: calc(var(--v) / 2 + 10) } .addcalc { math-depth: add(calc(3 * 4 - 5)) } .neg { math-depth: calc(-2.5) }
+        \\.bad { math-depth: 3.14; math-depth: auto; math-depth: add(3, 4); math-depth: add(1px); math-depth: 1 2; math-style: inline; math-shift: auto }
+        \\.init { math-depth: initial; math-style: initial } .inh { math-depth: inherit } .var { --a: add(5); math-depth: var(--a) }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const Case = struct { class: [*:0]const u8, depth: i32, style: css.MathStyle = .normal, shift: css.MathShift = .normal };
+    // Each a child of `.d11 .c` (11, compact) - or of the root where the
+    // root is named.
+    const cases = [_]Case{
+        .{ .class = "x", .depth = 11, .style = .compact, .shift = .compact },
+        .{ .class = "auto", .depth = 12, .style = .compact, .shift = .compact },
+        .{ .class = "auto n", .depth = 12, .shift = .compact },
+        .{ .class = "add", .depth = -4, .style = .compact, .shift = .compact },
+        .{ .class = "add2", .depth = 13, .style = .compact, .shift = .compact },
+        .{ .class = "big", .depth = 32767, .style = .compact, .shift = .compact },
+        .{ .class = "low", .depth = -32768, .style = .compact, .shift = .compact },
+        .{ .class = "more", .depth = 32767, .style = .compact, .shift = .compact },
+        .{ .class = "calc", .depth = 12, .style = .compact, .shift = .compact },
+        .{ .class = "addcalc", .depth = 18, .style = .compact, .shift = .compact },
+        .{ .class = "neg", .depth = -2, .style = .compact, .shift = .compact },
+        .{ .class = "bad", .depth = 11, .style = .compact, .shift = .compact },
+        .{ .class = "init", .depth = 0, .shift = .compact },
+        .{ .class = "inh", .depth = 11, .style = .compact, .shift = .compact },
+        .{ .class = "var", .depth = 16, .style = .compact, .shift = .compact },
+    };
+    const top_classes = [_][*:0]const u8{ "d11", "c" };
+    const top = css.Element{ .name = "math", .namespace = mathml_namespace, .classes = &top_classes, .class_count = 2, .flags = .{ .root = true, .not_html = true } };
+    const top_style = cb.StyleElement(cascade, &top).?;
+    try testing.expectEqual(@as(i32, 11), top_style.text.math_depth);
+    try testing.expectEqual(css.MathStyle.compact, top_style.text.math_style);
+    try testing.expectEqual(css.MathShift.compact, top_style.text.math_shift);
+    for (cases) |case| {
+        var words: [2][*:0]const u8 = undefined;
+        var n: u32 = 0;
+        var it = std.mem.tokenizeScalar(u8, std.mem.span(case.class), ' ');
+        var room: [2][16:0]u8 = undefined;
+        while (it.next()) |word| : (n += 1) {
+            @memcpy(room[n][0..word.len], word);
+            room[n][word.len] = 0;
+            words[n] = @ptrCast(&room[n]);
+        }
+        const e = css.Element{ .name = "mi", .namespace = mathml_namespace, .classes = &words, .class_count = n, .flags = .{ .not_html = true } };
+        const t = cb.StyleElement(cascade, &e).?.text;
+        testing.expectEqual(case.depth, t.math_depth) catch |err| {
+            std.debug.print("math-depth of .{s}\n", .{case.class});
+            return err;
+        };
+        try testing.expectEqual(case.style, t.math_style);
+        try testing.expectEqual(case.shift, t.math_shift);
+        cb.LeaveElement(cascade);
+    }
+    cb.LeaveElement(cascade);
+
+    // The hints html.library sends for scriptlevel, displaystyle and
+    // mathsize: each read as its property's value.
+    const hints = [_]css.Hint{
+        hint("math-depth", "add(-1)"),
+        hint("math-style", "normal"),
+        hint("math-shift", "compact"),
+        hint("font-size", "math"),
+    };
+    const block = cb.ParseHints(&hints, hints.len).?;
+    const level_hints = [_]css.Hint{hint("math-depth", "3")};
+    const level_block = cb.ParseHints(&level_hints, level_hints.len).?;
+    const root = css.Element{ .name = "math", .namespace = mathml_namespace, .hints = level_block, .flags = .{ .root = true, .not_html = true } };
+    const root_style = cb.StyleElement(cascade, &root).?;
+    try testing.expectEqual(@as(i32, 3), root_style.text.math_depth);
+    const hinted = css.Element{ .name = "mstyle", .namespace = mathml_namespace, .hints = block, .flags = .{ .not_html = true } };
+    const style = cb.StyleElement(cascade, &hinted).?;
+    try testing.expectEqual(@as(i32, 2), style.text.math_depth);
+    try testing.expectEqual(css.MathStyle.normal, style.text.math_style);
+    try testing.expectEqual(css.MathShift.compact, style.text.math_shift);
+    // 16 pixels a level up: 16 / 0.71 with no font to say otherwise.
+    try testing.expectApproxEqRel(@as(f32, 22.5352), style.font.size, 1e-5);
+    try testing.expectEqual(@as(u8, 0), style.font.size_keyword);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    cb.DisposeDeclarations(block);
+    cb.DisposeDeclarations(level_block);
+    try rig.close();
+}
+
+/// A font hook for `font-size: math` (1.26): the MATH table's two
+/// scales as it gives them - STIX Two Math's 70 and 55 per cent, or 0
+/// for a font without the table -, an x a quarter of the size, and the
+/// sizes it was asked for.
+const MathMeasures = struct {
+    script: f32,
+    script_script: f32,
+    asked: [8]f32 = @splat(0),
+    count: usize = 0,
+
+    fn measure(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+        const m: *MathMeasures = @ptrCast(@alignCast(hook.data.?));
+        if (font.size != size) return false;
+        if (m.count < m.asked.len) m.asked[m.count] = size;
+        m.count += 1;
+        metrics.* = .{ .x_height = size / 4, .script_scale_down = m.script, .script_script_scale_down = m.script_script };
+        return true;
+    }
+};
+
+test "font-size: math (1.26): the parent's size scaled from its math-depth to the element's by the parent's font's MATH scales, asked of the hook, 0.71 a level where it cannot say; em, ex and percentages of the size as it computes" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\.p { font-size: 100px } .m { font-size: math; width: 1em; padding-left: 1ex } .half { font-size: 50% }
+        \\.l-100 { math-depth: -100 } .l-3 { math-depth: -3 } .l-1 { math-depth: -1 } .l0 { math-depth: 0 } .l1 { math-depth: 1 }
+        \\.l2 { math-depth: 2 } .l3 { math-depth: 3 } .l5 { math-depth: 5 } .r { font-size: math; math-depth: 2 }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    // From the parent's depth to the child's: the sizes Chrome 158
+    // gives with STIX Two Math, and with a font without a MATH table.
+    const Case = struct { from: [*:0]const u8, to: [*:0]const u8, stix: f32, plain: f32 };
+    const cases = [_]Case{
+        .{ .from = "l0", .to = "l1", .stix = 70, .plain = 71 },
+        .{ .from = "l0", .to = "l2", .stix = 55, .plain = 50.41 },
+        .{ .from = "l0", .to = "l3", .stix = 39.05, .plain = 35.7911 },
+        .{ .from = "l1", .to = "l2", .stix = 78.5714, .plain = 71 },
+        .{ .from = "l1", .to = "l3", .stix = 55.7857, .plain = 50.41 },
+        .{ .from = "l2", .to = "l3", .stix = 71, .plain = 71 },
+        .{ .from = "l-1", .to = "l1", .stix = 49.7, .plain = 50.41 },
+        .{ .from = "l-3", .to = "l5", .stix = 7.04551, .plain = 6.45753 },
+        .{ .from = "l3", .to = "l0", .stix = 256.082, .plain = 279.399 },
+        .{ .from = "l2", .to = "l0", .stix = 181.818, .plain = 198.373 },
+        .{ .from = "l1", .to = "l0", .stix = 142.857, .plain = 140.845 },
+        .{ .from = "l2", .to = "l1", .stix = 127.273, .plain = 140.845 },
+        .{ .from = "l0", .to = "l-1", .stix = 140.845, .plain = 140.845 },
+        .{ .from = "l5", .to = "l-3", .stix = 1419.34, .plain = 1548.58 },
+        .{ .from = "l0", .to = "l0", .stix = 100, .plain = 100 },
+        // Never above 10000 pixels.
+        .{ .from = "l0", .to = "l-100", .stix = 10000, .plain = 10000 },
+    };
+    const Hooked = enum { stix, zero, none };
+    for ([_]Hooked{ .stix, .zero, .none }) |hooked| {
+        var measures = MathMeasures{ .script = if (hooked == .stix) 0.70 else 0, .script_script = if (hooked == .stix) 0.55 else 0 };
+        const hook = css.FontHook{ .function = MathMeasures.measure, .data = &measures };
+        const with_hook = [_]utility.TagItem{
+            .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(&hook) },
+            .{},
+        };
+        const cascade = cb.CreateCascadeTagList(if (hooked == .none) null else &with_hook).?;
+        try testing.expect(cb.AddSheet(cascade, sheet));
+        for (cases) |case| {
+            const parent_classes = [_][*:0]const u8{ "p", case.from };
+            const child_classes = [_][*:0]const u8{ "m", case.to };
+            const half_classes = [_][*:0]const u8{"half"};
+            const parent = css.Element{ .name = "math", .namespace = mathml_namespace, .classes = &parent_classes, .class_count = 2, .flags = .{ .root = true, .not_html = true } };
+            const child = css.Element{ .name = "mi", .namespace = mathml_namespace, .classes = &child_classes, .class_count = 2, .flags = .{ .not_html = true } };
+            const grandchild = css.Element{ .name = "mi", .namespace = mathml_namespace, .classes = &half_classes, .class_count = 1, .flags = .{ .not_html = true } };
+            _ = cb.StyleElement(cascade, &parent).?;
+            measures.count = 0;
+            const style = cb.StyleElement(cascade, &child).?;
+            const expected = if (hooked == .stix) case.stix else case.plain;
+            testing.expectApproxEqRel(expected, style.font.size, 1e-5) catch |err| {
+                std.debug.print("{s} from {s} to {s}\n", .{ @tagName(hooked), case.from, case.to });
+                return err;
+            };
+            // The hook asked for the parent's font, at its 100 pixels,
+            // before anything of the element's own.
+            if (hooked != .none and !std.mem.eql(u8, std.mem.span(case.from), std.mem.span(case.to))) try testing.expectEqual(@as(f32, 100), measures.asked[0]);
+            // An em the size as it computes, an ex of the element's font
+            // at that size; a percentage of it in a child.
+            try testing.expectApproxEqRel(expected, style.box.width.value.px, 1e-5);
+            const ex = if (hooked == .none) expected / 2 else expected / 4;
+            try testing.expectApproxEqRel(ex, style.edges.padding[3].px, 1e-5);
+            try testing.expectEqual(@as(u8, 0), style.font.size_keyword);
+            try testing.expect(style.font.size_absolute);
+            const half = cb.StyleElement(cascade, &grandchild).?;
+            try testing.expectApproxEqRel(expected / 2, half.font.size, 1e-5);
+            cb.LeaveElement(cascade);
+            cb.LeaveElement(cascade);
+            cb.LeaveElement(cascade);
+            cb.RestartCascade(cascade);
+        }
+        // At the root: `medium` scaled, the hook asked for the initial
+        // font at `medium`.
+        const r_classes = [_][*:0]const u8{"r"};
+        const r = css.Element{ .name = "math", .namespace = mathml_namespace, .classes = &r_classes, .class_count = 1, .flags = .{ .root = true, .not_html = true } };
+        measures.count = 0;
+        const r_style = cb.StyleElement(cascade, &r).?;
+        try testing.expectApproxEqRel(@as(f32, if (hooked == .stix) 8.8 else 8.0656), r_style.font.size, 1e-5);
+        try testing.expect(!r_style.font.size_absolute);
+        if (hooked != .none) try testing.expectEqual(@as(f32, 16), measures.asked[0]);
+        cb.LeaveElement(cascade);
+        cb.DisposeCascade(cascade);
+    }
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "display: math (1.26): math and block math only on MathML's elements - inline and block on another's and on a pseudo-element -, a math box's children blocks" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\.i { display: math } .b { display: block math } .ib { display: math inline } .fl { float: left }
+        \\.i::before { content: "m"; display: math } .b::after { content: "m"; display: block math }
+        \\.flex { display: flex } .row { display: table-row } .contents { display: contents }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const D = css.Display;
+    const inline_math = D{ .inside = .math };
+    const block_math = D{ .outside = .block, .inside = .math };
+    const inline_flow = D{};
+    const block_flow = D{ .outside = .block };
+    const body = css.Element{ .name = "body", .flags = .{ .root = true } };
+    _ = cb.StyleElement(cascade, &body).?;
+    const Case = struct { name: [*:0]const u8, ns: ?[*:0]const u8, class: [*:0]const u8, display: D };
+    const svg: [*:0]const u8 = "http://www.w3.org/2000/svg";
+    const cases = [_]Case{
+        .{ .name = "div", .ns = null, .class = "i", .display = inline_flow },
+        .{ .name = "div", .ns = null, .class = "b", .display = block_flow },
+        .{ .name = "span", .ns = null, .class = "ib", .display = inline_flow },
+        .{ .name = "svg", .ns = svg, .class = "i", .display = inline_flow },
+        .{ .name = "svg", .ns = svg, .class = "b", .display = block_flow },
+        .{ .name = "div", .ns = null, .class = "i fl", .display = block_flow },
+        .{ .name = "math", .ns = mathml_namespace, .class = "i", .display = inline_math },
+        .{ .name = "math", .ns = mathml_namespace, .class = "b", .display = block_math },
+        .{ .name = "math", .ns = mathml_namespace, .class = "ib", .display = inline_math },
+        .{ .name = "math", .ns = mathml_namespace, .class = "i fl", .display = block_math },
+    };
+    for (cases) |case| {
+        var words: [2][*:0]const u8 = undefined;
+        var n: u32 = 0;
+        var it = std.mem.tokenizeScalar(u8, std.mem.span(case.class), ' ');
+        var room: [2][8:0]u8 = undefined;
+        while (it.next()) |word| : (n += 1) {
+            @memcpy(room[n][0..word.len], word);
+            room[n][word.len] = 0;
+            words[n] = @ptrCast(&room[n]);
+        }
+        const e = css.Element{ .name = case.name, .namespace = case.ns, .classes = &words, .class_count = n, .flags = .{ .not_html = case.ns != null } };
+        const style = cb.StyleElement(cascade, &e).?;
+        testing.expectEqual(case.display, style.box.display) catch |err| {
+            std.debug.print("<{s} class=\"{s}\">\n", .{ case.name, case.class });
+            return err;
+        };
+        cb.LeaveElement(cascade);
+    }
+
+    // Pseudo-elements are no MathML elements: `math` is `inline` there,
+    // `block math` `block`; inside a math box a block, as its child.
+    for ([_]?[*:0]const u8{ null, mathml_namespace }) |ns| {
+        const i_classes = [_][*:0]const u8{"i"};
+        const e = css.Element{ .name = if (ns == null) "div" else "math", .namespace = ns, .classes = &i_classes, .class_count = 1, .flags = .{ .not_html = ns != null } };
+        _ = cb.StyleElement(cascade, &e).?;
+        const before = cb.StylePseudo(cascade, css.CSSPE_BEFORE).?;
+        try testing.expectEqual(if (ns == null) inline_flow else block_flow, before.box.display);
+        cb.LeaveElement(cascade);
+        const b_classes = [_][*:0]const u8{"b"};
+        const f = css.Element{ .name = if (ns == null) "div" else "math", .namespace = ns, .classes = &b_classes, .class_count = 1, .flags = .{ .not_html = ns != null } };
+        _ = cb.StyleElement(cascade, &f).?;
+        try testing.expectEqual(block_flow, cb.StylePseudo(cascade, css.CSSPE_AFTER).?.box.display);
+        cb.LeaveElement(cascade);
+    }
+
+    // A math box's children are blocks, past one of `display: contents`;
+    // a table-row a block; a div of `display: math` is no math box.
+    const i_classes = [_][*:0]const u8{"i"};
+    const math = css.Element{ .name = "math", .namespace = mathml_namespace, .classes = &i_classes, .class_count = 1, .flags = .{ .not_html = true } };
+    _ = cb.StyleElement(cascade, &math).?;
+    const mrow = css.Element{ .name = "mrow", .namespace = mathml_namespace, .classes = &i_classes, .class_count = 1, .flags = .{ .not_html = true } };
+    try testing.expectEqual(block_math, cb.StyleElement(cascade, &mrow).?.box.display);
+    cb.LeaveElement(cascade);
+    const row_classes = [_][*:0]const u8{"row"};
+    const mtr = css.Element{ .name = "mtr", .namespace = mathml_namespace, .classes = &row_classes, .class_count = 1, .flags = .{ .not_html = true } };
+    try testing.expectEqual(block_flow, cb.StyleElement(cascade, &mtr).?.box.display);
+    cb.LeaveElement(cascade);
+    const contents_classes = [_][*:0]const u8{"contents"};
+    const contents = css.Element{ .name = "mrow", .namespace = mathml_namespace, .classes = &contents_classes, .class_count = 1, .flags = .{ .not_html = true } };
+    try testing.expectEqual(css.DisplayBox.contents, cb.StyleElement(cascade, &contents).?.box.display.box);
+    const span = css.Element{ .name = "span" };
+    try testing.expectEqual(block_flow, cb.StyleElement(cascade, &span).?.box.display);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    const div = css.Element{ .name = "div", .classes = &i_classes, .class_count = 1 };
+    _ = cb.StyleElement(cascade, &div).?;
+    try testing.expectEqual(inline_flow, cb.StyleElement(cascade, &span).?.box.display);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // In a flex box `math` is `block math`.
+    const flex_classes = [_][*:0]const u8{"flex"};
+    const flex = css.Element{ .name = "div", .classes = &flex_classes, .class_count = 1 };
+    _ = cb.StyleElement(cascade, &flex).?;
+    try testing.expectEqual(block_math, cb.StyleElement(cascade, &math).?.box.display);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "math-depth and font-size: math mixed as Blink mixes them (1.26): an integer only between two keyframes that give one, a half up, else flipped; no transition but a discrete one; math-style and math-shift flipped" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\@keyframes up { from { math-depth: 0 } to { math-depth: 10 } }
+        \\@keyframes across { from { math-depth: -5 } to { math-depth: 5 } }
+        \\@keyframes adds { from { math-depth: add(1) } to { math-depth: add(5) } }
+        \\@keyframes beneath { to { math-depth: 10 } }
+        \\@keyframes styles { from { math-style: normal; math-shift: normal } to { math-style: compact; math-shift: compact } }
+        \\@keyframes size { from { font-size: 10px } to { font-size: math } }
+        \\@keyframes both { from { font-size: math; math-depth: 0 } to { font-size: math; math-depth: 2 } }
+        \\@keyframes z { from { z-index: -5 } to { z-index: 5 } }
+        \\@keyframes added { from { math-depth: 0 } to { math-depth: 10 } }
+        \\.up { animation: up 1s linear both } .across { animation: across 1s linear both } .adds { animation: adds 1s linear both }
+        \\.beneath { animation: beneath 1s linear both } .styles { animation: styles 1s linear both } .size { animation: size 1s linear both; font-size: 100px }
+        \\.both { animation: both 1s linear both; font-size: 100px } .z { animation: z 1s linear both; position: relative }
+        \\.added { animation: added 1s linear both; animation-composition: add; math-depth: 3 }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    // The times Chrome 158 was asked at: 0.1, 0.25, 0.49, 0.51, 0.75.
+    const times = [_]f64{ 0.1, 0.25, 0.49, 0.51, 0.75 };
+    const Row = struct { class: [*:0]const u8, depths: [5]i32 };
+    const rows = [_]Row{
+        .{ .class = "up", .depths = .{ 1, 3, 5, 5, 8 } },
+        .{ .class = "across", .depths = .{ -4, -2, 0, 0, 3 } },
+        // add() flips, a keyframe that gives none flips, the value
+        // beneath is not added to.
+        .{ .class = "adds", .depths = .{ 1, 1, 1, 5, 5 } },
+        .{ .class = "beneath", .depths = .{ 0, 0, 0, 10, 10 } },
+        .{ .class = "added", .depths = .{ 1, 3, 5, 5, 8 } },
+    };
+    for (rows) |row| for (times, row.depths) |time, depth| {
+        const s = try styleAt(cb, cascade, row.class, time);
+        testing.expectEqual(depth, s.text.math_depth) catch |err| {
+            std.debug.print(".{s} at {d}\n", .{ row.class, time });
+            return err;
+        };
+    };
+    for (times, [_]i32{ -4, -2, 0, 0, 3 }) |time, z| try testing.expectEqual(z, (try styleAt(cb, cascade, "z", time)).layout.z_index);
+    for (times, [_]bool{ false, false, false, true, true }) |time, late| {
+        const t = (try styleAt(cb, cascade, "styles", time)).text;
+        try testing.expectEqual(if (late) css.MathStyle.compact else .normal, t.math_style);
+        try testing.expectEqual(if (late) css.MathShift.compact else .normal, t.math_shift);
+    }
+    // `font-size: math` in a keyframe flips; shown, it is worked out for
+    // the depth mixed (the root's parent size is `medium`, 16).
+    for (times, [_]f32{ 10, 10, 10, 16, 16 }) |time, size| try testing.expectApproxEqRel(size, (try styleAt(cb, cascade, "size", time)).font.size, 1e-5);
+    for (times, [_]f32{ 16, 11.36, 11.36, 11.36, 8.0656 }) |time, size| try testing.expectApproxEqRel(size, (try styleAt(cb, cascade, "both", time)).font.size, 1e-5);
+    // The lent memory holds one cascade's stack at a time.
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+
+    // A transition of math-depth only where it may be discrete, and then
+    // flipped half way.
+    const tt =
+        \\.t { transition: math-depth 1s linear; math-depth: 0 } .t.on { math-depth: 10 }
+        \\.d { transition: math-depth 1s linear allow-discrete; math-depth: 0 } .d.on { math-depth: 10 }
+    ;
+    const t_sheet = cb.ParseSheetTagList(tt, tt.len, null).?;
+    const t_cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(t_cascade, t_sheet));
+    for ([_][*:0]const u8{ "t", "d" }) |class| {
+        const off_classes = [_][*:0]const u8{class};
+        const on_classes = [_][*:0]const u8{ class, "on" };
+        var e = css.Element{ .name = "div", .classes = &off_classes, .class_count = 1, .flags = .{ .root = true } };
+        const before = cb.StyleElement(t_cascade, &e).?;
+        cb.LeaveElement(t_cascade);
+        cb.RestartCascade(t_cascade);
+        e.classes = &on_classes;
+        e.class_count = 2;
+        const after = cb.StyleElement(t_cascade, &e).?;
+        cb.LeaveElement(t_cascade);
+        _ = cb.StartTransitions(t_cascade, &e, before, after);
+        const discrete = class[0] == 'd';
+        try testing.expectEqual(discrete, e.transitions != null);
+        for ([_]f64{ 0.25, 0.75 }, [_]i32{ 0, 10 }) |time, depth| {
+            e.time = time;
+            cb.RestartCascade(t_cascade);
+            const s = cb.StyleElement(t_cascade, &e).?;
+            cb.LeaveElement(t_cascade);
+            try testing.expectEqual(if (discrete) depth else 10, s.text.math_depth);
+        }
+        cb.FreeTransitions(t_cascade, e.transitions);
+        cb.RestartCascade(t_cascade);
+    }
+    cb.DisposeCascade(t_cascade);
+    cb.DisposeSheet(t_sheet);
+    try rig.close();
+}
+
+test "MathML's user-agent sheet (1.26): Blink's rules read and applied - display, math-style, math-depth and font-size: math down a fraction and a script, a table's parts, writing-mode !important -, and html.library's hints" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    // Blink's mathml.css, as Chrome 158 applies it, whole.
+    const ua =
+        \\@namespace url(http://www.w3.org/1998/Math/MathML);
+        \\* { font-size: math; display: block math; writing-mode: horizontal-tb !important; }
+        \\math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal;
+        \\       font-family: math; font-size: inherit; font-style: normal; font-weight: normal;
+        \\       display: inline math; math-shift: normal; math-style: compact; math-depth: 0; }
+        \\math[display="block" i] { display: block math; math-style: normal; }
+        \\math[display="inline" i] { display: inline math; math-style: compact; }
+        \\semantics > :not(:first-child) { display: none; }
+        \\maction > :not(:first-child) { display: none; }
+        \\merror { border: 1px solid red; background-color: lightYellow; }
+        \\mphantom { visibility: hidden; }
+        \\mi { text-transform: math-auto; }
+        \\mtable { display: inline-table; math-style: compact; }
+        \\mtr { display: table-row; }
+        \\mtd { display: table-cell; text-align: -webkit-center; padding: 0.5ex 0.4em; }
+        \\mfrac { padding-inline-start: 1px; padding-inline-end: 1px; }
+        \\mfrac > * { math-depth: auto-add; math-style: compact; }
+        \\mfrac > :nth-child(2) { math-shift: compact; }
+        \\mroot > :not(:first-child) { math-depth: add(2); math-style: compact; }
+        \\mroot, msqrt { math-shift: compact; }
+        \\msub > :not(:first-child), msup > :not(:first-child), msubsup > :not(:first-child),
+        \\mmultiscripts > :not(:first-child), munder > :not(:first-child), mover > :not(:first-child),
+        \\munderover > :not(:first-child) { math-depth: add(1); math-style: compact; }
+        \\munder[accentunder="true" i] > :nth-child(2), mover[accent="true" i] > :nth-child(2),
+        \\munderover[accentunder="true" i] > :nth-child(2), munderover[accent="true" i] > :nth-child(3) { font-size: inherit; }
+        \\msub > :nth-child(2), msubsup > :nth-child(2), mmultiscripts > :nth-child(even),
+        \\mmultiscripts > mprescripts ~ :nth-child(odd), mover[accent="true" i] > :first-child,
+        \\munderover[accent="true" i] > :first-child { math-shift: compact; }
+        \\mmultiscripts > mprescripts ~ :nth-child(even) { math-shift: inherit; }
+    ;
+    const ua_tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Origin, .data = @intFromEnum(css.Origin.user_agent) },
+        .{},
+    };
+    const sheet = cb.ParseSheetTagList(ua, ua.len, &ua_tags).?;
+    const page = "mi { writing-mode: vertical-rl }";
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+
+    const ns = mathml_namespace;
+    const block_display_math = css.Display{ .outside = .block, .inside = .math };
+    const body = css.Element{ .name = "body", .flags = .{ .root = true } };
+    _ = cb.StyleElement(cascade, &body).?;
+    const display_attribute = [_]css.Attribute{.{ .name = "display", .value = "BLOCK" }};
+    for ([_]bool{ false, true }) |block| {
+        const math = css.Element{ .name = "math", .namespace = ns, .attributes = &display_attribute, .attribute_count = if (block) 1 else 0, .flags = .{ .not_html = true } };
+        const m = cb.StyleElement(cascade, &math).?;
+        try testing.expectEqual(css.Display{ .outside = if (block) .block else .@"inline", .inside = .math }, m.box.display);
+        try testing.expectEqual(if (block) css.MathStyle.normal else .compact, m.text.math_style);
+        try testing.expectEqual(css.Generic.math, m.font.families[0].generic);
+        try testing.expectEqual(@as(f32, 16), m.font.size);
+        // A fraction's parts: one level down in an inline formula, none
+        // in a display one; the denominator's superscripts lower.
+        const mfrac = css.Element{ .name = "mfrac", .namespace = ns, .flags = .{ .not_html = true }, .count = 2 };
+        const f = cb.StyleElement(cascade, &mfrac).?;
+        try testing.expectEqual(css.Display{ .outside = .block, .inside = .math }, f.box.display);
+        const num = css.Element{ .name = "mi", .namespace = ns, .flags = .{ .not_html = true }, .index = 1, .count = 2 };
+        const n = cb.StyleElement(cascade, &num).?;
+        try testing.expectEqual(@as(i32, if (block) 0 else 1), n.text.math_depth);
+        try testing.expectApproxEqRel(@as(f32, if (block) 16 else 11.36), n.font.size, 1e-5);
+        try testing.expectEqual(css.TextTransformKind.math_auto, n.text.text_transform.kind);
+        // The user agent's `!important` over the page's rule.
+        try testing.expectEqual(css.WritingMode.horizontal_tb, n.text.writing_mode);
+        try testing.expectEqual(css.MathShift.normal, n.text.math_shift);
+        cb.LeaveElement(cascade);
+        const den = css.Element{ .name = "mn", .namespace = ns, .flags = .{ .not_html = true }, .index = 2, .count = 2 };
+        const d = cb.StyleElement(cascade, &den).?;
+        try testing.expectEqual(css.MathShift.compact, d.text.math_shift);
+        try testing.expectEqual(css.MathStyle.compact, d.text.math_style);
+        // A script in the denominator: a level further down.
+        const msup = css.Element{ .name = "msup", .namespace = ns, .flags = .{ .not_html = true }, .count = 2 };
+        _ = cb.StyleElement(cascade, &msup).?;
+        const base = css.Element{ .name = "mi", .namespace = ns, .flags = .{ .not_html = true }, .index = 1, .count = 2 };
+        try testing.expectEqual(@as(i32, if (block) 0 else 1), cb.StyleElement(cascade, &base).?.text.math_depth);
+        cb.LeaveElement(cascade);
+        const script = css.Element{ .name = "mn", .namespace = ns, .flags = .{ .not_html = true }, .index = 2, .count = 2 };
+        const s = cb.StyleElement(cascade, &script).?;
+        try testing.expectEqual(@as(i32, if (block) 1 else 2), s.text.math_depth);
+        try testing.expectApproxEqRel(@as(f32, if (block) 11.36 else 8.0656), s.font.size, 1e-5);
+        cb.LeaveElement(cascade);
+        cb.LeaveElement(cascade);
+        cb.LeaveElement(cascade);
+        cb.LeaveElement(cascade);
+        cb.LeaveElement(cascade);
+    }
+
+    // A table: `inline-table` a table in a math box, its row and cell as
+    // they are, the cell's `-webkit-center` kept (it moves its row).
+    const math = css.Element{ .name = "math", .namespace = ns, .flags = .{ .not_html = true } };
+    _ = cb.StyleElement(cascade, &math).?;
+    const mtable = css.Element{ .name = "mtable", .namespace = ns, .flags = .{ .not_html = true } };
+    try testing.expectEqual(css.Display{ .outside = .block, .inside = .table }, cb.StyleElement(cascade, &mtable).?.box.display);
+    const mtr = css.Element{ .name = "mtr", .namespace = ns, .flags = .{ .not_html = true } };
+    try testing.expectEqual(css.DisplayInternal.table_row, cb.StyleElement(cascade, &mtr).?.box.display.internal);
+    const mtd = css.Element{ .name = "mtd", .namespace = ns, .flags = .{ .not_html = true } };
+    const cell = cb.StyleElement(cascade, &mtd).?;
+    try testing.expectEqual(css.DisplayInternal.table_cell, cell.box.display.internal);
+    try testing.expectEqual(css.TextAlign.webkit_center, cell.text.text_align);
+    try testing.expectApproxEqRel(@as(f32, 6.4), cell.edges.padding[1].px, 1e-5);
+    try testing.expectApproxEqRel(@as(f32, 4), cell.edges.padding[0].px, 1e-5);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // The rest of the sheet, as Chrome 158 computes it: what it hides,
+    // frames and pads; a root's index two levels down, an accent's
+    // size kept; the shifts of the scripts after a base and before it.
+    const Ml = struct {
+        fn of(name: [*:0]const u8, index: u32, count: u32) css.Element {
+            return .{ .name = name, .namespace = mathml_namespace, .flags = .{ .not_html = true }, .index = index, .count = count };
+        }
+    };
+    const semantics = Ml.of("semantics", 2, 9);
+    _ = cb.StyleElement(cascade, &semantics).?;
+    try testing.expectEqual(block_display_math, cb.StyleElement(cascade, &Ml.of("mi", 1, 2)).?.box.display);
+    cb.LeaveElement(cascade);
+    try testing.expectEqual(css.DisplayBox.none, cb.StyleElement(cascade, &Ml.of("annotation", 2, 2)).?.box.display.box);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    const merror = cb.StyleElement(cascade, &Ml.of("merror", 3, 9)).?;
+    try testing.expectEqual(@as(f32, 1), merror.edges.border_width[0]);
+    try testing.expectEqual(css.BorderStyle.solid, merror.edges.border_style[3]);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), merror.edges.border_color[2].argb);
+    try testing.expectEqual(@as(u32, 0xFFFFFFE0), merror.background.color.argb);
+    cb.LeaveElement(cascade);
+    try testing.expectEqual(css.Visibility.hidden, cb.StyleElement(cascade, &Ml.of("mphantom", 4, 9)).?.text.visibility);
+    cb.LeaveElement(cascade);
+    const frame = cb.StyleElement(cascade, &Ml.of("mfrac", 5, 9)).?;
+    try testing.expectEqual(@as(f32, 1), frame.edges.padding[1].px);
+    try testing.expectEqual(@as(f32, 1), frame.edges.padding[3].px);
+    cb.LeaveElement(cascade);
+    _ = cb.StyleElement(cascade, &Ml.of("mroot", 6, 9)).?;
+    const radicand = cb.StyleElement(cascade, &Ml.of("mi", 1, 2)).?;
+    try testing.expectEqual(css.MathShift.compact, radicand.text.math_shift);
+    try testing.expectEqual(@as(i32, 0), radicand.text.math_depth);
+    cb.LeaveElement(cascade);
+    const index = cb.StyleElement(cascade, &Ml.of("mn", 2, 2)).?;
+    try testing.expectEqual(@as(i32, 2), index.text.math_depth);
+    try testing.expectApproxEqRel(@as(f32, 8.0656), index.font.size, 1e-5);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    const accent_attribute = [_]css.Attribute{.{ .name = "accent", .value = "TRUE" }};
+    var mover = Ml.of("mover", 7, 9);
+    mover.attributes = &accent_attribute;
+    mover.attribute_count = 1;
+    _ = cb.StyleElement(cascade, &mover).?;
+    try testing.expectEqual(css.MathShift.compact, cb.StyleElement(cascade, &Ml.of("mi", 1, 2)).?.text.math_shift);
+    cb.LeaveElement(cascade);
+    const accent = cb.StyleElement(cascade, &Ml.of("mo", 2, 2)).?;
+    try testing.expectEqual(@as(i32, 1), accent.text.math_depth);
+    try testing.expectEqual(@as(f32, 16), accent.font.size);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // <mmultiscripts> base, sub, sup, <mprescripts>, sub, sup.
+    _ = cb.StyleElement(cascade, &Ml.of("mmultiscripts", 8, 9)).?;
+    const names = [_][*:0]const u8{ "mi", "mn", "mn", "mprescripts", "mn", "none" };
+    const shifts = [_]css.MathShift{ .normal, .compact, .normal, .compact, .compact, .normal };
+    for (names, shifts, 1..) |name, shift, at| {
+        const script = cb.StyleElement(cascade, &Ml.of(name, @intCast(at), 6)).?;
+        testing.expectEqual(shift, script.text.math_shift) catch |err| {
+            std.debug.print("mmultiscripts' child {d}\n", .{at});
+            return err;
+        };
+        try testing.expectEqual(@as(i32, if (at == 1) 0 else 1), script.text.math_depth);
+        try testing.expectApproxEqRel(@as(f32, if (at == 1) 16 else 11.36), script.font.size, 1e-5);
+        cb.LeaveElement(cascade);
+    }
+    cb.LeaveElement(cascade);
+
+    // The hints html.library sends for MathML's attributes, `calc()`
+    // among them.
+    const hints = [_]css.Hint{
+        hint("math-depth", "add(+2)"),     hint("math-style", "normal"), hint("direction", "rtl"),
+        hint("font-size", "200%"),         hint("color", "red"),         hint("background-color", "#00f"),
+        hint("text-transform", "none"),    hint("width", "2em"),         hint("height", "calc(10px + 1em)"),
+    };
+    const block = cb.ParseHints(&hints, hints.len).?;
+    const mstyle = css.Element{ .name = "mstyle", .namespace = ns, .hints = block, .flags = .{ .not_html = true } };
+    const h = cb.StyleElement(cascade, &mstyle).?;
+    try testing.expectEqual(@as(i32, 2), h.text.math_depth);
+    try testing.expectEqual(css.MathStyle.normal, h.text.math_style);
+    try testing.expectEqual(css.Direction.rtl, h.text.direction);
+    try testing.expectEqual(@as(f32, 32), h.font.size);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), h.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), h.background.color.argb);
+    try testing.expectEqual(@as(f32, 64), h.box.width.value.px);
+    try testing.expectEqual(@as(f32, 42), h.box.height.value.px);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    cb.DisposeSheet(page_sheet);
+    cb.DisposeDeclarations(block);
+    try rig.close();
+}

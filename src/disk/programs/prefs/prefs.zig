@@ -161,8 +161,8 @@ const looks = intuition.style;
 const Pen = graphics.Pen;
 
 pub const COMMAND_NAME = "Prefs";
-const VERSION = "1.31";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (30.11.2026)\r\n";
+const VERSION = "1.32";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -220,6 +220,10 @@ const ID_FONT = 152;
 const ID_FALLBACK = 158;
 /// A generic family's field: this and which (`font_file.Generic`).
 const ID_GENERIC = 186;
+comptime {
+    // Each generic family's ID below the preferred list's.
+    if (ID_GENERIC + font_file.generic_names.len > ID_PICKED) @compileError("the generic families' IDs run into ID_PICKED");
+}
 /// The equalizer's: the output it shows, Flat, the presets, and a band's
 /// slider (this and the band).
 const ID_EQ_OUTPUT = 160;
@@ -2599,12 +2603,12 @@ noinline fn build(e: *Editor) ?*Object {
             .{},
         }) orelse return null;
     }
-    const generic_fonts = column(ib, "Families a document names", &.{ e.generic_fields[0], e.generic_fields[1], e.generic_fields[2], e.generic_fields[3], e.generic_fields[4] }, &.{ "_Serif", "Sa_ns-serif", "_Monospace", "C_ursive", "F_antasy" }) orelse return null;
+    const generic_fonts = column(ib, "Families a document names", &.{ e.generic_fields[0], e.generic_fields[1], e.generic_fields[2], e.generic_fields[3], e.generic_fields[4], e.generic_fields[5] }, &.{ "_Serif", "Sa_ns-serif", "_Monospace", "C_ursive", "F_antasy", "Mat_hematics" }) orelse return null;
     const generic_note = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{
         pair(tx.TEXT_Markup, 1),
         pair(tx.TEXT_Wrap, 1),
         pair(gc.GA_Width, 220),
-        pair(tx.TEXT_Text, @intFromPtr("A document that asks for a serif, a handwriting or another kind of font - an SVG picture's text - is drawn in the family named for it here: serif.font. Left empty, the first three are serif.font, sans.font and mono.font, and the other two are none.")),
+        pair(tx.TEXT_Text, @intFromPtr("A document that asks for a serif, a handwriting or another kind of font - an SVG picture's text, a web page's mathematics - is drawn in the family named for it here: serif.font. Left empty, the first three are serif.font, sans.font and mono.font, Mathematics is math.font, and Cursive and Fantasy are none.")),
         .{},
     }) orelse return null;
     const fallback_note = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{

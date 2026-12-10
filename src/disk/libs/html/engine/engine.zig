@@ -73,5 +73,11 @@ test {
     _ = @import("page/build.zig");
     _ = @import("page/ruby.zig");
     _ = @import("page/emphasis.zig");
+    _ = @import("tests/math_font.zig");
+    _ = @import("tests/math_layout.zig");
+    _ = @import("tests/linebreak_cjk.zig");
+    _ = @import("tests/textalign_webkit.zig");
+    _ = @import("tests/justify_block.zig");
+    _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/page.zig");
 }

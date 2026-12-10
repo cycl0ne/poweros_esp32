@@ -64,6 +64,15 @@
 //! box. So counters, quotes and the first line and letter run over what
 //! is shown, and text in a slot is in the slot's style.
 //!
+//! **MathML** (since 1.53): an element of `display: math` makes a math
+//! box (`Box.math`) by its name - `<math>` inline an atomic box placed
+//! as an inline block, `<mtd>`'s cell one that lays its content out as
+//! a row. A box that holds MathML holds its MathML elements alone, each
+//! block-level and a formatting context of its own, floating not; its
+//! text, other elements and pseudo-elements make no box, as in Chrome -
+//! a token holds what it holds as any block does. Their attributes are
+//! presentational hints (`hints.mathOf`).
+//!
 //! **Not yet** (later rows of the plan): a grid is laid out as a block;
 //! a replaced element other than a picture is a box of the size its
 //! style gives.
@@ -418,6 +427,13 @@ pub const Builder = struct {
                 hinted = s.vtable.parseHints(s.context, h.items());
                 element.hints = hinted;
             }
+        } else if (node.space == tree.NS_MATHML) {
+            var h = hints_mod.Hints{};
+            hints_mod.mathOf(node, &h);
+            if (h.count > 0) {
+                hinted = s.vtable.parseHints(s.context, h.items());
+                element.hints = hinted;
+            }
         } else if (node.space == tree.NS_SVG) {
             var room: [inline_svg.max_hints]css.Hint = undefined;
             const count = inline_svg.hintsOf(node, &room);
@@ -490,6 +506,15 @@ pub const Builder = struct {
                 if (pb.part == .column_group and display.internal != .table_column) return false;
             }
         }
+        // A box that holds MathML holds MathML elements alone (Chrome's
+        // `LayoutMathMLBlock::IsChildAllowed`): any other element makes
+        // no box there, nor does what it holds - but one of `display:
+        // contents`, whose children are asked again. An `<mspace>`
+        // shows nothing it holds.
+        if (parent) |p| {
+            if (p.into.math.holdsMath() and node.space != tree.NS_MATHML and display.box != .contents) return false;
+            if (p.into.math == .space) return false;
+        }
         const depth: u32 = if (parent) |p| p.depth + 1 else 1;
         try b.counters.apply(style.generated, depth, display.list_item and display.box != .contents);
         // Style containment: the counters and quotes in it its own - not
@@ -517,6 +542,24 @@ pub const Builder = struct {
         } else {
             made = try b.newBox(kindOf(display), node, style);
             const box = made.?;
+            // A MathML element of `display: math` (MathML Core's 2.1) is
+            // a math box, laid out by `math/layout.zig`: `<math>` inline
+            // an atomic box, as an inline block is placed; an `<mtd>`'s
+            // cell lays its content out as a row. One in a box that holds
+            // MathML is block-level, as Chrome blockifies it.
+            if (node.space == tree.NS_MATHML) {
+                if (display.inside == .math and display.internal == .none) {
+                    box.math = mathOf(node);
+                    if (box.kind == .@"inline") box.kind = .inline_block;
+                } else if (display.internal == .table_cell and tree.isNamed(node, tree.NS_MATHML, "mtd")) {
+                    box.math = .cell;
+                }
+                if (box.math != .none) box.flags.flow_root = true;
+            }
+            // What a MathML box holds - block-level, as the cascade
+            // blockifies it - lays out what it holds in a formatting
+            // context of its own, as Chrome's math children are.
+            if (parent != null and parent.?.into.math.holdsMath()) box.flags.flow_root = true;
             // A block in a ruby's context is an inline block (CSS Ruby
             // 1's 2.1, `ruby.zig`); one out of the flow a block again.
             if (box.kind == .block and display.internal == .none and parent != null and ruby.inContext(parent.?.into)) box.kind = .inline_block;
@@ -1209,6 +1252,8 @@ pub const Builder = struct {
     fn text(b: *Builder, node: *const Node) Error!void {
         if (b.open.len == 0 or node.length == 0) return;
         const top = &b.open.items()[b.open.len - 1];
+        // Text in a box that holds MathML is not shown: a token's is.
+        if (top.into.math.holdsMath()) return;
         if (top.box) |box| {
             if (box.part == .column or box.part == .column_group) return;
             // A list shows its options and their groups' labels alone,
@@ -1980,6 +2025,9 @@ pub const Builder = struct {
     /// be there.
     fn generate(b: *Builder, into: *Box, node: *const Node, style: *const css.Style, line: ?*const css.Style, which: box_mod.Pseudo, depth: u32) Error!void {
         if (style.generated.content != .list) return;
+        // A box that holds MathML shows no pseudo-element, which is no
+        // MathML element: a token does.
+        if (into.math.holdsMath()) return;
         const display = style.box.display;
         if (display.box == .none) return;
         try b.counters.apply(style.generated, depth + 1, false);
@@ -2195,6 +2243,25 @@ fn kindOf(display: css.Display) box_mod.Kind {
     };
 }
 
+/// How a MathML element's math box lays out what it holds, by its name
+/// (MathML Core's 3): an element MathML does not know is laid out as an
+/// `<mrow>`, as Chrome makes it a `MathMLRowElement`.
+fn mathOf(node: *const Node) box_mod.Math {
+    const names = [_]struct { []const u8, box_mod.Math }{
+        .{ "mi", .token },          .{ "mn", .token },         .{ "mo", .token },
+        .{ "mtext", .token },       .{ "ms", .token },         .{ "mspace", .space },
+        .{ "mfrac", .fraction },    .{ "msqrt", .sqrt },       .{ "mroot", .root },
+        .{ "mpadded", .padded },    .{ "msub", .sub },         .{ "msup", .sup },
+        .{ "msubsup", .subsup },    .{ "mmultiscripts", .multiscripts },
+        .{ "munder", .under },      .{ "mover", .over },       .{ "munderover", .underover },
+    };
+    const name = tree.nameOf(node);
+    for (names) |n| {
+        if (mem.eql(u8, n[0], name)) return n[1];
+    }
+    return .row;
+}
+
 /// An in-flow block-level box: one a block's children are stacked as,
 /// not a box out of the flow.
 fn inFlowBlock(box: *const Box) bool {
@@ -2243,6 +2310,9 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
         box.flags.flow_root = true;
         if (!l.z_index_auto) box.flags.stacking = true;
     }
+    // A math box's child floats not either: it is in its row (MathML
+    // Core's 2.1, since 1.53); `<math>` itself may.
+    if (d.box == .normal and d.inside == .math and !box.out.absolutely()) box.out = .none;
     if (box.out != .none) {
         box.flags.flow_root = true;
         // An atomic inline taken out of the flow is a block (CSS 2's 9.7).

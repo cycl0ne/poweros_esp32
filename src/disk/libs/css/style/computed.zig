@@ -3,7 +3,8 @@
 //! element into the groups of `css.Style` (sdk/libs/css/css.zig).
 //!
 //! The cascade hands a `Builder` the declaration that won for each
-//! longhand, the font's first (an `em` is the font's size), then the
+//! longhand, the font's first (an `em` is the font's size; `math-depth`
+//! before the size, which `font-size: math` scales by it, 1.26), then the
 //! colour (`currentcolor` is it), the writing mode and the rest. A value
 //! is computed as CSS says: lengths in pixels, percentages kept for the
 //! layout, colours resolved, keywords as the enums of css.zig.
@@ -113,6 +114,13 @@ pub const Context = struct {
     /// (1.12); without them an alternate's name and a palette's name
     /// name nothing.
     fonts: ?*const fontrules.FontRules = null,
+    /// The element is MathML's, and not a pseudo-element of one: only
+    /// such an element's `display` is `math` or `block math` (1.26).
+    mathml: bool = false,
+    /// The element is HTML's `table`, not a pseudo-element of one: a
+    /// `-webkit-` `text-align` it is given or inherits is `start` there,
+    /// as Blink's style adjuster has it (1.26).
+    html_table: bool = false,
 };
 
 /// The strings and lists a cascade's styles point to, each kept once, so
@@ -362,8 +370,20 @@ pub const Builder = struct {
         } else if (b.context.medium > 0 and b.context.monospace > 0) {
             const ratio = b.context.monospace / b.context.medium;
             const size: f64 = b.font.size;
-            b.font.size = @floatCast(if (now) size * ratio else size / ratio);
+            b.font.size = sizeWithin(if (now) size * ratio else size / ratio);
         }
+        b.fontChanged();
+    }
+
+    /// `font-size: math` worked out again for the element's
+    /// `math-depth` as it is now: what a keyframe that gives it shows
+    /// once the depth is mixed (1.26).
+    pub fn mathFontSize(b: *Builder) void {
+        const parent: f64 = if (b.context.parent) |p| p.font.size else b.context.medium;
+        b.font.size = sizeWithin(parent * mathScale(b));
+        b.font.size_keyword = 0;
+        b.font.size_absolute = if (b.context.parent) |p| p.font.size_absolute else false;
+        b.settleFontSize();
         b.fontChanged();
     }
 
@@ -407,18 +427,36 @@ pub const Builder = struct {
         try effects.resolveColours(css.Filter, b, b.effects.backdrop_filter_count, &b.effects.backdrop_filters);
         try settleFeatures(b);
         b.settleLayout();
+        b.settleText();
+    }
+
+    /// An HTML `table`'s `-webkit-left`, `-webkit-right` or
+    /// `-webkit-center` - its own or inherited, from a `<center>` - is
+    /// `start`, as Blink's style adjuster sets it back: the blocks in
+    /// its cells are not moved by what the table is in, nor their lines
+    /// (1.26).
+    fn settleText(b: *Builder) void {
+        if (!b.context.html_table) return;
+        switch (b.text.text_align) {
+            .webkit_left, .webkit_right, .webkit_center => b.text.text_align = .start,
+            else => {},
+        }
     }
 
     /// What the layout's values make of each other (CSS 2.1 §9.7, CSS
     /// Display 3 §2.7, CSS Flexbox 1 §4, CSS Overflow 4 §4.2, CSS Box
     /// Alignment 3 §6.1): a box positioned absolutely does not float;
-    /// one that floats or is positioned so, the root's and a flex or
-    /// grid container's child are blocks; a legacy flex box laid out
+    /// one that floats or is positioned so, the root's and a flex, grid
+    /// or math container's child are blocks (a math box's as Blink has
+    /// it, 1.26); a legacy flex box laid out
     /// vertically with `-webkit-line-clamp`, or a `line-clamp` that
     /// clamps, is a block that clamps its lines; `justify-items: legacy`
     /// is the parent's legacy value, or normal.
     fn settleLayout(b: *Builder) void {
         const l = &b.layout;
+        // `math` and `block math` on an element that is not MathML's, or
+        // on a pseudo-element, are `inline` and `block` (1.26).
+        if (b.box.display.inside == .math and !b.context.mathml) b.box.display.inside = .flow;
         l.display_before = b.box.display;
         const absolute = l.position == .absolute or l.position == .fixed;
         if (absolute) l.float = .none;
@@ -426,7 +464,7 @@ pub const Builder = struct {
         if (l.webkit_box and l.webkit_box_orient_vertical and clamps) b.box.display.inside = .flow_root;
         const container = b.context.layout_parent orelse b.context.parent;
         const parent_box: ?css.Display = if (container) |p| p.box.display else null;
-        const item = if (parent_box) |d| d.box == .normal and (d.inside == .flex or d.inside == .grid) else false;
+        const item = if (parent_box) |d| d.box == .normal and (d.inside == .flex or d.inside == .grid or d.inside == .math) else false;
         if (absolute or l.float != .none or b.context.parent == null or item) blockify(&b.box.display);
         if (l.justify_items.kind == .legacy and !l.justify_items.legacy) {
             const inherited = if (b.context.parent) |p| p.layout.justify_items else css.Alignment{};
@@ -648,15 +686,25 @@ pub fn keywordInto(comptime group: Group, comptime name: []const u8) Slot {
     }.f);
 }
 
-/// `text-align`: `match-parent` is the parent's value, a start or end in
-/// it made left or right by the parent's direction (CSS Text 3); start
-/// at the root. (`text-align-last` keeps `match-parent` as specified.)
+/// `text-align`: `match-parent` - and Blink's `-webkit-match-parent`
+/// (1.26) - is the parent's value, a start or end in it made left or
+/// right by the parent's direction (CSS Text 3), a `-webkit-` one kept
+/// as it is; start at the root. (`text-align-last` keeps `match-parent`
+/// as specified.) Blink's `-webkit-left`, `-webkit-right` and
+/// `-webkit-center` keep their names, and a child inherits them so
+/// (1.26; 1.25 read them and left them out); its `-webkit-auto` is
+/// `start` (1.26).
 fn alignInto(comptime name: []const u8) Slot {
     return field(.text, name, struct {
         fn f(b: *Builder, s: Source) Error!void {
             const T = @FieldType(css.Text, name);
             const word = firstKeyword(s) orelse return;
-            const value = enumOf(T, word) orelse return;
+            const value: T = if (std.ascii.eqlIgnoreCase(word, "-webkit-match-parent"))
+                .match_parent
+            else if (std.ascii.eqlIgnoreCase(word, "-webkit-auto"))
+                .start
+            else
+                enumOf(T, if (word[0] == '-') word[1..] else word) orelse return;
             if (value != .match_parent) {
                 @field(b.text, name) = value;
                 return;
@@ -761,6 +809,10 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-emphasis-style", field(.text, "text_emphasis_style", emphasisStyle) },
     .{ "text-emphasis-color", field(.text, "text_emphasis_colour", colourInto(.text, "text_emphasis_colour")) },
     .{ "text-emphasis-position", field(.text, "text_emphasis_position", flagsInto(.text, "text_emphasis_position", css.EmphasisPosition)) },
+    // MathML Core's (1.26).
+    .{ "math-depth", field(.text, "math_depth", mathDepth) },
+    .{ "math-style", keywordInto(.text, "math_style") },
+    .{ "math-shift", keywordInto(.text, "math_shift") },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -1763,7 +1815,7 @@ fn fontSize(b: *Builder, s: Source) Error!void {
         }
         if (std.ascii.eqlIgnoreCase(word, "larger")) px = parent * 1.2;
         if (std.ascii.eqlIgnoreCase(word, "smaller")) px = parent / 1.2;
-        if (std.ascii.eqlIgnoreCase(word, "math")) px = parent;
+        if (std.ascii.eqlIgnoreCase(word, "math")) px = parent * mathScale(b);
     } else {
         const env = b.parentEnvironment();
         const lp = try lengthPercentageIn(b, s, m, &env);
@@ -1774,10 +1826,92 @@ fn fontSize(b: *Builder, s: Source) Error!void {
         };
         absolute = parent_absolute or !relativeSize(s, m);
     }
-    b.font.size = @floatCast(@max(px, 0));
+    b.font.size = sizeWithin(px);
     b.font.size_keyword = keyword;
     b.font.size_absolute = absolute;
     b.fontChanged();
+}
+
+/// A font's size as Blink keeps it: none below 0, none above 10000
+/// pixels; none at all for what is not a number - a size of 0 scaled by
+/// `font-size: math` past what a float holds (1.26).
+fn sizeWithin(px: f64) f32 {
+    if (std.math.isNan(px)) return 0;
+    return @floatCast(std.math.clamp(px, 0, max_font_size));
+}
+
+const max_font_size = 10000;
+
+/// What `font-size: math` scales the parent's size by (CSS Fonts 4's
+/// `math`, MathML Core's scale factor; 1.26), as Blink works it out, in
+/// single precision: from the parent's `math-depth` A to the element's B,
+/// 0.71 a level - but from a depth of 0 or less to 2 or more the
+/// parent's first available font's `scriptScriptPercentScaleDown` for
+/// two of the levels, from 1 to more its ratio to
+/// `scriptPercentScaleDown` for one, and up to 1 from below
+/// `scriptPercentScaleDown` for one (`css.FontMetrics`, 0.71 and 0.71
+/// squared where the font cannot say) -, and the inverse where B is
+/// below A.
+fn mathScale(b: *Builder) f32 {
+    var low: i32 = if (b.context.parent) |p| p.text.math_depth else 0;
+    var high: i32 = b.text.math_depth;
+    if (low == high) return 1;
+    const invert = high < low;
+    if (invert) std.mem.swap(i32, &low, &high);
+    const default: f32 = 0.71;
+    const factors = scriptFactors(b);
+    // A scale of 0 - and one that is not a finite number - is one the
+    // font cannot say.
+    const script: f32 = if (factors[0] > 0 and std.math.isFinite(factors[0])) factors[0] else default;
+    const script_script: f32 = if (factors[1] > 0 and std.math.isFinite(factors[1])) factors[1] else default * default;
+    var exponent: i64 = @as(i64, high) - low;
+    var scale: f32 = 1;
+    if (low <= 0 and high >= 2) {
+        scale *= script_script;
+        exponent -= 2;
+    } else if (low == 1) {
+        scale *= script_script / script;
+        exponent -= 1;
+    } else if (high == 1) {
+        scale *= script;
+        exponent -= 1;
+    }
+    scale = @floatCast(scale * std.math.pow(f64, default, @floatFromInt(exponent)));
+    // Many levels down past what a float holds: 0; up, the inverse of
+    // that, infinite - a size within its limits all the same
+    // (`sizeWithin`).
+    return if (invert) 1 / scale else scale;
+}
+
+/// The parent's first available font's `scriptPercentScaleDown` and
+/// `scriptScriptPercentScaleDown` over 100, asked of the font hook for
+/// the parent's font at its size - at the root, for the initial font at
+/// `medium` -; zero for what it cannot say (1.26).
+fn scriptFactors(b: *Builder) [2]f32 {
+    const hook = b.context.font_hook orelse return .{ 0, 0 };
+    var root_font: css.Font = initial.font;
+    root_font.size = @floatCast(b.context.medium);
+    const font: *const css.Font = if (b.context.parent) |p| p.font else &root_font;
+    var got = css.FontMetrics{};
+    if (!hook.function(hook, font, font.size, &got)) return .{ 0, 0 };
+    return .{ got.script_scale_down, got.script_script_scale_down };
+}
+
+/// `math-depth` as MathML Core computes it (1.26): `auto-add`
+/// the parent's, one more where the parent's `math-style` is `compact`;
+/// `add()` the parent's and the integer; an integer itself. Within
+/// -32768 to 32767, as Blink keeps it.
+fn mathDepth(b: *Builder, s: Source) Error!void {
+    const parent = b.context.parent;
+    const inherited: i64 = if (parent) |p| p.text.math_depth else 0;
+    const m = firstLeaf(s) orelse return;
+    const depth: i64 = if (m.node.kind == .keyword)
+        inherited + @intFromBool(if (parent) |p| p.text.math_style == .compact else false)
+    else if (s.matches[0].role == .function)
+        inherited + try integerOf(b, s, m)
+    else
+        try integerOf(b, s, m);
+    b.text.math_depth = @intCast(std.math.clamp(depth, std.math.minInt(i16), std.math.maxInt(i16)));
 }
 
 fn fontWeight(b: *Builder, s: Source) Error!void {
@@ -2779,7 +2913,8 @@ fn display(b: *Builder, s: Source) Error!void {
         outside = .block;
     }
     if (inside != null and outside == null) {
-        outside = if (inside.? == .ruby) .@"inline" else .block;
+        // CSS Display 4: `ruby` and `math` alone are inline (1.26: `math`).
+        outside = if (inside.? == .ruby or inside.? == .math) .@"inline" else .block;
     }
     if (outside) |o| d.outside = o;
     if (inside) |i| d.inside = i;
@@ -2833,6 +2968,8 @@ fn alignContent(b: *Builder, s: Source) Error!void {
             overflow = .safe;
         } else if (std.ascii.eqlIgnoreCase(word, "unsafe")) {
             overflow = .unsafe;
+        } else if (flowPosition(word)) |k| {
+            value = if (k == .flex_start) .flex_start else .flex_end;
         } else if (enumOf(css.AlignContent, word)) |v| value = v;
     }
     b.box.align_content = value;
@@ -3242,6 +3379,14 @@ fn flexBasis(b: *Builder, s: Source) Error!void {
 
 /// A box alignment value: its position, `safe` or `unsafe`, `legacy`,
 /// `last baseline`.
+/// `flow-start` and `flow-end`, Chrome 158's names of `flex-start` and
+/// `flex-end` (since 1.26).
+fn flowPosition(word: []const u8) ?css.AlignKind {
+    if (std.ascii.eqlIgnoreCase(word, "flow-start")) return .flex_start;
+    if (std.ascii.eqlIgnoreCase(word, "flow-end")) return .flex_end;
+    return null;
+}
+
 fn alignmentInto(comptime name: []const u8) Handler {
     return struct {
         fn f(b: *Builder, s: Source) Error!void {
@@ -3264,8 +3409,12 @@ fn alignmentInto(comptime name: []const u8) Handler {
                     legacy = true;
                 } else if (std.ascii.eqlIgnoreCase(word, "baseline")) {
                     position = if (last) .last_baseline else .baseline;
+                } else if (flowPosition(word)) |k| {
+                    position = k;
                 } else if (enumOf(css.AlignKind, word)) |k| position = k;
             }
+            // `safe anchor-center` is `anchor-center` (Chrome 158).
+            if (position == .anchor_center) a.overflow = .none;
             if (legacy) {
                 if (position) |p| {
                     a.kind = p;

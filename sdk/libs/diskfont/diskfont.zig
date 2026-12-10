@@ -24,7 +24,8 @@
 //! files (`DFA_FontData`). Since 1.20 a size made from an outline shapes
 //! the text graphics.library sets upright in a column of vertical text
 //! (`TEXTDIR_TOP_TO_BOTTOM`, graphics 0.65): with the font's forms for a
-//! column, each glyph's advance down it.
+//! column, each glyph's advance down it. Since 1.23 a document's
+//! mathematics has a generic family of its own (`GENERIC_MATH`).
 
 const graphics = @import("../graphics/graphics.zig");
 const truetype = @import("../truetype/truetype.zig");
@@ -96,12 +97,16 @@ pub const OutlineFont = extern struct {
 
 /// The generic families `GenericFamily` names, as a document asks for
 /// them: a serif, a sans-serif, a fixed-width font, a handwriting one,
-/// a decorative one.
+/// a decorative one, one of mathematics.
 pub const GENERIC_SERIF: u32 = 0;
 pub const GENERIC_SANS: u32 = 1;
 pub const GENERIC_MONO: u32 = 2;
 pub const GENERIC_CURSIVE: u32 = 3;
 pub const GENERIC_FANTASY: u32 = 4;
+/// CSS's `math`: a font of mathematics, with the OpenType `MATH` table
+/// a formula is laid out by - its constants, its glyphs' variants and
+/// the parts a stretched one is built of. Since 1.23.
+pub const GENERIC_MATH: u32 = 5;
 
 /// The tags of `OpenOutlineFontTagList`, and of `OpenDiskFont` in
 /// `TextAttr.tags` (since 1.17): the face asked for. A font

@@ -53,6 +53,8 @@ const hasFontFile = build_fetched.hasFontFile;
 const hasFontSources = build_fetched.hasFontSources;
 const iconsDir = build_fetched.iconsDir;
 const liberation_dir = build_fetched.liberation_dir;
+const math_dir = build_fetched.math_dir;
+const math_file = build_fetched.math_file;
 const pciIdsFile = build_fetched.pciIdsFile;
 const vpuDir = build_fetched.vpuDir;
 const chipNames = build_release.chipNames;
@@ -1169,6 +1171,8 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (!cjk) std.log.info("no Noto Sans CJK Regular and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:cjk-jp, -kr, -sc, -tc and -hk", .{});
         const emoji = hasFontFile(b, dir, devanagari_dir ++ "/" ++ emoji_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoColorEmoji.licence");
         if (!emoji) std.log.info("no Noto Color Emoji and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:emoji", .{});
+        const math = hasFontFile(b, dir, math_dir ++ "/" ++ math_file) and hasFontFile(b, dir, math_dir ++ "/OFL.txt");
+        if (!math) std.log.info("no STIX Two Math and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:math", .{});
         for (disk_fonts) |family| {
             switch (family.set) {
                 .base => {},
@@ -1177,6 +1181,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
                 .arabic => if (!arabic) continue,
                 .cjk => if (!cjk) continue,
                 .emoji => if (!emoji) continue,
+                .math => if (!math) continue,
             }
             // The disks that hold `fonts`: the 64-bit ones every family,
             // an ESP32's the ones that are not `wide`.
@@ -1206,6 +1211,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (arabic) wide.file("fonts/arabic.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansArabic.licence" }) });
         if (cjk) wide.file("fonts/cjk.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansCJK.licence" }) });
         if (emoji) wide.file("fonts/emoji.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoColorEmoji.licence" }) });
+        if (math) wide.file("fonts/math.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, math_dir ++ "/OFL.txt" }) });
     }
     // SYS:Certificates/Roots - Mozilla's roots, which
     // scripts/fetch-certs.sh fetched, as the trust store tools/anchors

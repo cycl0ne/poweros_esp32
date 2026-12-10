@@ -10,7 +10,8 @@ const _base = @import("../css_base.zig");
 const CSSBase = _base.CSSBase;
 
 /// An element's presentational hints - SVG's presentation attributes, the
-/// values HTML's attributes map to - read into a declaration block, each
+/// values HTML's and MathML's attributes map to (`math-depth: add(1)` for
+/// `scriptlevel="+1"`, since 1.26) - read into a declaration block, each
 /// value on its own as its property's.
 ///
 /// SYNOPSIS:

@@ -63,7 +63,7 @@ pub const FontPlace = struct {
 /// What scripts/fetch-fonts.sh fetches, as far as a tree may have one
 /// part and not another: `base` is what every fetch brought, the others
 /// came later and a tree fetched before them lacks them.
-const FontSet = enum { base, liberation, devanagari, arabic, cjk, emoji };
+const FontSet = enum { base, liberation, devanagari, arabic, cjk, emoji, math };
 
 /// Noto Sans CJK Regular as scripts/fetch-fonts.sh names it, in
 /// `devanagari_dir`: one file of ten fonts.
@@ -91,6 +91,13 @@ pub const devanagari_dir = "noto";
 /// toolchain/fonts.
 pub const liberation_dir = "liberation-fonts-ttf-2.1.5";
 
+/// Where scripts/fetch-fonts.sh puts STIX Two Math and its licence
+/// (`OFL.txt`), in toolchain/fonts.
+pub const math_dir = "stix-two-math";
+
+/// STIX Two Math as scripts/fetch-fonts.sh names it, in `math_dir`.
+pub const math_file = "STIXTwoMath-Regular.ttf";
+
 /// A Liberation family and its faces: `name`, `name`-bold, -italic and
 /// -bolditalic, from Liberation`file`-Regular.ttf and the rest.
 fn liberationFamily(comptime name: []const u8, comptime file: []const u8) [4]DiskFont {
@@ -112,9 +119,11 @@ fn liberationFamily(comptime name: []const u8, comptime file: []const u8) [4]Dis
 /// and bold, which `font.prefs` names as the fonts a text falls back to
 /// for their scripts,
 /// Noto Sans CJK - Japanese, Chinese and Korean - as five families of the one file, a region's forms each:
-/// Japan's, Korea's, China's, Taiwan's and Hong Kong's - and Noto Color
+/// Japan's, Korea's, China's, Taiwan's and Hong Kong's -, Noto Color
 /// Emoji, 10.7 MB of glyphs in their own colours, which `font.prefs`
-/// names last among the fonts a text falls back to.
+/// names last among the fonts a text falls back to, and STIX Two Math,
+/// the generic family `math` (diskfont.library's `GENERIC_MATH`), whose
+/// OpenType MATH table a web page's MathML is laid out by.
 pub const disk_fonts = liberationFamily("sans", "Sans") ++ liberationFamily("serif", "Serif") ++ liberationFamily("mono", "Mono") ++ [_]DiskFont{
     .{
         .name = "spleen",
@@ -138,6 +147,7 @@ pub const disk_fonts = liberationFamily("sans", "Sans") ++ liberationFamily("ser
     cjkFamily("cjk-tc", "3"),
     cjkFamily("cjk-hk", "4"),
     .{ .name = "emoji", .sources = &.{devanagari_dir ++ "/" ++ emoji_file}, .outlines = &.{emoji_file}, .wide = true, .set = .emoji },
+    .{ .name = "math", .sources = &.{math_dir ++ "/" ++ math_file}, .outlines = &.{math_file}, .wide = true, .set = .math },
 };
 
 /// Whether scripts/fetch-fonts.sh has fetched `sub` into the fonts' `dir`.

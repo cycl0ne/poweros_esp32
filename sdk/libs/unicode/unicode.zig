@@ -150,8 +150,7 @@ pub const LineStrictness = enum(u8) {
     /// As UAX #14 has it: a small kana and the prolonged sound mark keep
     /// off the start of a line. CSS's `strict`.
     strict,
-    /// They may start one, and so may the hyphens `〜` and `゠`. CSS's
-    /// `normal`, and its `auto`.
+    /// They may start one. CSS's `normal`, and its `auto`.
     normal,
     /// The iteration marks may start one too, and the leaders and the
     /// ellipsis may part. CSS's `loose`.
@@ -172,13 +171,31 @@ pub const WordBreak = enum(u8) {
 };
 
 /// How the rules of line breaking are tailored: CSS's `line-break`,
-/// `word-break` and `hyphens`.
+/// `word-break` and `hyphens`, and the text's language.
 pub const LineTailoring = struct {
     strictness: LineStrictness = .strict,
     word_break: WordBreak = .normal,
     /// A soft hyphen (U+00AD) is a place a line may break at; false makes
     /// it go with the letters round it - CSS's `hyphens: none`.
     soft_hyphens: bool = true,
+    /// Broken as ICU's rules for Chinese and Japanese break it (CSS Text
+    /// 3's breaks "if the writing system is Chinese or Japanese"), which
+    /// Chrome asks for by the text's language. Breaking normally or
+    /// loosely the wave dash U+301C and the double hyphen of kana U+30A0
+    /// may start a line, and the double quotation marks U+201C and
+    /// U+201D open and close as brackets do. Breaking loosely, besides:
+    /// a hyphen (U+2010, U+2012) or an en dash may start a line after
+    /// an ideograph, and keeps with a letter after it then; so may the
+    /// marks set in the middle of a cell, `‼ ⁇ ⁈ ⁉ ・ ： ； ･ ！ ？`;
+    /// a line may break before a suffix and after a prefix of East Asian
+    /// width A, F or W (`° ‰ ′ ″ ‵ ℃ ℉ ﹪ ％ ￠`, `¤ ± € № ﹩ ＄ ￡ ￥ ￦`),
+    /// such a suffix keeping with a number after it, not before it, and
+    /// such a prefix with one before it, not after it. Breaking strictly
+    /// or anywhere it changes nothing. Chrome asks for them in
+    /// Chinese (primary subtag `zh`) with `line-break: auto`, `normal`
+    /// and `loose`, and in Japanese and Korean (`ja`, `ko`) with
+    /// `normal` and `loose` only. Since 1.10.
+    cjk: bool = false,
 };
 
 /// A place a line may or must break at (`NextLineBreak`).

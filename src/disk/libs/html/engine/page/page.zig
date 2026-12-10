@@ -23,6 +23,11 @@
 //! **Laid out again** for another viewport: styled again first, since
 //! media queries and the viewport's units may say something else; for
 //! the same one, only laid out.
+//!
+//! **MathML** (since 1.53): its user-agent sheet (`look.mathml`) is
+//! added after HTML's and SVG's for a page that holds MathML - when it
+//! is made, or when it is first styled holding some, as Chrome adds its
+//! own as it first meets a MathML element.
 
 const std = @import("std");
 const mem = std.mem;
@@ -139,6 +144,10 @@ pub const Page = struct {
     options: Options,
     cascade: ?*css.Cascade = null,
     sheets: List(*css.Sheet) = .{},
+    /// MathML's sheet is among `sheets` (`look.mathml`, 1.53): read with
+    /// the others where the page held MathML, else added when it first
+    /// does (`style`).
+    mathml_sheet: bool = false,
     /// Its shadow trees by their roots, numbered from 1 in
     /// shadow-including tree order as their sheets were read: what each
     /// host is styled with (`walk.Describer.trees`).
@@ -397,6 +406,13 @@ pub const Page = struct {
     fn readSheets(page: *Page) Error!void {
         try page.addSheet(look.standard, .user_agent, null, null, 0);
         try page.addSheet(look.svg, .user_agent, null, null, 0);
+        // MathML's sheet only for a page that holds MathML (1.53): its
+        // rules match nothing else, and most of them would otherwise be
+        // tried on every element of every page, filed under no name.
+        if (holdsMathml(page.document.node)) {
+            try page.addSheet(look.mathml, .user_agent, null, null, 0);
+            page.mathml_sheet = true;
+        }
         if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null, 0);
         const top = page.document.node;
         var sheet_text: List(u8) = .{};
@@ -432,6 +448,25 @@ pub const Page = struct {
                 }
                 try page.addSheet(sheet_text.items(), .author, null, tree.attributeValue(n, "media"), in_tree);
             } else try page.linkSheet(n, in_tree);
+        }
+    }
+
+    /// MathML's sheet for a page that came to hold MathML after its sheets
+    /// were read - a `<math>` taken out and put back, one moved in from
+    /// another tree -, as Chrome adds its own when it first meets a
+    /// MathML element (`EnsureDefaultStyleSheetsForElement`): in its
+    /// place after HTML's and SVG's, the cascade made again with it.
+    fn addMathmlSheet(page: *Page) Error!void {
+        const s = page.options.styler;
+        const sheet = s.vtable.parseSheet(s.context, look.mathml, .user_agent, null, null, 0) orelse return error.OutOfMemory;
+        page.sheets.insert(page.memory, @min(2, page.sheets.len), sheet) catch |e| {
+            s.vtable.disposeSheet(s.context, sheet);
+            return e;
+        };
+        page.mathml_sheet = true;
+        if (page.cascade) |c| {
+            s.vtable.disposeCascade(s.context, c);
+            page.cascade = null;
         }
     }
 
@@ -481,6 +516,8 @@ pub const Page = struct {
         page.root = null;
         page.boxes.deinit();
         page.results.deinit();
+        // MathML met for the first time: its sheet added (1.53).
+        if (!page.mathml_sheet and holdsMathml(page.document.node)) try page.addMathmlSheet();
         // The styles of the last walk kept where a state changed the
         // page: what its elements' transitions start from.
         const keep = page.keep_styles and page.cascade != null and s.vtable.restart != null and page.styled_once;
@@ -794,7 +831,7 @@ pub const Page = struct {
         const v = page.viewportRect();
         const mx = @divTrunc(v[2], 2);
         const my = @divTrunc(v[3], 2);
-        return .{ v[0] - mx, v[1] - my, v[0] + v[2] + mx, v[1] + v[3] + my };
+        return .{ v[0] -| mx, v[1] -| my, v[0] +| v[2] +| mx, v[1] +| v[3] +| my };
     }
 
     /// What the last layout left on the boxes forgotten and given back,
@@ -1190,8 +1227,8 @@ pub const Page = struct {
                 .group, .ungroup => {},
                 else => {
                     if (fixed > 0 or item.ink) continue;
-                    const r = @min(current[2], item.x + item.width);
-                    const b = @min(current[3], item.y + item.height);
+                    const r = @min(current[2], item.x +| item.width);
+                    const b = @min(current[3], item.y +| item.height);
                     if (r <= current[0] or b <= current[1]) continue;
                     page.width = @max(page.width, r);
                     page.height = @max(page.height, b);
@@ -1897,8 +1934,8 @@ pub const Page = struct {
                         h.scroller = link.box;
                     },
                     .fixed => {
-                        h.x -= page.view[0];
-                        h.y -= page.view[1];
+                        h.x -|= page.view[0];
+                        h.y -|= page.view[1];
                     },
                     .sticky => {
                         const d = position.stickyOffset(link.box, viewport);
@@ -2053,6 +2090,33 @@ const nowhere = [4]i32{ std.math.maxInt(i32), std.math.maxInt(i32), std.math.min
 /// A part shown above the view, and how high it was skipped.
 const Grown = struct { node: *const Node, height: i32 };
 
+/// Whether the tree of `top` holds a MathML element: in its shadow
+/// trees and its templates' contents too, where a node can be moved in
+/// from after the page is made - the DOM makes no MathML element itself
+/// (`dom.createElement`); one put in from outside the tree is met as
+/// the page is styled again (`Page.addMathmlSheet`). Templates in
+/// templates past a few deep count as holding one.
+fn holdsMathml(top: *const Node) bool {
+    var pending: [16]*const Node = undefined;
+    var count: usize = 0;
+    var root = top;
+    while (true) {
+        var at: ?*const Node = root.first;
+        while (at) |n| : (at = walk.nextIncludingShadows(n, root)) {
+            if (n.kind != tree.ELEMENT) continue;
+            if (n.space == tree.NS_MATHML) return true;
+            if (n.content) |content| {
+                if (count == pending.len) return true;
+                pending[count] = content;
+                count += 1;
+            }
+        }
+        if (count == 0) return false;
+        count -= 1;
+        root = pending[count];
+    }
+}
+
 /// What a layout leaves on a box, and on those in it, forgotten.
 fn forgetLaid(box: *Box) void {
     box.lines = null;
@@ -2067,6 +2131,8 @@ fn forgetLaid(box: *Box) void {
     box.clamp_lines = std.math.maxInt(u32);
     box.clamp_ellipsis = null;
     box.multicol = null;
+    // A MathML box's marks are in the results forgotten too (1.53).
+    box.marks = &.{};
     if (box.marker) |m| forgetLaid(m);
     var child = box.first;
     while (child) |c| : (child = c.next) forgetLaid(c);
@@ -2142,7 +2208,7 @@ const Revealer = struct {
         }
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) try r.visit(c, x + c.x - dx, y + c.y - dy, inner);
+            if (c.kind == .block) try r.visit(c, x +| c.x -| dx, y +| c.y -| dy, inner);
         }
     }
 
@@ -2274,7 +2340,7 @@ const Finder = struct {
     fn inside(f: *Finder, box: *const Box, x: i32, y: i32) void {
         if (box.lines) |ls| {
             const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
-            const cy = y + box.border[box_mod.top] + box.padding[box_mod.top];
+            const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
             for (ls.lines) |ln| {
                 for (ls.fragments[ln.first..][0..ln.count]) |frag| {
                     const item = ls.items[frag.item];
@@ -2293,7 +2359,7 @@ const Finder = struct {
         }
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) f.visit(c, x + c.x, y + c.y);
+            if (c.kind == .block) f.visit(c, x +| c.x, y +| c.y);
             if (f.done) return;
         }
     }
@@ -2370,7 +2436,7 @@ const Hitter = struct {
     unit: ?*const Box = null,
 
     fn inside(h: *const Hitter, x: i32, y: i32, w: i32, height: i32) bool {
-        return h.x >= x and h.x < x + w and h.y >= y and h.y < y + height;
+        return h.x >= x and h.x < x +| w and h.y >= y and h.y < y +| height;
     }
 
     /// The point on a text: the element it is in, as Blink's hit has it
@@ -2425,9 +2491,9 @@ const Hitter = struct {
         // In a multi-column container: where in its flow the piece the
         // point is in, or the nearest, is laid out.
         if (box.multicol) |m| {
-            const d = box_mod.shiftAt(m, h.x - x, h.y - y);
-            h.x -= d[0];
-            h.y -= d[1];
+            const d = box_mod.shiftAt(m, h.x -| x, h.y -| y);
+            h.x -|= d[0];
+            h.y -|= d[1];
         }
         if (box.lines) |ls| {
             if (in) h.lines(box, ls, x, y);
@@ -2435,7 +2501,7 @@ const Hitter = struct {
         }
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) h.block(c, x + c.x, y + c.y);
+            if (c.kind == .block) h.block(c, x +| c.x, y +| c.y);
         }
     }
 
@@ -2446,7 +2512,7 @@ const Hitter = struct {
     fn onBars(h: *Hitter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) bool {
         _ = s;
         const places = paint.barPlaces(box);
-        const on_corner = if (places.corner) |c| h.inside(x + c.x, y + c.y, c.width, c.height) else false;
+        const on_corner = if (places.corner) |c| h.inside(x +| c.x, y +| c.y, c.width, c.height) else false;
         if (on_corner) {
             h.part = if (places.resizer) sdk_html.HTMLHP_RESIZER else sdk_html.HTMLHP_CORNER;
         } else if (places.v != null and h.inside(x + places.v.?.x, y + places.v.?.y, places.v.?.width, places.v.?.height)) {
@@ -2460,7 +2526,7 @@ const Hitter = struct {
             else if (along >= v.height - parts.button)
                 sdk_html.HTMLHP_ARROW_DOWN
             else if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
-        } else if (places.h != null and h.inside(x + places.h.?.x, y + places.h.?.y, places.h.?.width, places.h.?.height)) {
+        } else if (places.h != null and h.inside(x +| places.h.?.x, y +| places.h.?.y, places.h.?.width, places.h.?.height)) {
             const b = places.h.?;
             const parts = paint.barParts(box, false, b.width, b.height);
             const along = h.x - (x + b.x);
@@ -2535,7 +2601,7 @@ const Hitter = struct {
                         }
                         break;
                     }
-                    if (h.x >= fx + f.width) {
+                    if (h.x >= fx +| f.width) {
                         if (before == null or f.x + f.width >= before.?.x + before.?.width) before = f;
                     } else if (after == null or f.x < after.?.x) {
                         after = f;
@@ -2772,5 +2838,5 @@ fn join(a: Rect, b: Rect) Rect {
     const y0 = @min(a.y, b.y);
     const x1 = @max(a.x + a.width, b.x + b.width);
     const y1 = @max(a.y + a.height, b.y + b.height);
-    return .{ .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0 };
+    return .{ .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0 };
 }

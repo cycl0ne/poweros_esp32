@@ -81,6 +81,8 @@ pub const Text = struct {
     /// An enum's value as the keyword it stands for: `sans_serif` as
     /// `sans-serif`.
     pub fn keyword(t: *Text, value: anytype) void {
+        // Blink's legacy keywords - `-webkit-center` - with their dash.
+        if (std.mem.startsWith(u8, @tagName(value), "webkit_")) t.add("-");
         t.dashed(@tagName(value));
     }
 

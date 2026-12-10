@@ -81,12 +81,12 @@ pub fn shapeOf(l: *Layout, st: *const css.Style, room: i32) Shape {
     var w: i64 = avail;
     if (c.width_auto) {
         n = @min(most_columns, @max(1, c.count));
-        w = @divTrunc(avail - (n - 1) * gap, n);
+        w = @divTrunc(avail -| (n -| 1) *| gap, n);
     } else {
         const cw: i64 = @max(1, seam.fromPx(c.width));
-        n = @min(most_columns, @max(1, @divFloor(avail + gap, cw + gap)));
+        n = @min(most_columns, @max(1, @divFloor(avail +| gap, cw +| gap)));
         if (c.count != 0) n = @min(n, c.count);
-        w = @divTrunc(avail + gap, n) - gap;
+        w = @divTrunc(avail +| gap, n) -| gap;
     }
     return .{ .count = @intCast(n), .width = @intCast(@max(0, w)), .gap = @intCast(gap) };
 }
@@ -105,7 +105,7 @@ pub fn gapOf(l: *Layout, st: *const css.Style, basis: i32) i32 {
 pub fn sizesOf(l: *Layout, st: *const css.Style, s: flow.Sizes) flow.Sizes {
     const c = st.columns;
     const n: i32 = if (c.count == 0) 1 else @intCast(@min(c.count, most_columns));
-    const gaps = (n - 1) *| gapOf(l, st, 0);
+    const gaps = (n -| 1) *| gapOf(l, st, 0);
     if (!c.width_auto) {
         const least = @max(s.min, seam.fromPx(c.width));
         return .{ .min = least, .max = @max(s.max, least) *| n +| gaps };
@@ -145,15 +145,15 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
     const st = box.style;
     const room = inner.width;
     const shape = shapeOf(l, st, room);
-    const x0 = box.border[left] + box.padding[left];
-    const y0 = box.border[top] + box.padding[top];
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
     // The flow, as wide as a column; the spanners as its content box.
     var cb = inner;
     cb.width = shape.width;
     cb.span_width = room;
     cb.span_x = inner.bfc_x;
     const laid = try flow.layoutFlow(l, box, cb);
-    var flow_end = y0 + laid.height;
+    var flow_end = y0 +| laid.height;
     if (l.bfc.lowest()) |low| flow_end = @max(flow_end, low);
     // What overflows the blocks in it is in the columns too.
     flow_end = @max(flow_end, lowestIn(box, 0));
@@ -180,7 +180,7 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
         if (b.slack == 0) continue;
         const room_end = b.end +| b.slack;
         b.open_end = true;
-        for (all[i + 1 ..]) |o| {
+        for (all[i +| 1 ..]) |o| {
             if (o.end > room_end) break;
             if (o.end == room_end and o.slack == 0) b.open_end = false;
         }
@@ -218,23 +218,23 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
         const spanner: ?*Box = if (next < spanners.len) spanners.items()[next] else null;
         // Where it is as the struts so far left it.
         const sp_y = if (spanner) |sp| downIn(box, sp) else 0;
-        const to = if (spanner) |sp| sp_y - sp.margin[top] else flow_end + set.shift;
-        const left_room: ?i32 = if (known) |k| @max(0, y0 + k - shown) else if (most) |m| @max(0, y0 + m - shown) else null;
+        const to = if (spanner) |sp| sp_y -| sp.margin[top] else flow_end +| set.shift;
+        const left_room: ?i32 = if (known) |k| @max(0, y0 +| k -| shown) else if (most) |m| @max(0, y0 +| m -| shown) else null;
         // Filled where the height or the most it may be is given: as
         // high as the columns' content then where only the most is.
         const fill: Fill = if (spanner != null or st.columns.fill != .auto or left_room == null) .balance else if (known != null) .given else .most;
         // The last row reaches to the content box's end where its height
         // is given: its rules do (Multi-column Layout 1's 4.2).
         const stretch = spanner == null and known != null;
-        shown += try set.lay(from, @max(from, to), shown, left_room, fill, stretch);
+        shown +|= try set.lay(from, @max(from, to), shown, left_room, fill, stretch);
         const sp = spanner orelse break;
         // Where the set's struts have pushed it.
-        const sp_top = @max(from, downIn(box, sp) - sp.margin[top]);
-        const sp_bottom = @max(sp_top, downIn(box, sp) + sp.height + sp.margin[bottom]);
-        try pieces.append(l.memory, .{ .top = sp_top, .bottom = sp_bottom, .dx = 0, .dy = shown - sp_top, .left = x0, .width = room });
-        shown += sp_bottom - sp_top;
+        const sp_top = @max(from, downIn(box, sp) -| sp.margin[top]);
+        const sp_bottom = @max(sp_top, downIn(box, sp) +| sp.height +| sp.margin[bottom]);
+        try pieces.append(l.memory, .{ .top = sp_top, .bottom = sp_bottom, .dx = 0, .dy = shown -| sp_top, .left = x0, .width = room });
+        shown +|= sp_bottom -| sp_top;
         from = sp_bottom;
-        next += 1;
+        next +|= 1;
     }
 
     const kept = l.pool.create(box_mod.Multicol) orelse return error.OutOfMemory;
@@ -249,8 +249,8 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
     }
     box.multicol = kept;
     // Its last line's baseline where it is shown.
-    if (box.last_baseline) |b| box.last_baseline = b + box_mod.shiftOf(kept, 0, b)[1];
-    return .{ .height = shown - y0, .empty = false };
+    if (box.last_baseline) |b| box.last_baseline = b +| box_mod.shiftOf(kept, 0, b)[1];
+    return .{ .height = shown -| y0, .empty = false };
 }
 
 fn endsBefore(_: void, a: Break, b: Break) bool {
@@ -263,15 +263,15 @@ fn endsBefore(_: void, a: Break, b: Break) bool {
 fn lowestIn(box: *const Box, oy: i32) i32 {
     var low: i32 = std.math.minInt(i32);
     if (box.lines) |ls| {
-        const cy = oy + box.border[top] + box.padding[top];
-        for (ls.lines) |ln| low = @max(low, cy + ln.top + ln.height);
+        const cy = oy +| box.border[top] +| box.padding[top];
+        for (ls.lines) |ln| low = @max(low, cy +| ln.top +| ln.height);
         return low;
     }
     var child = box.first;
     while (child) |c| : (child = c.next) {
         if (c.kind != .block or c.out != .none or c.flags.clamped) continue;
-        low = @max(low, oy + c.y + c.height);
-        if (breakable(c)) low = @max(low, lowestIn(c, oy + c.y));
+        low = @max(low, oy +| c.y +| c.height);
+        if (breakable(c)) low = @max(low, lowestIn(c, oy +| c.y));
     }
     return low;
 }
@@ -297,18 +297,18 @@ fn floatsIn(l: *Layout, list: *List(Floated), box: *const Box, oy: i32, avoid: b
             else => {},
         }
         if (c.out.floats()) {
-            var f = Floated{ .top = oy + c.y - c.margin[top], .bottom = oy + c.y + c.height + c.margin[bottom] };
+            var f = Floated{ .top = oy +| c.y -| c.margin[top], .bottom = oy +| c.y +| c.height +| c.margin[bottom] };
             const whole = avoid or avoidsInside(c.style.columns.break_inside);
             const monolithic = c.flags.replaced or c.flags.clips or c.flags.multicol or c.part != .none or c.field != .none or
                 box_mod.holdsItems(c) or box_mod.containOf(c) & css.CSSCN_SIZE != 0;
             if (!whole and !monolithic and c.first == null and c.lines == null) {
-                f.content = oy + c.y + c.border[top] + c.padding[top];
-                f.room = @max(0, c.height - c.border[top] - c.padding[top] - c.border[bottom] - c.padding[bottom]);
+                f.content = oy +| c.y +| c.border[top] +| c.padding[top];
+                f.room = @max(0, c.height -| c.border[top] -| c.padding[top] -| c.border[bottom] -| c.padding[bottom]);
             }
             try list.append(l.memory, f);
             continue;
         }
-        if (breakable(c)) try floatsIn(l, list, c, oy + c.y, avoid or avoidsInside(c.style.columns.break_inside));
+        if (breakable(c)) try floatsIn(l, list, c, oy +| c.y, avoid or avoidsInside(c.style.columns.break_inside));
     }
 }
 
@@ -333,7 +333,7 @@ fn downIn(container: *const Box, b: *const Box) i32 {
     var at: ?*const Box = b;
     while (at) |x| : (at = x.parent) {
         if (x == container) break;
-        if (x.kind != .@"inline") y += x.y;
+        if (x.kind != .@"inline") y +|= x.y;
     }
     return y;
 }
@@ -365,8 +365,8 @@ const Set = struct {
         if (to <= from) return 0;
         const l = s.l;
         // As the flow was laid out first.
-        const os = from - s.shift;
-        const oe = to - s.shift;
+        const os = from -| s.shift;
+        const oe = to -| s.shift;
         const own = within(s.breaks, os, oe);
         var h: i32 = undefined;
         if (fill != .balance) {
@@ -385,21 +385,21 @@ const Set = struct {
         // As high as the columns' content is, where filled to the most.
         var used: i32 = 0;
         for (cuts.items()) |c| {
-            const end_now = c.end + s.shift;
-            const start_now = c.start + s.shift;
-            used = @max(used, @min(h, end_now - t));
-            const next = @max(t + h, end_now);
-            const d = next - start_now;
+            const end_now = c.end +| s.shift;
+            const start_now = c.start +| s.shift;
+            used = @max(used, @min(h, end_now -| t));
+            const next = @max(t +| h, end_now);
+            const d = next -| start_now;
             if (d != 0) {
                 push(s.box, start_now, d);
-                s.shift += d;
+                s.shift +|= d;
             }
             try s.column(k_col, t, next, shown);
             t = next;
-            k_col += 1;
+            k_col +|= 1;
         }
-        try s.column(k_col, t, oe + s.shift, shown);
-        used = @max(used, @min(h, oe + s.shift - t));
+        try s.column(k_col, t, oe +| s.shift, shown);
+        used = @max(used, @min(h, oe +| s.shift -| t));
         if (fill == .most) h = @max(1, used);
         // The rules between two columns.
         const st = s.box.style.columns;
@@ -407,9 +407,9 @@ const Set = struct {
             const w = seam.fromPx(st.rule_width);
             const rule_h = if (stretch and left_room != null) @max(h, left_room.?) else h;
             var k: u32 = 0;
-            while (k < k_col) : (k += 1) {
-                const middle = s.columnLeft(k) + if (s.rtl) -@divTrunc(s.shape.gap, 2) else s.shape.width + @divTrunc(s.shape.gap, 2);
-                try s.rules.append(l.memory, .{ .x = middle - @divTrunc(w, 2), .y = shown, .width = w, .height = rule_h });
+            while (k < k_col) : (k +|= 1) {
+                const middle = s.columnLeft(k) +| if (s.rtl) -@divTrunc(s.shape.gap, 2) else s.shape.width +| @divTrunc(s.shape.gap, 2);
+                try s.rules.append(l.memory, .{ .x = middle -| @divTrunc(w, 2), .y = shown, .width = w, .height = rule_h });
             }
         }
         return h;
@@ -417,9 +417,9 @@ const Set = struct {
 
     /// Where column `k` begins across the container's border box.
     fn columnLeft(s: *const Set, k: u32) i32 {
-        const step: i64 = @as(i64, s.shape.width) + s.shape.gap;
-        const along: i64 = step * k;
-        const x: i64 = if (s.rtl) @as(i64, s.x0) + s.room - s.shape.width - along else @as(i64, s.x0) + along;
+        const step: i64 = @as(i64, s.shape.width) +| s.shape.gap;
+        const along: i64 = step *| k;
+        const x: i64 = if (s.rtl) @as(i64, s.x0) +| s.room -| s.shape.width -| along else @as(i64, s.x0) +| along;
         return @intCast(std.math.clamp(x, std.math.minInt(i32) / 4, std.math.maxInt(i32) / 4));
     }
 
@@ -431,10 +431,10 @@ const Set = struct {
         try s.pieces.append(s.l.memory, .{
             .top = from,
             .bottom = @max(from, to),
-            .dx = x - s.x0,
-            .dy = shown - from,
-            .left = x - half,
-            .width = s.shape.width + 2 * half,
+            .dx = x -| s.x0,
+            .dy = shown -| from,
+            .left = x -| half,
+            .width = s.shape.width +| 2 *| half,
         });
     }
 };
@@ -442,9 +442,9 @@ const Set = struct {
 /// The breaks between `from` and `to`, of those sorted by where they end.
 fn within(breaks: []const Break, from: i32, to: i32) []const Break {
     var a: usize = 0;
-    while (a < breaks.len and breaks[a].end +| breaks[a].slack <= from) a += 1;
+    while (a < breaks.len and breaks[a].end +| breaks[a].slack <= from) a +|= 1;
     var b = a;
-    while (b < breaks.len and breaks[b].end < to) b += 1;
+    while (b < breaks.len and breaks[b].end < to) b +|= 1;
     return breaks[a..b];
 }
 
@@ -455,13 +455,13 @@ fn within(breaks: []const Break, from: i32, to: i32) []const Break {
 /// piece that may not break; then grown by the least a column lacks for
 /// what it breaks, until the flow fits them.
 fn balance(breaks: []const Break, from: i32, to: i32, count: u32) Error!i32 {
-    const total = to - from;
+    const total = to -| from;
     if (total <= 0) return 0;
     const forced = try cutsOf(breaks, from, to, total, null, undefined, true, null);
     const goal: u32 = @max(count, forced);
     var h = @max(sharedOf(breaks, from, to, goal), tallestOf(breaks, from, to));
     var pass: u32 = 0;
-    while (pass < most_passes and h < total) : (pass += 1) {
+    while (pass < most_passes and h < total) : (pass +|= 1) {
         var short: i32 = std.math.maxInt(i32);
         if (try cutsOf(breaks, from, to, h, null, undefined, true, &short) <= goal) return h;
         if (short == std.math.maxInt(i32)) break;
@@ -472,8 +472,8 @@ fn balance(breaks: []const Break, from: i32, to: i32, count: u32) Error!i32 {
     var lo = h;
     var hi = total;
     while (lo < hi) {
-        const mid = lo + @divTrunc(hi - lo, 2);
-        if (try cutsOf(breaks, from, to, mid, null, undefined, true, null) <= goal) hi = mid else lo = mid + 1;
+        const mid = lo +| @divTrunc(hi -| lo, 2);
+        if (try cutsOf(breaks, from, to, mid, null, undefined, true, null) <= goal) hi = mid else lo = mid +| 1;
     }
     return hi;
 }
@@ -486,10 +486,10 @@ const most_passes = 32;
 /// `ContentRuns`).
 fn sharedOf(breaks: []const Break, from: i32, to: i32, goal: u32) i32 {
     var lo: i32 = 1;
-    var hi: i32 = @max(1, to - from);
+    var hi: i32 = @max(1, to -| from);
     while (lo < hi) {
-        const mid = lo + @divTrunc(hi - lo, 2);
-        if (runsIn(breaks, from, to, mid) <= goal) hi = mid else lo = mid + 1;
+        const mid = lo +| @divTrunc(hi -| lo, 2);
+        if (runsIn(breaks, from, to, mid) <= goal) hi = mid else lo = mid +| 1;
     }
     return hi;
 }
@@ -501,10 +501,10 @@ fn runsIn(breaks: []const Break, from: i32, to: i32, h: i32) u64 {
     var start = from;
     for (breaks) |b| {
         if (!b.forced or b.end < start) continue;
-        n += @intCast(@max(1, std.math.divCeil(i32, b.end - start, h) catch 1));
+        n +|= @intCast(@max(1, std.math.divCeil(i32, b.end -| start, h) catch 1));
         start = b.start;
     }
-    n += @intCast(@max(1, std.math.divCeil(i32, @max(0, to - start), h) catch 1));
+    n +|= @intCast(@max(1, std.math.divCeil(i32, @max(0, to -| start), h) catch 1));
     return n;
 }
 
@@ -515,10 +515,10 @@ fn tallestOf(breaks: []const Break, from: i32, to: i32) i32 {
     var start = from;
     for (breaks) |b| {
         if (b.avoid) continue;
-        most = @max(most, b.end - start);
+        most = @max(most, b.end -| start);
         start = @max(start, b.start +| b.slack);
     }
-    return @max(most, to - start);
+    return @max(most, to -| start);
 }
 
 /// How many columns `h` high the flow from `from` to `to` takes, each
@@ -532,7 +532,7 @@ fn cutsOf(breaks: []const Break, from: i32, to: i32, h: i32, out: ?*List(Cut), m
     var n: u32 = 1;
     var i: usize = 0;
     while (true) {
-        while (i < breaks.len and breaks[i].end +| breaks[i].slack <= s) i += 1;
+        while (i < breaks.len and breaks[i].end +| breaks[i].slack <= s) i +|= 1;
         var forced: ?usize = null;
         var best: ?usize = null;
         var avoided: ?usize = null;
@@ -544,7 +544,7 @@ fn cutsOf(breaks: []const Break, from: i32, to: i32, h: i32, out: ?*List(Cut), m
         // The end of the room the column ends in.
         var inside: ?i32 = null;
         var j = i;
-        while (j < breaks.len) : (j += 1) {
+        while (j < breaks.len) : (j +|= 1) {
             const b = breaks[j];
             if (b.slack > 0) {
                 // Inside the room only: at its edges the breaks before
@@ -580,7 +580,7 @@ fn cutsOf(breaks: []const Break, from: i32, to: i32, h: i32, out: ?*List(Cut), m
         if (short) |sh| {
             if (forced == null and to > s +| h) {
                 const limit = s +| h;
-                const need = if (inside) |e| e - limit else if (over) |o| breaks[o].end - limit else to - limit;
+                const need = if (inside) |e| e -| limit else if (over) |o| breaks[o].end -| limit else to -| limit;
                 if (need > 0) sh.* = @min(sh.*, need);
             }
         }
@@ -604,10 +604,10 @@ fn cutsOf(breaks: []const Break, from: i32, to: i32, h: i32, out: ?*List(Cut), m
         }
         if (out) |list| try list.append(memory, cut);
         s = cut.start;
-        n += 1;
+        n +|= 1;
         // A block's room may hold a break again further down.
-        i = if (b.slack > 0) take else take + 1;
-        if (n >= never - 1) return never;
+        i = if (b.slack > 0) take else take +| 1;
+        if (n >= never -| 1) return never;
     }
 }
 
@@ -618,11 +618,11 @@ fn cutsOf(breaks: []const Break, from: i32, to: i32, h: i32, out: ?*List(Cut), m
 /// in it.
 fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool) Error!void {
     if (box.lines) |ls| {
-        const cy = oy + box.border[top] + box.padding[top];
+        const cy = oy +| box.border[top] +| box.padding[top];
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
         var real: u32 = 0;
         for (shown) |ln| {
-            if (ln.height > 0) real += 1;
+            if (ln.height > 0) real +|= 1;
         }
         const c = box.style.columns;
         var prev: ?box_mod.Line = null;
@@ -630,16 +630,16 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool
         for (shown) |ln| {
             if (ln.height <= 0) continue;
             if (prev) |p| try list.append(l.memory, .{
-                .end = cy + p.top + p.height,
-                .start = cy + ln.top,
-                .avoid = avoid or index < c.orphans or real - index < c.widows,
+                .end = cy +| p.top +| p.height,
+                .start = cy +| ln.top,
+                .avoid = avoid or index < c.orphans or real -| index < c.widows,
             });
             prev = ln;
-            index += 1;
+            index +|= 1;
         }
         // Its room below its last line, or all of it where its lines
         // take no height.
-        if (!box.flags.multicol) try roomOf(l, list, box, oy, if (prev) |p| cy + p.top + p.height else cy, avoid);
+        if (!box.flags.multicol) try roomOf(l, list, box, oy, if (prev) |p| cy +| p.top +| p.height else cy, avoid);
         return;
     }
     var prev: ?*const Box = null;
@@ -655,18 +655,18 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool
         if (prev) |a| {
             const forced = forcesAfter(a) or forcesBefore(c);
             try list.append(l.memory, .{
-                .end = oy + a.y + a.height,
-                .start = oy + c.y - if (forced) c.margin[top] else 0,
+                .end = oy +| a.y +| a.height,
+                .start = oy +| c.y -| if (forced) c.margin[top] else 0,
                 .forced = forced,
                 .avoid = avoid or avoids(a.style.columns.break_after) or avoids(c.style.columns.break_before),
             });
         }
-        if (breakable(c)) try collect(l, list, c, oy + c.y, avoid or avoidsInside(c.style.columns.break_inside));
+        if (breakable(c)) try collect(l, list, c, oy +| c.y, avoid or avoidsInside(c.style.columns.break_inside));
         prev = c;
     }
     // The multi-column container's own height is not yet known.
     if (box.flags.multicol) return;
-    const end = if (last) |a| oy + a.y + a.height else oy + box.border[top] + box.padding[top];
+    const end = if (last) |a| oy +| a.y +| a.height else oy +| box.border[top] +| box.padding[top];
     try roomOf(l, list, box, oy, end, avoid);
 }
 
@@ -674,9 +674,9 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool
 /// which ends at `end` - to its content box's end: a break may be
 /// anywhere in it.
 fn roomOf(l: *Layout, list: *List(Break), box: *const Box, oy: i32, end: i32, avoid: bool) Error!void {
-    const content_end = oy + box.height - box.border[bottom] - box.padding[bottom];
+    const content_end = oy +| box.height -| box.border[bottom] -| box.padding[bottom];
     if (content_end <= end) return;
-    try list.append(l.memory, .{ .end = end, .start = end, .avoid = avoid, .slack = content_end - end });
+    try list.append(l.memory, .{ .end = end, .start = end, .avoid = avoid, .slack = content_end -| end });
 }
 
 /// A box in the flow the flow may break inside: a block not monolithic
@@ -730,9 +730,9 @@ fn forcesAfter(c: *const Box) bool {
 /// and the boxes `at` is inside grown by it: a strut.
 fn push(box: *Box, at: i32, d: i32) void {
     if (box.lines) |ls| {
-        const cy = box.border[top] + box.padding[top];
+        const cy = box.border[top] +| box.padding[top];
         for (ls.lines) |*ln| {
-            if (cy + ln.top >= at) ln.top += d;
+            if (cy +| ln.top >= at) ln.top +|= d;
         }
     }
     pushIn(box, at, d);
@@ -752,10 +752,10 @@ fn pushIn(parent: *Box, at: i32, d: i32) void {
             else => {},
         }
         if (c.y >= at) {
-            c.y += d;
-        } else if (c.y + c.height > at and breakable(c)) {
-            push(c, at - c.y, d);
-            c.height += d;
+            c.y +|= d;
+        } else if (c.y +| c.height > at and breakable(c)) {
+            push(c, at -| c.y, d);
+            c.height +|= d;
         }
     }
 }

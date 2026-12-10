@@ -42,7 +42,8 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # and reftests. Row 17, vertical and East Asian text: css-writing-modes'
 # and css-ruby's parsing tests and reftests. Row 19, shadow trees from
 # markup: css-shadow's reftests (css-scoping's and css-shadow-parts'
-# before WPT joined them) and shadow-dom's.
+# before WPT joined them) and shadow-dom's. Row 20, MathML: mathml's
+# reftests (the fonts of their MATH tables are in /fonts/math/).
 paths="
 /LICENSE.md
 /css/support/
@@ -136,6 +137,7 @@ paths="
 /css/css-ruby/
 /css/css-shadow/
 /shadow-dom/
+/mathml/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

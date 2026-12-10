@@ -35,7 +35,12 @@ The settings are on ten pages, under tabs:
 - **Fonts:** the fonts of the screens, the windows, the consoles and the
   desktop's icons, and under them the two a document is read in - its
   text, and the code in it, which is also what a plain text file is
-  shown in. MultiView reads a Markdown file in them.
+  shown in. MultiView reads a Markdown file in them. Below them the
+  families a character no font of a text has is looked for in, and the
+  families a document's generic fonts are drawn in - a serif, a
+  sans-serif, a fixed-width, a handwriting, a decorative font and one
+  of mathematics, which a web page's formulas are set in (`math.font`,
+  STIX Two Math, when left empty).
 - **Desktop:** the desktop's ground - one colour, or two shaded from top
   to bottom - a picture over it and how it is placed, how large icons are
   shown, whether an icon that is moved snaps into the nearest free cell

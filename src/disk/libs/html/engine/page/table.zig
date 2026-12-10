@@ -59,6 +59,8 @@
 //! `caption-side` says, as wide as the table. The table's baseline is
 //! its first row's: that of its cells on the baseline that have a line,
 //! else the bottom of a cell's content, else its top (Blink's).
+//! A MathML table's (`<mtable>`, since 1.53) is its middle on the math
+//! axis of its font.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -70,6 +72,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
 const hints = @import("hints.zig");
+const math_layout = @import("math/layout.zig");
 
 const Box = box_mod.Box;
 const Border = box_mod.Border;
@@ -84,7 +87,7 @@ const left = box_mod.left;
 const most_columns: u32 = 10000;
 /// What a width that grows without end is held to: a table whose
 /// percentages add up to all of it (Blink's `kTableMaxInlineSize`).
-pub const most_width: i32 = 1000000 * seam.unit;
+pub const most_width: i32 = 1000000 *| seam.unit;
 
 const Column = struct {
     /// Its least and greatest widths; null where nothing has said them.
@@ -124,7 +127,7 @@ const Column = struct {
     /// Its percentage of `whole`, with its cells' borders and paddings,
     /// its least width at least.
     fn percentOf(c: Column, whole: i32) i32 {
-        return @max(c.least(), flow.percentOf(c.percent.?, whole) + c.percent_bp);
+        return @max(c.least(), flow.percentOf(c.percent.?, whole) +| c.percent_bp);
     }
 
     /// A cell's widths taken in: Blink's `Column::Encompass`.
@@ -180,7 +183,7 @@ const Row = struct {
 /// Where a row's baseline is in its table: its cells' on it, else the
 /// bottom of a cell's content, else its top.
 fn rowBaseline(r: Row) i32 {
-    return r.y + (r.baseline orelse if (r.fallback) |f| @max(0, r.height - f) else 0);
+    return r.y +| (r.baseline orelse if (r.fallback) |f| @max(0, r.height -| f) else 0);
 }
 
 const Slot = struct {
@@ -258,7 +261,7 @@ fn colourOf(style: *const css.Style, c: css.Colour) u32 {
 /// The part of a collapsed border of width `w` above or left of its
 /// line, and below or right of it.
 fn upper(w: i32) i32 {
-    return w - @divTrunc(w, 2);
+    return w -| @divTrunc(w, 2);
 }
 
 fn lower(w: i32) i32 {
@@ -267,20 +270,22 @@ fn lower(w: i32) i32 {
 
 fn mulDiv(a: i32, b: i32, c: i32) i32 {
     if (c == 0) return 0;
-    const q = @divTrunc(@as(i64, a) * b, c);
+    const q = @divTrunc(@as(i64, a) *| b, c);
     return @intCast(std.math.clamp(q, -@as(i64, most_width), @as(i64, most_width)));
 }
 
 /// A cell's `colspan` and `rowspan` (HTML's; 0 rows for to the end of
-/// its row group); 1 and 1 for any other cell.
+/// its row group) - an `<mtd>`'s `columnspan` and `rowspan`, read as
+/// Chrome reads a `<td>`'s (since 1.53) -; 1 and 1 for any other cell.
 fn spanOf(cell: *const Box) [2]u32 {
     if (cell.flags.anonymous or cell.pseudo != .none) return .{ 1, 1 };
     const node = cell.node orelse return .{ 1, 1 };
     const tag = tree.tagIn(node);
-    if (tag != .td and tag != .th) return .{ 1, 1 };
+    const mtd = tree.isNamed(node, tree.NS_MATHML, "mtd");
+    if (tag != .td and tag != .th and !mtd) return .{ 1, 1 };
     var columns: u32 = 1;
     var rows: u32 = 1;
-    if (tree.attributeValue(node, "colspan")) |v| {
+    if (tree.attributeValue(node, if (mtd) "columnspan" else "colspan")) |v| {
         if (hints.nonNegative(v)) |n| columns = if (n == 0) 1 else @min(n, 1000);
     }
     if (tree.attributeValue(node, "rowspan")) |v| {
@@ -306,7 +311,7 @@ fn fixedOf(l: *Layout, size: css.Size, bp: i32, box_sizing: css.BoxSizing) ?i32 
     if (size.kind != .length_percentage) return null;
     if (size.value.kind != .length) return null;
     const v = l.length(size.value, 0);
-    return if (box_sizing == .border_box) @max(v, bp) else v + bp;
+    return if (box_sizing == .border_box) @max(v, bp) else v +| bp;
 }
 
 fn percentIn(size: css.Size) ?f32 {
@@ -445,9 +450,9 @@ const Grid = struct {
             var count: u32 = 0;
             var r = group.first;
             while (r) |x| : (r = x.next) {
-                if (x.part == .row) count += 1;
+                if (x.part == .row) count +|= 1;
             }
-            const end_row = row_index + count;
+            const end_row = row_index +| count;
             r = group.first;
             while (r) |row| : (r = row.next) {
                 if (row.part != .row) continue;
@@ -456,20 +461,20 @@ const Grid = struct {
                 var cell = row.first;
                 while (cell) |x| : (cell = x.next) {
                     if (x.part != .cell) continue;
-                    while (col < held.len and held.items()[col] > row_index) col += 1;
-                    if (col >= most_columns) col = most_columns - 1;
+                    while (col < held.len and held.items()[col] > row_index) col +|= 1;
+                    if (col >= most_columns) col = most_columns -| 1;
                     const span = spanOf(x);
-                    const columns = @min(span[0], most_columns - col);
-                    var rows = if (span[1] == 0) end_row - row_index else @min(span[1], end_row - row_index);
+                    const columns = @min(span[0], most_columns -| col);
+                    var rows = if (span[1] == 0) end_row -| row_index else @min(span[1], end_row -| row_index);
                     if (rows == 0) rows = 1;
-                    while (held.len < col + columns) try held.append(m, 0);
-                    for (held.items()[col..][0..columns]) |*h| h.* = @max(h.*, row_index + rows);
+                    while (held.len < col +| columns) try held.append(m, 0);
+                    for (held.items()[col..][0..columns]) |*h| h.* = @max(h.*, row_index +| rows);
                     try g.cells.append(m, .{ .box = x, .row = row_index, .column = col, .rows = rows, .columns = columns });
                     x.cell = .{ .row = row_index, .column = col, .rows = rows, .columns = columns };
                     if (rows > 1) g.rows.items()[row_index].rowspan_start = true;
-                    col += columns;
+                    col +|= columns;
                 }
-                row_index += 1;
+                row_index +|= 1;
             }
         }
         while (g.columns.len < held.len) try g.columns.append(m, .{ .mergeable = !g.fixed });
@@ -480,7 +485,7 @@ const Grid = struct {
         // and `EnsureDistributableColumnExists`) -; those past the
         // cells' that take none are no columns.
         for (g.cells.items()) |s| {
-            const span = cols[s.column..][0..@min(s.columns, cols.len - s.column)];
+            const span = cols[s.column..][0..@min(s.columns, cols.len -| s.column)];
             var which: usize = 0;
             if (span.len > 1) {
                 for (span, 0..) |c_, k| {
@@ -493,7 +498,7 @@ const Grid = struct {
             span[which].mergeable = false;
         }
         var count = g.columns.len;
-        while (count > held.len and cols[count - 1].mergeable) count -= 1;
+        while (count > held.len and cols[count -| 1].mergeable) count -|= 1;
         g.columns.len = count;
     }
 
@@ -516,7 +521,7 @@ const Grid = struct {
         }
         column.mergeable = !g.fixed and (column.max orelse 0) == 0;
         var i: u32 = 0;
-        while (i < span and g.columns.len < most_columns) : (i += 1) try g.columns.append(m, column);
+        while (i < span and g.columns.len < most_columns) : (i +|= 1) try g.columns.append(m, column);
     }
 
     /// The edges of the table box and its cells that do not depend on
@@ -532,11 +537,11 @@ const Grid = struct {
     // --- collapsed borders ------------------------------------------
 
     fn acrossAt(g: *Grid, r: u32, c: u32) *Candidate {
-        return &g.across[r * g.columnCount() + c];
+        return &g.across[r *| g.columnCount() +| c];
     }
 
     fn downAt(g: *Grid, r: u32, c: u32) *Candidate {
-        return &g.down[r * (g.columnCount() + 1) + c];
+        return &g.down[r *| (g.columnCount() +| 1) +| c];
     }
 
     fn take(edge: *Candidate, c: Candidate) void {
@@ -548,9 +553,9 @@ const Grid = struct {
         const m = g.l.memory;
         const cols = g.columnCount();
         const rows = g.rowCount();
-        g.across = m.alloc(Candidate, (rows + 1) * cols) orelse return error.OutOfMemory;
+        g.across = m.alloc(Candidate, (rows +| 1) *| cols) orelse return error.OutOfMemory;
         @memset(g.across, .{});
-        g.down = m.alloc(Candidate, rows * (cols + 1)) orelse return error.OutOfMemory;
+        g.down = m.alloc(Candidate, rows *| (cols +| 1)) orelse return error.OutOfMemory;
         @memset(g.down, .{});
         if (cols == 0 or rows == 0) return;
         const t = g.table;
@@ -568,44 +573,44 @@ const Grid = struct {
         while (c < cols) {
             const column = g.columns.items()[c];
             if (column.group) |group| {
-                var end = c + 1;
-                while (end < cols and g.columns.items()[end].group == group) end += 1;
+                var end = c +| 1;
+                while (end < cols and g.columns.items()[end].group == group) end +|= 1;
                 g.columnSides(group, c, end, 1);
                 c = end;
-            } else c += 1;
+            } else c +|= 1;
         }
         for (g.columns.items(), 0..) |column, i| {
-            if (column.box) |box| g.columnSides(box, @intCast(i), @intCast(i + 1), 2);
+            if (column.box) |box| g.columnSides(box, @intCast(i), @intCast(i +| 1), 2);
         }
         // The row groups' and the rows'.
         var r: u32 = 0;
         while (r < rows) {
             const group = g.rows.items()[r].group;
-            var end = r + 1;
-            while (end < rows and g.rows.items()[end].group == group) end += 1;
+            var end = r +| 1;
+            while (end < rows and g.rows.items()[end].group == group) end +|= 1;
             g.rowSides(group, r, end, 3);
             r = end;
         }
-        for (g.rows.items(), 0..) |row, i| g.rowSides(row.box, @intCast(i), @intCast(i + 1), 4);
+        for (g.rows.items(), 0..) |row, i| g.rowSides(row.box, @intCast(i), @intCast(i +| 1), 4);
         // The cells'.
         for (g.cells.items()) |s| {
             const box = s.box;
-            for (s.column..s.column + s.columns) |x| {
+            for (s.column..s.column +| s.columns) |x| {
                 take(g.acrossAt(s.row, @intCast(x)), candidateOf(box, top, 5));
-                take(g.acrossAt(s.row + s.rows, @intCast(x)), candidateOf(box, bottom, 5));
+                take(g.acrossAt(s.row +| s.rows, @intCast(x)), candidateOf(box, bottom, 5));
             }
-            for (s.row..s.row + s.rows) |y| {
+            for (s.row..s.row +| s.rows) |y| {
                 take(g.downAt(@intCast(y), s.column), candidateOf(box, left, 5));
-                take(g.downAt(@intCast(y), s.column + s.columns), candidateOf(box, right, 5));
+                take(g.downAt(@intCast(y), s.column +| s.columns), candidateOf(box, right, 5));
             }
         }
         // None inside a cell that spans.
         for (g.cells.items()) |s| {
-            for (s.row + 1..s.row + s.rows) |y| {
-                for (s.column..s.column + s.columns) |x| g.acrossAt(@intCast(y), @intCast(x)).* = .{ .style = .hidden };
+            for (s.row +| 1..s.row +| s.rows) |y| {
+                for (s.column..s.column +| s.columns) |x| g.acrossAt(@intCast(y), @intCast(x)).* = .{ .style = .hidden };
             }
-            for (s.row..s.row + s.rows) |y| {
-                for (s.column + 1..s.column + s.columns) |x| g.downAt(@intCast(y), @intCast(x)).* = .{ .style = .hidden };
+            for (s.row..s.row +| s.rows) |y| {
+                for (s.column +| 1..s.column +| s.columns) |x| g.downAt(@intCast(y), @intCast(x)).* = .{ .style = .hidden };
             }
         }
         // What the table and the cells keep of them.
@@ -618,13 +623,13 @@ const Grid = struct {
         t.border = .{ most_top, lower(g.downAt(0, cols).width), most_bottom, upper(g.downAt(0, 0).width) };
         for (g.cells.items()) |s| {
             var b: box_mod.Sides = .{ 0, 0, 0, 0 };
-            for (s.column..s.column + s.columns) |x| {
+            for (s.column..s.column +| s.columns) |x| {
                 b[top] = @max(b[top], lower(g.acrossAt(s.row, @intCast(x)).width));
-                b[bottom] = @max(b[bottom], upper(g.acrossAt(s.row + s.rows, @intCast(x)).width));
+                b[bottom] = @max(b[bottom], upper(g.acrossAt(s.row +| s.rows, @intCast(x)).width));
             }
-            for (s.row..s.row + s.rows) |y| {
+            for (s.row..s.row +| s.rows) |y| {
                 b[left] = @max(b[left], lower(g.downAt(@intCast(y), s.column).width));
-                b[right] = @max(b[right], upper(g.downAt(@intCast(y), s.column + s.columns).width));
+                b[right] = @max(b[right], upper(g.downAt(@intCast(y), s.column +| s.columns).width));
             }
             s.box.cell.border = b;
             s.box.border = b;
@@ -661,14 +666,14 @@ const Grid = struct {
     /// alone (a percentage is of a width not known yet).
     fn cellEdges(g: *Grid, cell: *const Box) i32 {
         var v: i32 = 0;
-        if (cell.flags.anonymous) return if (g.collapse) cell.cell.border[left] + cell.cell.border[right] else 0;
+        if (cell.flags.anonymous) return if (g.collapse) cell.cell.border[left] +| cell.cell.border[right] else 0;
         const e = cell.style.edges;
         for ([_]usize{ left, right }) |side| {
-            if (e.padding[side].kind == .length) v += seam.fromPx(e.padding[side].px);
+            if (e.padding[side].kind == .length) v +|= seam.fromPx(e.padding[side].px);
             if (g.collapse) {
-                v += cell.cell.border[side];
+                v +|= cell.cell.border[side];
             } else if (e.border_style[side] != .none and e.border_style[side] != .hidden) {
-                v += seam.fromPx(e.border_width[side]);
+                v +|= seam.fromPx(e.border_width[side]);
             }
         }
         return v;
@@ -681,7 +686,7 @@ const Grid = struct {
         if (cell.flags.anonymous) {
             if (g.fixed) return .{};
             const s = try flow.intrinsic(l, cell);
-            return .{ .min = s.min + bp, .max = @max(s.min, s.max) + bp };
+            return .{ .min = s.min +| bp, .max = @max(s.min, s.max) +| bp };
         }
         const st = cell.style.box;
         const given = fixedOf(l, st.width, bp, st.box_sizing);
@@ -692,7 +697,7 @@ const Grid = struct {
         if (!g.fixed) content = try flow.intrinsic(l, cell);
         var min: i32 = 0;
         if (!g.fixed) {
-            min = @max(content.min + bp, least orelse 0);
+            min = @max(content.min +| bp, least orelse 0);
             // The quirk of a cell that does not wrap: its width its
             // least.
             if (given != null and l.quirks) {
@@ -701,7 +706,7 @@ const Grid = struct {
                 }
             }
         }
-        var max = given orelse (@max(content.min, content.max) + bp);
+        var max = given orelse (@max(content.min, content.max) +| bp);
         if (most) |m| {
             max = @min(max, m);
             min = @min(min, m);
@@ -735,13 +740,13 @@ const Grid = struct {
                 const w = try g.cellWidths(s.box);
                 s.widths = w;
                 const span = s.columns;
-                const inner = g.spacing[0] * @as(i32, @intCast(span - 1));
+                const inner = g.spacing[0] *| @as(i32, @intCast(span -| 1));
                 for (cols[s.column..][0..span], 0..) |*c, k| {
                     if (c.constrained or c.percent != null) continue;
                     if (w.constrained) {
-                        const each = @divTrunc(@max(0, w.max - inner), @as(i32, @intCast(span)));
-                        const rest: i32 = @max(0, w.max - inner) - each * @as(i32, @intCast(span));
-                        const v = each + if (k + 1 == span) rest else 0;
+                        const each = @divTrunc(@max(0, w.max -| inner), @as(i32, @intCast(span)));
+                        const rest: i32 = @max(0, w.max -| inner) -| each *| @as(i32, @intCast(span));
+                        const v = each +| if (k +| 1 == span) rest else 0;
                         c.min = v;
                         c.max = v;
                         c.constrained = true;
@@ -800,17 +805,17 @@ const Grid = struct {
     /// (Blink's `DistributeColspanCellToColumnsAuto`).
     fn spread(g: *Grid, s: Slot, room: *List(i32)) Error!void {
         const all = g.columns.items();
-        const span = @min(s.columns, @as(u32, @intCast(all.len)) - s.column);
+        const span = @min(s.columns, @as(u32, @intCast(all.len)) -| s.column);
         const cols = all[s.column..][0..span];
         // The spacing between its columns that take room.
         var inner: i32 = 0;
         var first = true;
         for (cols) |c| {
             if (c.mergeable) continue;
-            if (first) first = false else inner += g.spacing[0];
+            if (first) first = false else inner +|= g.spacing[0];
         }
-        const min: i32 = @max(0, s.widths.min - inner);
-        const max: i32 = @max(0, s.widths.max - inner);
+        const min: i32 = @max(0, s.widths.min -| inner);
+        const max: i32 = @max(0, s.widths.max -| inner);
         for (cols) |*c| {
             if (c.min == null) c.min = 0;
             if (c.max == null) c.max = 0;
@@ -823,13 +828,13 @@ const Grid = struct {
             var plain_max: i32 = 0;
             for (cols) |c| {
                 if (c.mergeable) continue;
-                all_count += 1;
+                all_count +|= 1;
                 if (c.percent) |p| {
-                    percent_count += 1;
+                    percent_count +|= 1;
                     columns_percent += p;
                 } else {
-                    plain_count += 1;
-                    plain_max += c.most();
+                    plain_count +|= 1;
+                    plain_max +|= c.most();
                 }
             }
             const surplus = cell_percent - columns_percent;
@@ -865,12 +870,12 @@ const Grid = struct {
         var percent_sum: f32 = 0;
         for (g.columns.items()) |c| {
             if (c.min) |m| {
-                min += if (g.fixed and c.constrained) c.most() else m;
+                min +|= if (g.fixed and c.constrained) c.most() else m;
                 if (c.percent) |p| {
                     if (p > 0 and c.most() > 0) percent_estimate = @max(percent_estimate, estimate(c.most(), 100 / p));
-                } else plain_max += c.most();
+                } else plain_max +|= c.most();
             }
-            if (c.max) |m| max += m;
+            if (c.max) |m| max +|= m;
             if (c.percent) |p| percent_sum += p;
         }
         percent_sum = @min(percent_sum, 100);
@@ -880,14 +885,14 @@ const Grid = struct {
         max = @max(max, percent_estimate);
         max = @max(min, max);
         const around = g.outside();
-        return .{ .min = min + around, .max = @min(max, most_width) + around };
+        return .{ .min = min +| around, .max = @min(max, most_width) +| around };
     }
 
     /// What the table's width has besides its columns: its borders,
     /// paddings and spacing.
     fn outside(g: *const Grid) i32 {
         const t = g.table;
-        return t.border[left] + t.border[right] + t.padding[left] + t.padding[right] + spacingOf(g);
+        return t.border[left] +| t.border[right] +| t.padding[left] +| t.padding[right] +| spacingOf(g);
     }
 
     /// The columns' places across the table's border box for their
@@ -896,7 +901,7 @@ const Grid = struct {
     /// `ComputeLocationsFromColumns`). The table's width as they put it.
     fn place(g: *Grid, shrink: bool) i32 {
         const t = g.table;
-        var x = t.border[left] + t.padding[left] + g.spacing[0];
+        var x = t.border[left] +| t.padding[left] +| g.spacing[0];
         var first = true;
         for (g.columns.items()) |*c| {
             c.hidden = (c.mergeable and c.share == 0) or (shrink and c.collapsed);
@@ -905,12 +910,12 @@ const Grid = struct {
                 c.width = 0;
                 continue;
             }
-            if (first) first = false else x += g.spacing[0];
+            if (first) first = false else x +|= g.spacing[0];
             c.x = x;
             c.width = c.share;
-            x += c.share;
+            x +|= c.share;
         }
-        return x + g.spacing[0] + t.padding[right] + t.border[right];
+        return x +| g.spacing[0] +| t.padding[right] +| t.border[right];
     }
 
     fn anyCollapsed(g: *const Grid) bool {
@@ -923,7 +928,7 @@ const Grid = struct {
     /// The columns' widths for a table `width` wide, its border box.
     fn share(g: *Grid, width: i32) Error!void {
         const cols = g.columns.items();
-        const target: i32 = @max(0, width - g.outside());
+        const target: i32 = @max(0, width -| g.outside());
         const out = g.l.memory.alloc(i32, cols.len) orelse return error.OutOfMemory;
         defer g.l.memory.free(i32, out);
         @memset(out, 0);
@@ -956,30 +961,30 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
     for (cols) |c| {
         if (c.mergeable) continue;
         if (c.percent) |p| {
-            percent_count += 1;
+            percent_count +|= 1;
             total_percent += p;
             const v = c.percentOf(target_in);
-            guess[min_guess] += c.least();
-            guess[percent_guess] += v;
-            guess[specified_guess] += v;
-            guess[max_guess] += v;
-            increase[percent_guess] += v - c.least();
+            guess[min_guess] +|= c.least();
+            guess[percent_guess] +|= v;
+            guess[specified_guess] +|= v;
+            guess[max_guess] +|= v;
+            increase[percent_guess] +|= v -| c.least();
         } else if (c.constrained) {
-            fixed_count += 1;
-            fixed_max += c.most();
-            guess[min_guess] += c.least();
-            guess[percent_guess] += c.least();
-            guess[specified_guess] += c.most();
-            guess[max_guess] += c.most();
-            increase[specified_guess] += c.most() - c.least();
+            fixed_count +|= 1;
+            fixed_max +|= c.most();
+            guess[min_guess] +|= c.least();
+            guess[percent_guess] +|= c.least();
+            guess[specified_guess] +|= c.most();
+            guess[max_guess] +|= c.most();
+            increase[specified_guess] +|= c.most() -| c.least();
         } else {
-            auto_count += 1;
-            auto_max += c.most();
-            guess[min_guess] += c.least();
-            guess[percent_guess] += c.least();
-            guess[specified_guess] += c.least();
-            guess[max_guess] += c.most();
-            increase[max_guess] += c.most() - c.least();
+            auto_count +|= 1;
+            auto_max +|= c.most();
+            guess[min_guess] +|= c.least();
+            guess[percent_guess] +|= c.least();
+            guess[specified_guess] +|= c.least();
+            guess[max_guess] +|= c.most();
+            increase[max_guess] +|= c.most() -| c.least();
         }
     }
     const target = @max(target_in, guess[min_guess]);
@@ -997,37 +1002,37 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
             if (!c.mergeable) out[i] = c.least();
         },
         percent_guess => {
-            const room = target - guess[min_guess];
+            const room = target -| guess[min_guess];
             deficit = room;
             for (cols, 0..) |c, i| {
                 if (c.mergeable) continue;
                 if (c.percent != null) {
-                    const grows = c.percentOf(target) - c.least();
+                    const grows = c.percentOf(target) -| c.least();
                     const delta = if (increase[percent_guess] > 0) mulDiv(room, grows, increase[percent_guess]) else @divTrunc(room, percent_count);
-                    deficit -= delta;
-                    out[i] = c.least() + delta;
+                    deficit -|= delta;
+                    out[i] = c.least() +| delta;
                     last = i;
                 } else out[i] = c.least();
             }
         },
         specified_guess => {
-            const room = target - guess[percent_guess];
+            const room = target -| guess[percent_guess];
             deficit = room;
             for (cols, 0..) |c, i| {
                 if (c.mergeable) continue;
                 if (c.percent != null) {
                     out[i] = c.percentOf(target);
                 } else if (c.constrained) {
-                    const grows = c.most() - c.least();
+                    const grows = c.most() -| c.least();
                     const delta = if (increase[specified_guess] > 0) mulDiv(room, grows, increase[specified_guess]) else @divTrunc(room, fixed_count);
-                    deficit -= delta;
-                    out[i] = c.least() + delta;
+                    deficit -|= delta;
+                    out[i] = c.least() +| delta;
                     last = i;
                 } else out[i] = c.least();
             }
         },
         max_guess => {
-            const room = target - guess[specified_guess];
+            const room = target -| guess[specified_guess];
             // Exactly as wide: each column its greatest, with no
             // rounding to wrap a line.
             const exact = target == guess[max_guess];
@@ -1039,16 +1044,16 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
                 } else if (c.constrained or exact) {
                     out[i] = c.most();
                 } else {
-                    const grows = c.most() - c.least();
+                    const grows = c.most() -| c.least();
                     const delta = if (increase[max_guess] > 0) mulDiv(room, grows, increase[max_guess]) else @divTrunc(room, auto_count);
-                    deficit -= delta;
-                    out[i] = c.least() + delta;
+                    deficit -|= delta;
+                    out[i] = c.least() +| delta;
                     last = i;
                 }
             }
         },
         else => {
-            const room = target - guess[max_guess];
+            const room = target -| guess[max_guess];
             deficit = room;
             if (auto_count > 0) {
                 for (cols, 0..) |c, i| {
@@ -1059,8 +1064,8 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
                         out[i] = c.most();
                     } else {
                         const delta = if (auto_max > 0) mulDiv(room, c.most(), auto_max) else @divTrunc(room, auto_count);
-                        deficit -= delta;
-                        out[i] = c.most() + delta;
+                        deficit -|= delta;
+                        out[i] = c.most() +| delta;
                         last = i;
                     }
                 }
@@ -1071,8 +1076,8 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
                         out[i] = c.percentOf(target);
                     } else {
                         const delta = if (fixed_max > 0) mulDiv(room, c.most(), fixed_max) else @divTrunc(room, fixed_count);
-                        deficit -= delta;
-                        out[i] = c.most() + delta;
+                        deficit -|= delta;
+                        out[i] = c.most() +| delta;
                         last = i;
                     }
                 }
@@ -1081,8 +1086,8 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
                     if (c.mergeable) continue;
                     const p = c.percent orelse continue;
                     const delta = if (total_percent != 0) @as(i32, @intFromFloat(@as(f32, @floatFromInt(room)) * p / total_percent)) else @divTrunc(room, percent_count);
-                    deficit -= delta;
-                    out[i] = c.percentOf(target) + delta;
+                    deficit -|= delta;
+                    out[i] = c.percentOf(target) +| delta;
                     last = i;
                 }
             } else {
@@ -1094,7 +1099,7 @@ fn distributeAuto(target_in: i32, cols: []const Column, constrained_target: bool
         },
     }
     if (deficit != 0) {
-        if (last) |i| out[i] += deficit;
+        if (last) |i| out[i] +|= deficit;
     }
 }
 
@@ -1111,16 +1116,16 @@ fn distributeFixed(target: i32, cols: []const Column, out: []i32) void {
     var fixed_total: i32 = 0;
     for (cols) |c| {
         if (c.percent) |p| {
-            percent_count += 1;
+            percent_count +|= 1;
             total_percent += p;
-            taken += c.percentOf(target);
+            taken +|= c.percentOf(target);
         } else if (c.constrained) {
-            fixed_count += 1;
-            fixed_total += c.most();
-            taken += c.most();
-        } else auto_count += 1;
+            fixed_count +|= 1;
+            fixed_total +|= c.most();
+            taken +|= c.most();
+        } else auto_count +|= 1;
     }
-    const room: i32 = @max(0, target - taken);
+    const room: i32 = @max(0, target -| taken);
     var deficit = room;
     var last: ?usize = null;
     for (cols, 0..) |c, i| {
@@ -1128,27 +1133,27 @@ fn distributeFixed(target: i32, cols: []const Column, out: []i32) void {
             out[i] = c.percentOf(target);
             if (auto_count == 0 and fixed_count == 0 and room > 0) {
                 const delta = if (total_percent != 0) @as(i32, @intFromFloat(@as(f32, @floatFromInt(room)) * c.percent.? / total_percent)) else @divTrunc(room, percent_count);
-                out[i] += delta;
-                deficit -= delta;
+                out[i] +|= delta;
+                deficit -|= delta;
                 last = i;
             }
         } else if (c.constrained) {
             out[i] = c.most();
             if (auto_count == 0 and room > 0) {
                 const delta = if (fixed_total > 0) mulDiv(room, c.most(), fixed_total) else @divTrunc(room, fixed_count);
-                out[i] += delta;
-                deficit -= delta;
+                out[i] +|= delta;
+                deficit -|= delta;
                 last = i;
             }
         } else {
             const delta = @divTrunc(room, auto_count);
             out[i] = delta;
-            deficit -= delta;
+            deficit -|= delta;
             last = i;
         }
     }
     if (deficit != 0 and room > 0) {
-        if (last) |i| out[i] += deficit;
+        if (last) |i| out[i] +|= deficit;
     }
 }
 
@@ -1169,19 +1174,19 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
     var empty_count: i32 = 0;
     var free_empty: i32 = 0;
     for (rows, 0..) |r, i| {
-        total += r.height;
-        if (rowspan and i != 0 and r.rowspan_start) with_rowspan += 1;
-        if (r.percent != null and basis != null) percent_deficit += @max(0, flow.percentOf(r.percent.?, basis.?) - r.height);
+        total +|= r.height;
+        if (rowspan and i != 0 and r.rowspan_start) with_rowspan +|= 1;
+        if (r.percent != null and basis != null) percent_deficit +|= @max(0, flow.percentOf(r.percent.?, basis.?) -| r.height);
         if (!r.constrained and r.height != 0) {
-            free_count += 1;
-            free_total += r.height;
+            free_count +|= 1;
+            free_total +|= r.height;
         }
         if (r.height == 0) {
-            empty_count += 1;
-            if (!r.constrained) free_empty += 1;
+            empty_count +|= 1;
+            if (!r.constrained) free_empty +|= 1;
         }
     }
-    var room = want - spacing * @as(i32, @intCast(rows.len - 1)) - total;
+    var room = want -| spacing *| @as(i32, @intCast(rows.len -| 1)) -| total;
     if (room <= 0) return;
     if (with_rowspan > 0) {
         var left_over = room;
@@ -1189,11 +1194,11 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
         for (rows, 0..) |*r, i| {
             if (i == 0 or !r.rowspan_start) continue;
             const each = @divTrunc(room, with_rowspan);
-            r.height += each;
-            left_over -= each;
+            r.height +|= each;
+            left_over -|= each;
             last = i;
         }
-        if (last) |i| rows[i].height += left_over;
+        if (last) |i| rows[i].height +|= left_over;
         return;
     }
     if (percent_deficit > 0) {
@@ -1202,15 +1207,15 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
         var last: ?usize = null;
         for (rows, 0..) |*r, i| {
             const p = r.percent orelse continue;
-            const short: i32 = @max(0, flow.percentOf(p, basis.?) - r.height);
+            const short: i32 = @max(0, flow.percentOf(p, basis.?) -| r.height);
             if (short == 0) continue;
             const delta = mulDiv(give, short, percent_deficit);
-            r.height += delta;
-            given += delta;
+            r.height +|= delta;
+            given +|= delta;
             last = i;
         }
-        if (last) |i| rows[i].height += give - given;
-        room -= give;
+        if (last) |i| rows[i].height +|= give -| given;
+        room -|= give;
         if (room <= 0) return;
     }
     if (free_count > 0) {
@@ -1219,11 +1224,11 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
         for (rows, 0..) |*r, i| {
             if (r.constrained or r.height == 0) continue;
             const delta = mulDiv(room, r.height, free_total);
-            r.height += delta;
-            given += delta;
+            r.height +|= delta;
+            given +|= delta;
             last = i;
         }
-        if (last) |i| rows[i].height += room - given;
+        if (last) |i| rows[i].height +|= room -| given;
         return;
     }
     if (empty_count > 0 and (empty_count == rows.len or total == 0)) {
@@ -1232,11 +1237,11 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
         for (rows, 0..) |*r, i| {
             if (r.height != 0) continue;
             const delta = @divTrunc(room, empty_count);
-            r.height += delta;
-            given += delta;
+            r.height +|= delta;
+            given +|= delta;
             last = i;
         }
-        if (last) |i| rows[i].height += room - given;
+        if (last) |i| rows[i].height +|= room -| given;
         return;
     }
     if (free_empty > 0) {
@@ -1245,11 +1250,11 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
         for (rows, 0..) |*r, i| {
             if (r.height != 0 or r.constrained) continue;
             const delta = @divTrunc(room, free_empty);
-            r.height += delta;
-            given += delta;
+            r.height +|= delta;
+            given +|= delta;
             last = i;
         }
-        if (last) |i| rows[i].height += room - given;
+        if (last) |i| rows[i].height +|= room -| given;
         return;
     }
     var given: i32 = 0;
@@ -1257,11 +1262,11 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
     for (rows, 0..) |*r, i| {
         if (r.height == 0) continue;
         const delta = mulDiv(room, r.height, total);
-        r.height += delta;
-        given += delta;
+        r.height +|= delta;
+        given +|= delta;
         last = i;
     }
-    if (last) |i| rows[i].height += room - given;
+    if (last) |i| rows[i].height +|= room -| given;
 }
 
 /// The borders and paddings of a wrapper's table box, across and down,
@@ -1272,8 +1277,8 @@ pub fn edgesOf(l: *Layout, wrapper: *Box, width: i32) Error![2]i32 {
     var g = try Grid.init(l, t, width);
     defer g.deinit();
     return .{
-        t.border[left] + t.border[right] + t.padding[left] + t.padding[right],
-        t.border[top] + t.border[bottom] + t.padding[top] + t.padding[bottom],
+        t.border[left] +| t.border[right] +| t.padding[left] +| t.padding[right],
+        t.border[top] +| t.border[bottom] +| t.padding[top] +| t.padding[bottom],
     };
 }
 
@@ -1286,7 +1291,7 @@ pub fn captionsHeight(l: *Layout, wrapper: *Box, width: i32) Error!i32 {
     while (c) |x| : (c = x.next) {
         if (x.part != .caption) continue;
         _ = try flow.layoutBlock(l, x, .{ .width = width, .rtl = wrapper.style.text.direction == .rtl });
-        h += x.margin[top] + x.height + x.margin[bottom];
+        h +|= x.margin[top] +| x.height +| x.margin[bottom];
     }
     return h;
 }
@@ -1301,7 +1306,7 @@ pub fn intrinsic(l: *Layout, wrapper: *Box) Error!flow.Sizes {
     var s = g.minMax();
     if (!table.flags.anonymous) {
         const st = table.style.box;
-        const bp = g.outside() - spacingOf(&g);
+        const bp = g.outside() -| spacingOf(&g);
         if (fixedOf(l, st.width, bp, st.box_sizing)) |w| {
             const v = @max(w, s.min);
             s = .{ .min = v, .max = v };
@@ -1327,9 +1332,9 @@ fn spacingOf(g: *const Grid) i32 {
     if (g.columns.len == 0) return 0;
     var taking: i32 = 0;
     for (g.columns.items()) |c| {
-        if (!c.mergeable) taking += 1;
+        if (!c.mergeable) taking +|= 1;
     }
-    return g.spacing[0] * @max(2, taking + 1);
+    return g.spacing[0] *| @max(2, taking +| 1);
 }
 
 /// A table's wrapper laid out in `cb`: the table as wide as its columns
@@ -1350,15 +1355,19 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
         if (x.part == .caption) caption_least = @max(caption_least, (try flow.contributionOf(l, x)).min);
     }
     // Beside floats, an `auto` width takes the room they leave.
-    var room = cb.width - wrapper.margin[left] - wrapper.margin[right];
-    if (cb.room) |r| room = @min(room, r[1] - r[0]);
+    var room = cb.width -| wrapper.margin[left] -| wrapper.margin[right];
+    if (cb.room) |r| room = @min(room, r[1] -| r[0]);
     var width: i32 = undefined;
     const st = table.style.box;
-    const bp = g.outside() - spacingOf(&g);
+    const bp = g.outside() -| spacingOf(&g);
     const basis = cb.percent_basis orelse cb.width;
     const given: ?i32 = if (table.flags.anonymous) null else givenWidth(l, st.width, basis, bp, st.box_sizing);
     if (given) |w| {
         width = @max(w, least);
+    } else if (flow.justifyStretches(wrapper, cb) or (cb.exact and wrapper.out.absolutely() and wrapper.style.layout.justify_self.kind == .stretch)) {
+        // `justify-self: stretch`: as wide as the room it has - between
+        // its insets where it is positioned absolutely (Chrome 158).
+        width = @max(least, room);
     } else {
         width = @min(sizes.max, @max(least, room));
     }
@@ -1397,9 +1406,9 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
             while (c) |x| : (c = x.next) {
                 if (x.part != .caption) continue;
                 _ = try flow.layoutBlock(l, x, inner);
-                captions += x.margin[top] + x.height + x.margin[bottom];
+                captions +|= x.margin[top] +| x.height +| x.margin[bottom];
             }
-            grid_cb.forced_height = forced - captions;
+            grid_cb.forced_height = forced -| captions;
         }
     } else {
         grid_cb.forced_height = null;
@@ -1412,17 +1421,27 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
             x.x = 0;
             x.y = y;
             try layOutGrid(&g, before, width, grid_cb);
-            y += x.height;
-            if (x.first_baseline) |b| wrapper.first_baseline = x.y + b;
-            if (x.last_baseline) |b| wrapper.last_baseline = x.y + b;
+            y +|= x.height;
+            if (x.first_baseline) |b| wrapper.first_baseline = x.y +| b;
+            if (x.last_baseline) |b| wrapper.last_baseline = x.y +| b;
             continue;
         }
         _ = try flow.layoutBlock(l, x, inner);
         x.x = x.margin[left];
-        x.y = y + x.margin[top];
-        y = x.y + x.height + x.margin[bottom];
+        x.y = y +| x.margin[top];
+        y = x.y +| x.height +| x.margin[bottom];
     }
     wrapper.height = y;
+    // A MathML table's middle on the math axis, as Blink's
+    // `MathTableBaseline` has it (since 1.53).
+    const grid_box = tableOf(wrapper);
+    if (grid_box.node) |n| {
+        if (n.space == tree.NS_MATHML) {
+            const b = try math_layout.tableBaseline(l, grid_box, y);
+            wrapper.first_baseline = b;
+            wrapper.last_baseline = b;
+        }
+    }
     var out = flow.Outcome{};
     out.top.add(wrapper.margin[top]);
     out.bottom.add(wrapper.margin[bottom]);
@@ -1434,7 +1453,7 @@ pub fn layoutWrapper(l: *Layout, wrapper: *Box, cb: flow.Containing) Error!flow.
 fn givenWidth(l: *Layout, size: css.Size, basis: i32, bp: i32, box_sizing: css.BoxSizing) ?i32 {
     if (size.kind != .length_percentage) return null;
     const v = l.length(size.value, basis);
-    return if (box_sizing == .border_box) @max(v, bp) else v + bp;
+    return if (box_sizing == .border_box) @max(v, bp) else v +| bp;
 }
 
 /// The grid laid out for a table `width` wide: the columns' widths, the
@@ -1450,8 +1469,8 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     // as high as they ask: collapsed ones in still, the table as wide
     // as it was before they were taken out (Blink's `Layout`).
     _ = g.place(false);
-    const bp_inline = t.border[left] + t.border[right] + t.padding[left] + t.padding[right];
-    const content_width: i32 = @max(0, before - bp_inline);
+    const bp_inline = t.border[left] +| t.border[right] +| t.padding[left] +| t.padding[right];
+    const content_width: i32 = @max(0, before -| bp_inline);
 
     // Each cell laid out as wide as its columns; one of a set height
     // with what is in it taking percentages of that.
@@ -1460,12 +1479,12 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         flow.resolveEdges(l, cell, content_width);
         s.set = null;
         if (!cell.flags.anonymous) {
-            const bp_block = cell.border[top] + cell.border[bottom] + cell.padding[top] + cell.padding[bottom];
+            const bp_block = cell.border[top] +| cell.border[bottom] +| cell.padding[top] +| cell.padding[bottom];
             // A cell's height is its border box's in quirks mode (the
             // table cell height box sizing quirk).
             s.set = fixedOf(l, cell.style.box.height, bp_block, if (l.quirks) .border_box else cell.style.box.box_sizing);
         }
-        try layOutCell(g, s, content_width, s.set, cb);
+        try layOutCell(g, s, content_width, s.set);
         s.height = @max(s.natural, s.set orelse 0);
         if (!cell.flags.anonymous) {
             const va = cell.style.box.vertical_align.kind;
@@ -1501,11 +1520,11 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         if (s.lined) {
             r.baseline = @max(r.baseline orelse std.math.minInt(i32), s.baseline);
             if (s.rows == 1) {
-                r.descent = @max(r.descent orelse std.math.minInt(i32), s.natural - s.baseline);
+                r.descent = @max(r.descent orelse std.math.minInt(i32), s.natural -| s.baseline);
             } else if (r.descent == null) r.descent = 0;
         }
         if (r.baseline == null) {
-            const below = s.box.padding[bottom] + s.box.border[bottom];
+            const below = s.box.padding[bottom] +| s.box.border[bottom];
             r.fallback = @min(r.fallback orelse std.math.maxInt(i32), below);
         }
         if (s.rows == 1) {
@@ -1518,7 +1537,7 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         r.height = @max(r.height, s.height);
     }
     for (rows) |*r| {
-        if (r.baseline) |b| r.height = @max(r.height, b + (r.descent orelse 0));
+        if (r.baseline) |b| r.height = @max(r.height, b +| (r.descent orelse 0));
     }
     // Cells that span rows, the fewest rows first.
     var order: List(u32) = .{};
@@ -1538,10 +1557,10 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     }
     // A table of a set height: what is left over to its rows.
     const n_rows: i32 = @intCast(rows.len);
-    const spacing_down = if (n_rows > 0) g.spacing[1] * (n_rows + 1) else 0;
+    const spacing_down = if (n_rows > 0) g.spacing[1] *| (n_rows +| 1) else 0;
     var rows_total: i32 = 0;
-    for (rows) |r| rows_total += r.height;
-    const bp_block = t.border[top] + t.border[bottom] + t.padding[top] + t.padding[bottom];
+    for (rows) |r| rows_total +|= r.height;
+    const bp_block = t.border[top] +| t.border[bottom] +| t.padding[top] +| t.padding[bottom];
     var given: ?i32 = null;
     if (!t.flags.anonymous and !cb.unsized) {
         const st = t.style.box;
@@ -1558,18 +1577,18 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         }
     }
     // A flex item's height, as its container sizes it.
-    if (cb.forced_height) |forced| given = forced + bp_block;
+    if (cb.forced_height) |forced| given = forced +| bp_block;
     if (given) |h| {
-        const want = h - bp_block - spacing_down;
+        const want = h -| bp_block -| spacing_down;
         if (want > rows_total and rows.len > 0) {
-            distribute(rows, want + g.spacing[1] * (n_rows - 1), g.spacing[1], false, @max(0, h - bp_block));
+            distribute(rows, want +| g.spacing[1] *| (n_rows -| 1), g.spacing[1], false, @max(0, h -| bp_block));
         }
     }
     // Collapsed rows have no height, and take what they had, and a
     // spacing, off the table's (Blink's `ComputeRows`).
     for (rows) |*r| {
         if (!r.collapsed) continue;
-        if (given) |h| given = h - r.height - (if (rows.len > 1) g.spacing[1] else 0);
+        if (given) |h| given = h -| r.height -| (if (rows.len > 1) g.spacing[1] else 0);
         r.height = 0;
     }
 
@@ -1591,7 +1610,7 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
             }
             if (!some) continue;
             s.box.cell.clipped = true;
-            try layOutCell(g, s, content_width, s.set, cb);
+            try layOutCell(g, s, content_width, s.set);
         }
     }
     // In a table of a set height, a cell its rows made higher laid out
@@ -1601,21 +1620,21 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         for (g.cells.items()) |*s| {
             if (s.box.cell.gone) continue;
             const h = rowsHeight(g, s.*);
-            if (h > s.natural) try layOutCell(g, s, content_width, h, cb);
+            if (h > s.natural) try layOutCell(g, s, content_width, h);
         }
     }
     if (rtl) {
-        for (cols) |*c| c.x = width - c.x - c.width;
+        for (cols) |*c| c.x = width -| c.x -| c.width;
     }
-    const final_content: i32 = @max(0, width - bp_inline);
+    const final_content: i32 = @max(0, width -| bp_inline);
 
     // The rows down the table, in their groups: a spacing before each
     // group with rows and after the last, and between rows, but none
     // before a collapsed row or the first not collapsed in its group
     // (Blink's table and section layout).
-    var y = t.border[top] + t.padding[top];
-    const group_x = t.border[left] + t.padding[left] + (if (cols.len > 0) g.spacing[0] else 0);
-    const group_width = if (cols.len > 0) @max(0, final_content - 2 * g.spacing[0]) else final_content;
+    var y = t.border[top] +| t.padding[top];
+    const group_x = t.border[left] +| t.padding[left] +| (if (cols.len > 0) g.spacing[0] else 0);
+    const group_width = if (cols.len > 0) @max(0, final_content -| 2 *| g.spacing[0]) else final_content;
     var at: usize = 0;
     var any_rows = false;
     for (g.groups.items()) |group| {
@@ -1625,52 +1644,52 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         group.padding = .{ 0, 0, 0, 0 };
         group.border = .{ 0, 0, 0, 0 };
         if (at < rows.len and rows[at].group == group) {
-            y += g.spacing[1];
+            y +|= g.spacing[1];
             any_rows = true;
         }
         group.y = y;
         var first = true;
-        while (at < rows.len and rows[at].group == group) : (at += 1) {
+        while (at < rows.len and rows[at].group == group) : (at +|= 1) {
             const r = &rows[at];
-            if (!first and !r.collapsed) y += g.spacing[1];
+            if (!first and !r.collapsed) y +|= g.spacing[1];
             first = first and r.collapsed;
             r.y = y;
             const row = r.box;
             row.x = 0;
-            row.y = y - group.y;
+            row.y = y -| group.y;
             row.width = group_width;
             row.height = r.height;
             row.margin = .{ 0, 0, 0, 0 };
             row.padding = .{ 0, 0, 0, 0 };
             row.border = .{ 0, 0, 0, 0 };
-            y += r.height;
+            y +|= r.height;
         }
-        group.height = y - group.y;
+        group.height = y -| group.y;
     }
-    if (any_rows) y += g.spacing[1];
-    t.height = y + t.padding[bottom] + t.border[bottom];
+    if (any_rows) y +|= g.spacing[1];
+    t.height = y +| t.padding[bottom] +| t.border[bottom];
     if (given) |h| t.height = @max(t.height, h);
 
     // Each cell as high as its rows, its content put in it.
     for (g.cells.items()) |s| {
         const cell = s.box;
         const first_row = rows[s.row];
-        const last_row = rows[s.row + s.rows - 1];
-        const h = last_row.y + last_row.height - first_row.y;
-        cell.x = @min(cols[s.column].x, cols[s.column + s.columns - 1].x) - group_x;
+        const last_row = rows[s.row +| s.rows -| 1];
+        const h = last_row.y +| last_row.height -| first_row.y;
+        cell.x = @min(cols[s.column].x, cols[s.column +| s.columns -| 1].x) -| group_x;
         cell.y = 0;
         cell.width = spanWidthOf(g, s);
         var shift: i32 = 0;
         if (!cell.flags.anonymous) {
             switch (cell.style.box.vertical_align.kind) {
                 .top => {},
-                .middle => shift = @divTrunc(h - s.natural, 2),
-                .bottom => shift = h - s.natural,
+                .middle => shift = @divTrunc(h -| s.natural, 2),
+                .bottom => shift = h -| s.natural,
                 else => if (s.lined) {
-                    shift = first_row.baseline.? - s.baseline;
+                    shift = first_row.baseline.? -| s.baseline;
                 },
             }
-        } else if (s.lined) shift = first_row.baseline.? - s.baseline;
+        } else if (s.lined) shift = first_row.baseline.? -| s.baseline;
         if (shift > 0) flow.shiftContent(cell, shift);
         cell.height = h;
         // One that begins in a collapsed row has no height; one that
@@ -1687,7 +1706,7 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     t.last_baseline = null;
     if (rows.len > 0) {
         t.first_baseline = rowBaseline(rows[0]);
-        t.last_baseline = rowBaseline(rows[rows.len - 1]);
+        t.last_baseline = rowBaseline(rows[rows.len -| 1]);
     }
 
     // Columns and column groups, for their backgrounds.
@@ -1702,38 +1721,38 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     }
     if (cols.len > 0 and rows.len > 0) {
         const grid_top = rows[0].y;
-        const grid_bottom = rows[rows.len - 1].y + rows[rows.len - 1].height;
+        const grid_bottom = rows[rows.len -| 1].y +| rows[rows.len -| 1].height;
         var i: usize = 0;
         while (i < cols.len) {
             const col = cols[i];
             if (col.group) |group| {
-                var end = i + 1;
-                while (end < cols.len and cols[end].group == group) end += 1;
-                const x0 = @min(cols[i].x, cols[end - 1].x);
-                const x1 = @max(cols[i].x + cols[i].width, cols[end - 1].x + cols[end - 1].width);
+                var end = i +| 1;
+                while (end < cols.len and cols[end].group == group) end +|= 1;
+                const x0 = @min(cols[i].x, cols[end -| 1].x);
+                const x1 = @max(cols[i].x +| cols[i].width, cols[end -| 1].x +| cols[end -| 1].width);
                 group.x = x0;
                 group.y = grid_top;
-                group.width = x1 - x0;
-                group.height = grid_bottom - grid_top;
+                group.width = x1 -| x0;
+                group.height = grid_bottom -| grid_top;
                 i = end;
-            } else i += 1;
+            } else i +|= 1;
         }
         for (cols) |col| {
             const box = col.box orelse continue;
             const parent_x = if (col.group != null and box.parent == col.group) col.group.?.x else 0;
             const parent_y = if (col.group != null and box.parent == col.group) col.group.?.y else 0;
             if (box.width == 0) {
-                box.x = col.x - parent_x;
+                box.x = col.x -| parent_x;
                 box.width = col.width;
             } else {
                 // A column of a span: across all its columns.
-                const x0 = @min(box.x + parent_x, col.x);
-                const x1 = @max(box.x + parent_x + box.width, col.x + col.width);
-                box.x = x0 - parent_x;
-                box.width = x1 - x0;
+                const x0 = @min(box.x +| parent_x, col.x);
+                const x1 = @max(box.x +| parent_x +| box.width, col.x +| col.width);
+                box.x = x0 -| parent_x;
+                box.width = x1 -| x0;
             }
-            box.y = grid_top - parent_y;
-            box.height = grid_bottom - grid_top;
+            box.y = grid_top -| parent_y;
+            box.height = grid_bottom -| grid_top;
         }
     }
     try keepGrid(g);
@@ -1759,26 +1778,25 @@ fn moveRelative(l: *Layout, box: *Box, parent: *Box, width: i32, rtl: bool) void
     if (!box.flags.positioned or box.style.layout.position != .relative) return;
     const height = flow.specifiedSize(l, parent, parent.style.box.height, null, 0);
     const d = position.relative(l, box, width, height, rtl);
-    box.x += d[0];
-    box.y += d[1];
+    box.x +|= d[0];
+    box.y +|= d[1];
 }
 
 /// A cell laid out as wide as its columns are placed, as high as
 /// `height` for what is in it to take percentages of, where that is
 /// known.
-fn layOutCell(g: *Grid, s: *Slot, content_width: i32, height: ?i32, cb: flow.Containing) Error!void {
+fn layOutCell(g: *Grid, s: *Slot, content_width: i32, height: ?i32) Error!void {
     const cell = s.box;
     const inner = flow.Containing{
         .width = spanWidthOf(g, s.*),
         .rtl = cell.style.text.direction == .rtl,
         .exact = true,
         .percent_basis = content_width,
-        .align_blocks = alignmentOf(s.*, g.rows.items()[s.row], cb.align_blocks),
         .cell_height = height,
     };
     _ = try flow.layoutBlock(g.l, cell, inner);
     s.natural = cell.height;
-    s.baseline = cell.first_baseline orelse (cell.height - cell.border[bottom] - cell.padding[bottom]);
+    s.baseline = cell.first_baseline orelse (cell.height -| cell.border[bottom] -| cell.padding[bottom]);
 }
 
 /// Whether a cell holds a box - an empty one, a float, one positioned
@@ -1804,31 +1822,10 @@ fn rowsHeight(g: *const Grid, s: Slot) i32 {
     var h: i32 = 0;
     for (rows[s.row..][0..s.rows], 0..) |r, i| {
         if (r.collapsed) continue;
-        h += r.height;
-        if (i != 0) h += g.spacing[1];
+        h +|= r.height;
+        if (i != 0) h +|= g.spacing[1];
     }
     return h;
-}
-
-/// What the cells of a row and its group align their blocks to: HTML's
-/// `align` of the cell, its row or its group, or of what is above.
-fn alignmentOf(s: Slot, r: Row, above: ?hints.Alignment) ?hints.Alignment {
-    if (s.box.node) |n| {
-        if (!s.box.flags.anonymous) {
-            if (hints.alignsDescendants(n)) |a| return a;
-        }
-    }
-    if (!r.box.flags.anonymous) {
-        if (r.box.node) |n| {
-            if (hints.alignsDescendants(n)) |a| return a;
-        }
-    }
-    if (!r.group.flags.anonymous) {
-        if (r.group.node) |n| {
-            if (hints.alignsDescendants(n)) |a| return a;
-        }
-    }
-    return above;
 }
 
 /// The grid as the painter needs it, in the page's pool.
@@ -1869,6 +1866,6 @@ fn keepGrid(g: *Grid) Error!void {
 fn spanWidthOf(g: *const Grid, s: Slot) i32 {
     const cols = g.columns.items();
     const first = cols[s.column];
-    const last = cols[s.column + s.columns - 1];
-    return @max(first.x + first.width, last.x + last.width) - @min(first.x, last.x);
+    const last = cols[s.column +| s.columns -| 1];
+    return @max(first.x +| first.width, last.x +| last.width) -| @min(first.x, last.x);
 }

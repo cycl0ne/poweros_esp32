@@ -3,8 +3,10 @@
 //! rules the HTML standard's rendering section (§15) gives every page,
 //! which pages are written against, and those it gives a page in quirks
 //! mode besides. What the standard says through presentational hints and
-//! the layout itself - the `align` attribute, a `body`'s margins, a
-//! `center`'s descendants - is `hints.zig`'s and the layout's.
+//! the layout itself - the `align` attribute, a `body`'s margins - is
+//! `hints.zig`'s and the layout's; a `center`'s and a `caption`'s
+//! `text-align: -webkit-center` is Chrome's sheet's, here, which an
+//! `align` of `revert` goes back to (since 1.53).
 //!
 //! The rules are the standard's, written out here, with the one CSS
 //! Lists asks of every user agent for a list's markers, and for ruby
@@ -12,6 +14,8 @@
 //! Gecko has it - (`ruby.zig`, since 1.27); the parts the engine does
 //! not lay out yet (tables, forms) are read all the same, so a later
 //! row finds them in place.
+//! MathML's (`mathml`, since 1.53) is MathML Core's sheet as Chrome
+//! has it.
 //!
 //! And the system's look for documents (`System`): text.datatype's
 //! GitHub look as a sheet, for a page with no look of its own
@@ -33,6 +37,110 @@ const Node = tree.Node;
 pub const svg =
     \\@namespace "http://www.w3.org/2000/svg";
     \\*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }
+;
+
+/// The rules for MathML's elements in every page (since 1.53): MathML
+/// Core's sheet as Chrome has it (its `mathml.css`). Every MathML
+/// element is a math box (`display: block math`) of a size its
+/// `math-depth` makes (`font-size: math`); `<math>` is inline - a block
+/// where `display="block"` - in the `math` family, compact (`math-style`)
+/// unless it is a block; a script one level deeper, an index two; a
+/// table is a CSS table. A box that holds MathML lays its children out
+/// as `math/layout.zig` says.
+pub const mathml =
+    \\@namespace "http://www.w3.org/1998/Math/MathML";
+    \\
+    \\* {
+    \\  font-size: math;
+    \\  display: block math;
+    \\  writing-mode: horizontal-tb !important;
+    \\}
+    \\math {
+    \\  direction: ltr;
+    \\  text-indent: 0;
+    \\  letter-spacing: normal;
+    \\  line-height: normal;
+    \\  word-spacing: normal;
+    \\  font-family: math;
+    \\  font-size: inherit;
+    \\  font-style: normal;
+    \\  font-weight: normal;
+    \\  display: inline math;
+    \\  math-shift: normal;
+    \\  math-style: compact;
+    \\  math-depth: 0;
+    \\}
+    \\math[display="block" i] {
+    \\  display: block math;
+    \\  math-style: normal;
+    \\}
+    \\math[display="inline" i] {
+    \\  display: inline math;
+    \\  math-style: compact;
+    \\}
+    \\
+    \\semantics > :not(:first-child) { display: none; }
+    \\maction > :not(:first-child) { display: none; }
+    \\merror {
+    \\  border: 1px solid red;
+    \\  background-color: lightYellow;
+    \\}
+    \\mphantom { visibility: hidden; }
+    \\
+    \\mi { text-transform: math-auto; }
+    \\
+    \\mtable {
+    \\  display: inline-table;
+    \\  math-style: compact;
+    \\}
+    \\mtr { display: table-row; }
+    \\mtd {
+    \\  display: table-cell;
+    \\  text-align: -webkit-center;
+    \\  padding: 0.5ex 0.4em;
+    \\}
+    \\
+    \\mfrac {
+    \\  padding-inline-start: 1px;
+    \\  padding-inline-end: 1px;
+    \\}
+    \\mfrac > * {
+    \\  math-depth: auto-add;
+    \\  math-style: compact;
+    \\}
+    \\mfrac > :nth-child(2) { math-shift: compact; }
+    \\
+    \\mroot > :not(:first-child) {
+    \\  math-depth: add(2);
+    \\  math-style: compact;
+    \\}
+    \\mroot, msqrt { math-shift: compact; }
+    \\msub > :not(:first-child),
+    \\msup > :not(:first-child),
+    \\msubsup > :not(:first-child),
+    \\mmultiscripts > :not(:first-child),
+    \\munder > :not(:first-child),
+    \\mover > :not(:first-child),
+    \\munderover > :not(:first-child) {
+    \\  math-depth: add(1);
+    \\  math-style: compact;
+    \\}
+    \\munder[accentunder="true" i] > :nth-child(2),
+    \\mover[accent="true" i] > :nth-child(2),
+    \\munderover[accentunder="true" i] > :nth-child(2),
+    \\munderover[accent="true" i] > :nth-child(3) {
+    \\  font-size: inherit;
+    \\}
+    \\msub > :nth-child(2),
+    \\msubsup > :nth-child(2),
+    \\mmultiscripts > :nth-child(even),
+    \\mmultiscripts > mprescripts ~ :nth-child(odd),
+    \\mover[accent="true" i] > :first-child,
+    \\munderover[accent="true" i] > :first-child {
+    \\  math-shift: compact;
+    \\}
+    \\mmultiscripts > mprescripts ~ :nth-child(even) { math-shift: inherit; }
+    \\
 ;
 
 /// The rules for every page.
@@ -59,6 +167,7 @@ pub const standard =
     \\header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
     \\  display: block;
     \\}
+    \\center { text-align: -webkit-center; }
     \\blockquote, figure, listing, p, plaintext, pre, xmp {
     \\  margin-block: 1em;
     \\}
@@ -212,7 +321,7 @@ pub const standard =
     \\}
     \\td, th { padding: 1px; }
     \\th { font-weight: bold; }
-    \\caption { text-align: center; }
+    \\caption { text-align: -webkit-center; }
     \\thead, tbody, tfoot, table > tr { vertical-align: middle; }
     \\tr, td, th { vertical-align: inherit; }
     \\thead, tbody, tfoot, tr { border-color: inherit; }

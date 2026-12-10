@@ -1556,7 +1556,7 @@ fn writeArg(arena: std.mem.Allocator, line: *std.ArrayList(u8), arg: Arg) error{
 }
 
 /// The directories WPT's tests are read from, under its checkout.
-const roots = [_][]const u8{ "css", "svg", "scroll-animations" };
+const roots = [_][]const u8{ "css", "svg", "scroll-animations", "mathml" };
 
 test "web-platform-tests: values read and written back" {
     if (test_options.wpt_dir.len == 0) return error.SkipZigTest;

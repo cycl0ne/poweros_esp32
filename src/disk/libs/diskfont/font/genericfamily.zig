@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! GenericFamily: the family font.prefs names for a generic family - a
-//! serif, a sans-serif, a fixed-width, a handwriting or a decorative
-//! font - read from ENV:Sys/font.prefs as it is now.
+//! serif, a sans-serif, a fixed-width, a handwriting, a decorative or a
+//! mathematics font - read from ENV:Sys/font.prefs as it is now.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -21,7 +21,7 @@ const DiskfontBase = _base.DiskfontBase;
 ///
 /// INPUTS:
 /// - `generic` - which: `GENERIC_SERIF`, `GENERIC_SANS`, `GENERIC_MONO`,
-///   `GENERIC_CURSIVE` or `GENERIC_FANTASY`.
+///   `GENERIC_CURSIVE`, `GENERIC_FANTASY` or, since 1.23, `GENERIC_MATH`.
 /// - `into` - where the family's name goes: "serif.font", a NUL after it.
 /// - `size` - how many bytes `into` holds.
 ///
@@ -32,12 +32,14 @@ const DiskfontBase = _base.DiskfontBase;
 /// it was.
 ///
 /// BEHAVIOR:
-/// font.prefs names them under SERIF, SANS, MONO, CURSIVE and FANTASY.
-/// One it leaves out - or all, with no file or a line that cannot be
-/// read - is `serif.font`, `sans.font` and `mono.font` for the first
-/// three, and none for the other two. The file is read at each call, so
-/// the answer is what the prefs say now. Whether the family is in FONTS:
-/// is not looked at: the caller finds that out by opening it.
+/// font.prefs names them under SERIF, SANS, MONO, CURSIVE, FANTASY and
+/// MATH. One it leaves out - or all, with no file or a line that cannot
+/// be read - is `serif.font`, `sans.font` and `mono.font` for the first
+/// three, `math.font` for MATH, and none for CURSIVE and FANTASY. The
+/// file is read at each call, so the answer is what the prefs say now.
+/// Whether the family is in FONTS: is not looked at: the caller finds
+/// that out by opening it - the 64-bit disks have `math.font`, STIX Two
+/// Math, and an ESP32's has not.
 ///
 /// CONTEXT:
 /// - Waits: yes: for the disk.

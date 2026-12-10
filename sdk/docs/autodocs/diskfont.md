@@ -452,7 +452,7 @@ fn GenericFamily(dfb: *DiskfontBase, generic: u32, into: [*]u8, size: u32) bool
 **INPUTS**
 
 - `generic` - which: `GENERIC_SERIF`, `GENERIC_SANS`, `GENERIC_MONO`,
-  `GENERIC_CURSIVE` or `GENERIC_FANTASY`.
+  `GENERIC_CURSIVE`, `GENERIC_FANTASY` or, since 1.23, `GENERIC_MATH`.
 - `into` - where the family's name goes: "serif.font", a NUL after it.
 - `size` - how many bytes `into` holds.
 
@@ -465,12 +465,14 @@ it was.
 
 **BEHAVIOR**
 
-font.prefs names them under SERIF, SANS, MONO, CURSIVE and FANTASY.
-One it leaves out - or all, with no file or a line that cannot be
-read - is `serif.font`, `sans.font` and `mono.font` for the first
-three, and none for the other two. The file is read at each call, so
-the answer is what the prefs say now. Whether the family is in FONTS:
-is not looked at: the caller finds that out by opening it.
+font.prefs names them under SERIF, SANS, MONO, CURSIVE, FANTASY and
+MATH. One it leaves out - or all, with no file or a line that cannot
+be read - is `serif.font`, `sans.font` and `mono.font` for the first
+three, `math.font` for MATH, and none for CURSIVE and FANTASY. The
+file is read at each call, so the answer is what the prefs say now.
+Whether the family is in FONTS: is not looked at: the caller finds
+that out by opening it - the 64-bit disks have `math.font`, STIX Two
+Math, and an ESP32's has not.
 
 **CONTEXT**
 

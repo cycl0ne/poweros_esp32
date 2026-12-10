@@ -1014,6 +1014,9 @@ const Context = struct {
         switch (node.basic) {
             .number, .integer => {
                 if (amount) return values_module.writeNumber(out, @min(token.number, 1));
+                // An integer past an i32's range is its end, as Blink keeps
+                // it (`z-index: 2147483648` is 2147483647; 1.26).
+                if (node.basic == .integer) return values_module.writeNumber(out, std.math.clamp(token.number, std.math.minInt(i32), std.math.maxInt(i32)));
                 if (eql(context.function, "hue-rotate") or zero_angle) {
                     try values_module.writeNumber(out, token.number);
                     return out.writeAll("deg");
@@ -1924,4 +1927,19 @@ test "specified values written back" {
     try expectSpecified("text-emphasis-style", "filled", "filled");
     try expectSpecified("text-emphasis-style", "'\\25B2'", "\"\u{25B2}\"");
     try expectSpecified("text-orientation", "sideways-right", "sideways-right");
+    // MathML Core's (1.26), as Chrome 158 writes them back: a sign and
+    // the case dropped, an integer past an i32's range its end.
+    try expectSpecified("math-depth", "Auto-Add", "auto-add");
+    try expectSpecified("math-depth", "ADD( +1 )", "add(1)");
+    try expectSpecified("math-depth", "+3", "3");
+    try expectSpecified("math-depth", "add(calc(3*4 - 5))", "add(calc(7))");
+    try expectSpecified("math-depth", "calc(1.5)", "calc(1.5)");
+    try expectSpecified("math-depth", "2147483648", "2147483647");
+    try expectSpecified("math-depth", "-9223372036854775808", "-2147483648");
+    try expectSpecified("z-index", "2147483648", "2147483647");
+    try expectSpecified("math-style", "Compact", "compact");
+    try expectSpecified("math-shift", "COMPACT", "compact");
+    try expectSpecified("font-size", "MATH", "math");
+    try expectSpecified("display", "math inline", "math");
+    try expectSpecified("display", "math block", "block math");
 }

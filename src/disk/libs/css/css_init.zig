@@ -171,7 +171,33 @@ pub const LIBRARY_VERSION = 1;
 /// `::slotted()` of each slot's tree -; `::part()` with `exportparts`;
 /// each tree a context of the cascade, its layers and `@keyframes` its
 /// own, its `@font-face` and `@property` left out.
-pub const LIBRARY_REVISION = 25;
+/// 26: MathML Core's properties (row 20), inherited, at the end of
+/// `css.Text`: `math-depth` (`auto-add`, `add()`, an integer; within
+/// -32768 to 32767), `math-style` and `math-shift`; `font-size: math`,
+/// the parent's size scaled from its `math-depth` to the element's by
+/// the scales of the parent's font's MATH table the font hook gives
+/// (`css.FontMetrics.script_scale_down` and
+/// `script_script_scale_down`, 0.71 a level without them), as Blink
+/// works it out. `display: math` and `block math` only on MathML's
+/// elements - `inline` and `block` on another's and on a pseudo-element
+/// -, and a math box's children blocks. `math-depth` mixed as an
+/// integer only between two keyframes that give one, flipped otherwise
+/// and in a discrete transition; `font-size: math` in a keyframe
+/// flipped, then worked out for the depth mixed. As Blink: an integer
+/// mixed to the nearest, a half towards +infinity (-2.5 is -2, as
+/// `z-index` and `order` are), an integer written past an i32's range
+/// its end, a font's size no more than 10000 pixels. `text-align`'s
+/// `-webkit-center`, `-webkit-left` and `-webkit-right`, which 1.25
+/// read and left out, kept as their own values (`css.TextAlign`) and
+/// inherited so, `match-parent` keeping them - the layout moves the
+/// blocks in such a box too (MathML's `mtd`, HTML's `<center>`) -, an
+/// HTML `table`'s set back to `start` as Blink's style adjuster does;
+/// `-webkit-match-parent` and `-webkit-auto` (`start`) read, as Chrome
+/// reads them. `flow-start` and `flow-end` read as `flex-start` and
+/// `flex-end`; `anchor-center` a box's own alignment only (not
+/// `justify-items`' or `align-items`'), a `safe` or `unsafe` before it
+/// read and dropped, as Chrome 158 reads them.
+pub const LIBRARY_REVISION = 26;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -20,7 +20,9 @@
 //! **Fonts** are the disk's Liberation families (`--fonts`, where
 //! scripts/fetch-fonts.sh puts them) and WPT's Ahem, which the tests
 //! take for installed. The generic families are Liberation's Serif,
-//! Sans and Mono, `cursive` and `fantasy` its Sans; Arial, Helvetica,
+//! Sans and Mono, `cursive` and `fantasy` its Sans, `math` STIX Two
+//! Math (`--math`, the file scripts/fetch-fonts.sh fetches) where it is
+//! given, else the serif; Arial, Helvetica,
 //! Times and Courier, and the names of their stand-ins, are the generic
 //! family html.library takes them for; a list of nothing that is had is
 //! in the serif. A face is chosen as CSS chooses it - the nearest width,
@@ -96,8 +98,8 @@
 //! run.
 //!
 //! Usage:
-//! - `htmlcompare --wpt DIR [--fonts DIR] [--fallback FILE] [--out DIR]
-//!   [--boxes] TEST ...`
+//! - `htmlcompare --wpt DIR [--fonts DIR] [--fallback FILE] [--math FILE]
+//!   [--out DIR] [--boxes] TEST ...`
 //!   - tests by their path in the checkout, a verdict each; with `--out`,
 //!   a PNG of each reftest: the test, its first reference that failed
 //!   (or its first), and where they differ, side by side. With `--boxes`,
@@ -641,7 +643,10 @@ fn joins(char: u32) bool {
 fn genericFamily(g: css.Generic) ?[]const u8 {
     return switch (g) {
         .none, .emoji => null,
-        .serif, .ui_serif, .math, .fangsong => "Liberation Serif",
+        .serif, .ui_serif, .fangsong => "Liberation Serif",
+        // The mathematics font (`--math`), as the 64-bit disks' font.prefs
+        // names it (html.library 1.53); where it is not had, the serif.
+        .math => "STIX Two Math",
         .sans_serif, .system_ui, .ui_sans_serif, .ui_rounded, .cursive, .fantasy => "Liberation Sans",
         .monospace, .ui_monospace => "Liberation Mono",
     };
@@ -922,6 +927,7 @@ const Fonts = struct {
                 if (genericFamily(family.generic)) |name| {
                     if (f.has(name)) return name;
                 }
+                if (family.generic == .math and f.has("Liberation Serif")) return "Liberation Serif";
                 continue;
             }
             const name = mem.span(family.name);
@@ -975,7 +981,67 @@ const Fonts = struct {
     }
 
     fn fonts(f: *Fonts) seam.Fonts {
-        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width, .column = columnLength, .levels = levels } };
+        return .{ .context = f, .vtable = &.{
+            .open = open,
+            .close = close,
+            .width = width,
+            .column = columnLength,
+            .levels = levels,
+            .table = fontTable,
+            .glyph = glyphNumber,
+            .glyphBox = glyphBox,
+            .ink = inkOf,
+        } };
+    }
+
+    /// How far the ink of a text reaches in a face, as html.library 1.53
+    /// takes it from graphics.library's `TextGlyphs` (`page/_page.zig`'s
+    /// `inkIn`): each run in the face that draws it - a cluster the
+    /// font lacks in the fallback (`eachRun`) -, each character's glyph
+    /// by the character map, mirrored where `rtl` and the face has the
+    /// mirror, its box's sides on the nearest 64th (`scaledUnits`).
+    fn inkOf(_: *anyopaque, handle: *anyopaque, text: []const u8, rtl: bool, out: *seam.Fonts.Ink) bool {
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        if (face.em <= 0) return false;
+        var inking = Inking{ .rtl = rtl };
+        eachRun(face, text, &inking);
+        if (!inking.found) return false;
+        out.* = inking.ink;
+        return true;
+    }
+
+    /// The bytes of a table of a face's font, as html.library 1.53 reads
+    /// them through truetype.library's `FontTable`.
+    fn fontTable(_: *anyopaque, handle: *anyopaque, tag: u32) ?[]const u8 {
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        const table = tt.outline.findTableByTag(&face.font, tag) orelse return null;
+        return (face.font.data + table.at)[0..table.len];
+    }
+
+    /// The glyph of a character in a face's font (`GlyphIndex`).
+    fn glyphNumber(_: *anyopaque, handle: *anyopaque, char: u32) u32 {
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        return tt.outline.glyphIndex(&face.font, char);
+    }
+
+    /// A glyph's advance and box at a face's em, as html.library 1.53
+    /// takes them from `GlyphMetrics` (`page/_page.zig`'s `scaledBox`):
+    /// the advance truncated to a 64th, the box's sides each on the
+    /// nearest 64th, as FreeType scales an outline's points for Chrome.
+    fn glyphBox(_: *anyopaque, handle: *anyopaque, glyph: u32, box: *seam.Fonts.GlyphBox) bool {
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        if (glyph >= face.font.glyph_count or face.font.units_per_em == 0 or face.em <= 0) return false;
+        const b = tt.outline.boxOf(&face.font, glyph);
+        const em = face.em;
+        const upem = face.font.units_per_em;
+        box.* = .{
+            .advance = scaledUnits(tt.outline.advanceOf(&face.font, glyph), em, upem, .trunc),
+            .x_min = scaledUnits(b[0], em, upem, .nearest),
+            .y_min = scaledUnits(b[1], em, upem, .nearest),
+            .x_max = scaledUnits(b[2], em, upem, .nearest),
+            .y_max = scaledUnits(b[3], em, upem, .nearest),
+        };
+        return true;
     }
 
     /// The page whose fonts are opened from now on.
@@ -1099,7 +1165,9 @@ const Fonts = struct {
         return face;
     }
 
-    /// A face's measures, at its em, from its font.
+    /// A face's measures, at its em, from its font: its line's from its
+    /// `OS/2` where that asks to be set so (`USE_TYPO_METRICS`), as
+    /// html.library 1.53 takes them (`page/_page.zig`'s `typoLine`).
     fn measureFace(f: *Fonts, face: *Face) void {
         _ = f;
         const em = face.em;
@@ -1107,8 +1175,9 @@ const Fonts = struct {
         const font = &face.font;
         const upem: i64 = font.units_per_em;
         const per: i64 = 64 * upem;
-        const above = @divFloor(@as(i64, font.ascender) * em + @divFloor(per, 2), per);
-        const below = @divFloor(-@as(i64, font.descender) * em + @divFloor(per, 2), per);
+        const line: [3]i32 = typoOf(tableOf(font, "OS/2")) orelse .{ font.ascender, font.descender, font.line_gap };
+        const above = @divFloor(@as(i64, line[0]) * em + @divFloor(per, 2), per);
+        const below = @divFloor(-@as(i64, line[1]) * em + @divFloor(per, 2), per);
         const scaled = struct {
             fn of(v: i32, e: i32, u: i64) i32 {
                 return @intCast(@divTrunc(@as(i64, v) * e, u));
@@ -1117,7 +1186,7 @@ const Fonts = struct {
         face.metrics = .{
             .ascent = @intCast(above * unit),
             .descent = @intCast(below * unit),
-            .line_gap = scaled(font.line_gap, em, upem),
+            .line_gap = scaled(line[2], em, upem),
             .x_height = scaled(font.x_height, em, upem),
             .cap_height = scaled(font.cap_height, em, upem),
             .underline_offset = -scaled(font.underline_position, em, upem),
@@ -1365,6 +1434,18 @@ const Fonts = struct {
             .ideograph_advance = px(face.metrics.ideograph),
             .zero_upright = px(measureColumn(face, "0", .{}, orientationOf(.upright), false)),
         };
+        // What `font-size: math` scales by: the MATH table's
+        // `scriptPercentScaleDown` and `scriptScriptPercentScaleDown`,
+        // as html.library 1.53 reads them (`page/_page.zig`'s
+        // `scaleDowns`).
+        const math = tableOf(&face.font, "MATH");
+        if (math.len >= 6 and mem.readInt(u16, math[0..2], .big) == 1) {
+            const at = mem.readInt(u16, math[4..6], .big);
+            if (at != 0 and math.len >= @as(usize, at) + 4) {
+                out.script_scale_down = @as(f32, @floatFromInt(mem.readInt(i16, math[at..][0..2], .big))) / 100;
+                out.script_script_scale_down = @as(f32, @floatFromInt(mem.readInt(i16, math[at + 2 ..][0..2], .big))) / 100;
+            }
+        }
         return true;
     }
 
@@ -1483,6 +1564,21 @@ const Fonts = struct {
     fn placeOf(face: *const Face, pen: i32) f32 {
         if (face.fractional) return @floatFromInt(wholePixels(pen));
         return @as(f32, @floatFromInt(pen)) / unit;
+    }
+
+    /// A `text` item's glyphs by their numbers (`paint.Item.glyphs`),
+    /// as DrawPage draws them: their outlines filled in the item's
+    /// colour, each glyph's origin on the whole pixel its place rounds
+    /// to.
+    fn drawGlyphs(f: *Fonts, r: *Raster, face: *const Face, item: *const paint.Item) void {
+        if (face.em <= 0 or item.colour >> 24 == 0) return;
+        const ink = solidOf(item.colour);
+        const how = GlyphPaint{ .face = face, .paint = &ink, .stroke = null, .s = face.scale(), .baseline = 0 };
+        for (item.glyphs) |g| {
+            const x: f32 = @floatFromInt(wholePixels(item.x + item.glyph_origin[0] + g.x));
+            const y: f32 = @floatFromInt(wholePixels(item.y + item.glyph_origin[1] + g.y));
+            f.paintGlyph(r, &how, g.id, x, -y);
+        }
     }
 
     /// The paint text of `colour`, 0xAARRGGBB, is filled with.
@@ -1929,6 +2025,68 @@ const Measuring = struct {
         m.total += measureOne(face, text, m.spacing, m.rtl);
     }
 };
+
+/// The reach of the ink of a text's runs (`Fonts.inkOf`).
+const Inking = struct {
+    rtl: bool,
+    found: bool = false,
+    ink: seam.Fonts.Ink = .{},
+
+    fn run(i: *Inking, face: *const Face, text: []const u8) void {
+        if (face.em <= 0 or face.font.units_per_em == 0) return;
+        var at: usize = 0;
+        while (at < text.len) {
+            const read = utf8.read(text[at..]);
+            at += @max(read.length, 1);
+            if (unseen(read.char)) continue;
+            var index = tt.outline.glyphIndex(&face.font, read.char);
+            if (i.rtl) {
+                if (unicode.mirrorOf(read.char)) |mirror| {
+                    const other = tt.outline.glyphIndex(&face.font, mirror);
+                    if (other != 0) index = other;
+                }
+            }
+            if (index >= face.font.glyph_count) continue;
+            const b = tt.outline.boxOf(&face.font, index);
+            if (b[2] <= b[0] or b[3] <= b[1]) continue;
+            const ascent = scaledUnits(b[3], face.em, face.font.units_per_em, .nearest);
+            const descent = -scaledUnits(b[1], face.em, face.font.units_per_em, .nearest);
+            if (i.found) {
+                i.ink.ascent = @max(i.ink.ascent, ascent);
+                i.ink.descent = @max(i.ink.descent, descent);
+            } else i.ink = .{ .ascent = ascent, .descent = descent };
+            i.found = true;
+        }
+    }
+};
+
+/// A font's line as its `OS/2` table's bytes set it, where it asks to be
+/// set so (bit 7 of `fsSelection`, `USE_TYPO_METRICS`): its typographic
+/// ascender, descender and line gap, in its units, as Skia reads them
+/// for Chrome; null else (`page/_page.zig`'s `typoOf`).
+fn typoOf(os2: []const u8) ?[3]i32 {
+    if (os2.len < 74) return null;
+    if (mem.readInt(u16, os2[62..64], .big) & 0x80 == 0) return null;
+    return .{
+        mem.readInt(i16, os2[68..70], .big),
+        mem.readInt(i16, os2[70..72], .big),
+        mem.readInt(i16, os2[72..74], .big),
+    };
+}
+
+/// A length in a font's units as 64ths at an em of `em` 64ths, its font
+/// `upem` units to the em, worked out exactly: truncated (an advance),
+/// or on the nearest 64th, the half away from 0 - as FreeType's
+/// `FT_MulFix` scales an outline's points, whose box Chrome takes.
+fn scaledUnits(v: i64, em: i64, upem: i64, comptime how: enum { trunc, nearest }) i32 {
+    if (upem <= 0) return 0;
+    const n = v * em;
+    const r = switch (how) {
+        .trunc => @divTrunc(n, upem),
+        .nearest => if (n < 0) -@divTrunc(-n + @divTrunc(upem, 2), upem) else @divTrunc(n + @divTrunc(upem, 2), upem),
+    };
+    return @intCast(std.math.clamp(r, -1_000_000_000, 1_000_000_000));
+}
 
 /// The runs of `text` in `face`, each in the face of one font, handed to
 /// `visitor.run` in the order they are read: a page's own font's pieces
@@ -2672,6 +2830,12 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .rect => r.fillRect(left, top, right, bottom, item.colour),
             .text => {
                 const handle = item.font orelse continue;
+                // A MathML operator's glyphs by their numbers, as
+                // DrawPage draws them (html.library 1.53).
+                if (item.glyphs.len > 0) {
+                    fonts.drawGlyphs(r, @ptrCast(@alignCast(handle)), &item);
+                    continue;
+                }
                 if (item.column != 0) {
                     drawColumnItem(fonts, r, &item, index, marks, &mark_at, null);
                     continue;
@@ -5758,6 +5922,7 @@ pub fn main(init: std.process.Init) !void {
     var write = false;
     var fonts: ?[]const u8 = null;
     var fallback: ?[]const u8 = null;
+    var math_font: ?[]const u8 = null;
     var hyphenation_dir: ?[]const u8 = null;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
@@ -5773,6 +5938,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--fallback") and has_value) {
             i += 1;
             fallback = args[i];
+        } else if (mem.eql(u8, arg, "--math") and has_value) {
+            i += 1;
+            math_font = args[i];
         } else if (mem.eql(u8, arg, "--hyphenation") and has_value) {
             i += 1;
             hyphenation_dir = args[i];
@@ -5828,6 +5996,7 @@ pub fn main(init: std.process.Init) !void {
     if (fonts) |dir| ctx.fonts.addDirectory(io, dir);
     const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });
     ctx.fonts.addFile(io, ahem);
+    if (math_font) |file| ctx.fonts.addFile(io, file);
     if (fallback) |file| ctx.fonts.addFallback(io, file);
     if (hyphenation_dir) |dir| ctx.readHyphenation(arena, dir);
 

@@ -19,8 +19,11 @@
 //! `DFA_Em`), and every width is graphics' own, so what is laid out is
 //! what is drawn. The gap between lines, the heights of an x and a
 //! capital and the lines a text is decorated with are its outline's,
-//! from truetype.library. Where the disk has no font for a text at all,
-//! not even a serif, it is in the ROM's font, at 8 or 16 rows.
+//! from truetype.library; a font whose `OS/2` table asks to be set by
+//! its typographic measures (`USE_TYPO_METRICS`) has its line's ascent,
+//! descent and gap from those, as Chrome sets it (1.53). Where the disk
+//! has no font for a text at all, not even a serif, it is in the ROM's
+//! font, at 8 or 16 rows.
 //!
 //! **Bidirectional text**: the levels of a block's text are
 //! truetypeshaping.library's (`BidiLevels`, 1.11), opened the first
@@ -82,7 +85,9 @@ const _measures = @import("_measures.zig");
 const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's shadow
+/// The first revisions with what a page takes: css.library's MathML -
+/// `math-depth`, `math-style`, `font-size: math` scaled by what the font
+/// hook says (`css.FontMetrics.script_scale_down`, 1.26) -, its shadow
 /// trees of a page's own (`CSSA_Tree`, `css.Element.shadow_tree` and
 /// `slotted`, 1.25), its
 /// `hyphenate-limit-chars` at the end of `css.Text` (1.24), its room for
@@ -102,7 +107,7 @@ const _look = @import("_look.zig");
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 25;
+pub const CSS_REVISION = 26;
 /// The first css.library that runs animations and transitions: the
 /// cascade reads `css.Element`'s times, and starts transitions.
 pub const TRANSITIONS_REVISION = 17;
@@ -246,6 +251,11 @@ pub const Held = struct {
     /// The outlines of the fonts the page's stroked text and its text in
     /// colour are drawn from, opened as it is painted (1.23).
     outlines: Outlines = .{},
+    /// The outlines of the fonts its formulas are laid out by - their
+    /// MATH tables, their glyphs by number (`seam.Fonts.table`, 1.53) -,
+    /// opened as the page is laid out, on the task that lays it out: one
+    /// stays open as long as its font.
+    math_outlines: Outlines = .{},
     /// The layers of the groups that move, kept as drawn (`HDPL_MOVING`).
     kept: [engine.page_paint.Layers.most_moving]Kept = @splat(.{}),
     /// What its texts measured in the faces it keeps (`measure`).
@@ -627,7 +637,152 @@ pub fn fonts(h: *Held) seam.Fonts {
     return .{ .context = h, .vtable = &fonts_vtable };
 }
 
-const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf, .levels = levelsOf, .painted = painted, .column = columnOf };
+const fonts_vtable = seam.Fonts.VTable{
+    .open = openFont,
+    .close = closeFont,
+    .width = widthOf,
+    .levels = levelsOf,
+    .painted = painted,
+    .column = columnOf,
+    .table = tableIn,
+    .glyph = glyphOf,
+    .glyphBox = glyphBoxOf,
+    .ink = inkIn,
+};
+
+/// The outline a formula in `face` is laid out by (1.53): its font's,
+/// the face's first font - a page's own font's part that holds a space,
+/// the face of small capitals' own -, opened the first time; null for a
+/// font of bitmaps, or without truetype.library.
+fn mathOutline(h: *Held, face: *const Face) ?Outlines.Outline {
+    if (face.none or h.tb == null) return null;
+    if (h.math_outlines.of(face.font)) |o| return o;
+    h.math_outlines.open(h, face.font, face.font);
+    return h.math_outlines.of(face.font);
+}
+
+/// The bytes of a table of a face's outline (`seam.Fonts.table`).
+fn tableIn(context: *anyopaque, font: *anyopaque, tag: u32) ?[]const u8 {
+    return tableOf(@ptrCast(@alignCast(context)), @ptrCast(@alignCast(font)), tag);
+}
+
+/// The bytes of a table of `face`'s outline; null for a font of bitmaps,
+/// or without the table.
+pub fn tableOf(h: *Held, face: *const Face, tag: u32) ?[]const u8 {
+    const o = mathOutline(h, face) orelse return null;
+    var length: u32 = 0;
+    const bytes = h.tb.?.FontTable(o.held.?.outline, tag, &length) orelse return null;
+    return bytes[0..length];
+}
+
+/// The glyph of a character in a face's outline (`seam.Fonts.glyph`).
+fn glyphOf(context: *anyopaque, font: *anyopaque, char: u32) u32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const o = mathOutline(h, @ptrCast(@alignCast(font))) orelse return 0;
+    return h.tb.?.GlyphIndex(o.held.?.outline, char);
+}
+
+/// A glyph's advance and box in a face's outline, scaled to its em
+/// (`seam.Fonts.glyphBox`): the advance the fraction below a 64th
+/// dropped, as Blink takes a glyph's width, the box's sides each on the
+/// nearest 64th (`scaledBox`).
+fn glyphBoxOf(context: *anyopaque, font: *anyopaque, glyph: u32, box: *seam.Fonts.GlyphBox) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const o = mathOutline(h, @ptrCast(@alignCast(font))) orelse return false;
+    var m: truetype.GlyphMetrics = .{};
+    if (!h.tb.?.GlyphMetrics(o.held.?.outline, glyph, &m)) return false;
+    box.* = scaledBox(m, o.em, o.units_per_em);
+    return true;
+}
+
+/// How far the ink of a text reaches as it is drawn in a face
+/// (`seam.Fonts.ink`, 1.53): its glyphs as `Text` lays them out
+/// (`TextGlyphs`) - each run of a page's own font in its font, each
+/// glyph in the font of the chain it is of, a fallback's where the
+/// font lacks the character, mirrored where it is read from right to
+/// left -, each glyph's box in that font's outline at its em, its sides
+/// on the nearest 64th (`scaledBox`), where it is laid. False for a text of no ink, in a
+/// font of bitmaps, or without truetype.library.
+fn inkIn(context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, reach: *seam.Fonts.Ink) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    if (face.none or text.len == 0 or text.len > std.math.maxInt(u32)) return false;
+    const tb = h.tb orelse return false;
+    const memory = _base.memoryOf(h.hb);
+    var room: [64]graphics.TextGlyph = undefined;
+    var found = false;
+    var it = _runs.runs(h, face, text);
+    while (it.next()) |run| {
+        if (run.text.len == 0) continue;
+        const tags = [_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) },
+            .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft },
+            .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 },
+            .{ .tag = graphics.RPTAG_WordSpacing, .data = 0 },
+            .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+            .{},
+        };
+        h.gb.SetRPAttrs(h.rp, &tags);
+        const count: u32 = @intCast(run.text.len);
+        const n = h.gb.TextGlyphs(h.rp, run.text.ptr, count, &room, room.len);
+        var glyphs: []graphics.TextGlyph = room[0..@min(n, room.len)];
+        var held: ?[]graphics.TextGlyph = null;
+        defer if (held) |more| memory.free(graphics.TextGlyph, more);
+        if (n > room.len) {
+            if (memory.alloc(graphics.TextGlyph, n)) |more| {
+                held = more;
+                glyphs = more[0..@min(h.gb.TextGlyphs(h.rp, run.text.ptr, count, more.ptr, n), n)];
+            }
+        }
+        for (glyphs) |g| {
+            h.math_outlines.open(h, g.font, run.font);
+            const o = h.math_outlines.of(g.font) orelse continue;
+            const outline = o.held.?.outline;
+            const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else tb.GlyphIndex(outline, g.which);
+            var m: truetype.GlyphMetrics = .{};
+            if (!tb.GlyphMetrics(outline, number, &m)) continue;
+            const b = scaledBox(m, o.em, o.units_per_em);
+            if (b.x_max <= b.x_min or b.y_max <= b.y_min) continue;
+            const ascent = b.y_max + g.y * seam.unit;
+            const descent = -(b.y_min + g.y * seam.unit);
+            if (found) {
+                reach.ascent = @max(reach.ascent, ascent);
+                reach.descent = @max(reach.descent, descent);
+            } else reach.* = .{ .ascent = ascent, .descent = descent };
+            found = true;
+        }
+    }
+    return found;
+}
+
+/// A glyph's measures in its font's units as 64ths, at an em of `em`
+/// 64ths in a font of `units_per_em` units to its em, worked out
+/// exactly: the advance truncated, each side of the box on the nearest
+/// 64th, the half away from 0 - as FreeType scales an outline's points
+/// (`FT_MulFix`) for Chrome, whose glyph boxes are those rounded out to
+/// whole pixels: STIX Two Math's circumflex at 11.2 pixels (716 64ths)
+/// rises from 6, not 5.984.
+pub fn scaledBox(m: truetype.GlyphMetrics, em: u32, units_per_em: u32) seam.Fonts.GlyphBox {
+    const of = struct {
+        fn of(v: i32, by: u32, per: u32, comptime how: enum { trunc, nearest }) i32 {
+            if (per == 0) return 0;
+            const n = @as(i64, v) * by;
+            const d: i64 = per;
+            const r = switch (how) {
+                .trunc => @divTrunc(n, d),
+                .nearest => if (n < 0) -@divTrunc(-n + @divTrunc(d, 2), d) else @divTrunc(n + @divTrunc(d, 2), d),
+            };
+            return @intCast(std.math.clamp(r, -1_000_000_000, 1_000_000_000));
+        }
+    }.of;
+    return .{
+        .advance = of(m.advance, em, units_per_em, .trunc),
+        .x_min = of(m.x_min, em, units_per_em, .nearest),
+        .y_min = of(m.y_min, em, units_per_em, .nearest),
+        .x_max = of(m.x_max, em, units_per_em, .nearest),
+        .y_max = of(m.y_max, em, units_per_em, .nearest),
+    };
+}
 
 /// The page painted: what drawing it takes made ready (`DrawPage`'s
 /// `ready`).
@@ -641,7 +796,9 @@ fn painted(context: *anyopaque) void {
 fn genericOf(g: css.Generic) ?u32 {
     return switch (g) {
         .none, .emoji => null,
-        .serif, .ui_serif, .math, .fangsong => diskfont.GENERIC_SERIF,
+        .serif, .ui_serif, .fangsong => diskfont.GENERIC_SERIF,
+        // The mathematics font font.prefs names (`MATH`, 1.53).
+        .math => diskfont.GENERIC_MATH,
         .sans_serif, .system_ui, .ui_sans_serif, .ui_rounded => diskfont.GENERIC_SANS,
         .monospace, .ui_monospace => diskfont.GENERIC_MONO,
         .cursive => diskfont.GENERIC_CURSIVE,
@@ -675,11 +832,22 @@ pub fn standInOf(name: []const u8) ?u32 {
 }
 
 /// The contents file of the family `font` asks for, and a NUL, into
-/// `into`; false where the disk has not even a serif.
-fn familyOf(h: *Held, font: *const css.Font, into: []u8, taken: *?[]const u8) bool {
+/// `into`; false where the disk has not even a serif. `math` set where it
+/// is the mathematics font's.
+fn familyOf(h: *Held, font: *const css.Font, into: []u8, taken: *?[]const u8, math: *bool) bool {
     for (font.families[0..font.family_count]) |f| {
         if (genericOf(f.generic)) |g| {
-            if (h.found.family(h, null, g, into)) return true;
+            // A mathematics font the disk could not open once is not
+            // tried again (`Found.no_math`).
+            const missing = f.generic == .math and h.found.no_math;
+            if (!missing and h.found.family(h, null, g, into)) {
+                math.* = f.generic == .math;
+                return true;
+            }
+            // No mathematics font - a diskfont.library before 1.23 -: the
+            // serif, as Chrome takes its standard font for `math` where
+            // the system has none (1.53).
+            if (f.generic == .math and h.found.family(h, null, diskfont.GENERIC_SERIF, into)) return true;
             continue;
         }
         if (f.generic != .none) continue;
@@ -709,6 +877,10 @@ pub const Found = struct {
     outline_count: usize = 0,
     faces: [face_most]*Face = undefined,
     face_count: usize = 0,
+    /// The mathematics font font.prefs names could not be opened (1.53):
+    /// a disk without it - the ESP32 boards' - has the page's formulas in
+    /// the serif without asking for it again.
+    no_math: bool = false,
 
     const most = 24;
     const face_most = 64;
@@ -740,6 +912,11 @@ pub const Found = struct {
         widths: [2]i32,
         /// It has glyphs in colour (`COLR`).
         colour: bool,
+        /// Its line as its `OS/2` sets it, where it asks to be set so
+        /// (`typoLine`).
+        typo: ?[3]i32,
+        /// What `font-size: math` scales by in it (`Face.scales`).
+        scales: [2]f32,
     };
 
     /// The contents file's name of the family `name` gives, or of the
@@ -778,15 +955,19 @@ pub const Found = struct {
     /// The measures of the outline `file` names at `tags`' weight, width
     /// and slant (given again as the key they are kept under); null for
     /// a face that is no outline.
-    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool, widths: *[2]i32) ?truetype.FontMetrics {
+    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool, widths: *[2]i32, typo: *?[3]i32, scales: *[2]f32) ?truetype.FontMetrics {
         colour.* = false;
         widths.* = .{ 0, 0 };
+        typo.* = null;
+        scales.* = .{ 0, 0 };
         const tb = h.tb orelse return null;
         const name = mem.span(file);
         for (found.outlines[0..found.outline_count]) |*o| {
             if (o.weight == weight and o.stretch == stretch and o.italic == italic and mem.eql(u8, o.file[0..o.file_len], name)) {
                 colour.* = o.colour;
                 widths.* = o.widths;
+                typo.* = o.typo;
+                scales.* = o.scales;
                 return if (o.has) o.metrics else null;
             }
         }
@@ -797,6 +978,8 @@ pub const Found = struct {
             tb.FontMetrics(opened.outline, &fm);
             colour.* = hasColour(tb, opened.outline);
             widths.* = outlineWidths(tb, opened.outline);
+            typo.* = typoLine(tb, opened.outline);
+            scales.* = outlineScales(tb, opened.outline);
             has = true;
         }
         if (found.outline_count < most and name.len <= file_most) {
@@ -810,6 +993,8 @@ pub const Found = struct {
             o.metrics = fm;
             o.widths = widths.*;
             o.colour = colour.*;
+            o.typo = typo.*;
+            o.scales = scales.*;
             found.outline_count += 1;
         }
         return if (has) fm else null;
@@ -853,6 +1038,7 @@ pub fn freeWebFonts(h: *Held) void {
 pub fn closeFaces(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
     h.outlines.closeAll(h);
+    h.math_outlines.closeAll(h);
     h.measures.deinit(memory);
     for (h.found.faces[0..h.found.face_count]) |f| {
         h.gb.CloseFont(f.font);
@@ -889,6 +1075,11 @@ pub const Face = struct {
     /// the family has no face as heavy or as slanted as asked and
     /// `font-synthesis` lets them be made (`softOf`).
     soft: graphics.FontStyle = 0,
+    /// What `font-size: math` scales by in it (1.53): its outline's
+    /// MATH table's `scriptPercentScaleDown` and
+    /// `scriptScriptPercentScaleDown` over 100 (`scaleDowns`), read once
+    /// as the face is opened; 0 for a font that has none.
+    scales: [2]f32 = .{ 0, 0 },
 
     /// A face as `openFace` asks for it: the contents file, the em in
     /// 64ths, and the weight, width and slant diskfont is given.
@@ -946,9 +1137,13 @@ fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face 
         return base;
     };
     split_caps.* = .{ .base = base, .small = small, .all = all, .unicode_base = h.unicode_base };
-    face.* = .{ .font = base.font, .caps = split_caps };
+    face.* = .{ .font = base.font, .caps = split_caps, .scales = base.scales };
     return face;
 }
+
+/// The list of the serif alone, a formula's where the disk has no
+/// mathematics font.
+const serif_family = [_]css.Family{.{ .name = "serif", .generic = .serif }};
 
 /// `font` at `size` pixels opened, and its measures into `metrics`: a
 /// page's own font where the first family of its list that is had is
@@ -961,7 +1156,8 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     const none = em <= 0;
     const used: u32 = @intCast(if (none) seam.unit else em);
     var taken: ?[]const u8 = null;
-    if (!familyOf(h, font, &name, &taken)) return romFace(h, used, none, metrics);
+    var math = false;
+    if (!familyOf(h, font, &name, &taken, &math)) return romFace(h, used, none, metrics);
     // Its features, language, palette and axes (`_look.zig`).
     const look = _look.of(font, taken, &.{}, &.{});
     var dfa: [5 + _look.Look.most_tags]utility.TagItem = undefined;
@@ -992,7 +1188,19 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         .y_size = @intCast(std.math.clamp((used + 32) / 64, 1, std.math.maxInt(u16))),
         .tags = &dfa,
     };
-    const tf = h.db.OpenDiskFont(&attr) orelse return romFace(h, used, none, metrics);
+    const tf = h.db.OpenDiskFont(&attr) orelse {
+        // A disk without the mathematics font font.prefs names - the
+        // 64-bit disks' is STIX Two Math -: the serif (1.53), from now on
+        // without trying it again.
+        if (math) {
+            h.found.no_math = true;
+            var serif = font.*;
+            serif.families = &serif_family;
+            serif.family_count = serif_family.len;
+            return openFace(h, &serif, size, metrics);
+        }
+        return romFace(h, used, none, metrics);
+    };
     const face = memory.create(Face) orelse {
         h.gb.CloseFont(tf);
         return null;
@@ -1012,11 +1220,15 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     // The outline's measures, at the em.
     var colour = false;
     var widths: [2]i32 = undefined;
-    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour, &widths)) |fm| {
+    var typo: ?[3]i32 = null;
+    var scales: [2]f32 = .{ 0, 0 };
+    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour, &widths, &typo, &scales)) |fm| {
         outlineMeasures(fm, em, metrics);
         widthMeasures(fm, widths, metrics);
+        if (typo) |line| typoMeasures(line, fm.units_per_em, em, metrics);
     }
     face.colour = colour;
+    face.scales = scales;
     metrics.kerned = fractional(h.gb);
     metrics.space = measure(h, face, " ", .{}, false);
     metrics.zero = measure(h, face, "0", .{}, false);
@@ -1063,6 +1275,42 @@ pub fn outlineWidths(tb: *TrueTypeBase, outline: *truetype.Outline) [2]i32 {
     const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &os2_length);
     const head = tb.FontTable(outline, truetype.tableTag("head"), &head_length);
     return seam.tableWidths(if (os2) |t| t[0..os2_length] else &.{}, if (head) |t| t[0..head_length] else &.{});
+}
+
+/// An outline's line as its `OS/2` table sets it, where the font asks to
+/// be set so (`USE_TYPO_METRICS`, bit 7 of `fsSelection`): its
+/// typographic ascender, descender (negative) and line gap, in its
+/// units, as Skia reads a font for Chrome in place of `hhea`'s (since
+/// 1.53); null where it does not ask, or has no such table.
+pub fn typoLine(tb: *TrueTypeBase, outline: *truetype.Outline) ?[3]i32 {
+    var length: u32 = 0;
+    const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &length) orelse return null;
+    return typoOf(os2[0..length]);
+}
+
+/// `typoLine` of an `OS/2` table's bytes.
+pub fn typoOf(os2: []const u8) ?[3]i32 {
+    if (os2.len < 74) return null;
+    if (mem.readInt(u16, os2[62..64], .big) & 0x80 == 0) return null;
+    return .{
+        mem.readInt(i16, os2[68..70], .big),
+        mem.readInt(i16, os2[70..72], .big),
+        mem.readInt(i16, os2[72..74], .big),
+    };
+}
+
+/// A line set by an outline's `OS/2` (`typoLine`) into `metrics`, at an
+/// em of `em` 64ths: its ascent and its descent each the nearest whole
+/// number of pixels, the half up - as truetype.library sets `hhea`'s at
+/// an em (`TTSIZE_EM`) -, its gap between lines.
+pub fn typoMeasures(line: [3]i32, units_per_em: u32, em: i32, metrics: *seam.Metrics) void {
+    if (units_per_em == 0 or em <= 0) return;
+    const per: i64 = 64 * @as(i64, units_per_em);
+    const above = @divFloor(@as(i64, line[0]) * em + @divFloor(per, 2), per);
+    const below = @divFloor(-@as(i64, line[1]) * em + @divFloor(per, 2), per);
+    metrics.ascent = @intCast(std.math.clamp(above * seam.unit, 0, std.math.maxInt(i32) / 2));
+    metrics.descent = @intCast(std.math.clamp(below * seam.unit, 0, std.math.maxInt(i32) / 2));
+    metrics.line_gap = @intCast(std.math.clamp(@divTrunc(@as(i64, line[2]) * em, units_per_em), std.math.minInt(i32) / 2, std.math.maxInt(i32) / 2));
 }
 
 /// An outline's widths (`outlineWidths`) into `metrics`, with the units
@@ -1133,6 +1381,7 @@ pub fn closeFace(h: *Held, face: *Face) void {
         _webfont.close(h, c);
     } else {
         h.outlines.forget(h, face.font);
+        h.math_outlines.forget(h, face.font);
         h.gb.CloseFont(face.font);
     }
     _base.memoryOf(h.hb).destroy(Face, face);
@@ -1258,6 +1507,10 @@ pub const Outlines = struct {
         via: *const graphics.TextFont,
         held: ?*diskfont.OutlineFont,
         scale: f32 = 0,
+        /// Its em in 64ths of a pixel and its font's units to an em:
+        /// `scale` exactly (`scaledBox`).
+        em: u32 = 0,
+        units_per_em: u32 = 0,
         /// It has glyphs in colour (`COLR`, 1.7).
         colour: bool = false,
     };
@@ -1297,6 +1550,8 @@ pub const Outlines = struct {
                 if (metrics.units_per_em != 0) {
                     entry.held = held;
                     entry.scale = @as(f32, @floatFromInt(em)) / seam.unit / @as(f32, @floatFromInt(metrics.units_per_em));
+                    entry.em = @intCast(em);
+                    entry.units_per_em = metrics.units_per_em;
                     entry.colour = hasColour(tb, held.outline);
                 } else h.db.CloseOutlineFont(held);
             }
@@ -1365,7 +1620,33 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
         // css.library 1.22, `CSS_REVISION`, has room for it).
         .zero_upright = px(measureColumn(h, face, "0", .{}, .upright, false)),
     };
+    // What `font-size: math` scales by, as the font's MATH table says
+    // (since 1.53; css.library 1.26, `CSS_REVISION`, has room for it):
+    // read as the face was opened, not asked again.
+    out.script_scale_down = face.scales[0];
+    out.script_script_scale_down = face.scales[1];
     return true;
+}
+
+/// What `font-size: math` scales by in an outline (`Face.scales`): its
+/// MATH table's two percentages over 100; 0 for one that has none.
+pub fn outlineScales(tb: *TrueTypeBase, outline: *truetype.Outline) [2]f32 {
+    var length: u32 = 0;
+    const math = tb.FontTable(outline, truetype.tableTag("MATH"), &length) orelse return .{ 0, 0 };
+    return scaleDowns(math[0..length]) orelse .{ 0, 0 };
+}
+
+/// A MATH table's `scriptPercentScaleDown` and
+/// `scriptScriptPercentScaleDown` as fractions; null for a table that
+/// does not hold them.
+pub fn scaleDowns(math: []const u8) ?[2]f32 {
+    if (math.len < 6 or std.mem.readInt(u16, math[0..2], .big) != 1) return null;
+    // In a usize: an offset near 64 KiB plus 2 must not overflow a u16.
+    const at: usize = std.mem.readInt(u16, math[4..6], .big);
+    if (at == 0 or math.len < at + 4) return null;
+    const script = std.mem.readInt(i16, math[at..][0..2], .big);
+    const script_script = std.mem.readInt(i16, math[at + 2 ..][0..2], .big);
+    return .{ @as(f32, @floatFromInt(script)) / 100, @as(f32, @floatFromInt(script_script)) / 100 };
 }
 
 // --- fetching ---------------------------------------------------------------------

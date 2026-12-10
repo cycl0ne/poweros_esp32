@@ -238,6 +238,15 @@ test "breaks: the places a line may break at, and where words begin and end" {
     }
     try testing.expectEqualSlices(usize, &.{ 2, 8, 12 }, found[0..count]);
     try testing.expect(!ub.NextLineBreak(&lines, &place));
+    // Revision 10: the wave dash starts a line in Chinese and Japanese
+    // text alone.
+    try testing.expect(ub.lib().revision >= 10);
+    for ([2]bool{ false, true }) |cjk| {
+        var wave: unicode.LineBreaker = .{ .text = "中〜中", .tailoring = .{ .strictness = .normal, .cjk = cjk } };
+        count = 0;
+        while (ub.NextLineBreak(&wave, &place)) : (count += 1) found[count] = place.at;
+        try testing.expectEqualSlices(usize, if (cjk) &.{ 3, 6, 9 } else &.{ 6, 9 }, found[0..count]);
+    }
 
     var words: unicode.WordBreaker = .{ .text = "Don't stop." };
     var at: usize = undefined;

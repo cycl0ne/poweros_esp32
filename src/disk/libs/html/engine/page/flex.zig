@@ -59,6 +59,7 @@ const List = memory_mod.List;
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const position = @import("position.zig");
+const seam = @import("seam.zig");
 const table = @import("table.zig");
 
 const Box = box_mod.Box;
@@ -120,7 +121,7 @@ const Axes = struct {
 };
 
 fn opposite(side: usize) usize {
-    return (side + 2) % 4;
+    return (side +| 2) % 4;
 }
 
 /// Where an item goes across its line, from the line's cross-start.
@@ -179,11 +180,11 @@ const Item = struct {
     cross_at: i32 = 0,
 
     fn outerMain(it: Item, size: i32) i32 {
-        return size + it.bp_main + it.captions + it.margin_main[0] + it.margin_main[1];
+        return size +| it.bp_main +| it.captions +| it.margin_main[0] +| it.margin_main[1];
     }
 
     fn outerCross(it: Item) i32 {
-        return it.cross + it.bp_cross + it.margin_cross[0] + it.margin_cross[1];
+        return it.cross +| it.bp_cross +| it.margin_cross[0] +| it.margin_cross[1];
     }
 
     fn clampMain(it: Item, v: i32) i32 {
@@ -292,7 +293,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32
     var index: u32 = 0;
     var child = box.first;
     while (child) |c| : (child = c.next) {
-        index += 1;
+        index +|= 1;
         if (c.out.absolutely() or c.kind != .block) continue;
         const order = if (c.flags.anonymous) 0 else c.style.layout.order;
         try f.items.append(l.memory, .{ .box = c, .order = order, .index = index });
@@ -333,8 +334,8 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     const me = opposite(ms);
     const cs = axes.crossStart();
     const ce = opposite(cs);
-    it.bp_main = c.border[ms] + c.border[me] + c.padding[ms] + c.padding[me];
-    it.bp_cross = c.border[cs] + c.border[ce] + c.padding[cs] + c.padding[ce];
+    it.bp_main = c.border[ms] +| c.border[me] +| c.padding[ms] +| c.padding[me];
+    it.bp_cross = c.border[cs] +| c.border[ce] +| c.padding[cs] +| c.padding[ce];
     // A table's are its table box's: its wrapper has none.
     if (c.part == .wrapper) {
         const e = try table.edgesOf(l, c, f.width);
@@ -368,7 +369,7 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     // A column's item is laid out as wide as it is to be.
     if (!axes.horizontal) {
         it.cross = try columnWidth(f, it);
-        if (c.part == .wrapper) it.captions = try table.captionsHeight(l, c, it.cross + it.bp_cross);
+        if (c.part == .wrapper) it.captions = try table.captionsHeight(l, c, it.cross +| it.bp_cross);
     }
 
     // Its flex base size (§9.2.3).
@@ -431,20 +432,20 @@ fn widths(f: *Flex, it: *Item) Error!Sizes {
     var s = try flow.intrinsic(f.l, it.box);
     const bp = if (f.axes.horizontal) it.bp_main else it.bp_cross;
     if (it.box.part == .wrapper) {
-        s.min = @max(0, s.min - bp);
-        s.max = @max(0, s.max - bp);
+        s.min = @max(0, s.min -| bp);
+        s.max = @max(0, s.max -| bp);
     }
     if (s.max >= table.most_width) {
-        const margins = if (f.axes.horizontal) it.margin_main[0] + it.margin_main[1] else it.margin_cross[0] + it.margin_cross[1];
-        s.max = @max(s.min, f.width - margins - bp);
+        const margins = if (f.axes.horizontal) it.margin_main[0] +| it.margin_main[1] else it.margin_cross[0] +| it.margin_cross[1];
+        s.max = @max(s.min, f.width -| margins -| bp);
     }
     return s;
 }
 
 /// How high an item's content is laid out as wide as it is to be.
 fn measureHeight(f: *Flex, it: *Item) Error!i32 {
-    try layOutItem(f, it, it.cross + it.bp_cross, null, false, true);
-    return @max(0, it.box.height - it.bp_main - it.captions);
+    try layOutItem(f, it, it.cross +| it.bp_cross, null, false, true);
+    return @max(0, it.box.height -| it.bp_main -| it.captions);
 }
 
 /// What an item's content asks along the main axis, for a `flex-basis`
@@ -473,7 +474,7 @@ fn replacedMain(f: *Flex, it: *Item) i32 {
     if (knownCross(f, it)) |x| {
         if (flow.throughRatio(c, x, horizontal)) |v| return v;
     }
-    const bp_w = c.border[left] + c.border[right] + c.padding[left] + c.padding[right];
+    const bp_w = c.border[left] +| c.border[right] +| c.padding[left] +| c.padding[right];
     const n = flow.naturalSize(c, f.width, bp_w);
     var v = if (horizontal) n[0] else n[1];
     if (it.most_cross < infinite) {
@@ -509,8 +510,8 @@ fn byRatio(f: *const Flex, it: *const Item, size: i32, main: bool) ?i32 {
 /// A picture's content box as its style and its natural size make it.
 fn replaced(f: *Flex, it: *Item) [2]i32 {
     const c = it.box;
-    const bp_w = c.border[left] + c.border[right] + c.padding[left] + c.padding[right];
-    const bp_h = c.border[top] + c.border[bottom] + c.padding[top] + c.padding[bottom];
+    const bp_w = c.border[left] +| c.border[right] +| c.padding[left] +| c.padding[right];
+    const bp_h = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
     return flow.replacedSize(f.l, c, f.width, f.percent_height, bp_w, bp_h);
 }
 
@@ -559,12 +560,12 @@ fn columnWidth(f: *Flex, it: *Item) Error!i32 {
     const c = it.box;
     if (definiteStretch(f, it)) |w| return w;
     if (c.flags.replaced) return replaced(f, it)[0];
-    const room = @max(0, f.width - it.margin_cross[0] - it.margin_cross[1] - it.bp_cross);
+    const room = @max(0, f.width -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross);
     var width: ?i32 = null;
     if (!c.flags.anonymous) {
         const w = c.style.box.width;
         width = flow.specifiedSize(l, c, w, f.width, it.bp_cross);
-        if (width == null and flow.needsSizes(w)) width = flow.specified(l, c, w, f.width, it.bp_cross, try widths(f, it), room + it.bp_cross);
+        if (width == null and flow.needsSizes(w)) width = flow.specified(l, c, w, f.width, it.bp_cross, try widths(f, it), room +| it.bp_cross);
     }
     if (width == null) {
         const s = try widths(f, it);
@@ -584,7 +585,7 @@ fn stretches(it: Item) bool {
 fn definiteStretch(f: *const Flex, it: *const Item) ?i32 {
     if (!stretches(it.*) or f.axes.wraps) return null;
     const outer = f.crossSize() orelse return null;
-    return it.clampCross(@max(0, outer - it.margin_cross[0] - it.margin_cross[1] - it.bp_cross));
+    return it.clampCross(@max(0, outer -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross));
 }
 
 const Alignment = struct { place: Place, safe: bool };
@@ -632,7 +633,7 @@ fn layOutItem(f: *Flex, it: *Item, border_width: i32, content_height: ?i32, defi
         .percent_basis = f.width,
         .height = f.percent_height,
         .rtl = c.style.text.direction == .rtl,
-        .forced_height = if (content_height) |h| h + it.captions else null,
+        .forced_height = if (content_height) |h| h +| it.captions else null,
         .forced_indefinite = !definite,
         .item = true,
         .unsized = measuring,
@@ -647,8 +648,8 @@ fn layOutItem(f: *Flex, it: *Item, border_width: i32, content_height: ?i32, defi
 fn columnHeight(f: *Flex) i32 {
     var sum: i32 = 0;
     for (f.items.items(), 0..) |it, i| {
-        if (i > 0) sum += f.gap_main;
-        sum += it.outerMain(it.hypothetical);
+        if (i > 0) sum +|= f.gap_main;
+        sum +|= it.outerMain(it.hypothetical);
     }
     if (f.most) |m| sum = @min(sum, m);
     return @max(sum, f.least);
@@ -667,25 +668,25 @@ fn collectLines(f: *Flex, room: i32) Error!void {
     var used: i32 = 0;
     for (items, 0..) |it, i| {
         const outer = it.outerMain(it.hypothetical);
-        if (i > first and used + f.gap_main + outer > room) {
-            try f.lines.append(f.l.memory, .{ .first = first, .count = i - first });
+        if (i > first and used +| f.gap_main +| outer > room) {
+            try f.lines.append(f.l.memory, .{ .first = first, .count = i -| first });
             first = i;
             used = outer;
             continue;
         }
-        used += (if (i > first) f.gap_main else 0) + outer;
+        used +|= (if (i > first) f.gap_main else 0) +| outer;
     }
-    try f.lines.append(f.l.memory, .{ .first = first, .count = items.len - first });
+    try f.lines.append(f.l.memory, .{ .first = first, .count = items.len -| first });
 }
 
 /// The room on a line shared out among its items, or taken back from
 /// them (§9.7): their target main sizes.
 fn resolveLengths(f: *Flex, ln: Line, room: i32) void {
     const items = f.items.items()[ln.first..][0..ln.count];
-    const gaps: i64 = @as(i64, f.gap_main) * @as(i64, @intCast(ln.count - 1));
+    const gaps: i64 = @as(i64, f.gap_main) *| @as(i64, @intCast(ln.count -| 1));
     // Grow, or shrink.
     var wanted: i64 = gaps;
-    for (items) |it| wanted += it.outerMain(it.hypothetical);
+    for (items) |it| wanted +|= it.outerMain(it.hypothetical);
     const growing = wanted < room;
     // Those that do not flex frozen at their hypothetical sizes.
     for (items) |*it| {
@@ -699,7 +700,7 @@ fn resolveLengths(f: *Flex, ln: Line, room: i32) void {
     }
     const initial_free = freeSpace(items, room, gaps);
     var rounds: usize = 0;
-    while (rounds <= items.len) : (rounds += 1) {
+    while (rounds <= items.len) : (rounds +|= 1) {
         var factors: f64 = 0;
         var weighted: f64 = 0;
         var any = false;
@@ -726,7 +727,7 @@ fn resolveLengths(f: *Flex, ln: Line, room: i32) void {
                 extra = free * @as(f64, it.shrink) * @as(f64, @floatFromInt(it.base)) / weighted;
             }
             it.target = it.base;
-            if (std.math.isFinite(extra)) it.target += @intFromFloat(@round(extra));
+            if (std.math.isFinite(extra)) it.target +|= seam.clampUnits(@round(extra));
         }
         // Held in by their limits: those held in the way that moved them
         // most are frozen.
@@ -734,8 +735,8 @@ fn resolveLengths(f: *Flex, ln: Line, room: i32) void {
         for (items) |*it| {
             if (it.frozen) continue;
             const limited = @max(0, it.clampMain(it.target));
-            it.violation = limited - it.target;
-            total += it.violation;
+            it.violation = limited -| it.target;
+            total +|= it.violation;
             it.target = limited;
         }
         for (items) |*it| {
@@ -750,8 +751,8 @@ fn resolveLengths(f: *Flex, ln: Line, room: i32) void {
 /// others at their base sizes.
 fn freeSpace(items: []const Item, room: i32, gaps: i64) i64 {
     var used: i64 = gaps;
-    for (items) |it| used += it.outerMain(if (it.frozen) it.target else it.base);
-    return @as(i64, room) - used;
+    for (items) |it| used +|= it.outerMain(if (it.frozen) it.target else it.base);
+    return @as(i64, room) -| used;
 }
 
 /// Each item laid out at its main size and measured across, with its
@@ -766,11 +767,11 @@ fn crossSizes(f: *Flex) Error!void {
                 if (definiteStretch(f, it)) |cross| {
                     // As high as a single line it is known to fill.
                     it.cross = cross;
-                    try layOutItem(f, it, it.target + it.bp_main, cross, true, false);
+                    try layOutItem(f, it, it.target +| it.bp_main, cross, true, false);
                     it.stretched = true;
                 } else {
-                    try layOutItem(f, it, it.target + it.bp_main, null, false, false);
-                    it.cross = @max(0, c.height - it.bp_cross);
+                    try layOutItem(f, it, it.target +| it.bp_main, null, false, false);
+                    it.cross = @max(0, c.height -| it.bp_cross);
                 }
             } else {
                 // A picture, or a box with a ratio, as wide as that makes
@@ -781,7 +782,7 @@ fn crossSizes(f: *Flex) Error!void {
                     const across = if (c.flags.replaced) flow.throughRatio(c, it.target, true) else byRatio(f, it, it.target, false);
                     if (across) |w| it.cross = it.clampCross(w);
                 }
-                try layOutItem(f, it, it.cross + it.bp_cross, it.target, f.percent_height != null or it.main_definite, false);
+                try layOutItem(f, it, it.cross +| it.bp_cross, it.target, f.percent_height != null or it.main_definite, false);
             }
             if (!it.aligned()) continue;
             // Its baseline from its margin edge at the cross-start: from
@@ -794,11 +795,11 @@ fn crossSizes(f: *Flex) Error!void {
             const outer = it.outerCross();
             const made_up = box_mod.madeUpBaseline(f.box, c);
             const from_start = if (axes.horizontal)
-                c.margin[top] + (if (it.place == .baseline) c.first_baseline orelse made_up else c.last_baseline orelse made_up)
+                c.margin[top] +| (if (it.place == .baseline) c.first_baseline orelse made_up else c.last_baseline orelse made_up)
             else
                 c.margin[left];
-            it.ascent = if (axes.cross_reverse) outer - from_start else from_start;
-            it.descent = outer - it.ascent;
+            it.ascent = if (axes.cross_reverse) outer -| from_start else from_start;
+            it.descent = outer -| it.ascent;
         }
         // The line as thick as its items, and as its baselines need.
         var thickest: i32 = 0;
@@ -817,8 +818,8 @@ fn crossSizes(f: *Flex) Error!void {
                 thickest = @max(thickest, it.outerCross());
             }
         }
-        if (first_group) thickest = @max(thickest, ln.ascent + ln.descent);
-        if (last_group) thickest = @max(thickest, ln.last_ascent + ln.last_descent);
+        if (first_group) thickest = @max(thickest, ln.ascent +| ln.descent);
+        if (last_group) thickest = @max(thickest, ln.last_ascent +| ln.last_descent);
         ln.cross = thickest;
     }
 }
@@ -836,13 +837,13 @@ fn settleLines(f: *Flex) i32 {
         lines[0].cross = known orelse held(f, lines[0].cross);
         return lines[0].cross;
     }
-    var sum: i32 = f.gap_cross * @as(i32, @intCast(lines.len - 1));
-    for (lines) |ln| sum += ln.cross;
+    var sum: i32 = f.gap_cross *| @as(i32, @intCast(lines.len -| 1));
+    for (lines) |ln| sum +|= ln.cross;
     const inner = known orelse held(f, sum);
     const ac = f.box.style.box.align_content;
     if ((ac == .normal or ac == .stretch) and inner > sum) {
-        const each = @divTrunc(inner - sum, @as(i32, @intCast(lines.len)));
-        for (lines) |*ln| ln.cross += each;
+        const each = @divTrunc(inner -| sum, @as(i32, @intCast(lines.len)));
+        for (lines) |*ln| ln.cross +|= each;
     }
     return inner;
 }
@@ -865,13 +866,13 @@ fn stretchItems(f: *Flex) Error!void {
         for (items) |*it| {
             if (!stretches(it.*) or it.stretched) continue;
             it.stretched = true;
-            const want = it.clampCross(@max(0, ln.cross - it.margin_cross[0] - it.margin_cross[1] - it.bp_cross));
+            const want = it.clampCross(@max(0, ln.cross -| it.margin_cross[0] -| it.margin_cross[1] -| it.bp_cross));
             if (axes.horizontal) {
                 it.cross = want;
-                try layOutItem(f, it, it.target + it.bp_main, want, true, false);
+                try layOutItem(f, it, it.target +| it.bp_main, want, true, false);
             } else if (want != it.cross) {
                 it.cross = want;
-                try layOutItem(f, it, it.cross + it.bp_cross, it.target, f.percent_height != null or it.main_definite, false);
+                try layOutItem(f, it, it.cross +| it.bp_cross, it.target, f.percent_height != null or it.main_definite, false);
             }
         }
     }
@@ -900,20 +901,20 @@ fn packOf(f: *const Flex, kind: css.AlignKind) Share {
 fn placeAlong(f: *Flex, ln: Line, room: i32) void {
     const items = f.items.items()[ln.first..][0..ln.count];
     const n: i32 = @intCast(ln.count);
-    var used: i32 = f.gap_main * (n - 1);
+    var used: i32 = f.gap_main *| (n -| 1);
     var autos: i32 = 0;
     for (items) |it| {
-        used += it.outerMain(it.target);
-        if (it.auto_main[0]) autos += 1;
-        if (it.auto_main[1]) autos += 1;
+        used +|= it.outerMain(it.target);
+        if (it.auto_main[0]) autos +|= 1;
+        if (it.auto_main[1]) autos +|= 1;
     }
-    var free = room - used;
+    var free = room -| used;
     if (autos > 0) {
         if (free > 0) {
             const each = @divTrunc(free, autos);
             for (items) |*it| {
-                if (it.auto_main[0]) it.margin_main[0] += each;
-                if (it.auto_main[1]) it.margin_main[1] += each;
+                if (it.auto_main[0]) it.margin_main[0] +|= each;
+                if (it.auto_main[1]) it.margin_main[1] +|= each;
             }
         }
         free = 0;
@@ -930,14 +931,14 @@ fn placeAlong(f: *Flex, ln: Line, room: i32) void {
     switch (kind) {
         .space_between => {
             offset = 0;
-            if (free > 0 and n > 1) between = @divTrunc(free, n - 1);
+            if (free > 0 and n > 1) between = @divTrunc(free, n -| 1);
         },
         .space_around => if (free > 0) {
             between = @divTrunc(free, n);
-            offset = @divTrunc(free, 2 * n);
+            offset = @divTrunc(free, 2 *| n);
         },
         .space_evenly => if (free > 0) {
-            between = @divTrunc(free, n + 1);
+            between = @divTrunc(free, n +| 1);
             offset = between;
         },
         else => {},
@@ -945,7 +946,7 @@ fn placeAlong(f: *Flex, ln: Line, room: i32) void {
     var at = offset;
     for (items) |*it| {
         it.main_at = at;
-        at += it.outerMain(it.target) + f.gap_main + between;
+        at +|= it.outerMain(it.target) +| f.gap_main +| between;
     }
 }
 
@@ -954,17 +955,17 @@ fn placeAlong(f: *Flex, ln: Line, room: i32) void {
 fn placeAcross(f: *Flex, ln: Line) void {
     const items = f.items.items()[ln.first..][0..ln.count];
     for (items) |*it| {
-        const free = ln.cross - it.outerCross();
+        const free = ln.cross -| it.outerCross();
         if (it.auto_cross[0] or it.auto_cross[1]) {
             if (free > 0) {
                 if (it.auto_cross[0] and it.auto_cross[1]) {
                     const half = @divTrunc(free, 2);
-                    it.margin_cross[0] += half;
-                    it.margin_cross[1] += half;
+                    it.margin_cross[0] +|= half;
+                    it.margin_cross[1] +|= half;
                 } else if (it.auto_cross[0]) {
-                    it.margin_cross[0] += free;
+                    it.margin_cross[0] +|= free;
                 } else {
-                    it.margin_cross[1] += free;
+                    it.margin_cross[1] +|= free;
                 }
             }
             it.cross_at = 0;
@@ -976,8 +977,8 @@ fn placeAcross(f: *Flex, ln: Line) void {
             .start, .stretch => 0,
             .end => free,
             .center => @divTrunc(free, 2),
-            .baseline => ln.ascent - it.ascent,
-            .last_baseline => ln.cross - ln.last_descent - it.ascent,
+            .baseline => ln.ascent -| it.ascent,
+            .last_baseline => ln.cross -| ln.last_descent -| it.ascent,
         };
     }
 }
@@ -989,9 +990,9 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
     const axes = f.axes;
     const lines = f.lines.items();
     const n: i32 = @intCast(lines.len);
-    var sum: i32 = f.gap_cross * @max(0, n - 1);
-    for (lines) |ln| sum += ln.cross;
-    const free = inner_cross - sum;
+    var sum: i32 = f.gap_cross *| @max(0, n -| 1);
+    for (lines) |ln| sum +|= ln.cross;
+    const free = inner_cross -| sum;
     var offset: i32 = 0;
     var between: i32 = 0;
     if (axes.wraps and n > 0) {
@@ -1007,17 +1008,17 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
             .start => offset = if (turned) free else 0,
             .center => offset = @divTrunc(free, 2),
             .space_between => {
-                if (free > 0 and n > 1) between = @divTrunc(free, n - 1);
+                if (free > 0 and n > 1) between = @divTrunc(free, n -| 1);
             },
             .space_around => {
                 if (free > 0) {
                     between = @divTrunc(free, n);
-                    offset = @divTrunc(free, 2 * n);
+                    offset = @divTrunc(free, 2 *| n);
                 } else offset = @divTrunc(free, 2);
             },
             .space_evenly => {
                 if (free > 0) {
-                    between = @divTrunc(free, n + 1);
+                    between = @divTrunc(free, n +| 1);
                     offset = between;
                 } else offset = @divTrunc(free, 2);
             },
@@ -1027,12 +1028,12 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
     var at = offset;
     for (lines) |*ln| {
         ln.cross_at = at;
-        at += ln.cross + f.gap_cross + between;
+        at +|= ln.cross +| f.gap_cross +| between;
     }
 
     const box = f.box;
-    const x0 = box.border[left] + box.padding[left];
-    const y0 = box.border[top] + box.padding[top];
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
     const ms = axes.mainStart();
     const cs = axes.crossStart();
     for (lines) |ln| {
@@ -1044,21 +1045,21 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
             c.margin[opposite(cs)] = it.margin_cross[1];
             const main_outer = it.outerMain(it.target);
             const cross_outer = it.outerCross();
-            const along = if (axes.main_reverse) content_main - it.main_at - main_outer else it.main_at;
-            const at_line = ln.cross_at + it.cross_at;
-            const across = if (axes.cross_reverse) inner_cross - at_line - cross_outer else at_line;
+            const along = if (axes.main_reverse) content_main -| it.main_at -| main_outer else it.main_at;
+            const at_line = ln.cross_at +| it.cross_at;
+            const across = if (axes.cross_reverse) inner_cross -| at_line -| cross_outer else at_line;
             if (axes.horizontal) {
-                c.x = x0 + along + c.margin[left];
-                c.y = y0 + across + c.margin[top];
+                c.x = x0 +| along +| c.margin[left];
+                c.y = y0 +| across +| c.margin[top];
             } else {
-                c.x = x0 + across + c.margin[left];
-                c.y = y0 + along + c.margin[top];
+                c.x = x0 +| across +| c.margin[left];
+                c.y = y0 +| along +| c.margin[top];
             }
             // Moved where it is positioned relatively.
             if (c.flags.positioned and c.style.layout.position == .relative) {
                 const d = position.relative(f.l, c, f.width, f.percent_height, axes.rtl);
-                c.x += d[0];
-                c.y += d[1];
+                c.x +|= d[0];
+                c.y +|= d[1];
             }
         }
     }
@@ -1083,21 +1084,21 @@ fn baselines(f: *Flex) void {
     if (lines.len == 0) return;
     const items = f.items.items();
     const axes = f.axes;
-    const shown_first = lines[if (axes.wrap_reverse) lines.len - 1 else 0];
+    const shown_first = lines[if (axes.wrap_reverse) lines.len -| 1 else 0];
     const first_line = items[shown_first.first..][0..shown_first.count];
     box.first_baseline = if (alignedBy(f, first_line, .baseline) orelse alignedBy(f, first_line, .last_baseline)) |at|
         at
     else fallback: {
-        const it = first_line[if (axes.reversed) first_line.len - 1 else 0];
-        break :fallback it.box.y + (it.box.first_baseline orelse box_mod.madeUpBaseline(box, it.box));
+        const it = first_line[if (axes.reversed) first_line.len -| 1 else 0];
+        break :fallback it.box.y +| (it.box.first_baseline orelse box_mod.madeUpBaseline(box, it.box));
     };
-    const shown_last = lines[if (axes.wrap_reverse) 0 else lines.len - 1];
+    const shown_last = lines[if (axes.wrap_reverse) 0 else lines.len -| 1];
     const last_line = items[shown_last.first..][0..shown_last.count];
     box.last_baseline = if (alignedBy(f, last_line, .last_baseline) orelse alignedBy(f, last_line, .baseline)) |at|
         at
     else fallback: {
-        const it = last_line[if (axes.reversed) 0 else last_line.len - 1];
-        break :fallback it.box.y + (it.box.last_baseline orelse box_mod.madeUpBaseline(box, it.box));
+        const it = last_line[if (axes.reversed) 0 else last_line.len -| 1];
+        break :fallback it.box.y +| (it.box.last_baseline orelse box_mod.madeUpBaseline(box, it.box));
     };
 }
 
@@ -1109,7 +1110,7 @@ fn alignedBy(f: *const Flex, line: []const Item, by: Place) ?i32 {
     for (line) |it| {
         if (!it.aligned() or it.place != by) continue;
         const b = if (by == .baseline) it.box.first_baseline else it.box.last_baseline;
-        return it.box.y + (b orelse box_mod.madeUpBaseline(f.box, it.box));
+        return it.box.y +| (b orelse box_mod.madeUpBaseline(f.box, it.box));
     }
     return null;
 }
@@ -1120,13 +1121,16 @@ fn alignedBy(f: *const Flex, line: []const Item, by: Place) ?i32 {
 fn waitAbsolute(f: *Flex, content_main: i32, inner_cross: i32) Error!void {
     const box = f.box;
     const axes = f.axes;
-    const x0 = box.border[left] + box.padding[left];
-    const y0 = box.border[top] + box.padding[top];
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
     const jc = box.style.layout.justify_content;
     var along = packOf(f, jc.kind);
     if (axes.main_reverse) along = flip(along);
     // Where one that overflows goes, `safe`: at the container's own
-    // start along each axis.
+    // start along each axis - safe as its own `justify-self` says along
+    // the main axis, its own `align-self` across, the container's
+    // alignment's `safe` counting for nothing there (as Chrome 158 has
+    // it).
     const start_main: Share = if (axes.horizontal and axes.rtl) .end else .start;
     const start_cross: Share = if (!axes.horizontal and axes.rtl) .end else .start;
     var child = box.first;
@@ -1144,9 +1148,10 @@ fn waitAbsolute(f: *Flex, content_main: i32, inner_cross: i32) Error!void {
         // start across, or its end for the last.
         if (a.place == .baseline) across = start_cross;
         if (a.place == .last_baseline) across = flip(start_cross);
-        const safe_main: ?Share = if (jc.overflow == .safe) start_main else null;
-        const safe_cross: ?Share = if (a.safe) start_cross else null;
-        const w = &f.l.waiting.items()[f.l.waiting.len - 1];
+        const own = c.style.layout;
+        const safe_main: ?Share = if (own.justify_self.overflow == .safe) start_main else null;
+        const safe_cross: ?Share = if (own.align_self.overflow == .safe) start_cross else null;
+        const w = &f.l.waiting.items()[f.l.waiting.len -| 1];
         w.area = .{
             .width = if (axes.horizontal) content_main else inner_cross,
             .height = if (axes.horizontal) inner_cross else content_main,
@@ -1181,16 +1186,16 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
         const contribution = try flow.contributionOf(l, c);
         if (axes.horizontal) {
             if (count > 0) {
-                s.max += gap;
-                if (!axes.wraps) s.min += gap;
+                s.max +|= gap;
+                if (!axes.wraps) s.min +|= gap;
             }
-            s.max += contribution.max;
-            if (axes.wraps) s.min = @max(s.min, contribution.min) else s.min += contribution.min;
+            s.max +|= contribution.max;
+            if (axes.wraps) s.min = @max(s.min, contribution.min) else s.min +|= contribution.min;
         } else {
             s.min = @max(s.min, contribution.min);
             s.max = @max(s.max, contribution.max);
         }
-        count += 1;
+        count +|= 1;
     }
     return s;
 }

@@ -254,7 +254,7 @@ const Item = struct {
     }
 
     fn end(it: Item, a: usize) i32 {
-        return it.start[a] + it.span[a];
+        return it.start[a] +| it.span[a];
     }
 
     fn grid(it: Item) *const css.Grid {
@@ -312,7 +312,7 @@ const Sub = struct {
     /// The track of the grid's, from the subgrid's first, that a span of
     /// the subgrid's from `start`, `span` long, starts at along `a`.
     fn outer(sub: *const Sub, a: usize, n: i32, start: i32, span: i32) i32 {
-        return if (sub.flip[a]) n - start - span else start;
+        return if (sub.flip[a]) n -| start -| span else start;
     }
 
     /// Whether its tracks along the grid's axis `a` are the grid's.
@@ -379,24 +379,24 @@ const Axis = struct {
     /// before it (`n` < 0); where there are not as many, the lines past
     /// the explicit grid that way are taken to have the name (§8.3).
     fn nthNamed(ax: *const Axis, name: []const u8, n: i32, from: i32) i32 {
-        const last_line = ax.explicit + 1;
+        const last_line = ax.explicit +| 1;
         var found: i32 = 0;
         if (n > 0) {
-            var at = from + 1;
-            while (at <= last_line) : (at += 1) {
+            var at = from +| 1;
+            while (at <= last_line) : (at +|= 1) {
                 if (!ax.hasName(at, name, .none)) continue;
-                found += 1;
+                found +|= 1;
                 if (found == n) return at;
             }
-            return @max(last_line, from) + (n - found);
+            return @max(last_line, from) +| (n -| found);
         }
-        var at = from - 1;
-        while (at >= 1) : (at -= 1) {
+        var at = from -| 1;
+        while (at >= 1) : (at -|= 1) {
             if (!ax.hasName(at, name, .none)) continue;
-            found += 1;
+            found +|= 1;
             if (found == -n) return at;
         }
-        return @min(1, from) - (-n - found);
+        return @min(1, from) -| (-n -| found);
     }
 
     /// A line of an item's (`start` its start's): in the explicit grid's
@@ -409,10 +409,10 @@ const Axis = struct {
                 if (ax.firstNamed(name, if (start) .start else .end)) |at| return at;
                 return ax.nthNamed(name, 1, 0);
             }
-            return if (gl.number > 0) ax.nthNamed(name, gl.number, 0) else ax.nthNamed(name, gl.number, ax.explicit + 2);
+            return if (gl.number > 0) ax.nthNamed(name, gl.number, 0) else ax.nthNamed(name, gl.number, ax.explicit +| 2);
         }
         if (gl.number > 0) return gl.number;
-        return ax.explicit + 2 + gl.number;
+        return ax.explicit +| 2 +| gl.number;
     }
 
     /// The size of what spans `n` tracks from track `first`: theirs and
@@ -421,10 +421,10 @@ const Axis = struct {
         const tracks = ax.tracks.items();
         var sum: i32 = 0;
         var i = first;
-        while (i < first + n) : (i += 1) {
+        while (i < first +| n) : (i +|= 1) {
             const t = tracks[@intCast(i)];
-            sum += t.base;
-            if (i + 1 < first + n) sum += t.gap_after;
+            sum +|= t.base;
+            if (i +| 1 < first +| n) sum +|= t.gap_after;
         }
         return sum;
     }
@@ -433,7 +433,7 @@ const Axis = struct {
         const tracks = ax.tracks.items();
         var sum: i32 = 0;
         var i = first;
-        while (i + 1 < first + n) : (i += 1) sum += tracks[@intCast(i)].gap_after;
+        while (i +| 1 < first +| n) : (i +|= 1) sum +|= tracks[@intCast(i)].gap_after;
         return sum;
     }
 
@@ -441,13 +441,13 @@ const Axis = struct {
     /// Where its last track ends, as its tracks are placed.
     fn end(ax: *const Axis) i32 {
         var v: i32 = 0;
-        for (ax.tracks.items()) |t| v = @max(v, t.at + t.base);
+        for (ax.tracks.items()) |t| v = @max(v, t.at +| t.base);
         return v;
     }
 
     fn total(ax: *const Axis) i32 {
         var sum: i32 = 0;
-        for (ax.tracks.items()) |t| sum += t.base + t.gap_after;
+        for (ax.tracks.items()) |t| sum +|= t.base +| t.gap_after;
         return sum;
     }
 
@@ -460,8 +460,8 @@ const Axis = struct {
         if (tracks.len == 0) return 0;
         if (start and i < tracks.len) return tracks[@intCast(i)].at;
         if (i == 0) return tracks[0].at;
-        const t = tracks[@intCast(i - 1)];
-        return t.at + t.base;
+        const t = tracks[@intCast(i -| 1)];
+        return t.at +| t.base;
     }
 };
 
@@ -476,11 +476,11 @@ fn sameName(n: Named, name: []const u8, suffix: Suffix) bool {
         .start => "-start",
         .end => "-end",
     };
-    if (n.name.len + own_tail.len != name.len + tail.len) return false;
+    if (n.name.len +| own_tail.len != name.len +| tail.len) return false;
     var i: usize = 0;
-    while (i < name.len + tail.len) : (i += 1) {
-        const a = if (i < n.name.len) n.name[i] else own_tail[i - n.name.len];
-        const b = if (i < name.len) name[i] else tail[i - name.len];
+    while (i < name.len +| tail.len) : (i +|= 1) {
+        const a = if (i < n.name.len) n.name[i] else own_tail[i -| n.name.len];
+        const b = if (i < name.len) name[i] else tail[i -| name.len];
         if (a != b) return false;
     }
     return true;
@@ -694,7 +694,7 @@ fn containedSizes(g: *Grid, a: usize) void {
 /// (`Layout.crossing`); null where it is neither.
 fn ofRoom(l: *Layout, box: *Box, size: css.Size, bp: i32) ?i32 {
     const room = l.crossing.room;
-    if (size.kind == .stretch) return @max(0, room - box.margin[left] - box.margin[right] - bp);
+    if (size.kind == .stretch) return @max(0, room -| box.margin[left] -| box.margin[right] -| bp);
     if (size.kind != .length_percentage) return null;
     return flow.specifiedSize(l, box, size, room, bp);
 }
@@ -735,7 +735,7 @@ fn frameFor(l: *const Layout, box: *const Box) ?*const Frame {
 fn fixedSize(st: *const css.Style, size: css.Size, bp: i32) ?i32 {
     if (size.kind != .length_percentage or size.value.kind != .length) return null;
     const v = seam.fromPx(size.value.px);
-    return if (st.box.box_sizing == .border_box) @max(0, v - bp) else @max(0, v);
+    return if (st.box.box_sizing == .border_box) @max(0, v -| bp) else @max(0, v);
 }
 
 /// The paddings and borders - and the margins, with `margins` - a style
@@ -744,9 +744,9 @@ fn fixedEdges(st: *const css.Style, a: usize, b: usize, margins: bool) i32 {
     var sum: i32 = 0;
     const e = st.edges;
     for ([_]usize{ a, b }) |side| {
-        if (e.padding[side].kind == .length) sum += seam.fromPx(e.padding[side].px);
-        if (e.border_style[side] != .none and e.border_style[side] != .hidden) sum += seam.fromPx(e.border_width[side]);
-        if (margins and e.margin[side].kind == .length_percentage and e.margin[side].value.kind == .length) sum += seam.fromPx(e.margin[side].value.px);
+        if (e.padding[side].kind == .length) sum +|= seam.fromPx(e.padding[side].px);
+        if (e.border_style[side] != .none and e.border_style[side] != .hidden) sum +|= seam.fromPx(e.border_width[side]);
+        if (margins and e.margin[side].kind == .length_percentage and e.margin[side].value.kind == .length) sum +|= seam.fromPx(e.margin[side].value.px);
     }
     return sum;
 }
@@ -758,7 +758,7 @@ fn collect(g: *Grid) Error!void {
     var index: u32 = 0;
     var child = g.box.first;
     while (child) |c| : (child = c.next) {
-        index += 1;
+        index +|= 1;
         if (c.out.absolutely() or c.kind != .block) continue;
         const order = if (c.flags.anonymous) 0 else c.style.layout.order;
         try g.items.append(g.l.memory, .{ .box = c, .order = order, .index = index });
@@ -789,32 +789,32 @@ fn explicitGrid(g: *Grid, a: usize, room: ?i32, least: ?i32, basis: ?i32) Error!
         const repeats = repetitions(g, a, items, room, least, basis);
         var line: i32 = 1;
         var i: usize = 0;
-        while (i < items.len and ax.sizes.len < most_lines) : (i += 1) {
+        while (i < items.len and ax.sizes.len < most_lines) : (i +|= 1) {
             const item = items[i];
             switch (item.kind) {
                 .names => try addNames(g, a, item, line),
                 .size => {
                     try ax.sizes.append(memory, item.size);
-                    line += 1;
+                    line +|= 1;
                 },
                 .repeat => {
-                    var end = i + 1;
-                    while (end < items.len and items[end].kind != .repeat_end) end += 1;
-                    const body = items[i + 1 .. end];
+                    var end = i +| 1;
+                    while (end < items.len and items[end].kind != .repeat_end) end +|= 1;
+                    const body = items[i +| 1 .. end];
                     const times: i32 = if (item.repeat == .count) @intCast(@max(1, @min(item.times, @as(u32, most_lines)))) else repeats;
-                    if (item.repeat == .auto_fit) ax.fit_first = line - 1;
+                    if (item.repeat == .auto_fit) ax.fit_first = line -| 1;
                     var n: i32 = 0;
-                    while (n < times and ax.sizes.len < most_lines) : (n += 1) {
+                    while (n < times and ax.sizes.len < most_lines) : (n +|= 1) {
                         for (body) |b| switch (b.kind) {
                             .names => try addNames(g, a, b, line),
                             .size => {
                                 try ax.sizes.append(memory, b.size);
-                                line += 1;
+                                line +|= 1;
                             },
                             else => {},
                         };
                     }
-                    if (item.repeat == .auto_fit) ax.fit_count = line - 1 - ax.fit_first;
+                    if (item.repeat == .auto_fit) ax.fit_count = line -| 1 -| ax.fit_first;
                     i = end;
                 },
                 .repeat_end => {},
@@ -834,8 +834,8 @@ fn explicitGrid(g: *Grid, a: usize, room: ?i32, least: ?i32, basis: ?i32) Error!
                 var e: i32 = @intCast(if (a == column) area.column_end else area.row_end);
                 // A subgrid's held in its lines.
                 if (framed) {
-                    s = @min(s, ax.explicit + 1);
-                    e = @min(e, ax.explicit + 1);
+                    s = @min(s, ax.explicit +| 1);
+                    e = @min(e, ax.explicit +| 1);
                 }
                 try ax.names.append(memory, .{ .name = name, .suffix = .start, .line = s });
                 try ax.names.append(memory, .{ .name = name, .suffix = .end, .line = e });
@@ -887,31 +887,31 @@ fn repetitions(g: *Grid, a: usize, items: []const css.TrackItem, room: ?i32, lea
         .size => {
             const v: i64 = fixedOf(g, it.size, basis);
             if (in_repeat and auto) {
-                body += v;
-                body_count += 1;
+                body +|= v;
+                body_count +|= 1;
             } else if (in_repeat) {
-                others += v * times;
-                others_count += times;
+                others +|= v *| times;
+                others_count +|= times;
             } else {
-                others += v;
-                others_count += 1;
+                others +|= v;
+                others_count +|= 1;
             }
         },
         .names => {},
     };
     if (!has_auto or body_count == 0) return 1;
     const gap: i64 = g.axes[a].gap;
-    const per = body + body_count * gap;
+    const per = body +| body_count *| gap;
     if (per <= 0) return 1;
     // All the tracks with the gaps between: `fixed` and `per` a repeat.
-    const fixed = others + others_count * gap - gap;
-    const most_times = @divTrunc(most_lines - others_count, body_count);
+    const fixed = others +| others_count *| gap -| gap;
+    const most_times = @divTrunc(most_lines -| others_count, body_count);
     if (room) |r| {
-        const n = @divFloor(@as(i64, r) - fixed, per);
+        const n = @divFloor(@as(i64, r) -| fixed, per);
         return @intCast(std.math.clamp(n, 1, @max(1, most_times)));
     }
     if (least) |r| {
-        const n = std.math.divCeil(i64, @max(0, @as(i64, r) - fixed), per) catch 1;
+        const n = std.math.divCeil(i64, @max(0, @as(i64, r) -| fixed), per) catch 1;
         return @intCast(std.math.clamp(n, 1, @max(1, most_times)));
     }
     return 1;
@@ -933,21 +933,21 @@ fn resolveSpan(ax: *const Axis, start_in: css.GridLine, end_in: css.GridLine) Sp
         if (e.kind == .line) {
             const b = ax.lineOf(e, false);
             if (a == b) return .{ .start = a, .span = 1, .definite = true };
-            return .{ .start = @min(a, b), .span = @intCast(@abs(b - a)), .definite = true };
+            return .{ .start = @min(a, b), .span = @intCast(@abs(b -| a)), .definite = true };
         }
         if (e.kind == .span) {
-            const to = if (e.name) |nm| ax.nthNamed(std.mem.span(nm), @max(1, e.number), a) else a + @max(1, e.number);
-            return .{ .start = a, .span = @max(1, to - a), .definite = true };
+            const to = if (e.name) |nm| ax.nthNamed(std.mem.span(nm), @max(1, e.number), a) else a +| @max(1, e.number);
+            return .{ .start = a, .span = @max(1, to -| a), .definite = true };
         }
         return .{ .start = a, .span = 1, .definite = true };
     }
     if (e.kind == .line) {
         const b = ax.lineOf(e, false);
         if (s.kind == .span) {
-            const from = if (s.name) |nm| ax.nthNamed(std.mem.span(nm), -@as(i32, @max(1, s.number)), b) else b - @max(1, s.number);
-            return .{ .start = from, .span = @max(1, b - from), .definite = true };
+            const from = if (s.name) |nm| ax.nthNamed(std.mem.span(nm), -@as(i32, @max(1, s.number)), b) else b -| @max(1, s.number);
+            return .{ .start = from, .span = @max(1, b -| from), .definite = true };
         }
-        return .{ .start = b - 1, .span = 1, .definite = true };
+        return .{ .start = b -| 1, .span = 1, .definite = true };
     }
     // Placed automatically: a span of its own, one where it names a line.
     var n: i32 = 1;
@@ -967,7 +967,7 @@ fn place(g: *Grid) Error!void {
         it.sub = subgridAxes(g.box, it.box);
         for (spans, 0..) |s, a| {
             var start = std.math.clamp(s.start, -most_lines, most_lines);
-            var span = std.math.clamp(s.span, 1, 2 * most_lines);
+            var span = std.math.clamp(s.span, 1, 2 *| most_lines);
             // A subgrid placed automatically: as many tracks as its lines'
             // names name.
             if (it.sub[a] and !s.definite) {
@@ -975,12 +975,12 @@ fn place(g: *Grid) Error!void {
                 if (ends[0].kind == .auto and ends[1].kind == .auto) {
                     const own_columns = (a == column) != crossesGrid(g.box, it.box);
                     const list = if (own_columns) gs.template_columns else gs.template_rows;
-                    span = std.math.clamp(namedLines(list) - 1, 1, most_lines);
+                    span = std.math.clamp(namedLines(list) -| 1, 1, most_lines);
                 }
             }
-            if (s.definite and start + span > most_lines + 1) {
-                span = @max(1, most_lines + 1 - start);
-                if (start + span > most_lines + 1) start = most_lines;
+            if (s.definite and start +| span > most_lines +| 1) {
+                span = @max(1, most_lines +| 1 -| start);
+                if (start +| span > most_lines +| 1) start = most_lines;
             }
             // In a subgrid's tracks before the others are placed (as
             // Blink has it).
@@ -988,9 +988,9 @@ fn place(g: *Grid) Error!void {
                 if (f.on[a]) {
                     const n = @max(1, f.count[a]);
                     if (s.definite) {
-                        const e = std.math.clamp(start + span, 2, n + 1);
-                        start = std.math.clamp(start, 1, e - 1);
-                        span = e - start;
+                        const e = std.math.clamp(start +| span, 2, n +| 1);
+                        start = std.math.clamp(start, 1, e -| 1);
+                        span = e -| start;
                     } else span = std.math.clamp(span, 1, n);
                 }
             }
@@ -1007,9 +1007,9 @@ fn place(g: *Grid) Error!void {
             if (!f.on[a]) continue;
             const n = @max(1, f.count[a]);
             for (g.items.items()) |*it| {
-                const e = std.math.clamp(it.start[a] + it.span[a], 2, n + 1);
-                it.start[a] = std.math.clamp(it.start[a], 1, e - 1);
-                it.span[a] = e - it.start[a];
+                const e = std.math.clamp(it.start[a] +| it.span[a], 2, n +| 1);
+                it.start[a] = std.math.clamp(it.start[a], 1, e -| 1);
+                it.span[a] = e -| it.start[a];
             }
         }
     }
@@ -1018,17 +1018,17 @@ fn place(g: *Grid) Error!void {
     for (0..2) |a| {
         const ax = &g.axes[a];
         var first: i32 = 1;
-        var last: i32 = ax.explicit + 1;
+        var last: i32 = ax.explicit +| 1;
         for (g.items.items()) |it| {
             first = @min(first, it.start[a]);
             last = @max(last, it.end(a));
         }
         ax.first = first;
-        try ax.tracks.reserve(g.l.memory, @intCast(last - first));
+        try ax.tracks.reserve(g.l.memory, @intCast(last -| first));
         ax.tracks.len = 0;
         var i = first;
-        while (i < last) : (i += 1) try ax.tracks.append(g.l.memory, .{});
-        for (g.items.items()) |*it| it.start[a] -= first;
+        while (i < last) : (i +|= 1) try ax.tracks.append(g.l.memory, .{});
+        for (g.items.items()) |*it| it.start[a] -|= first;
     }
 }
 
@@ -1059,7 +1059,7 @@ fn namedLines(list: css.TrackList) i32 {
     for (items) |it| switch (it.kind) {
         .repeat => times = if (it.repeat == .count) @intCast(@max(1, @min(it.times, @as(u32, most_lines)))) else 1,
         .repeat_end => times = 1,
-        .names => n += times,
+        .names => n +|= times,
         .size => {},
     };
     return @min(n, most_lines);
@@ -1080,8 +1080,8 @@ fn take(g: *Grid, it: *Item) Error!void {
 fn rectOf(it: *const Item, major: usize, major_at: i32, minor_at: i32) [4]i32 {
     var start = it.start;
     start[major] = major_at;
-    start[1 - major] = minor_at;
-    return .{ start[column], start[row], start[column] + it.span[column], start[row] + it.span[row] };
+    start[1 -| major] = minor_at;
+    return .{ start[column], start[row], start[column] +| it.span[column], start[row] +| it.span[row] };
 }
 
 /// The grid item placement algorithm (§8.5), along rows or columns as
@@ -1090,7 +1090,7 @@ fn rectOf(it: *const Item, major: usize, major_at: i32, minor_at: i32) [4]i32 {
 fn autoPlace(g: *Grid) Error!void {
     const grid = g.st.grid;
     const major: usize = if (grid.auto_flow_column) column else row;
-    const minor: usize = 1 - major;
+    const minor: usize = 1 -| major;
     const dense = grid.auto_flow_dense;
     const items = g.items.items();
     // Those placed already.
@@ -1100,7 +1100,7 @@ fn autoPlace(g: *Grid) Error!void {
     // The lines the grid starts at.
     var major_first: i32 = 1;
     var minor_first: i32 = 1;
-    var minor_last: i32 = g.axes[minor].explicit + 1;
+    var minor_last: i32 = g.axes[minor].explicit +| 1;
     for (items) |it| {
         if (it.definite[major]) major_first = @min(major_first, it.start[major]);
         if (it.definite[minor]) {
@@ -1122,7 +1122,7 @@ fn autoPlace(g: *Grid) Error!void {
         if (!dense) {
             if (slot) |i| at = @max(at, cursors.items()[i][1]);
         }
-        while (overlaps(g, rectOf(it, major, it.start[major], at)) and at < most_lines) at += 1;
+        while (overlaps(g, rectOf(it, major, it.start[major], at)) and at < most_lines) at +|= 1;
         it.start[minor] = at;
         try take(g, it);
         minor_last = @max(minor_last, it.end(minor));
@@ -1132,7 +1132,7 @@ fn autoPlace(g: *Grid) Error!void {
     }
     // The minor axis's tracks: as many as the widest of the rest needs.
     for (items) |it| {
-        if (!it.placed and !it.definite[minor]) minor_last = @max(minor_last, minor_first + it.span[minor]);
+        if (!it.placed and !it.definite[minor]) minor_last = @max(minor_last, minor_first +| it.span[minor]);
     }
     // The rest, from the cursor on.
     var cur_major = major_first;
@@ -1143,10 +1143,10 @@ fn autoPlace(g: *Grid) Error!void {
             if (dense) {
                 cur_major = major_first;
             } else if (it.start[minor] < cur_minor) {
-                cur_major += 1;
+                cur_major +|= 1;
             }
             cur_minor = it.start[minor];
-            while (overlaps(g, rectOf(it, major, cur_major, cur_minor)) and cur_major < most_lines) cur_major += 1;
+            while (overlaps(g, rectOf(it, major, cur_major, cur_minor)) and cur_major < most_lines) cur_major +|= 1;
             it.start[major] = cur_major;
             try take(g, it);
             continue;
@@ -1156,10 +1156,10 @@ fn autoPlace(g: *Grid) Error!void {
             cur_minor = minor_first;
         }
         search: while (cur_major < most_lines) {
-            while (cur_minor + it.span[minor] <= minor_last) : (cur_minor += 1) {
+            while (cur_minor +| it.span[minor] <= minor_last) : (cur_minor +|= 1) {
                 if (!overlaps(g, rectOf(it, major, cur_major, cur_minor))) break :search;
             }
-            cur_major += 1;
+            cur_major +|= 1;
             cur_minor = minor_first;
         }
         it.start[major] = cur_major;
@@ -1176,7 +1176,7 @@ fn autoPlace(g: *Grid) Error!void {
 fn addSubgrids(g: *Grid) Error!void {
     const count = g.items.len;
     var i: usize = 0;
-    while (i < count) : (i += 1) {
+    while (i < count) : (i +|= 1) {
         const it = g.items.items()[i];
         if (it.sub[column] or it.sub[row]) try addSub(g, i);
     }
@@ -1228,7 +1228,7 @@ fn addSub(g: *Grid, index: usize) Error!void {
     try buildTracks(sg, row, null);
     // Its items - and its subgrids' - in this grid's tracks; an empty one
     // in an edge track none is in alone.
-    const sub_index: u32 = @intCast(g.subs.len - 1);
+    const sub_index: u32 = @intCast(g.subs.len -| 1);
     for (0..2) |a| {
         if (!it.sub[a]) continue;
         const n = it.span[a];
@@ -1244,16 +1244,16 @@ fn addSub(g: *Grid, index: usize) Error!void {
             v.start = it.start;
             v.span = it.span;
             const from = sub.outer(a, n, child.start[oa], child.span[oa]);
-            v.start[a] = it.start[a] + from;
+            v.start[a] = it.start[a] +| from;
             v.span[a] = child.span[oa];
             // In an edge track alone: one spanning more gives its edge to
             // none of them (as Blink sizes them, since 1.38).
             if (from == 0 and child.span[oa] == 1) at_start = true;
-            if (from + child.span[oa] == n and child.span[oa] == 1) at_end = true;
+            if (from +| child.span[oa] == n and child.span[oa] == 1) at_end = true;
             try g.items.append(memory, v);
         }
         if (!at_start) try addEmpty(g, it, sub_index, a, it.start[a]);
-        if (!at_end and (n > 1 or at_start)) try addEmpty(g, it, sub_index, a, it.start[a] + n - 1);
+        if (!at_end and (n > 1 or at_start)) try addEmpty(g, it, sub_index, a, it.start[a] +| n -| 1);
     }
 }
 
@@ -1274,9 +1274,9 @@ fn edgesOf(st: *const css.Style, a: usize, b: usize) [2]i32 {
     var v: [2]i32 = .{ 0, 0 };
     const e = st.edges;
     for ([_]usize{ a, b }, 0..) |side, i| {
-        if (e.padding[side].kind == .length) v[i] += seam.fromPx(e.padding[side].px);
-        if (e.border_style[side] != .none and e.border_style[side] != .hidden) v[i] += seam.fromPx(e.border_width[side]);
-        if (e.margin[side].kind == .length_percentage and e.margin[side].value.kind == .length) v[i] += seam.fromPx(e.margin[side].value.px);
+        if (e.padding[side].kind == .length) v[i] +|= seam.fromPx(e.padding[side].px);
+        if (e.border_style[side] != .none and e.border_style[side] != .hidden) v[i] +|= seam.fromPx(e.border_width[side]);
+        if (e.margin[side].kind == .length_percentage and e.margin[side].value.kind == .length) v[i] +|= seam.fromPx(e.margin[side].value.px);
     }
     return v;
 }
@@ -1307,32 +1307,32 @@ fn subNames(g: *Grid, sub: *Sub, a: usize) Error!void {
                 times = 1;
             },
             .names => if (in_fill) {
-                body += 1;
+                body +|= 1;
             } else {
-                fixed += times;
+                fixed +|= times;
             },
             .size => {},
         };
-        const repeats: i32 = if (body > 0) @max(0, @divTrunc(n + 1 - fixed, body)) else 0;
+        const repeats: i32 = if (body > 0) @max(0, @divTrunc(n +| 1 -| fixed, body)) else 0;
         var line: i32 = 1;
         var i: usize = 0;
-        while (i < items.len and line <= n + 1) : (i += 1) {
+        while (i < items.len and line <= n +| 1) : (i +|= 1) {
             const item = items[i];
             switch (item.kind) {
                 .names => {
                     try addLineNames(memory, names, item, line);
-                    line += 1;
+                    line +|= 1;
                 },
                 .repeat => {
-                    var end = i + 1;
-                    while (end < items.len and items[end].kind != .repeat_end) end += 1;
+                    var end = i +| 1;
+                    while (end < items.len and items[end].kind != .repeat_end) end +|= 1;
                     const count: i32 = if (item.repeat == .count) @intCast(@max(1, @min(item.times, @as(u32, most_lines)))) else repeats;
                     var k: i32 = 0;
-                    while (k < count and line <= n + 1) : (k += 1) {
-                        for (items[i + 1 .. end]) |b| {
-                            if (b.kind != .names or line > n + 1) continue;
+                    while (k < count and line <= n +| 1) : (k +|= 1) {
+                        for (items[i +| 1 .. end]) |b| {
+                            if (b.kind != .names or line > n +| 1) continue;
                             try addLineNames(memory, names, b, line);
-                            line += 1;
+                            line +|= 1;
                         }
                     }
                     i = end;
@@ -1343,11 +1343,11 @@ fn subNames(g: *Grid, sub: *Sub, a: usize) Error!void {
     }
     // The grid's lines it spans, its first line the grid's at its start.
     const ax = &g.axes[a];
-    const first = it.start[a] + ax.first;
+    const first = it.start[a] +| ax.first;
     for (ax.names.items()) |nm| {
-        if (nm.line < first or nm.line > first + n) continue;
-        const line = nm.line - first + 1;
-        try names.append(memory, .{ .name = nm.name, .suffix = nm.suffix, .line = if (sub.flip[a]) n + 2 - line else line });
+        if (nm.line < first or nm.line > first +| n) continue;
+        const line = nm.line -| first +| 1;
+        try names.append(memory, .{ .name = nm.name, .suffix = nm.suffix, .line = if (sub.flip[a]) n +| 2 -| line else line });
     }
 }
 
@@ -1362,7 +1362,7 @@ fn addLineNames(memory: memory_mod.Memory, names: *List(Named), item: css.TrackI
 /// content distribution puts there with it.
 fn halfGap(gap: ?i32, t: Track) i32 {
     const v = gap orelse return 0;
-    return @divTrunc(v - t.gap_after, 2);
+    return @divTrunc(v -| t.gap_after, 2);
 }
 
 /// A subgrid's own gap along the grid's axis `a`, of `basis`; null where
@@ -1389,23 +1389,23 @@ fn subSizes(g: *Grid, sub: *Sub, a: usize) Error!void {
     at.len = 0;
     // Its gap as it is laid out: a percentage of its content box there.
     sub.frame.gap[oa] = g.axes[a].gap;
-    const content = g.axes[a].spanned(it.start[a], it.span[a]) - sub.edges[a][0] - sub.edges[a][1];
+    const content = g.axes[a].spanned(it.start[a], it.span[a]) -| sub.edges[a][0] -| sub.edges[a][1];
     const gap = subGap(sub, a, @max(0, content));
-    const origin = tracks[0].at + sub.edges[a][0];
-    const last = tracks[tracks.len - 1];
-    const far = last.at + last.base - sub.edges[a][1];
+    const origin = tracks[0].at +| sub.edges[a][0];
+    const last = tracks[tracks.len -| 1];
+    const far = last.at +| last.base -| sub.edges[a][1];
     try sizes.reserve(memory, tracks.len);
     try at.reserve(memory, tracks.len);
     sizes.len = tracks.len;
     at.len = tracks.len;
     for (tracks, 0..) |t, i| {
-        const from = if (i == 0) origin else t.at + halfGap(gap, tracks[i - 1]);
-        const to = if (i + 1 == tracks.len) far else t.at + t.base - halfGap(gap, t);
+        const from = if (i == 0) origin else t.at +| halfGap(gap, tracks[i -| 1]);
+        const to = if (i +| 1 == tracks.len) far else t.at +| t.base -| halfGap(gap, t);
         // Its own, from its start side - less than none where its gaps or
         // edges take more than the track has (as Blink places its lines).
-        const k: usize = if (sub.flip[a]) tracks.len - 1 - i else i;
-        sizes.items()[k] = to - from;
-        at.items()[k] = if (sub.flip[a]) far - to else from - origin;
+        const k: usize = if (sub.flip[a]) tracks.len -| 1 -| i else i;
+        sizes.items()[k] = to -| from;
+        at.items()[k] = if (sub.flip[a]) far -| to else from -| origin;
     }
     sub.frame.known[oa] = true;
 }
@@ -1428,8 +1428,8 @@ fn fixSubRows(g: *const Grid, sub: *Sub) void {
             else => continue,
         }
         var v = f;
-        v -= if (i == 0) sub.edges[row][0] else halfGap(gap, tracks[i - 1]);
-        v -= if (i + 1 == tracks.len) sub.edges[row][1] else halfGap(gap, t);
+        v -|= if (i == 0) sub.edges[row][0] else halfGap(gap, tracks[i -| 1]);
+        v -|= if (i +| 1 == tracks.len) sub.edges[row][1] else halfGap(gap, t);
         o.min = .{ .fixed = @max(0, v) };
         o.max = .{ .fixed = @max(0, v) };
     }
@@ -1460,23 +1460,23 @@ fn virtualContribution(g: *const Grid, v: *const Item, a: usize) Contribution {
     const sub = g.subs.items()[v.sub_index];
     const it = g.items.items()[sub.item];
     const tracks = g.axes[a].tracks.items();
-    const from = v.start[a] - it.start[a];
-    const to = v.end(a) - it.start[a];
+    const from = v.start[a] -| it.start[a];
+    const to = v.end(a) -| it.start[a];
     // An empty one has the subgrid's edges alone (as Blink has it).
     const empty = v.inner == Item.none;
     var extra: i32 = 0;
     if (from == 0) {
-        extra += sub.edges[a][0];
-    } else if (!empty) extra += halfGap(subGap(sub, a, 0), tracks[@intCast(v.start[a] - 1)]);
+        extra +|= sub.edges[a][0];
+    } else if (!empty) extra +|= halfGap(subGap(sub, a, 0), tracks[@intCast(v.start[a] -| 1)]);
     if (to == it.span[a]) {
-        extra += sub.edges[a][1];
-    } else if (!empty) extra += halfGap(subGap(sub, a, 0), tracks[@intCast(v.end(a) - 1)]);
+        extra +|= sub.edges[a][1];
+    } else if (!empty) extra +|= halfGap(subGap(sub, a, 0), tracks[@intCast(v.end(a) -| 1)]);
     var k = if (v.inner == Item.none) Contribution{ .definite = true } else sub.grid.items.items()[v.inner].contribution[sub.own[a]];
-    k.min += extra;
-    k.max += extra;
-    k.content += extra;
-    k.floor += extra;
-    if (k.least) |least| k.least = least + extra;
+    k.min +|= extra;
+    k.max +|= extra;
+    k.content +|= extra;
+    k.floor +|= extra;
+    if (k.least) |least| k.least = least +| extra;
     return k;
 }
 
@@ -1494,13 +1494,13 @@ fn buildTracks(g: *Grid, a: usize, basis: ?i32) Error!void {
     const sizes = ax.sizes.items();
     const tracks = ax.tracks.items();
     for (tracks, 0..) |*t, i| {
-        const e: i32 = ax.first + @as(i32, @intCast(i)) - 1;
+        const e: i32 = ax.first +| @as(i32, @intCast(i)) -| 1;
         var size = css.TrackSize{};
         if (e >= 0 and e < sizes.len) {
             size = sizes[@intCast(e)];
         } else if (auto_count > 0) {
             const n: i32 = @intCast(auto_count);
-            const k: usize = @intCast(if (e >= 0) @mod(e - @as(i32, @intCast(sizes.len)), n) else n - 1 - @mod(-e - 1, n));
+            const k: usize = @intCast(if (e >= 0) @mod(e -| @as(i32, @intCast(sizes.len)), n) else n -| 1 -| @mod(-e -| 1, n));
             size = auto_sizes.?[k];
         }
         t.* = trackOf(g, ax, size, basis);
@@ -1518,13 +1518,13 @@ fn buildTracks(g: *Grid, a: usize, basis: ?i32) Error!void {
     // `auto-fit`'s tracks no item is in.
     if (ax.fit_count > 0) {
         for (tracks, 0..) |*t, i| {
-            const e: i32 = ax.first + @as(i32, @intCast(i)) - 1;
-            if (e < ax.fit_first or e >= ax.fit_first + ax.fit_count) continue;
+            const e: i32 = ax.first +| @as(i32, @intCast(i)) -| 1;
+            if (e < ax.fit_first or e >= ax.fit_first +| ax.fit_count) continue;
             t.collapsed = true;
         }
         for (g.items.items()) |it| {
             var i = it.start[a];
-            while (i < it.end(a)) : (i += 1) tracks[@intCast(i)].collapsed = false;
+            while (i < it.end(a)) : (i +|= 1) tracks[@intCast(i)].collapsed = false;
         }
         for (tracks) |*t| {
             if (!t.collapsed) continue;
@@ -1544,8 +1544,8 @@ fn buildTracks(g: *Grid, a: usize, basis: ?i32) Error!void {
     for (tracks, 0..) |t, i| {
         if (t.collapsed) continue;
         if (shown) {
-            tracks[i - 1].gap_after = ax.gap;
-            tracks[i - 1].joins = true;
+            tracks[i -| 1].gap_after = ax.gap;
+            tracks[i -| 1].joins = true;
         }
         shown = true;
     }
@@ -1636,11 +1636,11 @@ fn columnContribution(g: *Grid, it: *Item, m: flow.Measure) Error!Contribution {
         const bp = fixedEdges(st, left, right, false);
         const mw = st.box.min_width;
         if (fixedSize(st, mw, bp)) |v| {
-            k.least = v + k.floor;
+            k.least = v +| k.floor;
         } else if (flow.needsSizes(mw)) {
             // `min-content` and its like: what its content asks.
             const own = try flow.intrinsic(g.l, c);
-            k.least = (flow.specified(g.l, c, mw, null, bp, own, own.max + bp) orelse 0) + k.floor;
+            k.least = (flow.specified(g.l, c, mw, null, bp, own, own.max +| bp) orelse 0) +| k.floor;
         } else if (mw.kind != .auto) k.least = k.floor;
     }
     return k;
@@ -1693,8 +1693,8 @@ fn remeasureSub(g: *Grid, sub: *Sub) Error!bool {
     const gap = subGap(sub, row, 0);
     for (tracks, own, 0..) |t, *o, i| {
         var v = t.base;
-        v -= if (i == 0) sub.edges[row][0] else halfGap(gap, tracks[i - 1]);
-        v -= if (i + 1 == tracks.len) sub.edges[row][1] else halfGap(gap, t);
+        v -|= if (i == 0) sub.edges[row][0] else halfGap(gap, tracks[i -| 1]);
+        v -|= if (i +| 1 == tracks.len) sub.edges[row][1] else halfGap(gap, t);
         o.min = .{ .fixed = @max(0, v) };
         o.max = .{ .fixed = @max(0, v) };
     }
@@ -1743,7 +1743,7 @@ fn measureIn(g: *const Grid, it: *Item, area_h: ?i32) flow.Measure {
         if (!it.box.flags.anonymous) {
             const margins = it.box.style.edges.margin;
             for ([_]usize{ top, bottom }) |side| {
-                if (margins[side].kind == .length_percentage and margins[side].value.kind == .length) v -= seam.fromPx(margins[side].value.px);
+                if (margins[side].kind == .length_percentage and margins[side].value.kind == .length) v -|= seam.fromPx(margins[side].value.px);
             }
         }
         m.stretched = @max(0, v);
@@ -1757,7 +1757,7 @@ fn fixedRows(g: *Grid, it: *const Item) ?i32 {
     const tracks = g.axes[row].tracks.items();
     const first: usize = @intCast(it.start[row]);
     const n: usize = @intCast(it.span[row]);
-    if (first + n > tracks.len) return null;
+    if (first +| n > tracks.len) return null;
     var v: i32 = 0;
     for (tracks[first..][0..n], 0..) |t, i| {
         const size = switch (t.min) {
@@ -1768,8 +1768,8 @@ fn fixedRows(g: *Grid, it: *const Item) ?i32 {
             .fixed => |f| if (f != size) return null,
             else => return null,
         }
-        v += size;
-        if (i + 1 < n) v += t.gap_after;
+        v +|= size;
+        if (i +| 1 < n) v +|= t.gap_after;
     }
     return v;
 }
@@ -1805,22 +1805,22 @@ fn rowContributions(g: *Grid) Error!void {
         const kept = c.margin;
         try layOutItem(g, it, w, area_w, null, null, false, true);
         c.margin = kept;
-        const margins = c.margin[top] + c.margin[bottom];
-        const outer = c.height + margins;
+        const margins = c.margin[top] +| c.margin[bottom];
+        const outer = c.height +| margins;
         var k = Contribution{ .min = outer, .max = outer, .content = outer, .scrolls = scrollsIn(c, row) };
-        k.floor = margins + c.border[top] + c.border[bottom] + c.padding[top] + c.padding[bottom];
+        k.floor = margins +| c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
         if (!c.flags.anonymous) {
             const st = c.style;
             const h = st.box.height;
             k.definite = (h.kind == .length_percentage and h.value.kind == .length) or flow.needsSizes(h);
-            const bp = c.border[top] + c.border[bottom] + c.padding[top] + c.padding[bottom];
+            const bp = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
             if (fixedSize(st, st.box.min_height, bp)) |v| {
-                k.least = v + k.floor;
+                k.least = v +| k.floor;
             } else if (st.box.min_height.kind != .auto) k.least = k.floor;
         }
         it.contribution[row] = k;
-        it.ascent = c.margin[top] + (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
-        it.descent = outer - (c.margin[top] + (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
+        it.ascent = c.margin[top] +| (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
+        it.descent = outer -| (c.margin[top] +| (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
     }
     for (g.items.items()) |*it| {
         if (it.virtual == row) virtualBaselines(g, it);
@@ -1833,9 +1833,9 @@ fn rowContributions(g: *Grid) Error!void {
         if (it.virtual) |v| {
             if (v == row) {
                 it.contribution[row] = virtualContribution(g, it, row);
-                it.contribution[row].min += it.shim;
-                it.contribution[row].max += it.shim;
-                it.contribution[row].content += it.shim;
+                it.contribution[row].min +|= it.shim;
+                it.contribution[row].max +|= it.shim;
+                it.contribution[row].content +|= it.shim;
             }
             continue;
         }
@@ -1843,9 +1843,9 @@ fn rowContributions(g: *Grid) Error!void {
             it.contribution[row] = .{};
             continue;
         }
-        it.contribution[row].min += it.shim;
-        it.contribution[row].max += it.shim;
-        it.contribution[row].content += it.shim;
+        it.contribution[row].min +|= it.shim;
+        it.contribution[row].max +|= it.shim;
+        it.contribution[row].content +|= it.shim;
     }
 }
 
@@ -1872,11 +1872,11 @@ fn virtualBaselines(g: *const Grid, v: *Item) void {
     const inner = sub.grid.items.items()[v.inner];
     const tracks = g.axes[row].tracks.items();
     const gap = subGap(sub, row, 0);
-    const above = if (v.start[row] == it.start[row]) sub.edges[row][0] else halfGap(gap, tracks[@intCast(v.start[row] - 1)]);
-    const below = if (v.end(row) == it.end(row)) sub.edges[row][1] else halfGap(gap, tracks[@intCast(v.end(row) - 1)]);
+    const above = if (v.start[row] == it.start[row]) sub.edges[row][0] else halfGap(gap, tracks[@intCast(v.start[row] -| 1)]);
+    const below = if (v.end(row) == it.end(row)) sub.edges[row][1] else halfGap(gap, tracks[@intCast(v.end(row) -| 1)]);
     v.align_y = inner.align_y;
-    v.ascent = above + inner.ascent;
-    v.descent = inner.descent + below;
+    v.ascent = above +| inner.ascent;
+    v.descent = inner.descent +| below;
 }
 
 /// A subgrid stretched along the axes it is one along: its tracks there
@@ -1901,7 +1901,7 @@ fn subRows(g: *Grid, sub: *Sub) Error!void {
     defer g.l.subgrid = kept_frame;
     g.l.subgrid = &sub.frame;
     const w = try itemWidth(g, it, area_w, null);
-    const inner_w = @max(0, w - c.border[left] - c.border[right] - c.padding[left] - c.padding[right]);
+    const inner_w = @max(0, w -| c.border[left] -| c.border[right] -| c.padding[left] -| c.padding[right]);
     sg.axes[column].gap = gapFor(sg, column, inner_w);
     try buildTracks(sg, column, inner_w);
     if (!sub.shares(column)) try columnContributions(sg);
@@ -1965,7 +1965,7 @@ fn shimBaselines(g: *Grid) void {
             if (other_key != key) continue;
             most = @max(most, if (kind == .baseline) other.ascent else other.descent);
         }
-        it.shim = most - (if (kind == .baseline) it.ascent else it.descent);
+        it.shim = most -| (if (kind == .baseline) it.ascent else it.descent);
     }
 }
 
@@ -1987,7 +1987,7 @@ fn minimumOf(g: *const Grid, a: usize, it: *const Item) i32 {
     for (tracks) |t| {
         if (t.min == .auto) auto_min = true;
         if (t.flexible()) flexible = true;
-        if (t.fixedMax()) |v| fixed_sum += v else fixed = false;
+        if (t.fixedMax()) |v| fixed_sum +|= v else fixed = false;
     }
     if (!auto_min) return k.floor;
     if (tracks.len > 1 and flexible) return k.floor;
@@ -2004,7 +2004,7 @@ fn limited(g: *const Grid, a: usize, it: *const Item, v: i32) i32 {
     var sum: i32 = g.axes[a].gapsIn(it.start[a], it.span[a]);
     var held = v;
     for (tracks) |t| {
-        if (t.limitingMax()) |m| sum += m else break;
+        if (t.limitingMax()) |m| sum +|= m else break;
     } else held = @min(held, sum);
     return @max(held, minimumOf(g, a, it));
 }
@@ -2091,7 +2091,7 @@ fn sizeTracks(g: *Grid, a: usize, available: ?i32, mode: Mode, least: i32, most:
         if (it.sizes(a) and !crossesFlexible(g, a, it)) widest = @max(widest, it.span[a]);
     }
     var span: i32 = 1;
-    while (span <= widest) : (span += 1) try takeIn(g, a, mode, span, false);
+    while (span <= widest) : (span +|= 1) try takeIn(g, a, mode, span, false);
     try takeIn(g, a, mode, 0, true);
     for (tracks) |*t| {
         if (t.limit >= infinite) t.limit = t.base;
@@ -2151,15 +2151,15 @@ fn distribute(g: *Grid, a: usize, mode: Mode, phase: Phase, span: i32, flexible:
         for (spanned) |*t| {
             t.incurred = 0;
             t.frozen = !(affected(t.*, phase, mode) and (!flexible or t.flexible()));
-            if (!t.frozen) count += 1;
+            if (!t.frozen) count +|= 1;
         }
         if (count == 0) continue;
         for (spanned) |*t| {
             if (!t.frozen) t.touched = true;
         }
         var sum: i32 = ax.gapsIn(it.start[a], it.span[a]);
-        for (spanned) |t| sum += affectedSize(t, phase);
-        var space = contributionFor(g, a, it, phase, mode) - sum;
+        for (spanned) |t| sum +|= affectedSize(t, phase);
+        var space = contributionFor(g, a, it, phase, mode) -| sum;
         if (space <= 0) continue;
         if (flexible) {
             // In proportion to their shares, else alike.
@@ -2171,10 +2171,10 @@ fn distribute(g: *Grid, a: usize, mode: Mode, phase: Phase, span: i32, flexible:
             var n = count;
             for (spanned) |*t| {
                 if (t.frozen) continue;
-                n -= 1;
-                const part: i32 = if (n == 0) left_over else if (shares > 0) @intFromFloat(@as(f64, @floatFromInt(space)) * t.factor() / shares) else @divTrunc(space, @as(i32, @intCast(count)));
+                n -|= 1;
+                const part: i32 = if (n == 0) left_over else if (shares > 0) seam.clampUnits(@as(f64, @floatFromInt(space)) * t.factor() / shares) else @divTrunc(space, @as(i32, @intCast(count)));
                 t.incurred = part;
-                left_over -= part;
+                left_over -|= part;
             }
         } else {
             space = try fill(g, spanned, space, phase, true);
@@ -2190,7 +2190,7 @@ fn distribute(g: *Grid, a: usize, mode: Mode, phase: Phase, span: i32, flexible:
                         else => grows,
                     };
                     t.frozen = !wanted;
-                    if (wanted) beyond += 1;
+                    if (wanted) beyond +|= 1;
                 }
                 if (beyond == 0) {
                     for (spanned) |*t| t.frozen = !affected(t.*, phase, mode);
@@ -2205,13 +2205,13 @@ fn distribute(g: *Grid, a: usize, mode: Mode, phase: Phase, span: i32, flexible:
     for (tracks) |*t| {
         if (!t.touched) continue;
         if (!isMaxPhase(phase)) {
-            t.base += t.planned;
+            t.base +|= t.planned;
             continue;
         }
         if (t.limit >= infinite) {
-            t.limit = t.base + t.planned;
+            t.limit = t.base +| t.planned;
             if (phase == .intrinsic_max) t.growable = true;
-        } else t.limit += t.planned;
+        } else t.limit +|= t.planned;
     }
 }
 
@@ -2221,13 +2221,13 @@ fn distribute(g: *Grid, a: usize, mode: Mode, phase: Phase, span: i32, flexible:
 fn roomOf(t: Track, phase: Phase, limits: bool) i32 {
     if (!limits) {
         if (phase == .max_content_max) {
-            if (t.fit) |f| return @max(0, @max(f, t.base) - affectedSize(t, phase) - t.incurred);
+            if (t.fit) |f| return @max(0, @max(f, t.base) -| affectedSize(t, phase) -| t.incurred);
         }
         return infinite;
     }
     const most = limitOf(t, phase);
     if (most >= infinite) return infinite;
-    return @max(0, most - affectedSize(t, phase) - t.incurred);
+    return @max(0, most -| affectedSize(t, phase) -| t.incurred);
 }
 
 const ByRoom = struct {
@@ -2255,9 +2255,9 @@ fn fill(g: *Grid, spanned: []Track, space_in: i32, phase: Phase, limits: bool) E
         const t = &spanned[i];
         const share = @divTrunc(space, n);
         const inc = @min(share, roomOf(t.*, phase, limits));
-        t.incurred += inc;
-        space -= inc;
-        n -= 1;
+        t.incurred +|= inc;
+        space -|= inc;
+        n -|= 1;
     }
     return space;
 }
@@ -2275,7 +2275,7 @@ fn maximize(g: *Grid, a: usize, available: ?i32, mode: Mode) Error!void {
         for (tracks) |*t| t.base = @max(t.base, t.limit);
         return;
     };
-    const free = r - ax.total();
+    const free = r -| ax.total();
     if (free <= 0) return;
     // Alike, the tracks with the least room first.
     for (tracks) |*t| {
@@ -2283,7 +2283,7 @@ fn maximize(g: *Grid, a: usize, available: ?i32, mode: Mode) Error!void {
         t.frozen = t.limit <= t.base;
     }
     _ = try fill(g, tracks, free, .intrinsic_min, true);
-    for (tracks) |*t| t.base += t.incurred;
+    for (tracks) |*t| t.base +|= t.incurred;
 }
 
 /// §11.7: the shares sized - from the room left where it is known,
@@ -2315,7 +2315,7 @@ fn expandFlexible(g: *Grid, a: usize, available: ?i32, mode: Mode, least: i32, m
         if (mode == .layout) {
             var sum: i64 = ax.total();
             for (tracks) |t| {
-                if (t.flexible()) sum += @max(0, sized(fr, t) - t.base);
+                if (t.flexible()) sum +|= @max(0, sized(fr, t) -| t.base);
             }
             if (sum < least) {
                 fr = findFr(ax, 0, ax.count(), least);
@@ -2359,7 +2359,7 @@ fn sizedBy(fr: f64, factor: f64) i32 {
 /// `space`.
 fn findFr(ax: *Axis, first: i32, n: i32, space: i32) f64 {
     const tracks = ax.tracks.items()[@intCast(first)..][0..@intCast(n)];
-    var left_over: f64 = @floatFromInt(space - ax.gapsIn(first, n));
+    var left_over: f64 = @floatFromInt(space -| ax.gapsIn(first, n));
     var shares: f64 = 0;
     for (tracks) |*t| {
         t.frozen = !t.flexible();
@@ -2397,19 +2397,19 @@ fn stretchAuto(g: *Grid, a: usize, available: ?i32, mode: Mode, least: i32) void
     const ax = &g.axes[a];
     const tracks = ax.tracks.items();
     const room = available orelse (if (least > 0) least else return);
-    const free = room - ax.total();
+    const free = room -| ax.total();
     if (free <= 0) return;
     var n: i32 = 0;
     for (tracks) |t| {
-        if (t.max == .auto and !t.collapsed) n += 1;
+        if (t.max == .auto and !t.collapsed) n +|= 1;
     }
     var left_over = free;
     for (tracks) |*t| {
         if (t.max != .auto or t.collapsed) continue;
         const share = @divTrunc(left_over, n);
-        t.base += share;
-        left_over -= share;
-        n -= 1;
+        t.base +|= share;
+        left_over -|= share;
+        n -|= 1;
     }
 }
 
@@ -2429,9 +2429,9 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
     }
     var shown: i32 = 0;
     for (tracks) |t| {
-        if (!t.collapsed) shown += 1;
+        if (!t.collapsed) shown +|= 1;
     }
-    const free = size - ax.total();
+    const free = size -| ax.total();
     const Kind = enum { start, end, center, between, around, evenly };
     var kind: Kind = .start;
     var safe = false;
@@ -2469,7 +2469,7 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
         .end => offset = free,
         .center => offset = @divTrunc(free, 2),
         .between => {
-            if (free > 0 and shown > 1) between = @divTrunc(free, shown - 1);
+            if (free > 0 and shown > 1) between = @divTrunc(free, shown -| 1);
         },
         // Their fallback is `safe center`: at the start where the tracks
         // overflow.
@@ -2481,7 +2481,7 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
         },
         .evenly => {
             if (free > 0 and shown > 0) {
-                between = @divTrunc(free, shown + 1);
+                between = @divTrunc(free, shown +| 1);
                 offset = between;
             } else offset = @max(0, @divTrunc(free, 2));
         },
@@ -2492,17 +2492,17 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
         if (given.len == tracks.len and tracks.len > 0) {
             for (tracks, given) |*t, v| t.at = v;
             // Its gaps what its tracks leave between them.
-            for (tracks[0 .. tracks.len - 1], tracks[1..]) |*t, next| t.gap_after = next.at - t.at - t.base;
+            for (tracks[0 .. tracks.len -| 1], tracks[1..]) |*t, next| t.gap_after = next.at -| t.at -| t.base;
             return;
         }
     }
     var at = offset;
     for (tracks) |*t| {
         t.at = at;
-        at += t.base + t.gap_after;
+        at +|= t.base +| t.gap_after;
         if (t.joins) {
-            at += between;
-            t.gap_after += between;
+            at +|= between;
+            t.gap_after +|= between;
         }
     }
 }
@@ -2547,9 +2547,9 @@ fn itemWidth(g: *Grid, it: *Item, area_w: i32, area_h: ?i32) Error!i32 {
     const l = g.l;
     const c = it.box;
     flow.resolveEdges(l, c, area_w);
-    const bp = c.border[left] + c.border[right] + c.padding[left] + c.padding[right];
-    const bp_h = c.border[top] + c.border[bottom] + c.padding[top] + c.padding[bottom];
-    const room = @max(0, area_w - c.margin[left] - c.margin[right]);
+    const bp = c.border[left] +| c.border[right] +| c.padding[left] +| c.padding[right];
+    const bp_h = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
+    const room = @max(0, area_w -| c.margin[left] -| c.margin[right]);
     // A subgrid's columns are the grid's: it is as wide as they are.
     if (it.sub[column]) return room;
     // Text of its own: as wide as the area where it stretches, else as
@@ -2571,21 +2571,21 @@ fn itemWidth(g: *Grid, it: *Item, area_w: i32, area_h: ?i32) Error!i32 {
     var w: ?i32 = null;
     if (c.flags.replaced) {
         if (stretch) {
-            w = @max(0, room - bp);
+            w = @max(0, room -| bp);
         } else if (st.box.width.kind == .auto and measure.stretched != null) {
             // Stretched down: the width its ratio makes of that height.
-            const h = @max(0, measure.stretched.? - bp_h);
-            w = flow.throughRatio(c, h, true) orelse return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] + bp;
-        } else return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] + bp;
+            const h = @max(0, measure.stretched.? -| bp_h);
+            w = flow.throughRatio(c, h, true) orelse return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] +| bp;
+        } else return flow.replacedSize(l, c, area_w, area_h, bp, bp_h)[0] +| bp;
     } else {
         w = flow.specified(l, c, st.box.width, area_w, bp, sizes, area_w);
     }
     if (w == null) {
         if (stretch) {
-            w = @max(0, room - bp);
+            w = @max(0, room -| bp);
         } else {
             const s = sizes orelse try flow.intrinsicIn(l, c, measure.basis, measure.stretched);
-            w = @min(s.max, @max(s.min, room - bp));
+            w = @min(s.max, @max(s.min, room -| bp));
         }
     }
     var used = w.?;
@@ -2593,7 +2593,7 @@ fn itemWidth(g: *Grid, it: *Item, area_w: i32, area_h: ?i32) Error!i32 {
         if (flow.specified(l, c, st.box.max_width, area_w, bp, sizes, area_w)) |m| used = @min(used, m);
     }
     if (flow.specified(l, c, st.box.min_width, area_w, bp, sizes, area_w)) |m| used = @max(used, m);
-    return used + bp;
+    return used +| bp;
 }
 
 fn needsAny(a: css.Size, b: css.Size, c: css.Size) bool {
@@ -2635,7 +2635,7 @@ fn areaOf(g: *const Grid, it: *const Item) Area {
     const x1 = cols.lineAt(it.end(column), false);
     const y0 = rows.lineAt(it.start[row], true);
     const y1 = rows.lineAt(it.end(row), false);
-    return .{ .x = x0, .y = y0, .width = @max(0, x1 - x0), .height = @max(0, y1 - y0) };
+    return .{ .x = x0, .y = y0, .width = @max(0, x1 -| x0), .height = @max(0, y1 -| y0) };
 }
 
 /// The items laid out in their areas and put in place, in a content box
@@ -2643,8 +2643,8 @@ fn areaOf(g: *const Grid, it: *const Item) Area {
 fn layOutItems(g: *Grid, width: i32) Error!void {
     const l = g.l;
     const box = g.box;
-    const x0 = box.border[left] + box.padding[left];
-    const y0 = box.border[top] + box.padding[top];
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
     for (g.subs.items()) |sub| {
         for (0..2) |a| {
             if (sub.shares(a)) try subSizes(g, sub, a);
@@ -2663,18 +2663,18 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         const w = try itemWidth(g, it, area.width, area.height);
         it.width = w;
         const kept = c.margin;
-        const bp_h = c.border[top] + c.border[bottom] + c.padding[top] + c.padding[bottom];
+        const bp_h = c.border[top] +| c.border[bottom] +| c.padding[top] +| c.padding[bottom];
         var forced: ?i32 = null;
         if (stretchesDown(it)) {
             // In rows sized without it (size containment), as high as
             // it is at least (its automatic least height).
             const room = @max(area.height, it.contained_min[row]);
-            forced = @max(0, room - c.margin[top] - c.margin[bottom] - bp_h);
+            forced = @max(0, room -| c.margin[top] -| c.margin[bottom] -| bp_h);
         }
         try layOutItem(g, it, w, area.width, area.height, forced, true, false);
         c.margin = kept;
-        it.ascent = c.margin[top] + (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
-        it.descent = c.margin[top] + c.height + c.margin[bottom] - (c.margin[top] + (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
+        it.ascent = c.margin[top] +| (c.first_baseline orelse box_mod.madeUpBaseline(g.box, c));
+        it.descent = c.margin[top] +| c.height +| c.margin[bottom] -| (c.margin[top] +| (c.last_baseline orelse box_mod.madeUpBaseline(g.box, c)));
     }
     shimBaselines(g);
     for (g.items.items()) |*it| {
@@ -2687,49 +2687,49 @@ fn layOutItems(g: *Grid, width: i32) Error!void {
         // Across: `auto` margins take the room left, else its alignment.
         var ml = c.margin[left];
         var mr = c.margin[right];
-        const outer_w = ml + c.width + mr;
-        const free_x = area.width - outer_w;
+        const outer_w = ml +| c.width +| mr;
+        const free_x = area.width -| outer_w;
         var off_x: i32 = 0;
         const ml_auto = !anonymous and margins[left].kind == .auto;
         const mr_auto = !anonymous and margins[right].kind == .auto;
         if (ml_auto or mr_auto) {
             if (free_x > 0) {
                 if (ml_auto and mr_auto) {
-                    ml += @divTrunc(free_x, 2);
-                    mr += free_x - @divTrunc(free_x, 2);
-                } else if (ml_auto) ml += free_x else mr += free_x;
+                    ml +|= @divTrunc(free_x, 2);
+                    mr +|= free_x -| @divTrunc(free_x, 2);
+                } else if (ml_auto) ml +|= free_x else mr +|= free_x;
             }
         } else off_x = offsetOf(it.align_x, free_x);
         // Down, the same, and the baselines shared.
         var mt = c.margin[top];
         var mb = c.margin[bottom];
-        const free_y = area.height - (mt + c.height + mb);
+        const free_y = area.height -| (mt +| c.height +| mb);
         var off_y: i32 = 0;
         const mt_auto = !anonymous and margins[top].kind == .auto;
         const mb_auto = !anonymous and margins[bottom].kind == .auto;
         if (mt_auto or mb_auto) {
             if (free_y > 0) {
                 if (mt_auto and mb_auto) {
-                    mt += @divTrunc(free_y, 2);
-                    mb += free_y - @divTrunc(free_y, 2);
-                } else if (mt_auto) mt += free_y else mb += free_y;
+                    mt +|= @divTrunc(free_y, 2);
+                    mb +|= free_y -| @divTrunc(free_y, 2);
+                } else if (mt_auto) mt +|= free_y else mb +|= free_y;
             }
         } else switch (it.align_y.place) {
             .baseline => off_y = it.shim,
-            .last_baseline => off_y = free_y - it.shim,
+            .last_baseline => off_y = free_y -| it.shim,
             else => off_y = offsetOf(it.align_y, free_y),
         }
         c.margin = .{ mt, mr, mb, ml };
         // From the start side: the left, or the right for a grid that
         // runs right to left.
-        const outer = ml + c.width + mr;
-        const at_x = if (g.rtl) width - (area.x + off_x) - outer else area.x + off_x;
-        c.x = x0 + at_x + ml;
-        c.y = y0 + area.y + off_y + mt;
+        const outer = ml +| c.width +| mr;
+        const at_x = if (g.rtl) width -| (area.x +| off_x) -| outer else area.x +| off_x;
+        c.x = x0 +| at_x +| ml;
+        c.y = y0 +| area.y +| off_y +| mt;
         if (c.flags.positioned and st.layout.position == .relative) {
             const d = position.relative(l, c, area.width, area.height, g.rtl);
-            c.x += d[0];
-            c.y += d[1];
+            c.x +|= d[0];
+            c.y +|= d[1];
         }
     }
 }
@@ -2794,11 +2794,11 @@ fn baselines(g: *Grid) void {
     }
     if (first_aligned orelse first) |it| {
         const c = it.box;
-        box.first_baseline = c.y + (c.first_baseline orelse box_mod.madeUpBaseline(box, c));
+        box.first_baseline = c.y +| (c.first_baseline orelse box_mod.madeUpBaseline(box, c));
     }
     if (last_aligned orelse last) |it| {
         const c = it.box;
-        box.last_baseline = c.y + (c.last_baseline orelse box_mod.madeUpBaseline(box, c));
+        box.last_baseline = c.y +| (c.last_baseline orelse box_mod.madeUpBaseline(box, c));
     }
 }
 
@@ -2815,18 +2815,21 @@ fn waitAbsolute(g: *Grid, mark: usize, width: i32, height: i32) Error!void {
     for (l.waiting.items()[mark..]) |*w| {
         if (w.cb == box) w.grid_frame = frameOf(g, w.box);
     }
-    const x0 = box.border[left] + box.padding[left];
-    const y0 = box.border[top] + box.padding[top];
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
     var child = box.first;
     while (child) |c| : (child = c.next) {
         if (!c.out.absolutely()) continue;
         try position.wait(l, c, box, x0, y0);
-        const w = &l.waiting.items()[l.waiting.len - 1];
+        const w = &l.waiting.items()[l.waiting.len -| 1];
         var across = shareOf(alignOf(g, c, column).place);
         const down = shareOf(alignOf(g, c, row).place);
         if (g.rtl) across = flip(across);
-        const safe_across: ?Share = if (alignOf(g, c, column).safe) (if (g.rtl) Share.end else Share.start) else null;
-        const safe_down: ?Share = if (alignOf(g, c, row).safe) Share.start else null;
+        // Safe as its own `justify-self` and `align-self` say - not the
+        // container's `justify-items` and `align-items` (as Chrome 158
+        // has it).
+        const safe_across: ?Share = if (c.style.layout.justify_self.overflow == .safe) (if (g.rtl) Share.end else Share.start) else null;
+        const safe_down: ?Share = if (c.style.layout.align_self.overflow == .safe) Share.start else null;
         w.area = .{ .width = width, .height = height, .across = across, .down = down, .safe_across = safe_across, .safe_down = safe_down };
         if (w.cb == box) {
             w.grid_frame = frameOf(g, c);
@@ -2872,30 +2875,30 @@ fn frameOf(g: *const Grid, c: *const Box) position.GridFrame {
         if (s.kind == .line or e.kind == .line) {
             const r = resolveSpan(ax, s, e);
             if (s.kind != .auto) from = r.start;
-            if (e.kind != .auto) to = r.start + r.span;
+            if (e.kind != .auto) to = r.start +| r.span;
         }
         const count = ax.count();
         if (from) |f| {
-            const i = f - ax.first;
+            const i = f -| ax.first;
             edges[a][0] = if (i < 0 or i > count) null else ax.lineAt(i, true);
         }
         if (to) |t| {
-            const i = t - ax.first;
+            const i = t -| ax.first;
             edges[a][1] = if (i < 0 or i > count) null else ax.lineAt(i, false);
         }
     }
-    const x0 = box.border[left] + box.padding[left];
-    const y0 = box.border[top] + box.padding[top];
+    const x0 = box.border[left] +| box.padding[left];
+    const y0 = box.border[top] +| box.padding[top];
     var frame = position.GridFrame{};
-    if (edges[row][0]) |v| frame.top = y0 + v;
-    if (edges[row][1]) |v| frame.bottom = y0 + v;
+    if (edges[row][0]) |v| frame.top = y0 +| v;
+    if (edges[row][1]) |v| frame.bottom = y0 +| v;
     if (g.rtl) {
-        const w = box.width - box.border[left] - box.border[right] - box.padding[left] - box.padding[right];
-        if (edges[column][0]) |v| frame.right = x0 + w - v;
-        if (edges[column][1]) |v| frame.left = x0 + w - v;
+        const w = box.width -| box.border[left] -| box.border[right] -| box.padding[left] -| box.padding[right];
+        if (edges[column][0]) |v| frame.right = x0 +| w -| v;
+        if (edges[column][1]) |v| frame.left = x0 +| w -| v;
     } else {
-        if (edges[column][0]) |v| frame.left = x0 + v;
-        if (edges[column][1]) |v| frame.right = x0 + v;
+        if (edges[column][0]) |v| frame.left = x0 +| v;
+        if (edges[column][1]) |v| frame.right = x0 +| v;
     }
     return frame;
 }

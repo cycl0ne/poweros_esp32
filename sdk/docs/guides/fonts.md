@@ -374,6 +374,8 @@ FONTS:cjk-jp/NotoSansCJK-Regular.ttc
 FONTS:cjk-kr.font        another font of that file: a contents file alone
 FONTS:emoji.font         Noto Color Emoji: glyphs that are pictures in their own colours
 FONTS:emoji/NotoColorEmoji.ttf
+FONTS:math.font          STIX Two Math: a font of mathematics, with its MATH table
+FONTS:math/STIXTwoMath-Regular.ttf
 FONTS:source.font        a variable font: an entry a style, all of one file
 FONTS:source/SourceSans3VF-Upright.ttf
 ```
@@ -414,6 +416,16 @@ names, so an emoji in a text of any font, a window's title or a file's
 name is drawn from it (see [Fallback fonts](#fallback-fonts) for which
 font an emoji goes to). Like Noto Sans CJK it is on every 64-bit
 machine's disk.
+
+STIX Two Math (`FONTS:math.licence`, the same licence) is a font of
+mathematics: Latin and Greek in the styles a formula's letters take,
+the operators, and the OpenType `MATH` table - the constants a fraction,
+a root and a script are placed by, each glyph's larger variants and the
+parts a stretched bracket is built of. It is the family `math`, the
+generic family `math` (`GENERIC_MATH`) when `font.prefs` names no other,
+which html.library sets a page's MathML in. It is on every 64-bit
+machine's disk; an ESP32's has none, and a page's mathematics is drawn
+in its serif there.
 
 **What a font holds is what its source has**, under each character's
 code point: Spleen's sizes from 16 rows up have Latin with its
@@ -586,9 +598,10 @@ them - finds and opens a face with three calls (since 1.16):
   its faces, which give the same name, the family is the answer.
 - **`GenericFamily(generic, into, size)`** names the family a generic
   one is: `GENERIC_SERIF`, `GENERIC_SANS`, `GENERIC_MONO`,
-  `GENERIC_CURSIVE`, `GENERIC_FANTASY`, as `font.prefs` sets them (see
-  [The system's fonts](#the-systems-fonts)). Left out, the first three
-  are `serif.font`, `sans.font` and `mono.font`; the other two are none.
+  `GENERIC_CURSIVE`, `GENERIC_FANTASY`, `GENERIC_MATH` (since 1.23), as
+  `font.prefs` sets them (see [The system's fonts](#the-systems-fonts)).
+  Left out, the first three are `serif.font`, `sans.font` and
+  `mono.font`, `GENERIC_MATH` is `math.font`; the other two are none.
 - **`OpenOutlineFontTagList(name, tags)`** opens the face of a family
   nearest what the tags ask - `DFA_Weight` (1 to 1000), `DFA_Stretch`
   (tenths of a percent), `DFA_Italic` - from the family's own outline
@@ -1329,13 +1342,13 @@ SCREEN=go.font/16 DEFAULT=go.font/16 FIXED=go-mono.font/16 DOCUMENT=go.font/18 C
 ```
 
 The line may also name what CSS's generic families are for a document
-that asks for them - an SVG picture's text - each a family without a
-size: `SERIF=`, `SANS=`, `MONO=`, `CURSIVE=` and `FANTASY=`. Left out,
-the first three are `serif.font`, `sans.font` and `mono.font`, and a
-document that asks for a handwriting or a decorative font gets none -
-svg.datatype then draws it in a serif. diskfont.library's
-`GenericFamily` reads them as they are now. The disk's line names the
-first three.
+that asks for them - an SVG picture's text, a web page's mathematics -
+each a family without a size: `SERIF=`, `SANS=`, `MONO=`, `CURSIVE=`,
+`FANTASY=` and `MATH=`. Left out, the first three are `serif.font`,
+`sans.font` and `mono.font`, `MATH` is `math.font`, and a document that
+asks for a handwriting or a decorative font gets none - svg.datatype
+then draws it in a serif. diskfont.library's `GenericFamily` reads them
+as they are now. The disk's line names the first three.
 
 Prefs' Fonts page sets all six, and the generic families. `SetPrefs SHOW` prints the three in use; a program reads and sets them with `GetPrefs` and
 `SetPrefs` (`IPREFS_ScreenFont`, `IPREFS_DefaultFont`,

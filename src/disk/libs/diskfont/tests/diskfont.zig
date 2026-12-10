@@ -1458,7 +1458,7 @@ test "revision 16: FindFamily by the name its fonts give or its file's; GenericF
     try testing.expectEqualStrings("mono.font", std.mem.sliceTo(&name, 0));
     try testing.expect(!dfb.GenericFamily(diskfont.GENERIC_CURSIVE, &name, name.len));
     try testing.expect(!dfb.GenericFamily(diskfont.GENERIC_FANTASY, &name, name.len));
-    try testing.expect(!dfb.GenericFamily(5, &name, name.len));
+    try testing.expect(!dfb.GenericFamily(6, &name, name.len));
     // What the prefs name, read as they are now.
     try rig.writePrefs("DEFAULT=test.font/16 SANS=pick.font CURSIVE=other.font\n");
     try testing.expect(dfb.GenericFamily(diskfont.GENERIC_SANS, &name, name.len));
@@ -1468,6 +1468,38 @@ test "revision 16: FindFamily by the name its fonts give or its file's; GenericF
     try testing.expect(dfb.GenericFamily(diskfont.GENERIC_SERIF, &name, name.len));
     try testing.expectEqualStrings("serif.font", std.mem.sliceTo(&name, 0));
     try testing.expect(!dfb.GenericFamily(diskfont.GENERIC_SANS, &small, 9));
+}
+
+test "revision 23: GenericFamily's math is math.font, or the family font.prefs names under MATH" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 23);
+    try rig.writeFallbackFamilies();
+    const dfb = rig.dfb;
+    var name: [32]u8 = @splat('x');
+    // No font.prefs: math.font, whether the disk has it or not.
+    try testing.expect(dfb.GenericFamily(diskfont.GENERIC_MATH, &name, name.len));
+    try testing.expectEqualStrings("math.font", std.mem.sliceTo(&name, 0));
+    // A line without MATH: still math.font; with it, its family, the
+    // other generic families as they were.
+    try rig.writePrefs("DEFAULT=test.font/16 SERIF=other.font\n");
+    try testing.expect(dfb.GenericFamily(diskfont.GENERIC_MATH, &name, name.len));
+    try testing.expectEqualStrings("math.font", std.mem.sliceTo(&name, 0));
+    try rig.writePrefs("DEFAULT=test.font/16 MATH=stix.font CURSIVE=other.font\n");
+    try testing.expect(dfb.GenericFamily(diskfont.GENERIC_MATH, &name, name.len));
+    try testing.expectEqualStrings("stix.font", std.mem.sliceTo(&name, 0));
+    try testing.expect(dfb.GenericFamily(diskfont.GENERIC_CURSIVE, &name, name.len));
+    try testing.expectEqualStrings("other.font", std.mem.sliceTo(&name, 0));
+    try testing.expect(!dfb.GenericFamily(diskfont.GENERIC_FANTASY, &name, name.len));
+    // A family with a size is no family: the line is not read at all.
+    try rig.writePrefs("MATH=stix.font/16\n");
+    try testing.expect(dfb.GenericFamily(diskfont.GENERIC_MATH, &name, name.len));
+    try testing.expectEqualStrings("math.font", std.mem.sliceTo(&name, 0));
+    // Too little room: nothing written.
+    var small: [9]u8 = @splat('x');
+    try testing.expect(!dfb.GenericFamily(diskfont.GENERIC_MATH, &small, small.len));
+    try testing.expectEqual(@as(u8, 'x'), small[0]);
 }
 
 test "revision 16: OpenOutlineFontTagList takes the face CSS takes: the nearest width, then the slant, then the nearest weight" {

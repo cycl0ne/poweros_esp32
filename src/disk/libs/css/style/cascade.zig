@@ -3119,14 +3119,16 @@ pub const Cascade = struct {
 
     // --- computing ----------------------------------------------------------------------
 
-    /// The longhands worked out first: what the others' values need -
-    /// the font for its units, the colour for `currentcolor`, the
-    /// writing mode for the logical units.
+    /// The longhands worked out first, in this order: what the others'
+    /// values need - the font for its units, the colour for
+    /// `currentcolor`, the writing mode for the logical units -, and
+    /// `math-depth` before the size `font-size: math` scales by it.
     const early = [_]properties.Id{
-        properties.id("color-scheme"),     properties.id("writing-mode"), properties.id("direction"),
-        properties.id("text-orientation"), properties.id("font-family"),  properties.id("font-style"),
-        properties.id("font-weight"),      properties.id("font-width"),   properties.id("font-size"),
-        properties.id("font-size-adjust"), properties.id("line-height"),  properties.id("color"),
+        properties.id("color-scheme"),     properties.id("writing-mode"),     properties.id("direction"),
+        properties.id("text-orientation"), properties.id("font-family"),      properties.id("font-style"),
+        properties.id("font-weight"),      properties.id("font-width"),       properties.id("math-depth"),
+        properties.id("font-size"),        properties.id("font-size-adjust"), properties.id("line-height"),
+        properties.id("color"),
     };
 
     const early_set: Allowed = build: {
@@ -3167,7 +3169,6 @@ pub const Cascade = struct {
     }
 
     fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
-        _ = kept;
         c.asked_container = false;
         try c.gatherParts(given, matched, pseudo);
         // A pseudo-element that takes only some properties.
@@ -3191,6 +3192,8 @@ pub const Cascade = struct {
             .palette = c.settings.palette,
             .kept = &c.kept,
             .fonts = &c.font_rules,
+            .mathml = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.mathml_namespace),
+            .html_table = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.html_namespace) and std.mem.eql(u8, kept.name, "table"),
         };
         if (pseudo == 0) {
             const e = c.open.items()[c.depth - 1];
@@ -3485,6 +3488,10 @@ pub const Cascade = struct {
             any.setUnion(g.*);
         }
         const timing_function = properties.id("animation-timing-function");
+        // A keyframe's `font-size: math` shown: worked out again once
+        // `math-depth` is mixed, as Blink applies it after (1.26).
+        var size_math = false;
+        defer if (size_math) work.mathFontSize();
         var it = any.iterator(.{});
         while (it.next()) |i| {
             const property: properties.Id = @intCast(i);
@@ -3528,9 +3535,44 @@ pub const Cascade = struct {
             }
             const x = if (before >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property) else interpolate.valueOf(work, property);
             const y = if (after >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property) else interpolate.valueOf(work, property);
-            _ = try interpolate.mix(work, property, x orelse continue, y orelse continue, animations.ease(easing, local), false);
+            const p = animations.ease(easing, local);
+            if (keyframeMixes(declared, list, before, property) and keyframeMixes(declared, list, after, property)) {
+                _ = try interpolate.mixByType(work, property, x orelse continue, y orelse continue, p, false);
+            } else {
+                // Flipped half way.
+                _ = try interpolate.mix(work, property, x orelse continue, y orelse continue, if (p < 0.5) 0 else 1, false);
+                const shown = if (p < 0.5) before else after;
+                if (property == properties.id("font-size") and shown >= 0 and !keyframeMixes(declared, list, shown, property)) size_math = true;
+            }
             animated.set(property);
         }
+    }
+
+    /// Whether keyframe `n`'s value of `property` is mixed by its type,
+    /// as Blink reads keyframes' values (1.26): `math-depth` only where
+    /// the keyframe gives an integer - not `add()` nor `auto-add`, not the
+    /// value beneath where it gives none (`n` below 0) -, `font-size`
+    /// not where it is `math`; every other property always.
+    fn keyframeMixes(declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, n: isize, property: properties.Id) bool {
+        const depth = property == properties.id("math-depth");
+        if (!depth and property != properties.id("font-size")) return true;
+        if (n < 0) return !depth;
+        var mixes = !depth;
+        for (declared.declarationsOf(list[@intCast(n)].block)) |d| {
+            if (d.property != property) continue;
+            mixes = switch (d.value) {
+                .matches => |run| mixes: {
+                    for (declared.store.matches.items()[run.start..][0..run.count]) |m| {
+                        const keyword = m.role == .leaf and m.node.kind == .keyword;
+                        if (depth and (keyword or m.role == .function)) break :mixes false;
+                        if (!depth and keyword and std.ascii.eqlIgnoreCase(m.node.text, "math")) break :mixes false;
+                    }
+                    break :mixes true;
+                },
+                else => !depth,
+            };
+        }
+        return mixes;
     }
 
     fn keyframeGives(declared: *const sheet_module.Declared, f: sheet_module.Keyframe, property: properties.Id) bool {
@@ -3547,15 +3589,21 @@ pub const Cascade = struct {
         kb.* = b.*;
         built[n] = kb;
         const declarations = declared.declarationsOf(list[n].block);
-        for ([_]bool{ true, false }) |first| {
+        // The early ones in their order (`math-depth` before `font-size`),
+        // then the rest as written.
+        for (early) |first| {
             for (declarations) |d| {
-                const property = physicalOf(d.property, kb.text.writing_mode, kb.text.direction);
-                const is_early = std.mem.indexOfScalar(properties.Id, &early, property) != null;
-                if (is_early != first) continue;
-                if (!interpolate.animatable(property) and property != properties.id("animation-timing-function")) continue;
-                try c.applySpecified(kb, property, declared, d.value, customs);
-                if (property == properties.id("font-size")) kb.settleFontSize();
+                if (physicalOf(d.property, kb.text.writing_mode, kb.text.direction) != first) continue;
+                if (!interpolate.animatable(first)) continue;
+                try c.applySpecified(kb, first, declared, d.value, customs);
+                if (first == properties.id("font-size")) kb.settleFontSize();
             }
+        }
+        for (declarations) |d| {
+            const property = physicalOf(d.property, kb.text.writing_mode, kb.text.direction);
+            if (early_set.isSet(property)) continue;
+            if (!interpolate.animatable(property) and property != properties.id("animation-timing-function")) continue;
+            try c.applySpecified(kb, property, declared, d.value, customs);
         }
         try kb.finish();
         return kb;
