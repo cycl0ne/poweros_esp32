@@ -9,7 +9,8 @@
 //!
 //! **The stack** is the size asked for and `stack_margin` more: their
 //! sizes were measured on another system, whose interrupts do not use the
-//! task's stack.
+//! task's stack. It is never less than `least_stack`, the 8 KiB every stack
+//! in internal memory has.
 //!
 //! **A task that ends** - by deleting itself, or by returning - cannot
 //! free the stack it runs on. It goes on the adapter's `ended` list and
@@ -23,6 +24,7 @@ const _osi = @import("_osi.zig");
 /// configMAX_PRIORITIES - 1.
 pub const max_priority: i32 = 25;
 const stack_margin: u32 = 2048;
+const least_stack: u32 = 8 * 1024;
 
 /// A task's block: the Task, then its Thread, then its stack.
 const Made = struct {
@@ -94,7 +96,7 @@ pub fn taskCreate(entry: ?*anyopaque, name: ?[*:0]const u8, stack_bytes: u32, pa
     const sys = _osi.get().sys;
     const memory = sys.AllocVec(@sizeOf(Made), exec.MEMF_INTERNAL | exec.MEMF_CLEAR) orelse return _osi.no;
     const made: *Made = @ptrCast(@alignCast(memory));
-    const size = (stack_bytes + stack_margin + 15) & ~@as(u32, 15);
+    const size = (@max(stack_bytes + stack_margin, least_stack) + 15) & ~@as(u32, 15);
     const stack = sys.AllocVec(size, exec.MEMF_INTERNAL | exec.MEMF_CLEAR) orelse {
         sys.FreeVec(memory);
         return _osi.no;

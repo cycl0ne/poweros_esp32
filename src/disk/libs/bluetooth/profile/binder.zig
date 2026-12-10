@@ -38,8 +38,9 @@ const att_client = @import("../att/client.zig");
 
 const binder_name = "bluetooth.library profiles";
 /// The drivers' BTProfileBind and BTProfileUnbind run on it, with the
-/// library's calls they make.
-const stack_bytes = 16384;
+/// library's calls they make; as every task's, 16 KiB on the 32-bit chips,
+/// 32 KiB on the 64-bit ones.
+const stack_bytes = 4096 * @sizeOf(usize);
 /// The most services of one device kept.
 const KEPT_MOST = 16;
 

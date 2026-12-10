@@ -99,11 +99,12 @@ const kept_services = @import("../profile/kept.zig");
 const DosBase = sdk.interface.dos.DosBase;
 
 const task_name = "bluetooth.library";
-/// An LE pairing's calls into crypto.library run on the task's stack -
-/// a P-256 multiplication under the frames of the packet that asked for
-/// it: about 5 KiB at the deepest, measured on aarch64 and x86-64, with
-/// room above it for an interrupt.
-const stack_bytes = 16384;
+/// An LE pairing's calls into crypto.library run on the task's stack - a
+/// P-256 multiplication under the frames of the packet that asked for it:
+/// about 5 KiB at the deepest, measured on aarch64 and x86-64, with room
+/// above it for an interrupt; as every task's, 16 KiB on the 32-bit chips,
+/// 32 KiB on the 64-bit ones.
+const stack_bytes = 4096 * @sizeOf(usize);
 
 /// What the controllers show others until they are told otherwise: a
 /// desktop computer, named as the machine is on the network - or, with no

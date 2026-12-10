@@ -41,8 +41,8 @@ const Command = _aic.Command;
 
 pub const DEVICE_NAME = _aic.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 6;
-const BUILD_DATE = "08.12.2026";
+const DEVICE_REVISION = 7;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -50,12 +50,14 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-/// The worker reads a file and runs the boot sequence, its buffers on
-/// its stack; the Wi-Fi's are in its block.
-const worker_stack = 16384;
+/// The worker reads a file and runs the boot sequence, its buffers on its
+/// stack; the Wi-Fi's are in its block. As every task's, 16 KiB on the
+/// 32-bit chips, 32 KiB on the 64-bit ones.
+const worker_stack = 4096 * @sizeOf(usize);
 const worker_pri = 5;
-/// The DOS process that brings up the interface: it runs a command.
-const netif_stack = 8192;
+/// The DOS process that brings up the interface: it runs a command. As
+/// every task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const netif_stack = 4096 * @sizeOf(usize);
 const netif_pri = 4;
 /// How long a transfer may wait: out, and an answer in.
 const out_timeout_ms = 5000;

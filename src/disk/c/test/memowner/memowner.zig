@@ -49,7 +49,7 @@ const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const Printf = dos.stdio.Printf;
 
 const NAME = "MemOwner";
-const VERSION_STRING = "\x00$VER: MemOwner 1.3 (18.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: MemOwner 1.4 (10.12.2026)\r\n";
 const TEMPLATE = "LEAK/S,WRONGSIZE/S,TWICE/S,OVERRUN/S,AFTERFREE/S,CRASH/S,ALERT/S,WAIT/S";
 const arg_leak = 0;
 const arg_wrong_size = 1;
@@ -141,7 +141,7 @@ fn leak(sys: *ExecBase, dl: *DosBase) i32 {
     const ended = sys.CreateMsgPort() orelse return dos.RETURN_FAIL;
     defer sys.DeleteMsgPort(ended);
     var end_message: exec.Message = .{ .reply_port = ended };
-    const task = sys.CreateTask("MemOwner leak", 0, &leakingTask, 4096) orelse return dos.RETURN_FAIL;
+    const task = sys.CreateTask("MemOwner leak", 0, &leakingTask, 4096 * @sizeOf(usize)) orelse return dos.RETURN_FAIL;
     sys.SetTaskEndMsg(task, &end_message);
     leaker_id = task.id;
     // Gone - its end message back - before this program's code, which it

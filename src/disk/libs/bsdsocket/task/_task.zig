@@ -41,7 +41,9 @@ const _socket = @import("../socket/_socket.zig");
 const _names = @import("../names/_names.zig");
 
 const task_name = "bsdsocket.library";
-const stack_bytes = 8192;
+/// The task's stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on
+/// the 64-bit ones.
+const stack_bytes = 4096 * @sizeOf(usize);
 
 /// A command for the task: an interface to take down.
 pub const Command = extern struct {

@@ -49,8 +49,8 @@ const CywBase = _cyw.CywBase;
 
 pub const DEVICE_NAME = _cyw.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 8;
-const BUILD_DATE = "08.12.2026";
+const DEVICE_REVISION = 9;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -58,7 +58,9 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-const worker_stack = 16384;
+/// The worker's stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB
+/// on the 64-bit ones.
+const worker_stack = 4096 * @sizeOf(usize);
 const worker_pri = 5;
 
 /// How long WL_REG_ON is held low, so the chip starts from its reset;

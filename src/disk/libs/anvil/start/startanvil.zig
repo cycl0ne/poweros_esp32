@@ -15,7 +15,7 @@ const Desktop = _desktop.Desktop;
 /// above the programs it starts, as the original's, so the desktop
 /// answers a press while they work.
 const process_name = "Anvil";
-const stack_bytes = 24576;
+const stack_bytes = @max(24 * 1024, 4096 * @sizeOf(usize));
 const priority = 1;
 
 /// The stack a program started from the desktop gets when its icon asks

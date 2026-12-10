@@ -48,8 +48,8 @@ const say = _mt.say;
 
 pub const DEVICE_NAME = _mt.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 10;
-const BUILD_DATE = "08.12.2026";
+const DEVICE_REVISION = 11;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -58,8 +58,9 @@ const DEVICE_VERSION_STRING =
 const vec = exec.libraries.vec;
 
 /// The worker reads the firmware into memory of its own, so its stack is
-/// what the calls take.
-const worker_stack = 16384;
+/// what the calls take; as every task's, 16 KiB on the 32-bit chips, 32 KiB
+/// on the 64-bit ones.
+const worker_stack = 4096 * @sizeOf(usize);
 const worker_pri = 5;
 
 // --- the worker ---------------------------------------------------------------

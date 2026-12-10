@@ -27,9 +27,10 @@ const _host = @import("_host.zig");
 const Host = _host.Host;
 const routes = @import("routes.zig");
 
-/// The task's frames: a search of the parts, a tag read, a line moved
-/// and a line said.
-const stack_size: u32 = 8192;
+/// The task's frames: a search of the parts, a tag read, a line moved and a
+/// line said; as every task's, 16 KiB on the 32-bit chips, 32 KiB on the
+/// 64-bit ones.
+const stack_size: u32 = 4096 * @sizeOf(usize);
 const task_pri = 0;
 const task_name = pci.PCINAME;
 

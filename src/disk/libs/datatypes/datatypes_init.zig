@@ -40,8 +40,8 @@ pub const LIBRARY_VERSION = 1;
 /// `DTA_LinkBody`, `DTA_LinkBodyLength` and `DTA_LinkType` beside
 /// `DTA_Link`, read at the object's gadget-up - `"GET"` and no body from
 /// a class with no forms.
-pub const LIBRARY_REVISION = 8;
-const BUILD_DATE = "06.12.2026";
+pub const LIBRARY_REVISION = 9;
+const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

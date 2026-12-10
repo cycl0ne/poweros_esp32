@@ -61,8 +61,8 @@ pub const own_memory_calls = true;
 
 pub const DEVICE_NAME = _wifi.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 4;
-const BUILD_DATE = "08.12.2026";
+const DEVICE_REVISION = 5;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -71,8 +71,8 @@ const DEVICE_VERSION_STRING =
 const vec = exec.libraries.vec;
 
 /// The device's task calls the libraries, which go deep: internal memory,
-/// and room.
-const stack_size = 8192;
+/// and room - 8 KiB, as internal memory is small.
+const stack_size = 8 * 1024;
 /// As the other network devices' tasks.
 const task_pri = 5;
 /// Every adapter call on the raw port.

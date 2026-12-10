@@ -13,9 +13,10 @@ const ModbusBase = @import("../modbus_base.zig").ModbusBase;
 const _server = @import("_server.zig");
 const Server = _server.Server;
 
-/// How much stack the server's process has: a question and its answer
-/// are in the server, not on it.
-const stack_size = 8192;
+/// How much stack the server's process has: a question and its answer are
+/// in the server, not on it, and the stack is as every task's, 16 KiB on
+/// the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 
 /// Starts a server.
 ///

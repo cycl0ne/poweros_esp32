@@ -59,7 +59,7 @@ const CryptoBase = sdk.interface.crypto.CryptoBase;
 const sftp = @import("sftp.zig");
 
 pub const COMMAND_NAME = "ShellServer";
-const VERSION_STRING = "\x00$VER: ShellServer 1.13 (07.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: ShellServer 1.14 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "PORT/K/N,QUIET/S,SSH/S";
@@ -271,7 +271,7 @@ fn start(sys: *ExecBase, dl: *DosBase, sb: *SocketBase, server: *Server, id: i32
         .{ .tag = dos.NP_Entry, .data = @intFromPtr(&sessionEntry) },
         .{ .tag = dos.NP_Name, .data = @intFromPtr(&session.name) },
         .{ .tag = dos.NP_UserData, .data = @intFromPtr(session) },
-        .{ .tag = dos.NP_StackSize, .data = 8192 },
+        .{ .tag = dos.NP_StackSize, .data = 4096 * @sizeOf(usize) },
         // The server's CLI, and with it its command path, for the shell.
         .{ .tag = dos.NP_Cli, .data = 1 },
         .{ .tag = dos.NP_EndMsg, .data = @intFromPtr(ended) },
@@ -339,7 +339,6 @@ fn sessionEntry(sys: *ExecBase) callconv(.c) void {
 
     const node = dl.MakeDosEntry(&session.name, dos.DLT_DEVICE) orelse return;
     node.misc.handler.handler = "con-handler";
-    node.misc.handler.stack_size = 16384;
     node.misc.handler.priority = 5;
     node.misc.handler.startup = @intFromPtr(&session.startup);
     if (!dl.AddDosEntry(node)) return dl.FreeDosEntry(node);

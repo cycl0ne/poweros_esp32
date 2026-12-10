@@ -65,8 +65,8 @@ const roothub = @import("roothub.zig");
 
 pub const DEVICE_NAME = _usbotg.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 6;
-const BUILD_DATE = "17.10.2026";
+const DEVICE_REVISION = 7;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -74,7 +74,9 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-const stack_size = 4096;
+/// The task's stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on
+/// the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Above dos's processes, as a disk's device is: a keyboard's keys and a
 /// stick's blocks wait on it.
 const task_pri = 6;

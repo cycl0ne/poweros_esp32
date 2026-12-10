@@ -172,8 +172,8 @@ const DosBase = sdk.interface.dos.DosBase;
 
 pub const DEVICE_NAME = _sdcard.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 11;
-const BUILD_DATE = "16.11.2026";
+const DEVICE_REVISION = 12;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -185,10 +185,11 @@ const vec = exec.libraries.vec;
 /// modules, a program's does not.
 const in_rom = @hasDecl(@import("root"), "rom_modules");
 
-/// Enough for the bring-up and a transfer; nothing here recurses. Twice
-/// that on a 64-bit machine, whose frames are wider and whose task also
-/// hands the card's partitions to expansion.library.
-const stack_size = if (@sizeOf(usize) == 8) 8192 else 4096;
+/// The task's stack: the bring-up, a transfer, and on a 64-bit machine the
+/// card's partitions handed to expansion.library, with the interrupts
+/// served on it; as every task's, 16 KiB on the 32-bit chips, 32 KiB on the
+/// 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Where the block the controller's DMA and its interrupt reach comes
 /// from: internal memory, and on a machine whose memory runs past the
 /// DMA's 32 address bits - every one but the ESP32s - the part below
@@ -197,8 +198,9 @@ const work_memory: u32 = exec.MEMF_INTERNAL | if (esp32) 0 else exec.MEMF_DMA;
 /// Above dos's processes, below the kernel's tick users, as flash.device
 /// is: a file system waits on this and nothing else does.
 const task_pri = 5;
-/// The DOS process starts handlers and asks them, through dos.
-const mount_stack = 8192;
+/// The DOS process starts handlers and asks them, through dos. As every
+/// task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const mount_stack = 4096 * @sizeOf(usize);
 const mount_pri = 4;
 
 // --- the interrupt --------------------------------------------------------

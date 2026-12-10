@@ -24,8 +24,9 @@ const _class = @import("../class/_class.zig");
 const DataTypesBase = _base.DataTypesBase;
 const Object = classes.Object;
 
-/// The layout process's stack: a class's own layout runs on it.
-const stack_bytes = 16384;
+/// The layout process's stack: a class's own layout runs on it. As every
+/// task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_bytes = 4096 * @sizeOf(usize);
 
 /// What the process is given.
 const Job = extern struct {
