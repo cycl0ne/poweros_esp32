@@ -779,6 +779,14 @@ bottom 16 bytes of a stack are the guard's, not the task's. A task's own
 block holds its stack below and its Task above, so a stack that runs past
 its end does not take the Task with it.
 
+An interrupt taken while a task runs is served on that task's stack: its
+registers are saved right below where the task's stack pointer stands,
+and the handlers run below them - up to about 1.3 KiB on the 64-bit
+machines and 0.8 KiB on the ESP32-S3. A stack sized to what its task's
+own code takes runs over only when an interrupt comes at the task's
+deepest moment, now and then, so a task needs that much room above the
+deepest its code goes.
+
 ### Memory written where it should not be
 
 `MemDebug ON` in a shell switches memory debugging on, and `MemDebug OFF`

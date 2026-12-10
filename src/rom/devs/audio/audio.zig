@@ -133,8 +133,8 @@ const recorder = @import("recorder.zig");
 
 pub const DEVICE_NAME = audio.AUDIONAME;
 const DEVICE_VERSION = 2;
-const DEVICE_REVISION = 17;
-const BUILD_DATE = "24.11.2026";
+const DEVICE_REVISION = 18;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -148,7 +148,14 @@ const vec = exec.libraries.vec;
 /// mixed in time is a gap everyone hears, where a picture a moment late
 /// is not seen; and the mix takes a sliver of a core.
 const task_pri = 22;
-const stack_size = 4096;
+/// The task's stack: 16 KiB on the 32-bit chips, 32 KiB on the 64-bit
+/// ones, as input.device's. The task takes some 3.3 KiB of it with a null,
+/// a USB or an HDA output - the mix, rta.library's and the sink's calls -,
+/// and an interrupt taken while it runs is served on the same stack: its
+/// saved registers and its handlers, up to 1.3 KiB more on the 64-bit
+/// chips and 0.8 KiB on the ESP32-S3. The rest is for sinks that go
+/// deeper: a codec's, a display link's, a Bluetooth link's.
+const stack_size = 4096 * @sizeOf(usize);
 
 /// How many streams there are, and sounds played by trigger: a voice of
 /// the mixer each, the streams' first.
