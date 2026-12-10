@@ -8038,11 +8038,12 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
         candidates[count] = .{ .basis = phi.id, .init = constantBits(work, phi.values[in_side]), .back = resolved(defined, phi.values[1 - in_side]), .init_in_words = isConstant(work, phi.values[in_side]) };
         count += 1;
     }
+    const entering_constant = enteringConstants(work, words, loop.entered_from);
     for (0..most_locals) |local| {
         if (stored[local] == 0 or in_arm[local]) continue;
         const entering = entry[local][0];
         const init: ?u32 = if (work.local_kind[local] == .f32x1 and entering.step != none) floatBits(work, entering) else null;
-        candidates[count] = .{ .basis = local_bit | @as(u16, @intCast(local)), .init = init, .back = resolved(defined, stored[local]) };
+        candidates[count] = .{ .basis = local_bit | @as(u16, @intCast(local)), .init = init, .back = resolved(defined, stored[local]), .init_in_words = entering_constant.isSet(local) };
         count += 1;
     }
     // compute_induction_information: the way back an Update of the phi
@@ -8350,6 +8351,33 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
         loop.complex = true;
         return Error.Branches;
     }
+}
+
+/// The variables the block labelled `label`, the one a loop is entered
+/// from, stores an OpConstant into last: nir_lower_vars_to_ssa makes
+/// each a header phi's constant on the way in, as glslc -O has it, so
+/// that a count of it is one of the words (since 1.304; none before,
+/// a count of a variable's taken for one the walk worked out on a trip
+/// of a loop around it).
+fn enteringConstants(work: *const Work, words: []const u32, label: u32) std.StaticBitSet(most_locals) {
+    var set: std.StaticBitSet(most_locals) = .initEmpty();
+    var reader = spirv.Reader.of(words);
+    var inside = false;
+    while (reader.next() catch return set) |instruction| {
+        const operands = instruction.operands();
+        switch (instruction.op) {
+            .label => {
+                if (inside) return set;
+                inside = operands.len >= 1 and operands[0] == label;
+            },
+            .store => if (inside and operands.len >= 2 and operands[0] < most_ids and operands[1] < most_ids) {
+                const into: u16 = @intCast(operands[0]);
+                if (isLocal(work, into)) set.setValue(work.points[into], isConstant(work, @intCast(operands[1])));
+            },
+            else => {},
+        }
+    }
+    return set;
 }
 
 /// A loop Mesa keeps a nir_loop, which `read` reads once (since 1.291):
@@ -33840,7 +33868,7 @@ fn deletedLoopsOf(c: [4]f32) [4]f32 {
     return acc;
 }
 
-test "a do-while loop's breaks: with one of no count, complex_unroll's, its count and one more copies of the whole body; those of a known count but the limiting one deleted, the test too; at -O and -O0; over the limits or the cost kept; asked to be unrolled, its test of no count, or in a loop that sets its counter at -O0, refused; and FacetBoth 1.149's three loops (since 1.303)" {
+test "a do-while loop's breaks: with one of no count, complex_unroll's, its count and one more copies of the whole body; those of a known count but the limiting one deleted, the test too; at -O and -O0; over the limits or the cost kept; asked to be unrolled, its test of no count, or in a loop that sets its counter at -O0, refused; and FacetBoth 1.149's three loops (since 1.303; the last unrolled since 1.304)" {
     // vtn marks the loop do_while, its break in the continue construct a
     // way back (vtn_structured_cfg.c:1226-1236), and nir_opt_loop peels
     // none but one asked to be unrolled (nir_opt_loop.c:361-368): its
@@ -33877,6 +33905,9 @@ test "a do-while loop's breaks: with one of no count, complex_unroll's, its coun
         .{ .words = &reference.glslc_do_while_read_past, .of = &doWhileReadPastOf },
         .{ .words = &reference.glslc_do_while_read_past_o0, .of = &doWhileReadPastOf },
         .{ .words = &reference.glslc_do_while_nested, .of = &doWhileNestedOf },
+        // At -O0 too since 1.304, the counter stored a constant in the
+        // block that enters the loop.
+        .{ .words = &reference.glslc_do_while_nested_o0, .of = &doWhileNestedOf },
         // 1.296's, refused there: its break holds at once for each
         // colour here.
         .{ .words = &reference.glslc_break_do_while, .of = &breakDoWhileOf },
@@ -33922,12 +33953,10 @@ test "a do-while loop's breaks: with one of no count, complex_unroll's, its coun
         try testing.expectEqual(@as(usize, 2), stepsOf(&work, .loop_break));
     }
     // Asked to be unrolled, which should_peel_initial_break may peel on
-    // its break (nir_opt_loop.c:361-364); its test of no count and its
-    // break of one, complex_unroll's with the limiting one first
-    // (nir_opt_loop_unroll.c:387-451), as of a for loop; and at -O0 in a
-    // loop that stores its counter, whose value the walk does not take
-    // for one in the words, as of a for loop: refused.
-    for ([_][]const u32{ &reference.glslc_do_while_unroll, &reference.glslc_do_while_uncounted_test, &reference.glslc_do_while_nested_o0 }) |words| {
+    // its break (nir_opt_loop.c:361-364); and its test of no count and
+    // its break of one, complex_unroll's with the limiting one first
+    // (nir_opt_loop_unroll.c:387-451), as of a for loop: refused.
+    for ([_][]const u32{ &reference.glslc_do_while_unroll, &reference.glslc_do_while_uncounted_test }) |words| {
         var work: Work = .{};
         try expectRefusal(Error.Branches, throughMesa(&work, words));
     }
@@ -34092,6 +34121,142 @@ fn doWhileLoopsOf(c: [4]f32) [4]f32 {
         acc[3] += c[3] * 0.25;
         f += 1.0;
         if (!(f < 2.5)) break;
+    }
+    return acc;
+}
+
+test "a loop in a loop at -O0, its counter stored a constant in the block that enters it, is counted as the words count it, its break of no count complex_unroll's and those of a count deleted, as at -O; one whose counter is stored farther up, or starts at the outer loop's, refused; and FacetBoth 1.150's loops (since 1.304)" {
+    // nir_lower_vars_to_ssa makes the counter a header phi whose value on
+    // the way in is the constant the block that enters the loop stores
+    // last, as glslc -O has it: a count of the words, the same on each
+    // trip of the loop around, which unrolls the copies of the words
+    // `readUnrolled` makes once (`enteringConstants`).
+    const valued = [_]struct { words: []const u32, of: *const fn ([4]f32) [4]f32 }{
+        .{ .words = &reference.glslc_nested_break, .of = &nestedBreakOf },
+        .{ .words = &reference.glslc_nested_break_o0, .of = &nestedBreakOf },
+        .{ .words = &reference.glslc_nested_counted, .of = &nestedCountedOf },
+        .{ .words = &reference.glslc_nested_counted_o0, .of = &nestedCountedOf },
+        .{ .words = &reference.glslc_nested_three, .of = &nestedThreeOf },
+        .{ .words = &reference.glslc_nested_three_o0, .of = &nestedThreeOf },
+        .{ .words = &reference.glslc_nested_far_init, .of = &nestedFarInitOf },
+        .{ .words = &reference.glslc_nested_loops, .of = &nestedLoopsOf },
+        .{ .words = &reference.glslc_nested_loops_o0, .of = &nestedLoopsOf },
+    };
+    for (valued) |loop| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, loop.words);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        for (0..8) |column| for (0..8) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 8.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 8.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 + y * 0.25 };
+            const expected = loop.of(color);
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-5);
+        };
+    }
+    // The counter stored ahead of an if before the loop, the block that
+    // enters it storing nothing, where Mesa finds the same constant;
+    // and one starting at the outer loop's counter, which Mesa keeps
+    // until the loop around is unrolled (since 1.297): refused.
+    for ([_][]const u32{ &reference.glslc_nested_far_init_o0, &reference.glslc_nested_var_init, &reference.glslc_nested_var_init_o0 }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+/// What glslc_nested_break leaves at the colour `c`: two trips of a loop
+/// of three whose break is where z is under a quarter of the sum of the
+/// counters.
+fn nestedBreakOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    for (0..2) |outer| {
+        const j: i32 = @intCast(outer);
+        var i: i32 = 0;
+        while (i < 3) : (i += 1) {
+            if (c[2] < @as(f32, @floatFromInt(i + j)) * 0.25) break;
+            for (&total, c) |*each, x| each.* += x;
+        }
+    }
+    return total;
+}
+
+/// What glslc_nested_counted leaves at the colour `c`: two trips of a
+/// loop whose break on its counter at 2 limits it.
+fn nestedCountedOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    for (0..2) |outer| {
+        const j: i32 = @intCast(outer);
+        var i: i32 = 0;
+        while (i < 8) : (i += 1) {
+            for (&total, c) |*each, x| each.* += x * @as(f32, @floatFromInt(i + j + 1));
+            if (i >= 2) break;
+            for (&total, c) |*each, x| each.* += x;
+        }
+    }
+    return total;
+}
+
+/// What glslc_nested_three leaves at the colour `c`: two trips of a loop
+/// of four whose break is where x is under a quarter of the sum of the
+/// counters.
+fn nestedThreeOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    for (0..2) |outer| {
+        const j: i32 = @intCast(outer);
+        var i: i32 = 0;
+        while (i < 4) : (i += 1) {
+            if (c[0] < @as(f32, @floatFromInt(i + j)) * 0.25) break;
+            for (&total, c) |*each, x| each.* += x;
+            if (i >= 6) break;
+        }
+    }
+    return total;
+}
+
+/// What glslc_nested_far_init leaves at the colour `c`: as
+/// `nestedBreakOf`, half the colour more where y is over a half, and w
+/// the trips the inner loop made.
+fn nestedFarInitOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    for (0..2) |outer| {
+        const j: i32 = @intCast(outer);
+        var i: i32 = 0;
+        if (c[1] > 0.5) {
+            for (&total, c) |*each, x| each.* += x * 0.5;
+        }
+        while (i < 3) : (i += 1) {
+            if (c[2] < @as(f32, @floatFromInt(i + j)) * 0.25) break;
+            for (&total, c) |*each, x| each.* += x;
+        }
+        total[3] += @floatFromInt(i);
+    }
+    return total;
+}
+
+/// What glslc_nested_loops computes, `nestedBreaksOf` in FacetBoth 1.150
+/// (since 1.304).
+fn nestedLoopsOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    for (0..2) |_| {
+        var i: i32 = 0;
+        while (i < 4) : (i += 1) {
+            if (acc[0] > c[0]) break;
+            acc[0] += 0.125;
+        }
+        var k: i32 = 0;
+        while (true) {
+            if (acc[1] > c[1]) break;
+            acc[1] += 0.0625;
+            k += 1;
+            if (k >= 6) break;
+        }
+        var m: i32 = 0;
+        while (m < 8) : (m += 1) {
+            acc[2] += c[2] * 0.125;
+            if (m >= 1) break;
+            acc[3] += c[3] * 0.125;
+        }
     }
     return acc;
 }

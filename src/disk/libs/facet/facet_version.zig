@@ -10191,4 +10191,34 @@ pub const LIBRARY_VERSION = 1;
 ///   -O0: refused as before (glslc_do_while_false; *facet-wide*).
 /// - As since 302, the rest of its list (*facet-wide*); the hand-made
 ///   path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 303;
+/// 304: **Loops with breaks in loops at -O0.** A loop of a count in a
+/// loop the walk unrolls, whose counter glslc -O0 keeps in a variable,
+/// is counted from the words as at -O.
+/// - Why (*facet-wide*): nir_lower_vars_to_ssa, which v3d_optimize_nir
+///   runs ahead of the unroll (nir_to_vir.c:2240, :2347; v3dv_pipeline.c:
+///   413), makes the counter a header phi, its value on the way in the
+///   constant the block that enters the loop stores last. So its count
+///   is of the words, the same in each trip of the loop around, and
+///   process_loops unrolls it as at -O. The walk took the start it worked
+///   out on a trip for one not in the words, and refused the loop where
+///   it unrolled its words (since 297).
+/// - `enteringConstants`: of each variable, whether the last store into
+///   it in the block the loop is entered from is of an OpConstant. A
+///   counter stored farther up, or of the counter of the loop around, is
+///   still refused.
+/// - **Correction** to 303: glslc_do_while_nested_o0 is unrolled, and so
+///   is a for loop's (glslc_nested_break_o0).
+/// - 12 references, 1 new host test (V3D: 699), 4 mutants, 3 failing a
+///   test; the fourth, the scan of the block not stopped at its end,
+///   reads only past it and changes nothing. FacetBoth 1.150: "shipped
+///   nested breaks", at -O0.
+/// Left out:
+/// - The counter stored a constant ahead of an if before the loop, the
+///   block that enters it storing nothing, where Mesa's phi is the same
+///   constant: refused (glslc_nested_far_init_o0; *facet-wide*).
+/// - A start of the counter of the loop around: refused, where Mesa keeps
+///   it until the loop around is unrolled (since 297;
+///   glslc_nested_var_init, _o0; *facet-wide*).
+/// - As since 303, the rest of its list but this (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 304;

@@ -170400,3 +170400,2442 @@ pub const glslc_do_while_loops = [_]u32{
     0x00000082, 0x00000061, 0x00000085, 0x00000050, 0x0003003E, 0x00000073,
     0x0000008E, 0x000100FD, 0x00010038,
 };
+
+/// facet 1.304: a loop of three trips with a break of no count in a loop of two:
+/// complex_unroll's, then simple_unroll's.
+/// 265 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag nested_break.frag -o nested_break_O.spv
+/// spirv-val --target-env vulkan1.0 nested_break_O.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 3; i++) {
+///             if (c.z < float(i + j) * 0.25)
+///                 break;
+///             acc += c;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 67
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %35 %60
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %35 Location 0
+///                OpDecorate %60 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 3
+///          %34 = OpTypePointer Input %7
+///          %35 = OpVariable %34 Input
+///          %36 = OpTypeInt 32 0
+///          %37 = OpConstant %36 2
+///          %38 = OpTypePointer Input %6
+///          %45 = OpConstant %6 0.25
+///          %55 = OpConstant %12 1
+///          %59 = OpTypePointer Output %7
+///          %60 = OpVariable %59 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///                OpBranch %16
+///          %16 = OpLabel
+///          %63 = OpPhi %7 %11 %5 %66 %19
+///          %62 = OpPhi %12 %15 %5 %58 %19
+///          %24 = OpSLessThan %23 %62 %22
+///                OpLoopMerge %18 %19 None
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpBranch %26
+///          %26 = OpLabel
+///          %66 = OpPhi %7 %63 %17 %53 %29
+///          %64 = OpPhi %12 %15 %17 %56 %29
+///          %33 = OpSLessThan %23 %64 %32
+///                OpLoopMerge %28 %29 None
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %39 = OpAccessChain %38 %35 %37
+///          %40 = OpLoad %6 %39
+///          %43 = OpIAdd %12 %64 %62
+///          %44 = OpConvertSToF %6 %43
+///          %46 = OpFMul %6 %44 %45
+///          %47 = OpFOrdLessThan %23 %40 %46
+///                OpSelectionMerge %49 None
+///                OpBranchConditional %47 %48 %49
+///          %48 = OpLabel
+///                OpBranch %28
+///          %49 = OpLabel
+///          %51 = OpLoad %7 %35
+///          %53 = OpFAdd %7 %66 %51
+///                OpBranch %29
+///          %29 = OpLabel
+///          %56 = OpIAdd %12 %64 %55
+///                OpBranch %26
+///          %28 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///          %58 = OpIAdd %12 %62 %55
+///                OpBranch %16
+///          %18 = OpLabel
+///                OpStore %60 %63
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_break = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000043, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000023, 0x0000003C, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000023, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000003C, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000003, 0x00040020, 0x00000022, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000001, 0x00040015,
+    0x00000024, 0x00000020, 0x00000000, 0x0004002B, 0x00000024, 0x00000025,
+    0x00000002, 0x00040020, 0x00000026, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000002D, 0x3E800000, 0x0004002B, 0x0000000C, 0x00000037,
+    0x00000001, 0x00040020, 0x0000003B, 0x00000003, 0x00000007, 0x0004003B,
+    0x0000003B, 0x0000003C, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000700F5, 0x00000007, 0x0000003F, 0x0000000B,
+    0x00000005, 0x00000042, 0x00000013, 0x000700F5, 0x0000000C, 0x0000003E,
+    0x0000000F, 0x00000005, 0x0000003A, 0x00000013, 0x000500B1, 0x00000017,
+    0x00000018, 0x0000003E, 0x00000016, 0x000400F6, 0x00000012, 0x00000013,
+    0x00000000, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x000200F9, 0x0000001A, 0x000200F8, 0x0000001A, 0x000700F5,
+    0x00000007, 0x00000042, 0x0000003F, 0x00000011, 0x00000035, 0x0000001D,
+    0x000700F5, 0x0000000C, 0x00000040, 0x0000000F, 0x00000011, 0x00000038,
+    0x0000001D, 0x000500B1, 0x00000017, 0x00000021, 0x00000040, 0x00000020,
+    0x000400F6, 0x0000001C, 0x0000001D, 0x00000000, 0x000400FA, 0x00000021,
+    0x0000001B, 0x0000001C, 0x000200F8, 0x0000001B, 0x00050041, 0x00000026,
+    0x00000027, 0x00000023, 0x00000025, 0x0004003D, 0x00000006, 0x00000028,
+    0x00000027, 0x00050080, 0x0000000C, 0x0000002B, 0x00000040, 0x0000003E,
+    0x0004006F, 0x00000006, 0x0000002C, 0x0000002B, 0x00050085, 0x00000006,
+    0x0000002E, 0x0000002C, 0x0000002D, 0x000500B8, 0x00000017, 0x0000002F,
+    0x00000028, 0x0000002E, 0x000300F7, 0x00000031, 0x00000000, 0x000400FA,
+    0x0000002F, 0x00000030, 0x00000031, 0x000200F8, 0x00000030, 0x000200F9,
+    0x0000001C, 0x000200F8, 0x00000031, 0x0004003D, 0x00000007, 0x00000033,
+    0x00000023, 0x00050081, 0x00000007, 0x00000035, 0x00000042, 0x00000033,
+    0x000200F9, 0x0000001D, 0x000200F8, 0x0000001D, 0x00050080, 0x0000000C,
+    0x00000038, 0x00000040, 0x00000037, 0x000200F9, 0x0000001A, 0x000200F8,
+    0x0000001C, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013, 0x00050080,
+    0x0000000C, 0x0000003A, 0x0000003E, 0x00000037, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000012, 0x0003003E, 0x0000003C, 0x0000003F, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.304: glslc_nested_break at -O0: the inner loop's counter stored a constant
+/// in the block that enters it, which nir_lower_vars_to_ssa makes the header
+/// phi's constant; refused before.
+/// 355 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag nested_break.frag -o nested_break_O0.spv
+/// spirv-val --target-env vulkan1.0 nested_break_O0.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 3; i++) {
+///             if (c.z < float(i + j) * 0.25)
+///                 break;
+///             acc += c;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 62
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %35 %60
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "acc"
+///                OpName %14 "j"
+///                OpName %25 "i"
+///                OpName %35 "c"
+///                OpName %60 "o"
+///                OpDecorate %35 Location 0
+///                OpDecorate %60 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Function %7
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypePointer Function %12
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 3
+///          %34 = OpTypePointer Input %7
+///          %35 = OpVariable %34 Input
+///          %36 = OpTypeInt 32 0
+///          %37 = OpConstant %36 2
+///          %38 = OpTypePointer Input %6
+///          %45 = OpConstant %6 0.25
+///          %55 = OpConstant %12 1
+///          %59 = OpTypePointer Output %7
+///          %60 = OpVariable %59 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///           %9 = OpVariable %8 Function
+///          %14 = OpVariable %13 Function
+///          %25 = OpVariable %13 Function
+///                OpStore %9 %11
+///                OpStore %14 %15
+///                OpBranch %16
+///          %16 = OpLabel
+///                OpLoopMerge %18 %19 None
+///                OpBranch %20
+///          %20 = OpLabel
+///          %21 = OpLoad %12 %14
+///          %24 = OpSLessThan %23 %21 %22
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpStore %25 %15
+///                OpBranch %26
+///          %26 = OpLabel
+///                OpLoopMerge %28 %29 None
+///                OpBranch %30
+///          %30 = OpLabel
+///          %31 = OpLoad %12 %25
+///          %33 = OpSLessThan %23 %31 %32
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %39 = OpAccessChain %38 %35 %37
+///          %40 = OpLoad %6 %39
+///          %41 = OpLoad %12 %25
+///          %42 = OpLoad %12 %14
+///          %43 = OpIAdd %12 %41 %42
+///          %44 = OpConvertSToF %6 %43
+///          %46 = OpFMul %6 %44 %45
+///          %47 = OpFOrdLessThan %23 %40 %46
+///                OpSelectionMerge %49 None
+///                OpBranchConditional %47 %48 %49
+///          %48 = OpLabel
+///                OpBranch %28
+///          %49 = OpLabel
+///          %51 = OpLoad %7 %35
+///          %52 = OpLoad %7 %9
+///          %53 = OpFAdd %7 %52 %51
+///                OpStore %9 %53
+///                OpBranch %29
+///          %29 = OpLabel
+///          %54 = OpLoad %12 %25
+///          %56 = OpIAdd %12 %54 %55
+///                OpStore %25 %56
+///                OpBranch %26
+///          %28 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///          %57 = OpLoad %12 %14
+///          %58 = OpIAdd %12 %57 %55
+///                OpStore %14 %58
+///                OpBranch %16
+///          %18 = OpLabel
+///          %61 = OpLoad %7 %9
+///                OpStore %60 %61
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_break_o0 = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000023, 0x0000003C, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00636361,
+    0x00030005, 0x0000000E, 0x0000006A, 0x00030005, 0x00000019, 0x00000069,
+    0x00030005, 0x00000023, 0x00000063, 0x00030005, 0x0000003C, 0x0000006F,
+    0x00040047, 0x00000023, 0x0000001E, 0x00000000, 0x00040047, 0x0000003C,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x0004002B, 0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000001, 0x00040020, 0x0000000D, 0x00000007,
+    0x0000000C, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000003, 0x00040020, 0x00000022, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000001, 0x00040015,
+    0x00000024, 0x00000020, 0x00000000, 0x0004002B, 0x00000024, 0x00000025,
+    0x00000002, 0x00040020, 0x00000026, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000002D, 0x3E800000, 0x0004002B, 0x0000000C, 0x00000037,
+    0x00000001, 0x00040020, 0x0000003B, 0x00000003, 0x00000007, 0x0004003B,
+    0x0000003B, 0x0000003C, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000007, 0x0004003B, 0x0000000D, 0x0000000E, 0x00000007,
+    0x0004003B, 0x0000000D, 0x00000019, 0x00000007, 0x0003003E, 0x00000009,
+    0x0000000B, 0x0003003E, 0x0000000E, 0x0000000F, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000400F6, 0x00000012, 0x00000013, 0x00000000,
+    0x000200F9, 0x00000014, 0x000200F8, 0x00000014, 0x0004003D, 0x0000000C,
+    0x00000015, 0x0000000E, 0x000500B1, 0x00000017, 0x00000018, 0x00000015,
+    0x00000016, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x0003003E, 0x00000019, 0x0000000F, 0x000200F9, 0x0000001A,
+    0x000200F8, 0x0000001A, 0x000400F6, 0x0000001C, 0x0000001D, 0x00000000,
+    0x000200F9, 0x0000001E, 0x000200F8, 0x0000001E, 0x0004003D, 0x0000000C,
+    0x0000001F, 0x00000019, 0x000500B1, 0x00000017, 0x00000021, 0x0000001F,
+    0x00000020, 0x000400FA, 0x00000021, 0x0000001B, 0x0000001C, 0x000200F8,
+    0x0000001B, 0x00050041, 0x00000026, 0x00000027, 0x00000023, 0x00000025,
+    0x0004003D, 0x00000006, 0x00000028, 0x00000027, 0x0004003D, 0x0000000C,
+    0x00000029, 0x00000019, 0x0004003D, 0x0000000C, 0x0000002A, 0x0000000E,
+    0x00050080, 0x0000000C, 0x0000002B, 0x00000029, 0x0000002A, 0x0004006F,
+    0x00000006, 0x0000002C, 0x0000002B, 0x00050085, 0x00000006, 0x0000002E,
+    0x0000002C, 0x0000002D, 0x000500B8, 0x00000017, 0x0000002F, 0x00000028,
+    0x0000002E, 0x000300F7, 0x00000031, 0x00000000, 0x000400FA, 0x0000002F,
+    0x00000030, 0x00000031, 0x000200F8, 0x00000030, 0x000200F9, 0x0000001C,
+    0x000200F8, 0x00000031, 0x0004003D, 0x00000007, 0x00000033, 0x00000023,
+    0x0004003D, 0x00000007, 0x00000034, 0x00000009, 0x00050081, 0x00000007,
+    0x00000035, 0x00000034, 0x00000033, 0x0003003E, 0x00000009, 0x00000035,
+    0x000200F9, 0x0000001D, 0x000200F8, 0x0000001D, 0x0004003D, 0x0000000C,
+    0x00000036, 0x00000019, 0x00050080, 0x0000000C, 0x00000038, 0x00000036,
+    0x00000037, 0x0003003E, 0x00000019, 0x00000038, 0x000200F9, 0x0000001A,
+    0x000200F8, 0x0000001C, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013,
+    0x0004003D, 0x0000000C, 0x00000039, 0x0000000E, 0x00050080, 0x0000000C,
+    0x0000003A, 0x00000039, 0x00000037, 0x0003003E, 0x0000000E, 0x0000003A,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000012, 0x0004003D, 0x00000007,
+    0x0000003D, 0x00000009, 0x0003003E, 0x0000003C, 0x0000003D, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.304: a loop of eight trips with a break on its counter at 2, in a loop of
+/// two: the break limits, the test deleted.
+/// 257 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag nested_counted.frag -o nested_counted_O.spv
+/// spirv-val --target-env vulkan1.0 nested_counted_O.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 8; i++) {
+///             acc += c * float(i + j + 1);
+///             if (i >= 2)
+///                 break;
+///             acc += c;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 68
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %35 %59
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %35 Location 0
+///                OpDecorate %59 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 8
+///          %34 = OpTypePointer Input %7
+///          %35 = OpVariable %34 Input
+///          %40 = OpConstant %12 1
+///          %58 = OpTypePointer Output %7
+///          %59 = OpVariable %58 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///                OpBranch %16
+///          %16 = OpLabel
+///          %62 = OpPhi %7 %11 %5 %67 %19
+///          %61 = OpPhi %12 %15 %5 %57 %19
+///          %24 = OpSLessThan %23 %61 %22
+///                OpLoopMerge %18 %19 None
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpBranch %26
+///          %26 = OpLabel
+///          %65 = OpPhi %7 %62 %17 %53 %29
+///          %63 = OpPhi %12 %15 %17 %55 %29
+///          %33 = OpSLessThan %23 %63 %32
+///                OpLoopMerge %28 %29 None
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %36 = OpLoad %7 %35
+///          %39 = OpIAdd %12 %63 %61
+///          %41 = OpIAdd %12 %39 %40
+///          %42 = OpConvertSToF %6 %41
+///          %43 = OpVectorTimesScalar %7 %36 %42
+///          %45 = OpFAdd %7 %65 %43
+///          %47 = OpSGreaterThanEqual %23 %63 %22
+///                OpSelectionMerge %49 None
+///                OpBranchConditional %47 %48 %49
+///          %48 = OpLabel
+///                OpBranch %28
+///          %49 = OpLabel
+///          %53 = OpFAdd %7 %45 %36
+///                OpBranch %29
+///          %29 = OpLabel
+///          %55 = OpIAdd %12 %63 %40
+///                OpBranch %26
+///          %28 = OpLabel
+///          %67 = OpPhi %7 %65 %26 %45 %48
+///                OpBranch %19
+///          %19 = OpLabel
+///          %57 = OpIAdd %12 %61 %40
+///                OpBranch %16
+///          %18 = OpLabel
+///                OpStore %59 %62
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_counted = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000044, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000023, 0x0000003B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000023, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000003B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000008, 0x00040020, 0x00000022, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000001, 0x0004002B,
+    0x0000000C, 0x00000028, 0x00000001, 0x00040020, 0x0000003A, 0x00000003,
+    0x00000007, 0x0004003B, 0x0000003A, 0x0000003B, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000010, 0x000700F5, 0x00000007,
+    0x0000003E, 0x0000000B, 0x00000005, 0x00000043, 0x00000013, 0x000700F5,
+    0x0000000C, 0x0000003D, 0x0000000F, 0x00000005, 0x00000039, 0x00000013,
+    0x000500B1, 0x00000017, 0x00000018, 0x0000003D, 0x00000016, 0x000400F6,
+    0x00000012, 0x00000013, 0x00000000, 0x000400FA, 0x00000018, 0x00000011,
+    0x00000012, 0x000200F8, 0x00000011, 0x000200F9, 0x0000001A, 0x000200F8,
+    0x0000001A, 0x000700F5, 0x00000007, 0x00000041, 0x0000003E, 0x00000011,
+    0x00000035, 0x0000001D, 0x000700F5, 0x0000000C, 0x0000003F, 0x0000000F,
+    0x00000011, 0x00000037, 0x0000001D, 0x000500B1, 0x00000017, 0x00000021,
+    0x0000003F, 0x00000020, 0x000400F6, 0x0000001C, 0x0000001D, 0x00000000,
+    0x000400FA, 0x00000021, 0x0000001B, 0x0000001C, 0x000200F8, 0x0000001B,
+    0x0004003D, 0x00000007, 0x00000024, 0x00000023, 0x00050080, 0x0000000C,
+    0x00000027, 0x0000003F, 0x0000003D, 0x00050080, 0x0000000C, 0x00000029,
+    0x00000027, 0x00000028, 0x0004006F, 0x00000006, 0x0000002A, 0x00000029,
+    0x0005008E, 0x00000007, 0x0000002B, 0x00000024, 0x0000002A, 0x00050081,
+    0x00000007, 0x0000002D, 0x00000041, 0x0000002B, 0x000500AF, 0x00000017,
+    0x0000002F, 0x0000003F, 0x00000016, 0x000300F7, 0x00000031, 0x00000000,
+    0x000400FA, 0x0000002F, 0x00000030, 0x00000031, 0x000200F8, 0x00000030,
+    0x000200F9, 0x0000001C, 0x000200F8, 0x00000031, 0x00050081, 0x00000007,
+    0x00000035, 0x0000002D, 0x00000024, 0x000200F9, 0x0000001D, 0x000200F8,
+    0x0000001D, 0x00050080, 0x0000000C, 0x00000037, 0x0000003F, 0x00000028,
+    0x000200F9, 0x0000001A, 0x000200F8, 0x0000001C, 0x000700F5, 0x00000007,
+    0x00000043, 0x00000041, 0x0000001A, 0x0000002D, 0x00000030, 0x000200F9,
+    0x00000013, 0x000200F8, 0x00000013, 0x00050080, 0x0000000C, 0x00000039,
+    0x0000003D, 0x00000028, 0x000200F9, 0x00000010, 0x000200F8, 0x00000012,
+    0x0003003E, 0x0000003B, 0x0000003E, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: glslc_nested_counted at -O0.
+/// 355 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag nested_counted.frag -o nested_counted_O0.spv
+/// spirv-val --target-env vulkan1.0 nested_counted_O0.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 8; i++) {
+///             acc += c * float(i + j + 1);
+///             if (i >= 2)
+///                 break;
+///             acc += c;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 61
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %35 %59
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "acc"
+///                OpName %14 "j"
+///                OpName %25 "i"
+///                OpName %35 "c"
+///                OpName %59 "o"
+///                OpDecorate %35 Location 0
+///                OpDecorate %59 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Function %7
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypePointer Function %12
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 8
+///          %34 = OpTypePointer Input %7
+///          %35 = OpVariable %34 Input
+///          %40 = OpConstant %12 1
+///          %58 = OpTypePointer Output %7
+///          %59 = OpVariable %58 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///           %9 = OpVariable %8 Function
+///          %14 = OpVariable %13 Function
+///          %25 = OpVariable %13 Function
+///                OpStore %9 %11
+///                OpStore %14 %15
+///                OpBranch %16
+///          %16 = OpLabel
+///                OpLoopMerge %18 %19 None
+///                OpBranch %20
+///          %20 = OpLabel
+///          %21 = OpLoad %12 %14
+///          %24 = OpSLessThan %23 %21 %22
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpStore %25 %15
+///                OpBranch %26
+///          %26 = OpLabel
+///                OpLoopMerge %28 %29 None
+///                OpBranch %30
+///          %30 = OpLabel
+///          %31 = OpLoad %12 %25
+///          %33 = OpSLessThan %23 %31 %32
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %36 = OpLoad %7 %35
+///          %37 = OpLoad %12 %25
+///          %38 = OpLoad %12 %14
+///          %39 = OpIAdd %12 %37 %38
+///          %41 = OpIAdd %12 %39 %40
+///          %42 = OpConvertSToF %6 %41
+///          %43 = OpVectorTimesScalar %7 %36 %42
+///          %44 = OpLoad %7 %9
+///          %45 = OpFAdd %7 %44 %43
+///                OpStore %9 %45
+///          %46 = OpLoad %12 %25
+///          %47 = OpSGreaterThanEqual %23 %46 %22
+///                OpSelectionMerge %49 None
+///                OpBranchConditional %47 %48 %49
+///          %48 = OpLabel
+///                OpBranch %28
+///          %49 = OpLabel
+///          %51 = OpLoad %7 %35
+///          %52 = OpLoad %7 %9
+///          %53 = OpFAdd %7 %52 %51
+///                OpStore %9 %53
+///                OpBranch %29
+///          %29 = OpLabel
+///          %54 = OpLoad %12 %25
+///          %55 = OpIAdd %12 %54 %40
+///                OpStore %25 %55
+///                OpBranch %26
+///          %28 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///          %56 = OpLoad %12 %14
+///          %57 = OpIAdd %12 %56 %40
+///                OpStore %14 %57
+///                OpBranch %16
+///          %18 = OpLabel
+///          %60 = OpLoad %7 %9
+///                OpStore %59 %60
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_counted_o0 = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000023, 0x0000003B, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00636361,
+    0x00030005, 0x0000000E, 0x0000006A, 0x00030005, 0x00000019, 0x00000069,
+    0x00030005, 0x00000023, 0x00000063, 0x00030005, 0x0000003B, 0x0000006F,
+    0x00040047, 0x00000023, 0x0000001E, 0x00000000, 0x00040047, 0x0000003B,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x0004002B, 0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000001, 0x00040020, 0x0000000D, 0x00000007,
+    0x0000000C, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000008, 0x00040020, 0x00000022, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000001, 0x0004002B,
+    0x0000000C, 0x00000028, 0x00000001, 0x00040020, 0x0000003A, 0x00000003,
+    0x00000007, 0x0004003B, 0x0000003A, 0x0000003B, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000007, 0x0004003B, 0x0000000D,
+    0x0000000E, 0x00000007, 0x0004003B, 0x0000000D, 0x00000019, 0x00000007,
+    0x0003003E, 0x00000009, 0x0000000B, 0x0003003E, 0x0000000E, 0x0000000F,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000010, 0x000400F6, 0x00000012,
+    0x00000013, 0x00000000, 0x000200F9, 0x00000014, 0x000200F8, 0x00000014,
+    0x0004003D, 0x0000000C, 0x00000015, 0x0000000E, 0x000500B1, 0x00000017,
+    0x00000018, 0x00000015, 0x00000016, 0x000400FA, 0x00000018, 0x00000011,
+    0x00000012, 0x000200F8, 0x00000011, 0x0003003E, 0x00000019, 0x0000000F,
+    0x000200F9, 0x0000001A, 0x000200F8, 0x0000001A, 0x000400F6, 0x0000001C,
+    0x0000001D, 0x00000000, 0x000200F9, 0x0000001E, 0x000200F8, 0x0000001E,
+    0x0004003D, 0x0000000C, 0x0000001F, 0x00000019, 0x000500B1, 0x00000017,
+    0x00000021, 0x0000001F, 0x00000020, 0x000400FA, 0x00000021, 0x0000001B,
+    0x0000001C, 0x000200F8, 0x0000001B, 0x0004003D, 0x00000007, 0x00000024,
+    0x00000023, 0x0004003D, 0x0000000C, 0x00000025, 0x00000019, 0x0004003D,
+    0x0000000C, 0x00000026, 0x0000000E, 0x00050080, 0x0000000C, 0x00000027,
+    0x00000025, 0x00000026, 0x00050080, 0x0000000C, 0x00000029, 0x00000027,
+    0x00000028, 0x0004006F, 0x00000006, 0x0000002A, 0x00000029, 0x0005008E,
+    0x00000007, 0x0000002B, 0x00000024, 0x0000002A, 0x0004003D, 0x00000007,
+    0x0000002C, 0x00000009, 0x00050081, 0x00000007, 0x0000002D, 0x0000002C,
+    0x0000002B, 0x0003003E, 0x00000009, 0x0000002D, 0x0004003D, 0x0000000C,
+    0x0000002E, 0x00000019, 0x000500AF, 0x00000017, 0x0000002F, 0x0000002E,
+    0x00000016, 0x000300F7, 0x00000031, 0x00000000, 0x000400FA, 0x0000002F,
+    0x00000030, 0x00000031, 0x000200F8, 0x00000030, 0x000200F9, 0x0000001C,
+    0x000200F8, 0x00000031, 0x0004003D, 0x00000007, 0x00000033, 0x00000023,
+    0x0004003D, 0x00000007, 0x00000034, 0x00000009, 0x00050081, 0x00000007,
+    0x00000035, 0x00000034, 0x00000033, 0x0003003E, 0x00000009, 0x00000035,
+    0x000200F9, 0x0000001D, 0x000200F8, 0x0000001D, 0x0004003D, 0x0000000C,
+    0x00000036, 0x00000019, 0x00050080, 0x0000000C, 0x00000037, 0x00000036,
+    0x00000028, 0x0003003E, 0x00000019, 0x00000037, 0x000200F9, 0x0000001A,
+    0x000200F8, 0x0000001C, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013,
+    0x0004003D, 0x0000000C, 0x00000038, 0x0000000E, 0x00050080, 0x0000000C,
+    0x00000039, 0x00000038, 0x00000028, 0x0003003E, 0x0000000E, 0x00000039,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000012, 0x0004003D, 0x00000007,
+    0x0000003C, 0x00000009, 0x0003003E, 0x0000003B, 0x0000003C, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.304: a loop of four trips with a break of no count and one on its counter
+/// past the test's count, deleted, in a loop of two.
+/// 296 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag nested_three.frag -o nested_three_O.spv
+/// spirv-val --target-env vulkan1.0 nested_three_O.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 4; i++) {
+///             if (c.x < float(i + j) * 0.25)
+///                 break;
+///             acc += c;
+///             if (i >= 6)
+///                 break;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 75
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %35 %66
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %35 Location 0
+///                OpDecorate %66 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 4
+///          %34 = OpTypePointer Input %7
+///          %35 = OpVariable %34 Input
+///          %36 = OpTypeInt 32 0
+///          %37 = OpConstant %36 0
+///          %38 = OpTypePointer Input %6
+///          %45 = OpConstant %6 0.25
+///          %55 = OpConstant %12 6
+///          %61 = OpConstant %12 1
+///          %65 = OpTypePointer Output %7
+///          %66 = OpVariable %65 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///                OpBranch %16
+///          %16 = OpLabel
+///          %69 = OpPhi %7 %11 %5 %74 %19
+///          %68 = OpPhi %12 %15 %5 %64 %19
+///          %24 = OpSLessThan %23 %68 %22
+///                OpLoopMerge %18 %19 None
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpBranch %26
+///          %26 = OpLabel
+///          %72 = OpPhi %7 %69 %17 %53 %29
+///          %70 = OpPhi %12 %15 %17 %62 %29
+///          %33 = OpSLessThan %23 %70 %32
+///                OpLoopMerge %28 %29 None
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %39 = OpAccessChain %38 %35 %37
+///          %40 = OpLoad %6 %39
+///          %43 = OpIAdd %12 %70 %68
+///          %44 = OpConvertSToF %6 %43
+///          %46 = OpFMul %6 %44 %45
+///          %47 = OpFOrdLessThan %23 %40 %46
+///                OpSelectionMerge %49 None
+///                OpBranchConditional %47 %48 %49
+///          %48 = OpLabel
+///                OpBranch %28
+///          %49 = OpLabel
+///          %51 = OpLoad %7 %35
+///          %53 = OpFAdd %7 %72 %51
+///          %56 = OpSGreaterThanEqual %23 %70 %55
+///                OpSelectionMerge %58 None
+///                OpBranchConditional %56 %57 %58
+///          %57 = OpLabel
+///                OpBranch %28
+///          %58 = OpLabel
+///                OpBranch %29
+///          %29 = OpLabel
+///          %62 = OpIAdd %12 %70 %61
+///                OpBranch %26
+///          %28 = OpLabel
+///          %74 = OpPhi %7 %72 %26 %72 %48 %53 %57
+///                OpBranch %19
+///          %19 = OpLabel
+///          %64 = OpIAdd %12 %68 %61
+///                OpBranch %16
+///          %18 = OpLabel
+///                OpStore %66 %69
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_three = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000004B, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000023, 0x00000042, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000023, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000042, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000004, 0x00040020, 0x00000022, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000001, 0x00040015,
+    0x00000024, 0x00000020, 0x00000000, 0x0004002B, 0x00000024, 0x00000025,
+    0x00000000, 0x00040020, 0x00000026, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000002D, 0x3E800000, 0x0004002B, 0x0000000C, 0x00000037,
+    0x00000006, 0x0004002B, 0x0000000C, 0x0000003D, 0x00000001, 0x00040020,
+    0x00000041, 0x00000003, 0x00000007, 0x0004003B, 0x00000041, 0x00000042,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x000200F9, 0x00000010, 0x000200F8, 0x00000010,
+    0x000700F5, 0x00000007, 0x00000045, 0x0000000B, 0x00000005, 0x0000004A,
+    0x00000013, 0x000700F5, 0x0000000C, 0x00000044, 0x0000000F, 0x00000005,
+    0x00000040, 0x00000013, 0x000500B1, 0x00000017, 0x00000018, 0x00000044,
+    0x00000016, 0x000400F6, 0x00000012, 0x00000013, 0x00000000, 0x000400FA,
+    0x00000018, 0x00000011, 0x00000012, 0x000200F8, 0x00000011, 0x000200F9,
+    0x0000001A, 0x000200F8, 0x0000001A, 0x000700F5, 0x00000007, 0x00000048,
+    0x00000045, 0x00000011, 0x00000035, 0x0000001D, 0x000700F5, 0x0000000C,
+    0x00000046, 0x0000000F, 0x00000011, 0x0000003E, 0x0000001D, 0x000500B1,
+    0x00000017, 0x00000021, 0x00000046, 0x00000020, 0x000400F6, 0x0000001C,
+    0x0000001D, 0x00000000, 0x000400FA, 0x00000021, 0x0000001B, 0x0000001C,
+    0x000200F8, 0x0000001B, 0x00050041, 0x00000026, 0x00000027, 0x00000023,
+    0x00000025, 0x0004003D, 0x00000006, 0x00000028, 0x00000027, 0x00050080,
+    0x0000000C, 0x0000002B, 0x00000046, 0x00000044, 0x0004006F, 0x00000006,
+    0x0000002C, 0x0000002B, 0x00050085, 0x00000006, 0x0000002E, 0x0000002C,
+    0x0000002D, 0x000500B8, 0x00000017, 0x0000002F, 0x00000028, 0x0000002E,
+    0x000300F7, 0x00000031, 0x00000000, 0x000400FA, 0x0000002F, 0x00000030,
+    0x00000031, 0x000200F8, 0x00000030, 0x000200F9, 0x0000001C, 0x000200F8,
+    0x00000031, 0x0004003D, 0x00000007, 0x00000033, 0x00000023, 0x00050081,
+    0x00000007, 0x00000035, 0x00000048, 0x00000033, 0x000500AF, 0x00000017,
+    0x00000038, 0x00000046, 0x00000037, 0x000300F7, 0x0000003A, 0x00000000,
+    0x000400FA, 0x00000038, 0x00000039, 0x0000003A, 0x000200F8, 0x00000039,
+    0x000200F9, 0x0000001C, 0x000200F8, 0x0000003A, 0x000200F9, 0x0000001D,
+    0x000200F8, 0x0000001D, 0x00050080, 0x0000000C, 0x0000003E, 0x00000046,
+    0x0000003D, 0x000200F9, 0x0000001A, 0x000200F8, 0x0000001C, 0x000900F5,
+    0x00000007, 0x0000004A, 0x00000048, 0x0000001A, 0x00000048, 0x00000030,
+    0x00000035, 0x00000039, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013,
+    0x00050080, 0x0000000C, 0x00000040, 0x00000044, 0x0000003D, 0x000200F9,
+    0x00000010, 0x000200F8, 0x00000012, 0x0003003E, 0x00000042, 0x00000045,
+    0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: glslc_nested_three at -O0.
+/// 381 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag nested_three.frag -o nested_three_O0.spv
+/// spirv-val --target-env vulkan1.0 nested_three_O0.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 4; i++) {
+///             if (c.x < float(i + j) * 0.25)
+///                 break;
+///             acc += c;
+///             if (i >= 6)
+///                 break;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 68
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %35 %66
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "acc"
+///                OpName %14 "j"
+///                OpName %25 "i"
+///                OpName %35 "c"
+///                OpName %66 "o"
+///                OpDecorate %35 Location 0
+///                OpDecorate %66 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Function %7
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypePointer Function %12
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 4
+///          %34 = OpTypePointer Input %7
+///          %35 = OpVariable %34 Input
+///          %36 = OpTypeInt 32 0
+///          %37 = OpConstant %36 0
+///          %38 = OpTypePointer Input %6
+///          %45 = OpConstant %6 0.25
+///          %55 = OpConstant %12 6
+///          %61 = OpConstant %12 1
+///          %65 = OpTypePointer Output %7
+///          %66 = OpVariable %65 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///           %9 = OpVariable %8 Function
+///          %14 = OpVariable %13 Function
+///          %25 = OpVariable %13 Function
+///                OpStore %9 %11
+///                OpStore %14 %15
+///                OpBranch %16
+///          %16 = OpLabel
+///                OpLoopMerge %18 %19 None
+///                OpBranch %20
+///          %20 = OpLabel
+///          %21 = OpLoad %12 %14
+///          %24 = OpSLessThan %23 %21 %22
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpStore %25 %15
+///                OpBranch %26
+///          %26 = OpLabel
+///                OpLoopMerge %28 %29 None
+///                OpBranch %30
+///          %30 = OpLabel
+///          %31 = OpLoad %12 %25
+///          %33 = OpSLessThan %23 %31 %32
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %39 = OpAccessChain %38 %35 %37
+///          %40 = OpLoad %6 %39
+///          %41 = OpLoad %12 %25
+///          %42 = OpLoad %12 %14
+///          %43 = OpIAdd %12 %41 %42
+///          %44 = OpConvertSToF %6 %43
+///          %46 = OpFMul %6 %44 %45
+///          %47 = OpFOrdLessThan %23 %40 %46
+///                OpSelectionMerge %49 None
+///                OpBranchConditional %47 %48 %49
+///          %48 = OpLabel
+///                OpBranch %28
+///          %49 = OpLabel
+///          %51 = OpLoad %7 %35
+///          %52 = OpLoad %7 %9
+///          %53 = OpFAdd %7 %52 %51
+///                OpStore %9 %53
+///          %54 = OpLoad %12 %25
+///          %56 = OpSGreaterThanEqual %23 %54 %55
+///                OpSelectionMerge %58 None
+///                OpBranchConditional %56 %57 %58
+///          %57 = OpLabel
+///                OpBranch %28
+///          %58 = OpLabel
+///                OpBranch %29
+///          %29 = OpLabel
+///          %60 = OpLoad %12 %25
+///          %62 = OpIAdd %12 %60 %61
+///                OpStore %25 %62
+///                OpBranch %26
+///          %28 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///          %63 = OpLoad %12 %14
+///          %64 = OpIAdd %12 %63 %61
+///                OpStore %14 %64
+///                OpBranch %16
+///          %18 = OpLabel
+///          %67 = OpLoad %7 %9
+///                OpStore %66 %67
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_three_o0 = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000044, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000023, 0x00000042, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00636361,
+    0x00030005, 0x0000000E, 0x0000006A, 0x00030005, 0x00000019, 0x00000069,
+    0x00030005, 0x00000023, 0x00000063, 0x00030005, 0x00000042, 0x0000006F,
+    0x00040047, 0x00000023, 0x0000001E, 0x00000000, 0x00040047, 0x00000042,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x0004002B, 0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000001, 0x00040020, 0x0000000D, 0x00000007,
+    0x0000000C, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000004, 0x00040020, 0x00000022, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000001, 0x00040015,
+    0x00000024, 0x00000020, 0x00000000, 0x0004002B, 0x00000024, 0x00000025,
+    0x00000000, 0x00040020, 0x00000026, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000002D, 0x3E800000, 0x0004002B, 0x0000000C, 0x00000037,
+    0x00000006, 0x0004002B, 0x0000000C, 0x0000003D, 0x00000001, 0x00040020,
+    0x00000041, 0x00000003, 0x00000007, 0x0004003B, 0x00000041, 0x00000042,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003B, 0x00000008, 0x00000009, 0x00000007,
+    0x0004003B, 0x0000000D, 0x0000000E, 0x00000007, 0x0004003B, 0x0000000D,
+    0x00000019, 0x00000007, 0x0003003E, 0x00000009, 0x0000000B, 0x0003003E,
+    0x0000000E, 0x0000000F, 0x000200F9, 0x00000010, 0x000200F8, 0x00000010,
+    0x000400F6, 0x00000012, 0x00000013, 0x00000000, 0x000200F9, 0x00000014,
+    0x000200F8, 0x00000014, 0x0004003D, 0x0000000C, 0x00000015, 0x0000000E,
+    0x000500B1, 0x00000017, 0x00000018, 0x00000015, 0x00000016, 0x000400FA,
+    0x00000018, 0x00000011, 0x00000012, 0x000200F8, 0x00000011, 0x0003003E,
+    0x00000019, 0x0000000F, 0x000200F9, 0x0000001A, 0x000200F8, 0x0000001A,
+    0x000400F6, 0x0000001C, 0x0000001D, 0x00000000, 0x000200F9, 0x0000001E,
+    0x000200F8, 0x0000001E, 0x0004003D, 0x0000000C, 0x0000001F, 0x00000019,
+    0x000500B1, 0x00000017, 0x00000021, 0x0000001F, 0x00000020, 0x000400FA,
+    0x00000021, 0x0000001B, 0x0000001C, 0x000200F8, 0x0000001B, 0x00050041,
+    0x00000026, 0x00000027, 0x00000023, 0x00000025, 0x0004003D, 0x00000006,
+    0x00000028, 0x00000027, 0x0004003D, 0x0000000C, 0x00000029, 0x00000019,
+    0x0004003D, 0x0000000C, 0x0000002A, 0x0000000E, 0x00050080, 0x0000000C,
+    0x0000002B, 0x00000029, 0x0000002A, 0x0004006F, 0x00000006, 0x0000002C,
+    0x0000002B, 0x00050085, 0x00000006, 0x0000002E, 0x0000002C, 0x0000002D,
+    0x000500B8, 0x00000017, 0x0000002F, 0x00000028, 0x0000002E, 0x000300F7,
+    0x00000031, 0x00000000, 0x000400FA, 0x0000002F, 0x00000030, 0x00000031,
+    0x000200F8, 0x00000030, 0x000200F9, 0x0000001C, 0x000200F8, 0x00000031,
+    0x0004003D, 0x00000007, 0x00000033, 0x00000023, 0x0004003D, 0x00000007,
+    0x00000034, 0x00000009, 0x00050081, 0x00000007, 0x00000035, 0x00000034,
+    0x00000033, 0x0003003E, 0x00000009, 0x00000035, 0x0004003D, 0x0000000C,
+    0x00000036, 0x00000019, 0x000500AF, 0x00000017, 0x00000038, 0x00000036,
+    0x00000037, 0x000300F7, 0x0000003A, 0x00000000, 0x000400FA, 0x00000038,
+    0x00000039, 0x0000003A, 0x000200F8, 0x00000039, 0x000200F9, 0x0000001C,
+    0x000200F8, 0x0000003A, 0x000200F9, 0x0000001D, 0x000200F8, 0x0000001D,
+    0x0004003D, 0x0000000C, 0x0000003C, 0x00000019, 0x00050080, 0x0000000C,
+    0x0000003E, 0x0000003C, 0x0000003D, 0x0003003E, 0x00000019, 0x0000003E,
+    0x000200F9, 0x0000001A, 0x000200F8, 0x0000001C, 0x000200F9, 0x00000013,
+    0x000200F8, 0x00000013, 0x0004003D, 0x0000000C, 0x0000003F, 0x0000000E,
+    0x00050080, 0x0000000C, 0x00000040, 0x0000003F, 0x0000003D, 0x0003003E,
+    0x0000000E, 0x00000040, 0x000200F9, 0x00000010, 0x000200F8, 0x00000012,
+    0x0004003D, 0x00000007, 0x00000043, 0x00000009, 0x0003003E, 0x00000042,
+    0x00000043, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: a loop with a break in a loop of two, its counter stored ahead of an
+/// if before it, and a constant again past it.
+/// 341 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag nested_far_init.frag -o nested_far_init_O.spv
+/// spirv-val --target-env vulkan1.0 nested_far_init_O.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         int i = 0;
+///         if (c.y > 0.5)
+///             acc += c * 0.5;
+///         for (; i < 3; i++) {
+///             if (c.z < float(i + j) * 0.25)
+///                 break;
+///             acc += c;
+///         }
+///         acc.w += float(i);
+///         i = 7;
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 93
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %27 %80
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %27 Location 0
+///                OpDecorate %80 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %26 = OpTypePointer Input %7
+///          %27 = OpVariable %26 Input
+///          %28 = OpTypeInt 32 0
+///          %29 = OpConstant %28 1
+///          %30 = OpTypePointer Input %6
+///          %33 = OpConstant %6 0.5
+///          %47 = OpConstant %12 3
+///          %49 = OpConstant %28 2
+///          %56 = OpConstant %6 0.25
+///          %66 = OpConstant %12 1
+///          %79 = OpTypePointer Output %7
+///          %80 = OpVariable %79 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///                OpBranch %16
+///          %16 = OpLabel
+///          %86 = OpPhi %7 %11 %5 %84 %19
+///          %85 = OpPhi %12 %15 %5 %78 %19
+///          %24 = OpSLessThan %23 %85 %22
+///                OpLoopMerge %18 %19 None
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///          %31 = OpAccessChain %30 %27 %29
+///          %32 = OpLoad %6 %31
+///          %34 = OpFOrdGreaterThan %23 %32 %33
+///                OpSelectionMerge %36 None
+///                OpBranchConditional %34 %35 %36
+///          %35 = OpLabel
+///          %37 = OpLoad %7 %27
+///          %38 = OpVectorTimesScalar %7 %37 %33
+///          %40 = OpFAdd %7 %86 %38
+///                OpBranch %36
+///          %36 = OpLabel
+///          %92 = OpPhi %7 %86 %17 %40 %35
+///                OpBranch %41
+///          %41 = OpLabel
+///          %91 = OpPhi %7 %92 %36 %64 %44
+///          %87 = OpPhi %12 %15 %36 %67 %44
+///          %48 = OpSLessThan %23 %87 %47
+///                OpLoopMerge %43 %44 None
+///                OpBranchConditional %48 %42 %43
+///          %42 = OpLabel
+///          %50 = OpAccessChain %30 %27 %49
+///          %51 = OpLoad %6 %50
+///          %54 = OpIAdd %12 %87 %85
+///          %55 = OpConvertSToF %6 %54
+///          %57 = OpFMul %6 %55 %56
+///          %58 = OpFOrdLessThan %23 %51 %57
+///                OpSelectionMerge %60 None
+///                OpBranchConditional %58 %59 %60
+///          %59 = OpLabel
+///                OpBranch %43
+///          %60 = OpLabel
+///          %62 = OpLoad %7 %27
+///          %64 = OpFAdd %7 %91 %62
+///                OpBranch %44
+///          %44 = OpLabel
+///          %67 = OpIAdd %12 %87 %66
+///                OpBranch %41
+///          %43 = OpLabel
+///          %69 = OpConvertSToF %6 %87
+///          %73 = OpCompositeExtract %6 %91 3
+///          %74 = OpFAdd %6 %73 %69
+///          %84 = OpCompositeInsert %7 %74 %91 3
+///                OpBranch %19
+///          %19 = OpLabel
+///          %78 = OpIAdd %12 %85 %66
+///                OpBranch %16
+///          %18 = OpLabel
+///                OpStore %80 %86
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_far_init = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000005D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000001B, 0x00000050, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000001B, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000050, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x00040020,
+    0x0000001A, 0x00000001, 0x00000007, 0x0004003B, 0x0000001A, 0x0000001B,
+    0x00000001, 0x00040015, 0x0000001C, 0x00000020, 0x00000000, 0x0004002B,
+    0x0000001C, 0x0000001D, 0x00000001, 0x00040020, 0x0000001E, 0x00000001,
+    0x00000006, 0x0004002B, 0x00000006, 0x00000021, 0x3F000000, 0x0004002B,
+    0x0000000C, 0x0000002F, 0x00000003, 0x0004002B, 0x0000001C, 0x00000031,
+    0x00000002, 0x0004002B, 0x00000006, 0x00000038, 0x3E800000, 0x0004002B,
+    0x0000000C, 0x00000042, 0x00000001, 0x00040020, 0x0000004F, 0x00000003,
+    0x00000007, 0x0004003B, 0x0000004F, 0x00000050, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000010, 0x000700F5, 0x00000007,
+    0x00000056, 0x0000000B, 0x00000005, 0x00000054, 0x00000013, 0x000700F5,
+    0x0000000C, 0x00000055, 0x0000000F, 0x00000005, 0x0000004E, 0x00000013,
+    0x000500B1, 0x00000017, 0x00000018, 0x00000055, 0x00000016, 0x000400F6,
+    0x00000012, 0x00000013, 0x00000000, 0x000400FA, 0x00000018, 0x00000011,
+    0x00000012, 0x000200F8, 0x00000011, 0x00050041, 0x0000001E, 0x0000001F,
+    0x0000001B, 0x0000001D, 0x0004003D, 0x00000006, 0x00000020, 0x0000001F,
+    0x000500BA, 0x00000017, 0x00000022, 0x00000020, 0x00000021, 0x000300F7,
+    0x00000024, 0x00000000, 0x000400FA, 0x00000022, 0x00000023, 0x00000024,
+    0x000200F8, 0x00000023, 0x0004003D, 0x00000007, 0x00000025, 0x0000001B,
+    0x0005008E, 0x00000007, 0x00000026, 0x00000025, 0x00000021, 0x00050081,
+    0x00000007, 0x00000028, 0x00000056, 0x00000026, 0x000200F9, 0x00000024,
+    0x000200F8, 0x00000024, 0x000700F5, 0x00000007, 0x0000005C, 0x00000056,
+    0x00000011, 0x00000028, 0x00000023, 0x000200F9, 0x00000029, 0x000200F8,
+    0x00000029, 0x000700F5, 0x00000007, 0x0000005B, 0x0000005C, 0x00000024,
+    0x00000040, 0x0000002C, 0x000700F5, 0x0000000C, 0x00000057, 0x0000000F,
+    0x00000024, 0x00000043, 0x0000002C, 0x000500B1, 0x00000017, 0x00000030,
+    0x00000057, 0x0000002F, 0x000400F6, 0x0000002B, 0x0000002C, 0x00000000,
+    0x000400FA, 0x00000030, 0x0000002A, 0x0000002B, 0x000200F8, 0x0000002A,
+    0x00050041, 0x0000001E, 0x00000032, 0x0000001B, 0x00000031, 0x0004003D,
+    0x00000006, 0x00000033, 0x00000032, 0x00050080, 0x0000000C, 0x00000036,
+    0x00000057, 0x00000055, 0x0004006F, 0x00000006, 0x00000037, 0x00000036,
+    0x00050085, 0x00000006, 0x00000039, 0x00000037, 0x00000038, 0x000500B8,
+    0x00000017, 0x0000003A, 0x00000033, 0x00000039, 0x000300F7, 0x0000003C,
+    0x00000000, 0x000400FA, 0x0000003A, 0x0000003B, 0x0000003C, 0x000200F8,
+    0x0000003B, 0x000200F9, 0x0000002B, 0x000200F8, 0x0000003C, 0x0004003D,
+    0x00000007, 0x0000003E, 0x0000001B, 0x00050081, 0x00000007, 0x00000040,
+    0x0000005B, 0x0000003E, 0x000200F9, 0x0000002C, 0x000200F8, 0x0000002C,
+    0x00050080, 0x0000000C, 0x00000043, 0x00000057, 0x00000042, 0x000200F9,
+    0x00000029, 0x000200F8, 0x0000002B, 0x0004006F, 0x00000006, 0x00000045,
+    0x00000057, 0x00050051, 0x00000006, 0x00000049, 0x0000005B, 0x00000003,
+    0x00050081, 0x00000006, 0x0000004A, 0x00000049, 0x00000045, 0x00060052,
+    0x00000007, 0x00000054, 0x0000004A, 0x0000005B, 0x00000003, 0x000200F9,
+    0x00000013, 0x000200F8, 0x00000013, 0x00050080, 0x0000000C, 0x0000004E,
+    0x00000055, 0x00000042, 0x000200F9, 0x00000010, 0x000200F8, 0x00000012,
+    0x0003003E, 0x00000050, 0x00000056, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: glslc_nested_far_init at -O0: the block that enters the inner loop
+/// stores nothing into its counter: refused.
+/// 456 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag nested_far_init.frag -o nested_far_init_O0.spv
+/// spirv-val --target-env vulkan1.0 nested_far_init_O0.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         int i = 0;
+///         if (c.y > 0.5)
+///             acc += c * 0.5;
+///         for (; i < 3; i++) {
+///             if (c.z < float(i + j) * 0.25)
+///                 break;
+///             acc += c;
+///         }
+///         acc.w += float(i);
+///         i = 7;
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 82
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %27 %80
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "acc"
+///                OpName %14 "j"
+///                OpName %25 "i"
+///                OpName %27 "c"
+///                OpName %80 "o"
+///                OpDecorate %27 Location 0
+///                OpDecorate %80 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Function %7
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypePointer Function %12
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %26 = OpTypePointer Input %7
+///          %27 = OpVariable %26 Input
+///          %28 = OpTypeInt 32 0
+///          %29 = OpConstant %28 1
+///          %30 = OpTypePointer Input %6
+///          %33 = OpConstant %6 0.5
+///          %47 = OpConstant %12 3
+///          %49 = OpConstant %28 2
+///          %56 = OpConstant %6 0.25
+///          %66 = OpConstant %12 1
+///          %70 = OpConstant %28 3
+///          %71 = OpTypePointer Function %6
+///          %76 = OpConstant %12 7
+///          %79 = OpTypePointer Output %7
+///          %80 = OpVariable %79 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///           %9 = OpVariable %8 Function
+///          %14 = OpVariable %13 Function
+///          %25 = OpVariable %13 Function
+///                OpStore %9 %11
+///                OpStore %14 %15
+///                OpBranch %16
+///          %16 = OpLabel
+///                OpLoopMerge %18 %19 None
+///                OpBranch %20
+///          %20 = OpLabel
+///          %21 = OpLoad %12 %14
+///          %24 = OpSLessThan %23 %21 %22
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpStore %25 %15
+///          %31 = OpAccessChain %30 %27 %29
+///          %32 = OpLoad %6 %31
+///          %34 = OpFOrdGreaterThan %23 %32 %33
+///                OpSelectionMerge %36 None
+///                OpBranchConditional %34 %35 %36
+///          %35 = OpLabel
+///          %37 = OpLoad %7 %27
+///          %38 = OpVectorTimesScalar %7 %37 %33
+///          %39 = OpLoad %7 %9
+///          %40 = OpFAdd %7 %39 %38
+///                OpStore %9 %40
+///                OpBranch %36
+///          %36 = OpLabel
+///                OpBranch %41
+///          %41 = OpLabel
+///                OpLoopMerge %43 %44 None
+///                OpBranch %45
+///          %45 = OpLabel
+///          %46 = OpLoad %12 %25
+///          %48 = OpSLessThan %23 %46 %47
+///                OpBranchConditional %48 %42 %43
+///          %42 = OpLabel
+///          %50 = OpAccessChain %30 %27 %49
+///          %51 = OpLoad %6 %50
+///          %52 = OpLoad %12 %25
+///          %53 = OpLoad %12 %14
+///          %54 = OpIAdd %12 %52 %53
+///          %55 = OpConvertSToF %6 %54
+///          %57 = OpFMul %6 %55 %56
+///          %58 = OpFOrdLessThan %23 %51 %57
+///                OpSelectionMerge %60 None
+///                OpBranchConditional %58 %59 %60
+///          %59 = OpLabel
+///                OpBranch %43
+///          %60 = OpLabel
+///          %62 = OpLoad %7 %27
+///          %63 = OpLoad %7 %9
+///          %64 = OpFAdd %7 %63 %62
+///                OpStore %9 %64
+///                OpBranch %44
+///          %44 = OpLabel
+///          %65 = OpLoad %12 %25
+///          %67 = OpIAdd %12 %65 %66
+///                OpStore %25 %67
+///                OpBranch %41
+///          %43 = OpLabel
+///          %68 = OpLoad %12 %25
+///          %69 = OpConvertSToF %6 %68
+///          %72 = OpAccessChain %71 %9 %70
+///          %73 = OpLoad %6 %72
+///          %74 = OpFAdd %6 %73 %69
+///          %75 = OpAccessChain %71 %9 %70
+///                OpStore %75 %74
+///                OpStore %25 %76
+///                OpBranch %19
+///          %19 = OpLabel
+///          %77 = OpLoad %12 %14
+///          %78 = OpIAdd %12 %77 %66
+///                OpStore %14 %78
+///                OpBranch %16
+///          %18 = OpLabel
+///          %81 = OpLoad %7 %9
+///                OpStore %80 %81
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_far_init_o0 = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000052, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000001B, 0x00000050, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00636361,
+    0x00030005, 0x0000000E, 0x0000006A, 0x00030005, 0x00000019, 0x00000069,
+    0x00030005, 0x0000001B, 0x00000063, 0x00030005, 0x00000050, 0x0000006F,
+    0x00040047, 0x0000001B, 0x0000001E, 0x00000000, 0x00040047, 0x00000050,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x0004002B, 0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000001, 0x00040020, 0x0000000D, 0x00000007,
+    0x0000000C, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x00040020,
+    0x0000001A, 0x00000001, 0x00000007, 0x0004003B, 0x0000001A, 0x0000001B,
+    0x00000001, 0x00040015, 0x0000001C, 0x00000020, 0x00000000, 0x0004002B,
+    0x0000001C, 0x0000001D, 0x00000001, 0x00040020, 0x0000001E, 0x00000001,
+    0x00000006, 0x0004002B, 0x00000006, 0x00000021, 0x3F000000, 0x0004002B,
+    0x0000000C, 0x0000002F, 0x00000003, 0x0004002B, 0x0000001C, 0x00000031,
+    0x00000002, 0x0004002B, 0x00000006, 0x00000038, 0x3E800000, 0x0004002B,
+    0x0000000C, 0x00000042, 0x00000001, 0x0004002B, 0x0000001C, 0x00000046,
+    0x00000003, 0x00040020, 0x00000047, 0x00000007, 0x00000006, 0x0004002B,
+    0x0000000C, 0x0000004C, 0x00000007, 0x00040020, 0x0000004F, 0x00000003,
+    0x00000007, 0x0004003B, 0x0000004F, 0x00000050, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000007, 0x0004003B, 0x0000000D,
+    0x0000000E, 0x00000007, 0x0004003B, 0x0000000D, 0x00000019, 0x00000007,
+    0x0003003E, 0x00000009, 0x0000000B, 0x0003003E, 0x0000000E, 0x0000000F,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000010, 0x000400F6, 0x00000012,
+    0x00000013, 0x00000000, 0x000200F9, 0x00000014, 0x000200F8, 0x00000014,
+    0x0004003D, 0x0000000C, 0x00000015, 0x0000000E, 0x000500B1, 0x00000017,
+    0x00000018, 0x00000015, 0x00000016, 0x000400FA, 0x00000018, 0x00000011,
+    0x00000012, 0x000200F8, 0x00000011, 0x0003003E, 0x00000019, 0x0000000F,
+    0x00050041, 0x0000001E, 0x0000001F, 0x0000001B, 0x0000001D, 0x0004003D,
+    0x00000006, 0x00000020, 0x0000001F, 0x000500BA, 0x00000017, 0x00000022,
+    0x00000020, 0x00000021, 0x000300F7, 0x00000024, 0x00000000, 0x000400FA,
+    0x00000022, 0x00000023, 0x00000024, 0x000200F8, 0x00000023, 0x0004003D,
+    0x00000007, 0x00000025, 0x0000001B, 0x0005008E, 0x00000007, 0x00000026,
+    0x00000025, 0x00000021, 0x0004003D, 0x00000007, 0x00000027, 0x00000009,
+    0x00050081, 0x00000007, 0x00000028, 0x00000027, 0x00000026, 0x0003003E,
+    0x00000009, 0x00000028, 0x000200F9, 0x00000024, 0x000200F8, 0x00000024,
+    0x000200F9, 0x00000029, 0x000200F8, 0x00000029, 0x000400F6, 0x0000002B,
+    0x0000002C, 0x00000000, 0x000200F9, 0x0000002D, 0x000200F8, 0x0000002D,
+    0x0004003D, 0x0000000C, 0x0000002E, 0x00000019, 0x000500B1, 0x00000017,
+    0x00000030, 0x0000002E, 0x0000002F, 0x000400FA, 0x00000030, 0x0000002A,
+    0x0000002B, 0x000200F8, 0x0000002A, 0x00050041, 0x0000001E, 0x00000032,
+    0x0000001B, 0x00000031, 0x0004003D, 0x00000006, 0x00000033, 0x00000032,
+    0x0004003D, 0x0000000C, 0x00000034, 0x00000019, 0x0004003D, 0x0000000C,
+    0x00000035, 0x0000000E, 0x00050080, 0x0000000C, 0x00000036, 0x00000034,
+    0x00000035, 0x0004006F, 0x00000006, 0x00000037, 0x00000036, 0x00050085,
+    0x00000006, 0x00000039, 0x00000037, 0x00000038, 0x000500B8, 0x00000017,
+    0x0000003A, 0x00000033, 0x00000039, 0x000300F7, 0x0000003C, 0x00000000,
+    0x000400FA, 0x0000003A, 0x0000003B, 0x0000003C, 0x000200F8, 0x0000003B,
+    0x000200F9, 0x0000002B, 0x000200F8, 0x0000003C, 0x0004003D, 0x00000007,
+    0x0000003E, 0x0000001B, 0x0004003D, 0x00000007, 0x0000003F, 0x00000009,
+    0x00050081, 0x00000007, 0x00000040, 0x0000003F, 0x0000003E, 0x0003003E,
+    0x00000009, 0x00000040, 0x000200F9, 0x0000002C, 0x000200F8, 0x0000002C,
+    0x0004003D, 0x0000000C, 0x00000041, 0x00000019, 0x00050080, 0x0000000C,
+    0x00000043, 0x00000041, 0x00000042, 0x0003003E, 0x00000019, 0x00000043,
+    0x000200F9, 0x00000029, 0x000200F8, 0x0000002B, 0x0004003D, 0x0000000C,
+    0x00000044, 0x00000019, 0x0004006F, 0x00000006, 0x00000045, 0x00000044,
+    0x00050041, 0x00000047, 0x00000048, 0x00000009, 0x00000046, 0x0004003D,
+    0x00000006, 0x00000049, 0x00000048, 0x00050081, 0x00000006, 0x0000004A,
+    0x00000049, 0x00000045, 0x00050041, 0x00000047, 0x0000004B, 0x00000009,
+    0x00000046, 0x0003003E, 0x0000004B, 0x0000004A, 0x0003003E, 0x00000019,
+    0x0000004C, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013, 0x0004003D,
+    0x0000000C, 0x0000004D, 0x0000000E, 0x00050080, 0x0000000C, 0x0000004E,
+    0x0000004D, 0x00000042, 0x0003003E, 0x0000000E, 0x0000004E, 0x000200F9,
+    0x00000010, 0x000200F8, 0x00000012, 0x0004003D, 0x00000007, 0x00000051,
+    0x00000009, 0x0003003E, 0x00000050, 0x00000051, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: a loop with a break in a loop of two, its counter starting at the
+/// outer loop's: refused, a count the walk works out on a trip of the loop
+/// around it.
+/// 260 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag nested_var_init.frag -o nested_var_init_O.spv
+/// spirv-val --target-env vulkan1.0 nested_var_init_O.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = j; i < 3; i++) {
+///             if (c.z < float(i) * 0.25)
+///                 break;
+///             acc += c;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 65
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %36 %59
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %36 Location 0
+///                OpDecorate %59 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %33 = OpConstant %12 3
+///          %35 = OpTypePointer Input %7
+///          %36 = OpVariable %35 Input
+///          %37 = OpTypeInt 32 0
+///          %38 = OpConstant %37 2
+///          %39 = OpTypePointer Input %6
+///          %44 = OpConstant %6 0.25
+///          %54 = OpConstant %12 1
+///          %58 = OpTypePointer Output %7
+///          %59 = OpVariable %58 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///                OpBranch %16
+///          %16 = OpLabel
+///          %62 = OpPhi %7 %11 %5 %64 %19
+///          %61 = OpPhi %12 %15 %5 %57 %19
+///          %24 = OpSLessThan %23 %61 %22
+///                OpLoopMerge %18 %19 None
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpBranch %27
+///          %27 = OpLabel
+///          %64 = OpPhi %7 %62 %17 %52 %30
+///          %63 = OpPhi %12 %61 %17 %55 %30
+///          %34 = OpSLessThan %23 %63 %33
+///                OpLoopMerge %29 %30 None
+///                OpBranchConditional %34 %28 %29
+///          %28 = OpLabel
+///          %40 = OpAccessChain %39 %36 %38
+///          %41 = OpLoad %6 %40
+///          %43 = OpConvertSToF %6 %63
+///          %45 = OpFMul %6 %43 %44
+///          %46 = OpFOrdLessThan %23 %41 %45
+///                OpSelectionMerge %48 None
+///                OpBranchConditional %46 %47 %48
+///          %47 = OpLabel
+///                OpBranch %29
+///          %48 = OpLabel
+///          %50 = OpLoad %7 %36
+///          %52 = OpFAdd %7 %64 %50
+///                OpBranch %30
+///          %30 = OpLabel
+///          %55 = OpIAdd %12 %63 %54
+///                OpBranch %27
+///          %29 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///          %57 = OpIAdd %12 %61 %54
+///                OpBranch %16
+///          %18 = OpLabel
+///                OpStore %59 %62
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_var_init = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000041, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000024, 0x0000003B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000024, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000003B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000021, 0x00000003, 0x00040020, 0x00000023, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000023, 0x00000024, 0x00000001, 0x00040015,
+    0x00000025, 0x00000020, 0x00000000, 0x0004002B, 0x00000025, 0x00000026,
+    0x00000002, 0x00040020, 0x00000027, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000002C, 0x3E800000, 0x0004002B, 0x0000000C, 0x00000036,
+    0x00000001, 0x00040020, 0x0000003A, 0x00000003, 0x00000007, 0x0004003B,
+    0x0000003A, 0x0000003B, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000700F5, 0x00000007, 0x0000003E, 0x0000000B,
+    0x00000005, 0x00000040, 0x00000013, 0x000700F5, 0x0000000C, 0x0000003D,
+    0x0000000F, 0x00000005, 0x00000039, 0x00000013, 0x000500B1, 0x00000017,
+    0x00000018, 0x0000003D, 0x00000016, 0x000400F6, 0x00000012, 0x00000013,
+    0x00000000, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x000200F9, 0x0000001B, 0x000200F8, 0x0000001B, 0x000700F5,
+    0x00000007, 0x00000040, 0x0000003E, 0x00000011, 0x00000034, 0x0000001E,
+    0x000700F5, 0x0000000C, 0x0000003F, 0x0000003D, 0x00000011, 0x00000037,
+    0x0000001E, 0x000500B1, 0x00000017, 0x00000022, 0x0000003F, 0x00000021,
+    0x000400F6, 0x0000001D, 0x0000001E, 0x00000000, 0x000400FA, 0x00000022,
+    0x0000001C, 0x0000001D, 0x000200F8, 0x0000001C, 0x00050041, 0x00000027,
+    0x00000028, 0x00000024, 0x00000026, 0x0004003D, 0x00000006, 0x00000029,
+    0x00000028, 0x0004006F, 0x00000006, 0x0000002B, 0x0000003F, 0x00050085,
+    0x00000006, 0x0000002D, 0x0000002B, 0x0000002C, 0x000500B8, 0x00000017,
+    0x0000002E, 0x00000029, 0x0000002D, 0x000300F7, 0x00000030, 0x00000000,
+    0x000400FA, 0x0000002E, 0x0000002F, 0x00000030, 0x000200F8, 0x0000002F,
+    0x000200F9, 0x0000001D, 0x000200F8, 0x00000030, 0x0004003D, 0x00000007,
+    0x00000032, 0x00000024, 0x00050081, 0x00000007, 0x00000034, 0x00000040,
+    0x00000032, 0x000200F9, 0x0000001E, 0x000200F8, 0x0000001E, 0x00050080,
+    0x0000000C, 0x00000037, 0x0000003F, 0x00000036, 0x000200F9, 0x0000001B,
+    0x000200F8, 0x0000001D, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013,
+    0x00050080, 0x0000000C, 0x00000039, 0x0000003D, 0x00000036, 0x000200F9,
+    0x00000010, 0x000200F8, 0x00000012, 0x0003003E, 0x0000003B, 0x0000003E,
+    0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: glslc_nested_var_init at -O0.
+/// 350 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag nested_var_init.frag -o nested_var_init_O0.spv
+/// spirv-val --target-env vulkan1.0 nested_var_init_O0.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = j; i < 3; i++) {
+///             if (c.z < float(i) * 0.25)
+///                 break;
+///             acc += c;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 61
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %36 %59
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "acc"
+///                OpName %14 "j"
+///                OpName %25 "i"
+///                OpName %36 "c"
+///                OpName %59 "o"
+///                OpDecorate %36 Location 0
+///                OpDecorate %59 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Function %7
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypePointer Function %12
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %33 = OpConstant %12 3
+///          %35 = OpTypePointer Input %7
+///          %36 = OpVariable %35 Input
+///          %37 = OpTypeInt 32 0
+///          %38 = OpConstant %37 2
+///          %39 = OpTypePointer Input %6
+///          %44 = OpConstant %6 0.25
+///          %54 = OpConstant %12 1
+///          %58 = OpTypePointer Output %7
+///          %59 = OpVariable %58 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///           %9 = OpVariable %8 Function
+///          %14 = OpVariable %13 Function
+///          %25 = OpVariable %13 Function
+///                OpStore %9 %11
+///                OpStore %14 %15
+///                OpBranch %16
+///          %16 = OpLabel
+///                OpLoopMerge %18 %19 None
+///                OpBranch %20
+///          %20 = OpLabel
+///          %21 = OpLoad %12 %14
+///          %24 = OpSLessThan %23 %21 %22
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///          %26 = OpLoad %12 %14
+///                OpStore %25 %26
+///                OpBranch %27
+///          %27 = OpLabel
+///                OpLoopMerge %29 %30 None
+///                OpBranch %31
+///          %31 = OpLabel
+///          %32 = OpLoad %12 %25
+///          %34 = OpSLessThan %23 %32 %33
+///                OpBranchConditional %34 %28 %29
+///          %28 = OpLabel
+///          %40 = OpAccessChain %39 %36 %38
+///          %41 = OpLoad %6 %40
+///          %42 = OpLoad %12 %25
+///          %43 = OpConvertSToF %6 %42
+///          %45 = OpFMul %6 %43 %44
+///          %46 = OpFOrdLessThan %23 %41 %45
+///                OpSelectionMerge %48 None
+///                OpBranchConditional %46 %47 %48
+///          %47 = OpLabel
+///                OpBranch %29
+///          %48 = OpLabel
+///          %50 = OpLoad %7 %36
+///          %51 = OpLoad %7 %9
+///          %52 = OpFAdd %7 %51 %50
+///                OpStore %9 %52
+///                OpBranch %30
+///          %30 = OpLabel
+///          %53 = OpLoad %12 %25
+///          %55 = OpIAdd %12 %53 %54
+///                OpStore %25 %55
+///                OpBranch %27
+///          %29 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///          %56 = OpLoad %12 %14
+///          %57 = OpIAdd %12 %56 %54
+///                OpStore %14 %57
+///                OpBranch %16
+///          %18 = OpLabel
+///          %60 = OpLoad %7 %9
+///                OpStore %59 %60
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_var_init_o0 = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000024, 0x0000003B, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00636361,
+    0x00030005, 0x0000000E, 0x0000006A, 0x00030005, 0x00000019, 0x00000069,
+    0x00030005, 0x00000024, 0x00000063, 0x00030005, 0x0000003B, 0x0000006F,
+    0x00040047, 0x00000024, 0x0000001E, 0x00000000, 0x00040047, 0x0000003B,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x0004002B, 0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000001, 0x00040020, 0x0000000D, 0x00000007,
+    0x0000000C, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000021, 0x00000003, 0x00040020, 0x00000023, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000023, 0x00000024, 0x00000001, 0x00040015,
+    0x00000025, 0x00000020, 0x00000000, 0x0004002B, 0x00000025, 0x00000026,
+    0x00000002, 0x00040020, 0x00000027, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000002C, 0x3E800000, 0x0004002B, 0x0000000C, 0x00000036,
+    0x00000001, 0x00040020, 0x0000003A, 0x00000003, 0x00000007, 0x0004003B,
+    0x0000003A, 0x0000003B, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000007, 0x0004003B, 0x0000000D, 0x0000000E, 0x00000007,
+    0x0004003B, 0x0000000D, 0x00000019, 0x00000007, 0x0003003E, 0x00000009,
+    0x0000000B, 0x0003003E, 0x0000000E, 0x0000000F, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000400F6, 0x00000012, 0x00000013, 0x00000000,
+    0x000200F9, 0x00000014, 0x000200F8, 0x00000014, 0x0004003D, 0x0000000C,
+    0x00000015, 0x0000000E, 0x000500B1, 0x00000017, 0x00000018, 0x00000015,
+    0x00000016, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x0004003D, 0x0000000C, 0x0000001A, 0x0000000E, 0x0003003E,
+    0x00000019, 0x0000001A, 0x000200F9, 0x0000001B, 0x000200F8, 0x0000001B,
+    0x000400F6, 0x0000001D, 0x0000001E, 0x00000000, 0x000200F9, 0x0000001F,
+    0x000200F8, 0x0000001F, 0x0004003D, 0x0000000C, 0x00000020, 0x00000019,
+    0x000500B1, 0x00000017, 0x00000022, 0x00000020, 0x00000021, 0x000400FA,
+    0x00000022, 0x0000001C, 0x0000001D, 0x000200F8, 0x0000001C, 0x00050041,
+    0x00000027, 0x00000028, 0x00000024, 0x00000026, 0x0004003D, 0x00000006,
+    0x00000029, 0x00000028, 0x0004003D, 0x0000000C, 0x0000002A, 0x00000019,
+    0x0004006F, 0x00000006, 0x0000002B, 0x0000002A, 0x00050085, 0x00000006,
+    0x0000002D, 0x0000002B, 0x0000002C, 0x000500B8, 0x00000017, 0x0000002E,
+    0x00000029, 0x0000002D, 0x000300F7, 0x00000030, 0x00000000, 0x000400FA,
+    0x0000002E, 0x0000002F, 0x00000030, 0x000200F8, 0x0000002F, 0x000200F9,
+    0x0000001D, 0x000200F8, 0x00000030, 0x0004003D, 0x00000007, 0x00000032,
+    0x00000024, 0x0004003D, 0x00000007, 0x00000033, 0x00000009, 0x00050081,
+    0x00000007, 0x00000034, 0x00000033, 0x00000032, 0x0003003E, 0x00000009,
+    0x00000034, 0x000200F9, 0x0000001E, 0x000200F8, 0x0000001E, 0x0004003D,
+    0x0000000C, 0x00000035, 0x00000019, 0x00050080, 0x0000000C, 0x00000037,
+    0x00000035, 0x00000036, 0x0003003E, 0x00000019, 0x00000037, 0x000200F9,
+    0x0000001B, 0x000200F8, 0x0000001D, 0x000200F9, 0x00000013, 0x000200F8,
+    0x00000013, 0x0004003D, 0x0000000C, 0x00000038, 0x0000000E, 0x00050080,
+    0x0000000C, 0x00000039, 0x00000038, 0x00000036, 0x0003003E, 0x0000000E,
+    0x00000039, 0x000200F9, 0x00000010, 0x000200F8, 0x00000012, 0x0004003D,
+    0x00000007, 0x0000003C, 0x00000009, 0x0003003E, 0x0000003B, 0x0000003C,
+    0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: FacetBoth 1.150's "shipped nested breaks" at -O: in a loop of two, a loop
+/// of four trips and a break on the colour, a do-while loop of six and a
+/// break on the colour, and a loop of eight and a break on the counter at
+/// 1.
+/// 509 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag nested_loops.frag -o nested_loops_O.spv
+/// spirv-val --target-env vulkan1.0 nested_loops_O.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 4; i++) {
+///             if (acc.x > c.x)
+///                 break;
+///             acc.x += 0.125;
+///         }
+///         int k = 0;
+///         do {
+///             if (acc.y > c.y)
+///                 break;
+///             acc.y += 0.0625;
+///             k++;
+///         } while (k < 6);
+///         for (int m = 0; m < 8; m++) {
+///             acc.z += c.z * 0.125;
+///             if (m >= 1)
+///                 break;
+///             acc.w += c.w * 0.125;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 148
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %40 %115
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %40 Location 0
+///                OpDecorate %115 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 4
+///          %34 = OpTypeInt 32 0
+///          %35 = OpConstant %34 0
+///          %39 = OpTypePointer Input %7
+///          %40 = OpVariable %39 Input
+///          %41 = OpTypePointer Input %6
+///          %48 = OpConstant %6 0.125
+///          %54 = OpConstant %12 1
+///          %61 = OpConstant %34 1
+///          %70 = OpConstant %6 0.0625
+///          %78 = OpConstant %12 6
+///          %87 = OpConstant %12 8
+///          %89 = OpConstant %34 2
+///         %102 = OpConstant %34 3
+///         %114 = OpTypePointer Output %7
+///         %115 = OpVariable %114 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///                OpBranch %16
+///          %16 = OpLabel
+///         %132 = OpPhi %7 %11 %5 %147 %19
+///         %131 = OpPhi %12 %15 %5 %113 %19
+///          %24 = OpSLessThan %23 %131 %22
+///                OpLoopMerge %18 %19 None
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpBranch %26
+///          %26 = OpLabel
+///         %134 = OpPhi %7 %132 %17 %120 %29
+///         %133 = OpPhi %12 %15 %17 %55 %29
+///          %33 = OpSLessThan %23 %133 %32
+///                OpLoopMerge %28 %29 None
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %38 = OpCompositeExtract %6 %134 0
+///          %42 = OpAccessChain %41 %40 %35
+///          %43 = OpLoad %6 %42
+///          %44 = OpFOrdGreaterThan %23 %38 %43
+///                OpSelectionMerge %46 None
+///                OpBranchConditional %44 %45 %46
+///          %45 = OpLabel
+///                OpBranch %28
+///          %46 = OpLabel
+///          %51 = OpFAdd %6 %38 %48
+///         %120 = OpCompositeInsert %7 %51 %134 0
+///                OpBranch %29
+///          %29 = OpLabel
+///          %55 = OpIAdd %12 %133 %54
+///                OpBranch %26
+///          %28 = OpLabel
+///                OpBranch %57
+///          %57 = OpLabel
+///         %137 = OpPhi %12 %15 %28 %76 %60
+///         %135 = OpPhi %7 %134 %28 %124 %60
+///                OpLoopMerge %59 %60 None
+///                OpBranch %58
+///          %58 = OpLabel
+///          %63 = OpCompositeExtract %6 %135 1
+///          %64 = OpAccessChain %41 %40 %61
+///          %65 = OpLoad %6 %64
+///          %66 = OpFOrdGreaterThan %23 %63 %65
+///                OpSelectionMerge %68 None
+///                OpBranchConditional %66 %67 %68
+///          %67 = OpLabel
+///                OpBranch %59
+///          %68 = OpLabel
+///          %73 = OpFAdd %6 %63 %70
+///         %124 = OpCompositeInsert %7 %73 %135 1
+///          %76 = OpIAdd %12 %137 %54
+///                OpBranch %60
+///          %60 = OpLabel
+///          %79 = OpSLessThan %23 %76 %78
+///                OpBranchConditional %79 %57 %59
+///          %59 = OpLabel
+///         %140 = OpPhi %7 %135 %67 %124 %60
+///                OpBranch %81
+///          %81 = OpLabel
+///         %139 = OpPhi %7 %140 %59 %130 %84
+///         %138 = OpPhi %12 %15 %59 %111 %84
+///          %88 = OpSLessThan %23 %138 %87
+///                OpLoopMerge %83 %84 None
+///                OpBranchConditional %88 %82 %83
+///          %82 = OpLabel
+///          %90 = OpAccessChain %41 %40 %89
+///          %91 = OpLoad %6 %90
+///          %92 = OpFMul %6 %91 %48
+///          %94 = OpCompositeExtract %6 %139 2
+///          %95 = OpFAdd %6 %94 %92
+///         %127 = OpCompositeInsert %7 %95 %139 2
+///          %98 = OpSGreaterThanEqual %23 %138 %54
+///                OpSelectionMerge %100 None
+///                OpBranchConditional %98 %99 %100
+///          %99 = OpLabel
+///                OpBranch %83
+///         %100 = OpLabel
+///         %103 = OpAccessChain %41 %40 %102
+///         %104 = OpLoad %6 %103
+///         %105 = OpFMul %6 %104 %48
+///         %107 = OpCompositeExtract %6 %139 3
+///         %108 = OpFAdd %6 %107 %105
+///         %130 = OpCompositeInsert %7 %108 %127 3
+///                OpBranch %84
+///          %84 = OpLabel
+///         %111 = OpIAdd %12 %138 %54
+///                OpBranch %81
+///          %83 = OpLabel
+///         %147 = OpPhi %7 %139 %81 %127 %99
+///                OpBranch %19
+///          %19 = OpLabel
+///         %113 = OpIAdd %12 %131 %54
+///                OpBranch %16
+///          %18 = OpLabel
+///                OpStore %115 %132
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_loops = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000094, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000028, 0x00000073, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000028, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000073, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000004, 0x00040015, 0x00000022, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000022, 0x00000023, 0x00000000, 0x00040020,
+    0x00000027, 0x00000001, 0x00000007, 0x0004003B, 0x00000027, 0x00000028,
+    0x00000001, 0x00040020, 0x00000029, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x00000030, 0x3E000000, 0x0004002B, 0x0000000C, 0x00000036,
+    0x00000001, 0x0004002B, 0x00000022, 0x0000003D, 0x00000001, 0x0004002B,
+    0x00000006, 0x00000046, 0x3D800000, 0x0004002B, 0x0000000C, 0x0000004E,
+    0x00000006, 0x0004002B, 0x0000000C, 0x00000057, 0x00000008, 0x0004002B,
+    0x00000022, 0x00000059, 0x00000002, 0x0004002B, 0x00000022, 0x00000066,
+    0x00000003, 0x00040020, 0x00000072, 0x00000003, 0x00000007, 0x0004003B,
+    0x00000072, 0x00000073, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000700F5, 0x00000007, 0x00000084, 0x0000000B,
+    0x00000005, 0x00000093, 0x00000013, 0x000700F5, 0x0000000C, 0x00000083,
+    0x0000000F, 0x00000005, 0x00000071, 0x00000013, 0x000500B1, 0x00000017,
+    0x00000018, 0x00000083, 0x00000016, 0x000400F6, 0x00000012, 0x00000013,
+    0x00000000, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x000200F9, 0x0000001A, 0x000200F8, 0x0000001A, 0x000700F5,
+    0x00000007, 0x00000086, 0x00000084, 0x00000011, 0x00000078, 0x0000001D,
+    0x000700F5, 0x0000000C, 0x00000085, 0x0000000F, 0x00000011, 0x00000037,
+    0x0000001D, 0x000500B1, 0x00000017, 0x00000021, 0x00000085, 0x00000020,
+    0x000400F6, 0x0000001C, 0x0000001D, 0x00000000, 0x000400FA, 0x00000021,
+    0x0000001B, 0x0000001C, 0x000200F8, 0x0000001B, 0x00050051, 0x00000006,
+    0x00000026, 0x00000086, 0x00000000, 0x00050041, 0x00000029, 0x0000002A,
+    0x00000028, 0x00000023, 0x0004003D, 0x00000006, 0x0000002B, 0x0000002A,
+    0x000500BA, 0x00000017, 0x0000002C, 0x00000026, 0x0000002B, 0x000300F7,
+    0x0000002E, 0x00000000, 0x000400FA, 0x0000002C, 0x0000002D, 0x0000002E,
+    0x000200F8, 0x0000002D, 0x000200F9, 0x0000001C, 0x000200F8, 0x0000002E,
+    0x00050081, 0x00000006, 0x00000033, 0x00000026, 0x00000030, 0x00060052,
+    0x00000007, 0x00000078, 0x00000033, 0x00000086, 0x00000000, 0x000200F9,
+    0x0000001D, 0x000200F8, 0x0000001D, 0x00050080, 0x0000000C, 0x00000037,
+    0x00000085, 0x00000036, 0x000200F9, 0x0000001A, 0x000200F8, 0x0000001C,
+    0x000200F9, 0x00000039, 0x000200F8, 0x00000039, 0x000700F5, 0x0000000C,
+    0x00000089, 0x0000000F, 0x0000001C, 0x0000004C, 0x0000003C, 0x000700F5,
+    0x00000007, 0x00000087, 0x00000086, 0x0000001C, 0x0000007C, 0x0000003C,
+    0x000400F6, 0x0000003B, 0x0000003C, 0x00000000, 0x000200F9, 0x0000003A,
+    0x000200F8, 0x0000003A, 0x00050051, 0x00000006, 0x0000003F, 0x00000087,
+    0x00000001, 0x00050041, 0x00000029, 0x00000040, 0x00000028, 0x0000003D,
+    0x0004003D, 0x00000006, 0x00000041, 0x00000040, 0x000500BA, 0x00000017,
+    0x00000042, 0x0000003F, 0x00000041, 0x000300F7, 0x00000044, 0x00000000,
+    0x000400FA, 0x00000042, 0x00000043, 0x00000044, 0x000200F8, 0x00000043,
+    0x000200F9, 0x0000003B, 0x000200F8, 0x00000044, 0x00050081, 0x00000006,
+    0x00000049, 0x0000003F, 0x00000046, 0x00060052, 0x00000007, 0x0000007C,
+    0x00000049, 0x00000087, 0x00000001, 0x00050080, 0x0000000C, 0x0000004C,
+    0x00000089, 0x00000036, 0x000200F9, 0x0000003C, 0x000200F8, 0x0000003C,
+    0x000500B1, 0x00000017, 0x0000004F, 0x0000004C, 0x0000004E, 0x000400FA,
+    0x0000004F, 0x00000039, 0x0000003B, 0x000200F8, 0x0000003B, 0x000700F5,
+    0x00000007, 0x0000008C, 0x00000087, 0x00000043, 0x0000007C, 0x0000003C,
+    0x000200F9, 0x00000051, 0x000200F8, 0x00000051, 0x000700F5, 0x00000007,
+    0x0000008B, 0x0000008C, 0x0000003B, 0x00000082, 0x00000054, 0x000700F5,
+    0x0000000C, 0x0000008A, 0x0000000F, 0x0000003B, 0x0000006F, 0x00000054,
+    0x000500B1, 0x00000017, 0x00000058, 0x0000008A, 0x00000057, 0x000400F6,
+    0x00000053, 0x00000054, 0x00000000, 0x000400FA, 0x00000058, 0x00000052,
+    0x00000053, 0x000200F8, 0x00000052, 0x00050041, 0x00000029, 0x0000005A,
+    0x00000028, 0x00000059, 0x0004003D, 0x00000006, 0x0000005B, 0x0000005A,
+    0x00050085, 0x00000006, 0x0000005C, 0x0000005B, 0x00000030, 0x00050051,
+    0x00000006, 0x0000005E, 0x0000008B, 0x00000002, 0x00050081, 0x00000006,
+    0x0000005F, 0x0000005E, 0x0000005C, 0x00060052, 0x00000007, 0x0000007F,
+    0x0000005F, 0x0000008B, 0x00000002, 0x000500AF, 0x00000017, 0x00000062,
+    0x0000008A, 0x00000036, 0x000300F7, 0x00000064, 0x00000000, 0x000400FA,
+    0x00000062, 0x00000063, 0x00000064, 0x000200F8, 0x00000063, 0x000200F9,
+    0x00000053, 0x000200F8, 0x00000064, 0x00050041, 0x00000029, 0x00000067,
+    0x00000028, 0x00000066, 0x0004003D, 0x00000006, 0x00000068, 0x00000067,
+    0x00050085, 0x00000006, 0x00000069, 0x00000068, 0x00000030, 0x00050051,
+    0x00000006, 0x0000006B, 0x0000008B, 0x00000003, 0x00050081, 0x00000006,
+    0x0000006C, 0x0000006B, 0x00000069, 0x00060052, 0x00000007, 0x00000082,
+    0x0000006C, 0x0000007F, 0x00000003, 0x000200F9, 0x00000054, 0x000200F8,
+    0x00000054, 0x00050080, 0x0000000C, 0x0000006F, 0x0000008A, 0x00000036,
+    0x000200F9, 0x00000051, 0x000200F8, 0x00000053, 0x000700F5, 0x00000007,
+    0x00000093, 0x0000008B, 0x00000051, 0x0000007F, 0x00000063, 0x000200F9,
+    0x00000013, 0x000200F8, 0x00000013, 0x00050080, 0x0000000C, 0x00000071,
+    0x00000083, 0x00000036, 0x000200F9, 0x00000010, 0x000200F8, 0x00000012,
+    0x0003003E, 0x00000073, 0x00000084, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.304: FacetBoth 1.150's "shipped nested breaks": glslc_nested_loops at -O0.
+/// 638 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag nested_loops.frag -o nested_loops_O0.spv
+/// spirv-val --target-env vulkan1.0 nested_loops_O0.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int j = 0; j < 2; j++) {
+///         for (int i = 0; i < 4; i++) {
+///             if (acc.x > c.x)
+///                 break;
+///             acc.x += 0.125;
+///         }
+///         int k = 0;
+///         do {
+///             if (acc.y > c.y)
+///                 break;
+///             acc.y += 0.0625;
+///             k++;
+///         } while (k < 6);
+///         for (int m = 0; m < 8; m++) {
+///             acc.z += c.z * 0.125;
+///             if (m >= 1)
+///                 break;
+///             acc.w += c.w * 0.125;
+///         }
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 117
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %40 %115
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "acc"
+///                OpName %14 "j"
+///                OpName %25 "i"
+///                OpName %40 "c"
+///                OpName %56 "k"
+///                OpName %80 "m"
+///                OpName %115 "o"
+///                OpDecorate %40 Location 0
+///                OpDecorate %115 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Function %7
+///          %10 = OpConstant %6 0
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypePointer Function %12
+///          %15 = OpConstant %12 0
+///          %22 = OpConstant %12 2
+///          %23 = OpTypeBool
+///          %32 = OpConstant %12 4
+///          %34 = OpTypeInt 32 0
+///          %35 = OpConstant %34 0
+///          %36 = OpTypePointer Function %6
+///          %39 = OpTypePointer Input %7
+///          %40 = OpVariable %39 Input
+///          %41 = OpTypePointer Input %6
+///          %48 = OpConstant %6 0.125
+///          %54 = OpConstant %12 1
+///          %61 = OpConstant %34 1
+///          %70 = OpConstant %6 0.0625
+///          %78 = OpConstant %12 6
+///          %87 = OpConstant %12 8
+///          %89 = OpConstant %34 2
+///         %102 = OpConstant %34 3
+///         %114 = OpTypePointer Output %7
+///         %115 = OpVariable %114 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///           %9 = OpVariable %8 Function
+///          %14 = OpVariable %13 Function
+///          %25 = OpVariable %13 Function
+///          %56 = OpVariable %13 Function
+///          %80 = OpVariable %13 Function
+///                OpStore %9 %11
+///                OpStore %14 %15
+///                OpBranch %16
+///          %16 = OpLabel
+///                OpLoopMerge %18 %19 None
+///                OpBranch %20
+///          %20 = OpLabel
+///          %21 = OpLoad %12 %14
+///          %24 = OpSLessThan %23 %21 %22
+///                OpBranchConditional %24 %17 %18
+///          %17 = OpLabel
+///                OpStore %25 %15
+///                OpBranch %26
+///          %26 = OpLabel
+///                OpLoopMerge %28 %29 None
+///                OpBranch %30
+///          %30 = OpLabel
+///          %31 = OpLoad %12 %25
+///          %33 = OpSLessThan %23 %31 %32
+///                OpBranchConditional %33 %27 %28
+///          %27 = OpLabel
+///          %37 = OpAccessChain %36 %9 %35
+///          %38 = OpLoad %6 %37
+///          %42 = OpAccessChain %41 %40 %35
+///          %43 = OpLoad %6 %42
+///          %44 = OpFOrdGreaterThan %23 %38 %43
+///                OpSelectionMerge %46 None
+///                OpBranchConditional %44 %45 %46
+///          %45 = OpLabel
+///                OpBranch %28
+///          %46 = OpLabel
+///          %49 = OpAccessChain %36 %9 %35
+///          %50 = OpLoad %6 %49
+///          %51 = OpFAdd %6 %50 %48
+///          %52 = OpAccessChain %36 %9 %35
+///                OpStore %52 %51
+///                OpBranch %29
+///          %29 = OpLabel
+///          %53 = OpLoad %12 %25
+///          %55 = OpIAdd %12 %53 %54
+///                OpStore %25 %55
+///                OpBranch %26
+///          %28 = OpLabel
+///                OpStore %56 %15
+///                OpBranch %57
+///          %57 = OpLabel
+///                OpLoopMerge %59 %60 None
+///                OpBranch %58
+///          %58 = OpLabel
+///          %62 = OpAccessChain %36 %9 %61
+///          %63 = OpLoad %6 %62
+///          %64 = OpAccessChain %41 %40 %61
+///          %65 = OpLoad %6 %64
+///          %66 = OpFOrdGreaterThan %23 %63 %65
+///                OpSelectionMerge %68 None
+///                OpBranchConditional %66 %67 %68
+///          %67 = OpLabel
+///                OpBranch %59
+///          %68 = OpLabel
+///          %71 = OpAccessChain %36 %9 %61
+///          %72 = OpLoad %6 %71
+///          %73 = OpFAdd %6 %72 %70
+///          %74 = OpAccessChain %36 %9 %61
+///                OpStore %74 %73
+///          %75 = OpLoad %12 %56
+///          %76 = OpIAdd %12 %75 %54
+///                OpStore %56 %76
+///                OpBranch %60
+///          %60 = OpLabel
+///          %77 = OpLoad %12 %56
+///          %79 = OpSLessThan %23 %77 %78
+///                OpBranchConditional %79 %57 %59
+///          %59 = OpLabel
+///                OpStore %80 %15
+///                OpBranch %81
+///          %81 = OpLabel
+///                OpLoopMerge %83 %84 None
+///                OpBranch %85
+///          %85 = OpLabel
+///          %86 = OpLoad %12 %80
+///          %88 = OpSLessThan %23 %86 %87
+///                OpBranchConditional %88 %82 %83
+///          %82 = OpLabel
+///          %90 = OpAccessChain %41 %40 %89
+///          %91 = OpLoad %6 %90
+///          %92 = OpFMul %6 %91 %48
+///          %93 = OpAccessChain %36 %9 %89
+///          %94 = OpLoad %6 %93
+///          %95 = OpFAdd %6 %94 %92
+///          %96 = OpAccessChain %36 %9 %89
+///                OpStore %96 %95
+///          %97 = OpLoad %12 %80
+///          %98 = OpSGreaterThanEqual %23 %97 %54
+///                OpSelectionMerge %100 None
+///                OpBranchConditional %98 %99 %100
+///          %99 = OpLabel
+///                OpBranch %83
+///         %100 = OpLabel
+///         %103 = OpAccessChain %41 %40 %102
+///         %104 = OpLoad %6 %103
+///         %105 = OpFMul %6 %104 %48
+///         %106 = OpAccessChain %36 %9 %102
+///         %107 = OpLoad %6 %106
+///         %108 = OpFAdd %6 %107 %105
+///         %109 = OpAccessChain %36 %9 %102
+///                OpStore %109 %108
+///                OpBranch %84
+///          %84 = OpLabel
+///         %110 = OpLoad %12 %80
+///         %111 = OpIAdd %12 %110 %54
+///                OpStore %80 %111
+///                OpBranch %81
+///          %83 = OpLabel
+///                OpBranch %19
+///          %19 = OpLabel
+///         %112 = OpLoad %12 %14
+///         %113 = OpIAdd %12 %112 %54
+///                OpStore %14 %113
+///                OpBranch %16
+///          %18 = OpLabel
+///         %116 = OpLoad %7 %9
+///                OpStore %115 %116
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_nested_loops_o0 = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000075, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000028, 0x00000073, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00636361,
+    0x00030005, 0x0000000E, 0x0000006A, 0x00030005, 0x00000019, 0x00000069,
+    0x00030005, 0x00000028, 0x00000063, 0x00030005, 0x00000038, 0x0000006B,
+    0x00030005, 0x00000050, 0x0000006D, 0x00030005, 0x00000073, 0x0000006F,
+    0x00040047, 0x00000028, 0x0000001E, 0x00000000, 0x00040047, 0x00000073,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x0004002B, 0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000001, 0x00040020, 0x0000000D, 0x00000007,
+    0x0000000C, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000002, 0x00020014, 0x00000017, 0x0004002B,
+    0x0000000C, 0x00000020, 0x00000004, 0x00040015, 0x00000022, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000022, 0x00000023, 0x00000000, 0x00040020,
+    0x00000024, 0x00000007, 0x00000006, 0x00040020, 0x00000027, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000027, 0x00000028, 0x00000001, 0x00040020,
+    0x00000029, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000030,
+    0x3E000000, 0x0004002B, 0x0000000C, 0x00000036, 0x00000001, 0x0004002B,
+    0x00000022, 0x0000003D, 0x00000001, 0x0004002B, 0x00000006, 0x00000046,
+    0x3D800000, 0x0004002B, 0x0000000C, 0x0000004E, 0x00000006, 0x0004002B,
+    0x0000000C, 0x00000057, 0x00000008, 0x0004002B, 0x00000022, 0x00000059,
+    0x00000002, 0x0004002B, 0x00000022, 0x00000066, 0x00000003, 0x00040020,
+    0x00000072, 0x00000003, 0x00000007, 0x0004003B, 0x00000072, 0x00000073,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003B, 0x00000008, 0x00000009, 0x00000007,
+    0x0004003B, 0x0000000D, 0x0000000E, 0x00000007, 0x0004003B, 0x0000000D,
+    0x00000019, 0x00000007, 0x0004003B, 0x0000000D, 0x00000038, 0x00000007,
+    0x0004003B, 0x0000000D, 0x00000050, 0x00000007, 0x0003003E, 0x00000009,
+    0x0000000B, 0x0003003E, 0x0000000E, 0x0000000F, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000400F6, 0x00000012, 0x00000013, 0x00000000,
+    0x000200F9, 0x00000014, 0x000200F8, 0x00000014, 0x0004003D, 0x0000000C,
+    0x00000015, 0x0000000E, 0x000500B1, 0x00000017, 0x00000018, 0x00000015,
+    0x00000016, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x0003003E, 0x00000019, 0x0000000F, 0x000200F9, 0x0000001A,
+    0x000200F8, 0x0000001A, 0x000400F6, 0x0000001C, 0x0000001D, 0x00000000,
+    0x000200F9, 0x0000001E, 0x000200F8, 0x0000001E, 0x0004003D, 0x0000000C,
+    0x0000001F, 0x00000019, 0x000500B1, 0x00000017, 0x00000021, 0x0000001F,
+    0x00000020, 0x000400FA, 0x00000021, 0x0000001B, 0x0000001C, 0x000200F8,
+    0x0000001B, 0x00050041, 0x00000024, 0x00000025, 0x00000009, 0x00000023,
+    0x0004003D, 0x00000006, 0x00000026, 0x00000025, 0x00050041, 0x00000029,
+    0x0000002A, 0x00000028, 0x00000023, 0x0004003D, 0x00000006, 0x0000002B,
+    0x0000002A, 0x000500BA, 0x00000017, 0x0000002C, 0x00000026, 0x0000002B,
+    0x000300F7, 0x0000002E, 0x00000000, 0x000400FA, 0x0000002C, 0x0000002D,
+    0x0000002E, 0x000200F8, 0x0000002D, 0x000200F9, 0x0000001C, 0x000200F8,
+    0x0000002E, 0x00050041, 0x00000024, 0x00000031, 0x00000009, 0x00000023,
+    0x0004003D, 0x00000006, 0x00000032, 0x00000031, 0x00050081, 0x00000006,
+    0x00000033, 0x00000032, 0x00000030, 0x00050041, 0x00000024, 0x00000034,
+    0x00000009, 0x00000023, 0x0003003E, 0x00000034, 0x00000033, 0x000200F9,
+    0x0000001D, 0x000200F8, 0x0000001D, 0x0004003D, 0x0000000C, 0x00000035,
+    0x00000019, 0x00050080, 0x0000000C, 0x00000037, 0x00000035, 0x00000036,
+    0x0003003E, 0x00000019, 0x00000037, 0x000200F9, 0x0000001A, 0x000200F8,
+    0x0000001C, 0x0003003E, 0x00000038, 0x0000000F, 0x000200F9, 0x00000039,
+    0x000200F8, 0x00000039, 0x000400F6, 0x0000003B, 0x0000003C, 0x00000000,
+    0x000200F9, 0x0000003A, 0x000200F8, 0x0000003A, 0x00050041, 0x00000024,
+    0x0000003E, 0x00000009, 0x0000003D, 0x0004003D, 0x00000006, 0x0000003F,
+    0x0000003E, 0x00050041, 0x00000029, 0x00000040, 0x00000028, 0x0000003D,
+    0x0004003D, 0x00000006, 0x00000041, 0x00000040, 0x000500BA, 0x00000017,
+    0x00000042, 0x0000003F, 0x00000041, 0x000300F7, 0x00000044, 0x00000000,
+    0x000400FA, 0x00000042, 0x00000043, 0x00000044, 0x000200F8, 0x00000043,
+    0x000200F9, 0x0000003B, 0x000200F8, 0x00000044, 0x00050041, 0x00000024,
+    0x00000047, 0x00000009, 0x0000003D, 0x0004003D, 0x00000006, 0x00000048,
+    0x00000047, 0x00050081, 0x00000006, 0x00000049, 0x00000048, 0x00000046,
+    0x00050041, 0x00000024, 0x0000004A, 0x00000009, 0x0000003D, 0x0003003E,
+    0x0000004A, 0x00000049, 0x0004003D, 0x0000000C, 0x0000004B, 0x00000038,
+    0x00050080, 0x0000000C, 0x0000004C, 0x0000004B, 0x00000036, 0x0003003E,
+    0x00000038, 0x0000004C, 0x000200F9, 0x0000003C, 0x000200F8, 0x0000003C,
+    0x0004003D, 0x0000000C, 0x0000004D, 0x00000038, 0x000500B1, 0x00000017,
+    0x0000004F, 0x0000004D, 0x0000004E, 0x000400FA, 0x0000004F, 0x00000039,
+    0x0000003B, 0x000200F8, 0x0000003B, 0x0003003E, 0x00000050, 0x0000000F,
+    0x000200F9, 0x00000051, 0x000200F8, 0x00000051, 0x000400F6, 0x00000053,
+    0x00000054, 0x00000000, 0x000200F9, 0x00000055, 0x000200F8, 0x00000055,
+    0x0004003D, 0x0000000C, 0x00000056, 0x00000050, 0x000500B1, 0x00000017,
+    0x00000058, 0x00000056, 0x00000057, 0x000400FA, 0x00000058, 0x00000052,
+    0x00000053, 0x000200F8, 0x00000052, 0x00050041, 0x00000029, 0x0000005A,
+    0x00000028, 0x00000059, 0x0004003D, 0x00000006, 0x0000005B, 0x0000005A,
+    0x00050085, 0x00000006, 0x0000005C, 0x0000005B, 0x00000030, 0x00050041,
+    0x00000024, 0x0000005D, 0x00000009, 0x00000059, 0x0004003D, 0x00000006,
+    0x0000005E, 0x0000005D, 0x00050081, 0x00000006, 0x0000005F, 0x0000005E,
+    0x0000005C, 0x00050041, 0x00000024, 0x00000060, 0x00000009, 0x00000059,
+    0x0003003E, 0x00000060, 0x0000005F, 0x0004003D, 0x0000000C, 0x00000061,
+    0x00000050, 0x000500AF, 0x00000017, 0x00000062, 0x00000061, 0x00000036,
+    0x000300F7, 0x00000064, 0x00000000, 0x000400FA, 0x00000062, 0x00000063,
+    0x00000064, 0x000200F8, 0x00000063, 0x000200F9, 0x00000053, 0x000200F8,
+    0x00000064, 0x00050041, 0x00000029, 0x00000067, 0x00000028, 0x00000066,
+    0x0004003D, 0x00000006, 0x00000068, 0x00000067, 0x00050085, 0x00000006,
+    0x00000069, 0x00000068, 0x00000030, 0x00050041, 0x00000024, 0x0000006A,
+    0x00000009, 0x00000066, 0x0004003D, 0x00000006, 0x0000006B, 0x0000006A,
+    0x00050081, 0x00000006, 0x0000006C, 0x0000006B, 0x00000069, 0x00050041,
+    0x00000024, 0x0000006D, 0x00000009, 0x00000066, 0x0003003E, 0x0000006D,
+    0x0000006C, 0x000200F9, 0x00000054, 0x000200F8, 0x00000054, 0x0004003D,
+    0x0000000C, 0x0000006E, 0x00000050, 0x00050080, 0x0000000C, 0x0000006F,
+    0x0000006E, 0x00000036, 0x0003003E, 0x00000050, 0x0000006F, 0x000200F9,
+    0x00000051, 0x000200F8, 0x00000053, 0x000200F9, 0x00000013, 0x000200F8,
+    0x00000013, 0x0004003D, 0x0000000C, 0x00000070, 0x0000000E, 0x00050080,
+    0x0000000C, 0x00000071, 0x00000070, 0x00000036, 0x0003003E, 0x0000000E,
+    0x00000071, 0x000200F9, 0x00000010, 0x000200F8, 0x00000012, 0x0004003D,
+    0x00000007, 0x00000074, 0x00000009, 0x0003003E, 0x00000073, 0x00000074,
+    0x000100FD, 0x00010038,
+};
