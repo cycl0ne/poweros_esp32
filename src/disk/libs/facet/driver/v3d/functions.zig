@@ -57,10 +57,12 @@
 //!   the one before falls into has a bool variable of the function's own,
 //!   which the switch clears and the fall sets, ORed into its condition
 //!   (:1698-1735, :1202-1218). A break anywhere but at the end of a case
-//!   is a loop of vtn's around the case (needs_nloop, :868-876), which
-//!   the walk refuses as it refuses every break, and so it is refused
-//!   here: `Error.Branches`; so is a fall from inside a case's arm, and a
-//!   switch in a loop, which the loop's words copied whole cannot hold.
+//!   is a loop of vtn's around the case (needs_nloop, :869-876), which
+//!   nir_opt_loop and nir_opt_loop_unroll take away again where no other
+//!   jump is left in it, and so is it done here (`mergeCase`, since
+//!   1.295); where one is left, it is refused: `Error.Branches`. So is a
+//!   fall from inside a case's arm. A switch in a loop is read with the
+//!   loop's words (`loopSwitches`, since 1.294).
 //! - **Phis.** Where the words are made anew, a block an OpPhi names can
 //!   be split or named anew: vtn reads each phi as a load of a variable of
 //!   the function's own that every block it names stores its value to at
@@ -89,8 +91,9 @@ pub const Error = error{ Refused, Branches, Discards } || std.mem.Allocator.Erro
 
 /// Calls nested deeper than this are refused; so are selections nested
 /// deeper than `most_nesting`, in a function or in the entry point with
-/// its calls inlined. The walk takes eight (compile.zig's most_nesting),
-/// and each level is a frame of the 32 KiB a command's stack has.
+/// its calls inlined. The walk takes eight of a program's own (compile.zig's
+/// most_nesting, which since 1.296 holds complex_unroll's copies too), and
+/// each level is a frame of the 32 KiB a command's stack has.
 pub const most_depth = 8;
 pub const most_nesting = 16;
 
@@ -141,8 +144,68 @@ const Node = struct {
     /// `Switch.cases`.
     sw: ?*Switch = null,
     case: usize = 0,
+    /// `loop`: the loops in its words, its own first, and whether a
+    /// return is in one of them (since 1.295).
+    spans: []Span = &.{},
+    returns: bool = false,
 };
 const List = std.ArrayList(*Node);
+
+/// A loop in the words of a `loop` node: its header's OpLabel, its merge
+/// block and continue target, the words of its tail (`loopTail`), the
+/// innermost other loop it is in (`none`: the node's own), and whether a
+/// return is in it, which nir_lower_returns makes a break of the
+/// innermost loop it is in and predicates what follows each loop it
+/// breaks on the flag (lower_returns_in_loop, nir_lower_returns.c:83-102;
+/// since 1.295).
+const Span = struct {
+    header_at: u32,
+    merge: u32,
+    merge_at: u32,
+    continue_label: u32,
+    tail_from: u32,
+    tail_to: u32,
+    parent: u32 = none,
+    returns: bool = false,
+
+    fn holds(span: Span, at: u32) bool {
+        return (at >= span.header_at and at < span.merge_at) or (at >= span.tail_from and at < span.tail_to);
+    }
+};
+
+/// What `Emit.emitCode` makes a loop's words with: the switches in them,
+/// the loops in them, and for each loop a return breaks that is in
+/// another, the label of the block made for its breaks to go to, which
+/// breaks the loop around on the flag ahead of its merge block (`none`
+/// for the others; since 1.295).
+const InLoop = struct {
+    switches: []const *Node = &.{},
+    spans: []const Span = &.{},
+    exits: []const u32 = &.{},
+
+    /// The label a break of the loop `k` goes to, made.
+    fn exitOf(in_loop: InLoop, m: *const Module, instance: *const Instance, k: u32) u32 {
+        return if (in_loop.exits[k] != none) in_loop.exits[k] else instance.map(m, in_loop.spans[k].merge);
+    }
+
+    /// The loop of a block made for its breaks the word `at` is in, as
+    /// its innermost.
+    fn exitAt(in_loop: InLoop, at: u32) ?u32 {
+        const k = innermostSpan(in_loop.spans, at);
+        return if (k != none and in_loop.exits[k] != none) k else null;
+    }
+};
+
+/// The innermost of `spans` the word `at` is in, `none` where it is in
+/// none: of those that hold it, the last begun.
+fn innermostSpan(spans: []const Span, at: u32) u32 {
+    var found: u32 = none;
+    for (spans, 0..) |span, k| {
+        if (!span.holds(at)) continue;
+        if (found == none or span.header_at > spans[found].header_at) found = @intCast(k);
+    }
+    return found;
+}
 
 /// One target of an OpSwitch: vtn's vtn_case (vtn_cfg.c:454-510).
 const Case = struct {
@@ -274,6 +337,10 @@ const Module = struct {
     /// branch to (`none`: no loop's; since 1.294).
     loop_continue: u32 = none,
     loop_break: u32 = none,
+    /// Where a switch's cases are read: its merge block, which a block in
+    /// a case's arm may branch to, a break of vtn's out of the case before
+    /// its end (`none`: no switch's; since 1.295).
+    switch_break: u32 = none,
     /// The words of each Private variable, and of the OpEntryPoint.
     privates: std.ArrayList(u32) = .empty,
     entry_at: u32 = none,
@@ -408,12 +475,7 @@ fn scan(m: *Module) ScanError!bool {
                 else => {
                     // The declarations: a result at its first operand or
                     // its second (SPIR-V's logical layout, section 2.4).
-                    const result: ?usize = switch (@intFromEnum(instruction.op)) {
-                        7, 11, 73 => 0, // OpString, OpExtInstImport, OpDecorationGroup
-                        19...38 => 0, // the types
-                        1, 41...46, 48...52, 59 => 1, // OpUndef, the constants, OpVariable
-                        else => null,
-                    };
+                    const result = declarationResult(instruction.op);
                     if (result) |k| {
                         if (operands.len <= k or operands[k] >= m.bound) return error.Malformed;
                         m.global[operands[k]] = true;
@@ -570,9 +632,21 @@ fn scan(m: *Module) ScanError!bool {
     return true;
 }
 
+/// Which operand of a declaration outside the functions is the id it
+/// declares (SPIR-V's logical layout, section 2.4): its first or its
+/// second; null for an instruction that declares none.
+pub fn declarationResult(op: spirv.Op) ?usize {
+    return switch (@intFromEnum(op)) {
+        7, 11, 73 => 0, // OpString, OpExtInstImport, OpDecorationGroup
+        19...38 => 0, // the types
+        1, 41...46, 48...52, 59 => 1, // OpUndef, the constants, OpVariable
+        else => null,
+    };
+}
+
 /// Whether operand `k` of an instruction of `op` is a literal rather than
 /// an id, for each instruction of the V3D's profile a function holds.
-fn literalAt(op: spirv.Op, k: usize) bool {
+pub fn literalAt(op: spirv.Op, k: usize) bool {
     return switch (op) {
         // StorageClass.
         .variable => k == 2,
@@ -735,6 +809,7 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
             const tail = try loopTail(m, b.*, after.*, loop_merge[1]);
             if (tail.to > stop_at) return Error.Branches;
             const made = try node(m, .{ .kind = .loop, .from = b.at, .to = after.at, .tail_from = tail.from, .tail_to = tail.to, .value = merge });
+            made.spans = try spansOf(m, made);
             try loopSwitches(m, f, made, depth);
             try list.append(m.allocator, made);
             f.splits = true;
@@ -830,9 +905,13 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
 /// Whether `label` is the merge block or the continue target of the
 /// loop a switch's cases are read in: a break or a continue of that loop
 /// from a case (vtn_branch_type_loop_break, _loop_continue; vtn_structured_
-/// cfg.c:840-853), a jump of NIR's in the case's if (since 1.294).
+/// cfg.c:840-853), a jump of NIR's in the case's if (since 1.294). Or
+/// since 1.295 the merge block of the switch whose cases are read, which
+/// a block in a case's arm branches to: a break out of the case before
+/// its end (vtn_branch_type_switch_break, :869-876), which `mergeCase`
+/// takes away.
 fn isJump(m: *const Module, label: u32) bool {
-    return label != none and (label == m.loop_continue or label == m.loop_break);
+    return label != none and (label == m.loop_continue or label == m.loop_break or label == m.switch_break);
 }
 
 /// An arm of a selection: its list, or the jump alone where it branches
@@ -855,6 +934,9 @@ fn casesOf(m: *Module, f: *Function, b: Block, terminator: spirv.Instruction, me
     // default's too, or a case breaks.
     var reaches = sw.cases[sw.cases.len - 1].label == merge;
     var made_cases: List = .empty;
+    const saved = m.switch_break;
+    m.switch_break = merge;
+    defer m.switch_break = saved;
     for (sw.cases, 0..) |c, index| {
         if (c.label == merge) continue;
         var case_through = false;
@@ -880,8 +962,152 @@ fn casesOf(m: *Module, f: *Function, b: Block, terminator: spirv.Instruction, me
         falls = true;
     }
     if (falls) try into.append(m.allocator, try node(m, .{ .kind = .fall_clear, .sw = sw }));
+    for (made_cases.items) |made| {
+        if (try mergeCase(m, &made.yes, merge)) reaches = true;
+    }
     try into.appendSlice(m.allocator, made_cases.items);
     return reaches;
+}
+
+/// What a case's tree holds, in its arms too but not in a loop of it,
+/// which is a NIR loop of its own: a break of the switch whose merge block
+/// is `target`, and a jump of the loop the switch is in or a return.
+const Holds = struct { breaks: bool = false, other: bool = false };
+
+fn holds(m: *const Module, list: []const *Node, target: u32, into: *Holds) void {
+    for (list) |each| switch (each.kind) {
+        .jump => if (isBreakOf(m, each, target)) {
+            into.breaks = true;
+        } else {
+            into.other = true;
+        },
+        .ret => into.other = true,
+        .branch => {
+            holds(m, each.yes.items, target, into);
+            holds(m, each.no.items, target, into);
+        },
+        else => {},
+    };
+}
+
+/// Whether `made` is a break of the switch whose merge block is `target`:
+/// a jump there that is no jump of the innermost loop's, which vtn tells
+/// apart first (branch_type_for_successor, vtn_structured_cfg.c:838-877).
+fn isBreakOf(m: *const Module, made: *const Node, target: u32) bool {
+    return made.kind == .jump and made.value == target and target != m.loop_continue and target != m.loop_break;
+}
+
+fn endsInBreak(m: *const Module, list: *const List, target: u32) bool {
+    const items = list.items;
+    return items.len != 0 and isBreakOf(m, items[items.len - 1], target);
+}
+
+/// A NIR block of no instruction: a node of a block of none, there for
+/// the phi a block past it names, which NIR has in that block.
+fn emptyCode(made: *const Node) bool {
+    return made.kind == .code and made.from == made.to;
+}
+
+/// A case that breaks before its end (since 1.295). vtn wraps it in a
+/// loop of its own, the case's break variable cleared ahead of it
+/// (needs_nloop, vtn_structured_cfg.c:869-876, :1729-1733), whose break
+/// each of the case's breaks is, its last block's too (vtn_emit_branch's
+/// switch_break, :1187-1199), and a break past the case's if ends the
+/// loop (:1592-1604), where the case falls through or ends in none.
+/// opt_loop_last_block takes that one away as trivial (nir_opt_loop.c:
+/// 219-227), and on its next run walks the block as one that ends in no
+/// jump (:229-232), which `lastBlock` does at once of a list that ends
+/// in none: so it is not made here. v3d's optimization loop runs nir_opt_loop
+/// (nir_to_vir.c:2287), whose opt_loop_last_block takes everything
+/// after an if with an arm that breaks into its other arm and the breaks
+/// that are left at the ends of the arms away (`lastBlock`), and
+/// nir_opt_loop_unroll (:2347), whose wrapper_unroll takes the loop away
+/// where no other jump is left in it (nir_opt_loop_unroll.c:547-608,
+/// :1070-1077); lavapipe's runs the two as well (lvp_pipeline.c:320,
+/// :345). The variable, which no break of these sets, goes with
+/// nir_opt_dead_write_vars. So is it done here, on the case's tree:
+/// where a break is left, nir_loop_analyze makes the loop a complex one
+/// (find_loop_terminators, nir_loop_analyze.c:361-364) that v3d keeps,
+/// which the walk does not read: refused, `Error.Branches`; and so is a
+/// case that breaks before its end and holds a loop's jump or a return,
+/// which vtn carries past its loop with its variables (vtn_emit_
+/// control_flow_propagation, :1481-1519) and nir_lower_returns with its
+/// flag (lower_returns_in_loop, nir_lower_returns.c:83-102). Whether the
+/// case breaks before its end.
+fn mergeCase(m: *Module, list: *List, target: u32) Error!bool {
+    var found: Holds = .{};
+    holds(m, list.items, target, &found);
+    if (!found.breaks) return false;
+    if (found.other) return Error.Branches;
+    try optLoopList(m, list, target);
+    // The loop's last block, the break past the case's if: the if's arm
+    // that ends in a break takes nothing past it, and is_block_singular
+    // makes the breaks at the ends of its arms trivial.
+    try lastBlock(m, list, target, true);
+    found = .{};
+    holds(m, list.items, target, &found);
+    if (found.breaks) return Error.Branches;
+    return true;
+}
+
+/// nir_opt_loop's walk of a list (opt_loop_cf_list, nir_opt_loop.c:
+/// 715-753): each if's arms, then opt_loop_merge_break_continue of the
+/// if, and each block, of which the last alone may end in a jump.
+fn optLoopList(m: *Module, list: *List, target: u32) Error!void {
+    var k: usize = 0;
+    while (k < list.items.len) : (k += 1) {
+        const each = list.items[k];
+        if (each.kind != .branch) continue;
+        try optLoopList(m, &each.yes, target);
+        try optLoopList(m, &each.no, target);
+        // opt_loop_merge_break_continue (:69-98): both arms end in a
+        // break and nothing is past the if, which no way reaches: one
+        // break past it in their place.
+        if (k + 1 == list.items.len and endsInBreak(m, &each.yes, target) and endsInBreak(m, &each.no, target)) {
+            _ = each.no.pop();
+            try list.append(m.allocator, each.yes.pop().?);
+        }
+    }
+    try lastBlock(m, list, target, false);
+}
+
+/// opt_loop_last_block (nir_opt_loop.c:208-299) of a list's last block,
+/// of the switch's breaks: a trivial one, where the list ends past it as
+/// well, is taken away (:221-227); else each if before the block that has
+/// an arm ending in a break takes everything past it into its other arm
+/// (:246-283), and where an if is then the last of the list, the last
+/// blocks of its arms are made the same way with their breaks trivial
+/// (is_block_singular, :18-24, :288-296). `trivial`: the list's end is
+/// a break too.
+fn lastBlock(m: *Module, list: *List, target: u32, trivial: bool) Error!void {
+    const ends = endsInBreak(m, list, target);
+    if (ends and trivial) {
+        _ = list.pop();
+        return;
+    }
+    if (!ends) {
+        if (!trivial) return;
+        // A block that ends in another jump, which cannot go (:229-240).
+        if (list.items.len != 0 and list.items[list.items.len - 1].kind == .jump) return;
+    }
+    const tail: usize = @intFromBool(ends);
+    var k = list.items.len - tail;
+    while (k > 0) {
+        k -= 1;
+        const each = list.items[k];
+        if (each.kind != .branch) continue;
+        const into_yes = endsInBreak(m, &each.no, target);
+        if (!into_yes and !endsInBreak(m, &each.yes, target)) continue;
+        const stop = list.items.len - tail;
+        try (if (into_yes) &each.yes else &each.no).appendSlice(m.allocator, list.items[k + 1 .. stop]);
+        try list.replaceRange(m.allocator, k + 1, stop - (k + 1), &.{});
+    }
+    var last = list.items.len - tail;
+    while (last > 0 and emptyCode(list.items[last - 1])) last -= 1;
+    if (last == 0 or list.items[last - 1].kind != .branch) return;
+    const prev = list.items[last - 1];
+    try lastBlock(m, &prev.yes, target, true);
+    try lastBlock(m, &prev.no, target, true);
 }
 
 /// The switches in a loop's words, each a `cases` node of the loop's,
@@ -891,18 +1117,22 @@ fn casesOf(m: *Module, f: *Function, b: Block, terminator: spirv.Instruction, me
 /// or continue target is a break or a continue in its if (since 1.294).
 /// A switch in a case of one is in that case's list. One in the loop's
 /// tail, past its merge block, is the loop's as well: glslc -O puts the
-/// blocks after a break there, a switch among them. A return in the loop
-/// would be a break (lower_returns_in_loop): refused (1.295).
+/// blocks after a break there, a switch among them. A return in the
+/// loop, vtn's an OpUnreachable too, is a break of the innermost loop it
+/// is in (lower_returns_in_block, nir_lower_returns.c:216-223), each loop
+/// it breaks noted (since 1.295; refused before), and so is one in a
+/// case of a switch.
 fn loopSwitches(m: *Module, f: *Function, loop: *Node, depth: u32) Error!void {
     for ([_][2]u32{ .{ loop.from, loop.to }, .{ loop.tail_from, loop.tail_to } }) |range| {
         var at = range[0];
         while (at < range[1]) {
             const each = m.at(at);
             switch (each.op) {
-                .returns, .return_value, .@"unreachable" => return Error.Branches,
+                .returns, .return_value, .@"unreachable" => try returnsAt(loop, at),
                 .switch_on => {
                     const made = try loopSwitch(m, f, at, depth);
                     try loop.switches.append(m.allocator, made);
+                    if (returnsIn(made.yes.items)) try returnsAt(loop, at);
                     at = made.to;
                     continue;
                 },
@@ -911,6 +1141,51 @@ fn loopSwitches(m: *Module, f: *Function, loop: *Node, depth: u32) Error!void {
             at += @intCast(each.words.len);
         }
     }
+}
+
+/// The loops in the words of the loop `made`, each with the innermost
+/// other it is in.
+fn spansOf(m: *const Module, made: *const Node) Error![]Span {
+    var spans: std.ArrayList(Span) = .empty;
+    for (m.blocks.items) |b| {
+        if (b.merge == none or m.at(b.merge).op != .loop_merge) continue;
+        const in_body = b.at >= made.from and b.at < made.to;
+        const in_tail = b.at >= made.tail_from and b.at < made.tail_to;
+        if (!in_body and !in_tail) continue;
+        const operands = m.at(b.merge).operands();
+        if (operands.len < 2) return Error.Branches;
+        const after = m.blockOf(operands[0]) orelse return Error.Branches;
+        const tail = try loopTail(m, b, after.*, operands[1]);
+        try spans.append(m.allocator, .{ .header_at = b.at, .merge = operands[0], .merge_at = after.at, .continue_label = operands[1], .tail_from = tail.from, .tail_to = tail.to });
+    }
+    if (spans.items.len == 0 or spans.items[0].header_at != made.from) return Error.Branches;
+    for (spans.items, 0..) |*span, k| {
+        for (spans.items, 0..) |other, j| {
+            if (j == k or !other.holds(span.header_at)) continue;
+            if (span.parent == none or other.header_at > spans.items[span.parent].header_at) span.parent = @intCast(j);
+        }
+    }
+    return spans.items;
+}
+
+/// A return at the word `at` of the loop `made`'s words: it and each
+/// loop of its words around the innermost one holding it break.
+fn returnsAt(made: *Node, at: u32) Error!void {
+    var k = innermostSpan(made.spans, at);
+    if (k == none) return Error.Branches;
+    made.returns = true;
+    while (k != none) : (k = made.spans[k].parent) made.spans[k].returns = true;
+}
+
+/// Whether a list or the arms in it hold a return.
+fn returnsIn(list: []const *Node) bool {
+    for (list) |each| switch (each.kind) {
+        .ret => return true,
+        .branch => if (returnsIn(each.yes.items) or returnsIn(each.no.items)) return true,
+        .loop => if (each.returns) return true,
+        else => {},
+    };
+    return false;
 }
 
 /// The `cases` node of the OpSwitch at `switch_at`, in the words of a
@@ -1101,7 +1376,8 @@ const Lowering = struct {
     flag: bool = false,
     /// state->has_predicated_return.
     predicated: bool = false,
-    /// predicate_following loaded the flag.
+    /// predicate_following loaded the flag, or a loop's returns set it
+    /// (since 1.295).
     loaded: bool = false,
 
     /// lower_returns_in_cf_list (:233-271): the list from its end back, so
@@ -1120,6 +1396,16 @@ const Lowering = struct {
                     progress = true;
                 },
                 .branch => if (try l.lowerIf(list.items[at], at)) {
+                    progress = true;
+                },
+                // lower_returns_in_loop (:83-102): the loop's returns set
+                // the flag and break (`Emit.loopReturn`), and what follows
+                // the loop is predicated on the flag (since 1.295).
+                .loop => if (list.items[at].returns) {
+                    l.flag = true;
+                    l.loaded = true;
+                    try l.predicateFollowing(at);
+                    l.predicated = true;
                     progress = true;
                 },
                 else => {},
@@ -1244,6 +1530,11 @@ const Emit = struct {
     types: std.ArrayList(u32) = .empty,
     decorations: std.ArrayList(u32) = .empty,
     nesting: u32 = 0,
+    /// The merge block of the innermost loop the words being made are in,
+    /// in the words, and the label a break of it goes to, made: which a
+    /// return in a case of a switch there breaks to (`none`: none; since
+    /// 1.295).
+    loop_exit: [2]u32 = .{ none, none },
     depth: u32 = 0,
     /// The OpConstants of `Module.int_type` made, each value's.
     constants: std.ArrayList([2]u32) = .empty,
@@ -1325,7 +1616,9 @@ const Emit = struct {
     /// the phis that name it at its end, ahead of its merge instruction
     /// and its terminator (`label`: the block the words start in, or
     /// `none` where they start at a label).
-    fn emitCode(e: *Emit, instance: *Instance, from: u32, to: u32, label: u32, switches: []const *Node) Error!void {
+    fn emitCode(e: *Emit, instance: *Instance, from: u32, to: u32, label: u32, in_loop: InLoop) Error!void {
+        const switches = in_loop.switches;
+        const spans = in_loop.spans;
         var reader = spirv.Reader{ .words = e.m.words, .at = from };
         var header = false;
         var current = label;
@@ -1339,6 +1632,15 @@ const Emit = struct {
                     header = b.merge != none and e.m.at(b.merge).op == .loop_merge;
                     current = instruction.words[1];
                     stored = false;
+                    // Past a loop in the words a return breaks:
+                    // predicate_following in the loop around it, a break
+                    // of that one on the flag (nir_lower_returns.c:48-67;
+                    // since 1.295), in a block of its own the loop's
+                    // breaks go to, ahead of its merge block.
+                    for (spans, in_loop.exits) |span, exit| {
+                        if (exit == none or span.merge != current) continue;
+                        try e.breakOnFlag(instance, exit, in_loop.exitOf(e.m, instance, span.parent), instance.map(e.m, current));
+                    }
                     try e.copy(instance, instruction);
                 },
                 .selection_merge, .loop_merge, .branch, .branch_conditional, .returns, .return_value, .kill, .@"unreachable" => {
@@ -1355,6 +1657,10 @@ const Emit = struct {
                     // to variables of their own, which nothing reads
                     // before the ifs.
                     if (instruction.op == .selection_merge) if (switchAt(switches, @intCast(start))) |made| {
+                        const saved = e.loop_exit;
+                        const k = innermostSpan(spans, @intCast(start));
+                        e.loop_exit = if (k != none) .{ spans[k].merge, in_loop.exitOf(e.m, instance, k) } else .{ none, none };
+                        defer e.loop_exit = saved;
                         try e.emitList(instance, made.yes.items);
                         const after = e.m.blockOf(made.value) orelse return Error.Branches;
                         if (after.merge != none and e.m.at(after.merge).op == .loop_merge) {
@@ -1368,6 +1674,26 @@ const Emit = struct {
                         }
                         continue;
                     };
+                    switch (instruction.op) {
+                        .returns, .return_value, .@"unreachable" => if (spans.len != 0) {
+                            const k = innermostSpan(spans, @intCast(start));
+                            if (k == none) return Error.Branches;
+                            try e.loopReturn(instance, if (instruction.op == .return_value) instruction.operands()[0] else none, in_loop.exitOf(e.m, instance, k));
+                            continue;
+                        },
+                        // A break of a loop given a block of its own to
+                        // go to, there, and the loop's merge block named
+                        // as that.
+                        .branch, .branch_conditional, .loop_merge => if (in_loop.exitAt(@intCast(start))) |k| {
+                            try e.body.append(e.m.allocator, instruction.words[0]);
+                            for (instruction.operands(), 0..) |word, at| {
+                                const literal = literalAt(instruction.op, at);
+                                try e.body.append(e.m.allocator, if (literal) word else if (word == spans[k].merge) in_loop.exits[k] else instance.map(e.m, word));
+                            }
+                            continue;
+                        },
+                        else => {},
+                    }
                     try e.copy(instance, instruction);
                 },
                 .function_call => try e.emitCall(instance, instruction, header),
@@ -1380,6 +1706,32 @@ const Emit = struct {
             }
         }
         if (!stored) try e.emitStores(instance, current);
+    }
+
+    /// lower_returns_in_block in a loop (nir_lower_returns.c:216-223):
+    /// the value stored through the return variable (vtn_emit_ret_store),
+    /// the flag set, and a break of the innermost loop, to the label
+    /// `exit` (since 1.295).
+    fn loopReturn(e: *Emit, instance: *Instance, value: u32, exit: u32) Error!void {
+        if (value != none) {
+            if (instance.tmp == 0) return Error.Refused;
+            try e.put(&e.body, .store, &.{ instance.tmp, instance.map(e.m, value) });
+        }
+        if (instance.flag != 0) try e.put(&e.body, .store, &.{ instance.flag, try e.boolConstant(true) });
+        try e.put(&e.body, .branch, &.{exit});
+    }
+
+    /// predicate_following in a loop (nir_lower_returns.c:48-67): the
+    /// block `exit`, which a loop's breaks go to (`none`: the block being
+    /// made), an if on the flag whose arm is a break of the loop around,
+    /// to `around`, and the block `merge` past it (since 1.295).
+    fn breakOnFlag(e: *Emit, instance: *const Instance, exit: u32, around: u32, merge: u32) Error!void {
+        if (instance.flag == 0) return Error.Refused;
+        const flag = try e.fresh();
+        if (exit != none) try e.put(&e.body, .label, &.{exit});
+        try e.put(&e.body, .load, &.{ try e.boolType(), flag, instance.flag });
+        try e.put(&e.body, .selection_merge, &.{ merge, 0 });
+        try e.put(&e.body, .branch_conditional, &.{ flag, around, merge });
     }
 
     /// vtn_handle_phi_second_pass (vtn_cfg.c:567-598): the value of each
@@ -1468,22 +1820,37 @@ const Emit = struct {
 
     fn emitList(e: *Emit, instance: *Instance, list: []const *Node) Error!void {
         for (list) |each| switch (each.kind) {
-            .code => try e.emitCode(instance, each.from, each.to, each.value, &.{}),
+            .code => try e.emitCode(instance, each.from, each.to, each.value, .{}),
             .branch => try e.emitBranch(instance, each),
             .loop => {
                 try e.put(&e.body, .branch, &.{instance.map(e.m, e.m.words[each.from + 1])});
-                try e.emitCode(instance, each.from, each.to, none, each.switches.items);
-                if (each.tail_to > each.tail_from) try e.emitCode(instance, each.tail_from, each.tail_to, none, each.switches.items);
+                const exits = try e.m.allocator.alloc(u32, each.spans.len);
+                for (each.spans, exits) |span, *exit| exit.* = if (span.returns and span.parent != none) try e.fresh() else none;
+                const in_loop: InLoop = .{ .switches = each.switches.items, .spans = each.spans, .exits = exits };
+                try e.emitCode(instance, each.from, each.to, none, in_loop);
+                if (each.tail_to > each.tail_from) try e.emitCode(instance, each.tail_from, each.tail_to, none, in_loop);
                 try e.put(&e.body, .label, &.{instance.map(e.m, each.value)});
+                // One a return breaks in a case of a switch in a loop:
+                // predicate_following there, a break of that loop on the
+                // flag (nir_lower_returns.c:60-67; since 1.295).
+                if (each.returns and e.loop_exit[0] != none) {
+                    const next = try e.fresh();
+                    try e.breakOnFlag(instance, none, e.loop_exit[1], next);
+                    try e.put(&e.body, .label, &.{next});
+                }
             },
             // A return left here is one in a case of a switch in a loop,
-            // which no lowering of the function's returns reaches:
-            // nir_lower_returns makes it a break there
-            // (lower_returns_in_loop, nir_lower_returns.c:83), refused
-            // (1.295's). A switch's cases are emitted where `emitCode`
-            // meets the switch.
-            .ret, .cases => return Error.Branches,
-            .jump => try e.put(&e.body, .branch, &.{instance.map(e.m, each.value)}),
+            // which no lowering of the function's tree reaches:
+            // nir_lower_returns makes it a break there (lower_returns_in_
+            // block, nir_lower_returns.c:216-223; since 1.295). A
+            // switch's cases are emitted where `emitCode` meets the
+            // switch.
+            .ret => {
+                if (e.loop_exit[0] == none) return Error.Branches;
+                try e.loopReturn(instance, none, e.loop_exit[1]);
+            },
+            .cases => return Error.Branches,
+            .jump => try e.put(&e.body, .branch, &.{if (each.value == e.loop_exit[0]) e.loop_exit[1] else instance.map(e.m, each.value)}),
             .store_result => if (instance.tmp != 0) {
                 try e.put(&e.body, .store, &.{ instance.tmp, instance.map(e.m, each.value) });
             } else {
@@ -1596,7 +1963,7 @@ const Emit = struct {
             try e.put(&e.body, .label, &.{label});
             try e.emitList(instance, arm.items);
             const last = arm.items[arm.items.len - 1].kind;
-            if (last != .kill and last != .jump) try e.put(&e.body, .branch, &.{merge});
+            if (last != .kill and last != .jump and last != .ret) try e.put(&e.body, .branch, &.{merge});
         }
         try e.put(&e.body, .label, &.{merge});
     }

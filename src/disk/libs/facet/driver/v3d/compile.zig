@@ -97,6 +97,7 @@ const allocate = @import("compiler/allocate.zig");
 /// 1.278).
 pub const functions = @import("functions.zig");
 pub const invariance = @import("invariance.zig");
+pub const unroll = @import("unroll.zig");
 
 /// The most ids a module may use. A back end carries its own bound
 /// because its tables are one word an id and it holds them on the heap,
@@ -345,8 +346,11 @@ pub const Copies = struct {
         copies.values[k] = copies.values[copies.count];
     }
 };
-/// How deep selections may be nested in each other's arms.
-pub const most_nesting = 8;
+/// How deep selections may be nested in each other's arms: eight of a
+/// program's own, and the 17 ifs complex_unroll nests the copies of a
+/// loop of `max_unroll_iterations` trips in, each copy in the arm of the
+/// if of the one before (`unroll`; since 1.296). Mesa sets no limit.
+pub const most_nesting = 8 + max_unroll_iterations + 1;
 /// One for each float a step answers.
 pub const most_slots = 4 * most_steps;
 /// Instructions chosen, before they are words.
@@ -1537,6 +1541,11 @@ pub fn isBool(work: *const Work, at: u16) bool {
         .system => each.at == @intFromEnum(SystemValue.front_face) or each.at == @intFromEnum(SystemValue.helper_invocation),
         .select => isBool(work, each.b),
         .phi => isBool(work, each.a),
+        // A kept loop's phi of a bool variable, of what it held on the
+        // way in, and the phi past the loop of what its breaks left it
+        // (since 1.295).
+        .loop_phi => isBool(work, each.a),
+        .exit_phi => isBool(work, each.from[0]),
         else => false,
     };
 }
@@ -2924,6 +2933,14 @@ pub const Work = struct {
     /// they are gone (nir_opt_loop_unroll.c:1023-1026; since 1.293).
     unnested: u32 = 0,
     unroll_nested: CostlyLoops = .{},
+    /// A loop `planLoop` found complex_unroll's, which the words are
+    /// unrolled on for the walk again (`readUnrolled`); the loops they
+    /// were unrolled on, whose first copy's cost the walk measures; and
+    /// the header of one found over check_unrolling_restrictions' cost
+    /// so, which the words are read again with kept (since 1.296).
+    complex: Complex = .{},
+    unrolled: ComplexTrips = .{},
+    complex_costly: u32 = 0,
 
     pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler, texel_pointer };
 
@@ -3060,7 +3077,7 @@ pub fn compileVertexVir(work: *Work, words: []const u32, specialization: Special
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
     const inlined = try functions.inlined(words, calls.allocator(), most_ids);
-    try readStage(work, inlined, specialization, .vertex, key, .{}, key.robust, try invariance.propagated(inlined, calls.allocator(), most_ids) orelse .{});
+    try readUnrolled(work, inlined, calls.allocator(), specialization, .vertex, key, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -3081,7 +3098,7 @@ pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specia
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
     const inlined = try functions.inlined(words, calls.allocator(), most_ids);
-    try readStage(work, inlined, specialization, .gl_compute, .{}, .{}, key.robust, try invariance.propagated(inlined, calls.allocator(), most_ids) orelse .{});
+    try readUnrolled(work, inlined, calls.allocator(), specialization, .gl_compute, .{}, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -3099,9 +3116,64 @@ pub fn compileVir(work: *Work, words: []const u32, specialization: Specializatio
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
     const inlined = try functions.inlined(words, calls.allocator(), most_ids);
-    const found = try invariance.propagated(inlined, calls.allocator(), most_ids) orelse invariance.Invariance{};
-    try readStage(work, inlined, specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust, found);
+    try readUnrolled(work, inlined, calls.allocator(), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust);
     return compileRead(work, allocator, compiler, key);
+}
+
+/// `readStage` on a module's inlined words, and nir_propagate_invariant's
+/// findings of them (vk_nir.c:347, `invariance`; since 1.289). A loop the
+/// walk finds complex_unroll's (`Work.complex`) is unrolled on the words
+/// (`unroll`), which are read again, with invariance found of them again;
+/// one whose first copy is then found over the cost is kept, the words
+/// read again without it unrolled (since 1.296). Each loop is unrolled
+/// once, of `ComplexTrips.most_complex` at most.
+fn readUnrolled(work: *Work, inlined: []const u32, allocator: std.mem.Allocator, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) (Error || std.mem.Allocator.Error)!void {
+    var words = inlined;
+    var found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
+    var unrolled: ComplexTrips = .{};
+    var runs: [ComplexTrips.most_complex]u32 = undefined;
+    var kept: CostlyLoops = .{};
+    while (true) {
+        readStage(work, words, specialization, stage, key, tiles, robust, found, unrolled, kept) catch |err| {
+            if (err != Error.Branches) return err;
+            const complex = work.complex;
+            if (work.complex_costly != 0 and kept.add(work.complex_costly)) {
+                // Kept: the words again, of the loops unrolled before it
+                // but that one.
+                var left: ComplexTrips = .{};
+                var left_runs: [ComplexTrips.most_complex]u32 = undefined;
+                words = inlined;
+                for (0..unrolled.count) |k| {
+                    if (unrolled.first[k] == work.complex_costly) continue;
+                    const made = unroll.unrolled(words, allocator, unrolled.first[k], runs[k], most_ids) catch |failed| return if (failed == error.OutOfMemory) error.OutOfMemory else err;
+                    words = made.words;
+                    left.first[left.count] = unrolled.first[k];
+                    left.measure_from[left.count] = made.from;
+                    left.measure_to[left.count] = made.to;
+                    left.trips[left.count] = unrolled.trips[k];
+                    left.force[left.count] = unrolled.force[k];
+                    left_runs[left.count] = runs[k];
+                    left.count += 1;
+                }
+                unrolled = left;
+                runs = left_runs;
+            } else if (complex.header != 0 and !unrolled.has(complex.header) and !kept.has(complex.header) and unrolled.count < ComplexTrips.most_complex) {
+                const made = unroll.unrolled(words, allocator, complex.header, complex.runs, most_ids) catch |failed| return if (failed == error.OutOfMemory) error.OutOfMemory else err;
+                words = made.words;
+                const k = unrolled.count;
+                unrolled.first[k] = complex.header;
+                unrolled.measure_from[k] = made.from;
+                unrolled.measure_to[k] = made.to;
+                unrolled.trips[k] = complex.runs - 1;
+                unrolled.force[k] = complex.force;
+                runs[k] = complex.runs;
+                unrolled.count += 1;
+            } else return err;
+            found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
+            continue;
+        };
+        return;
+    }
 }
 
 /// The program a subpass of no colour draws with where the pipeline
@@ -3368,7 +3440,7 @@ const Units = struct {
 /// The words looked at against the profile and read into `work`: what
 /// `compile` and `compileVir` share.
 fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Error!void {
-    return readStage(work, words, .{}, .fragment, .{}, tiles, robust, .{});
+    return readStage(work, words, .{}, .fragment, .{}, tiles, robust, .{}, .{}, .{});
 }
 
 /// The words of a program of `stage`, read into `work`; a vertex program
@@ -3377,18 +3449,20 @@ fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Err
 /// the samples `tiles` says (since 1.238); its buffers' accesses held to
 /// their ranges where `robust` says so (since 1.255); its specialization
 /// constants of the values `specialization` gives them (since 1.274).
-fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust, found: invariance.Invariance) Error!void {
+fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust, found: invariance.Invariance, unrolled: ComplexTrips, kept: CostlyLoops) Error!void {
     // The variables found to live in scratch so far, each a walk of its
     // own (since 1.177).
     var scratch: Scratch = .{};
     // The loops found over the cost the walk unrolls to, kept loops in
-    // the walk again (`checkLoopCost`; since 1.291).
-    var costly: CostlyLoops = .{};
+    // the walk again (`checkLoopCost`; since 1.291); and the loops
+    // complex_unroll's cost keeps, which `readUnrolled` found so (since
+    // 1.296).
+    var costly: CostlyLoops = kept;
     // The loops kept for the loops in them alone, each of which the walk
     // unrolled, unrolled in the walk again (since 1.293).
     var unnested: CostlyLoops = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization, .invariance = found, .keep_costly = costly, .unroll_nested = unnested };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization, .invariance = found, .keep_costly = costly, .unroll_nested = unnested, .unrolled = unrolled };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -3558,6 +3632,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             if (depth > 0) {
                 const outer = &nest[depth - 1];
                 outer.lone = inner.no == inner.merge or inner.quiet_no;
+                outer.inner_empty = inner.yes == inner.merge or (inner.quiet_yes and !inner.constant_yes and !inner.killed);
                 // One on a known bool is no selection by the time
                 // nir_opt_collapse_if looks (nir_to_vir.c:2264-2279): its
                 // arm taken is work in the outer arm (since 1.273).
@@ -4519,6 +4594,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     continue;
                 }
                 label = id;
+                // The first copy of a loop unrolled on the words, its
+                // cost measured (since 1.296).
+                try ComplexTrips.reached(work, id);
                 switch (flow) {
                     .body => {
                         // The function's first block; any other is a
@@ -4612,13 +4690,19 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // either (since 1.159). Where the inner selection
                         // or the outer has a false arm that leaves nothing
                         // in NIR, whether NIR's block is empty is not known
-                        // here, and the shape is refused as before.
+                        // here, and the shape is refused as before; but
+                        // for an inner one whose true arm is empty too,
+                        // which the collapse does not take (:426-428) and
+                        // nir_opt_peephole_select flattens, as it does
+                        // what vtn's loop around a case that breaks before
+                        // its end leaves (since 1.295).
                         const no_else = selection.no == selection.merge or selection.quiet_no;
                         // nir_opt_dead_cf has taken one on a known bool out
                         // before (nir_to_vir.c:2264-2279; since 1.273).
                         if (selection.known == null and selection.collapses and no_else and !selection.kept_first) {
-                            if (selection.held.iand == none) return Error.Branches;
-                            selection.collapsed = try collapseOf(work, selection, level, reader);
+                            if (selection.held.iand != none) {
+                                selection.collapsed = try collapseOf(work, selection, level, reader);
+                            } else if (!selection.inner_empty) return Error.Branches;
                         }
                         // A discard nested in an arm is terminate_if of
                         // the iand, which only the collapse makes.
@@ -4982,7 +5066,12 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     .from = entry_steps,
                     .depth = depth,
                 };
-                try planLoop(work, reader.words, loop, operands[1], &entry_values);
+                planLoop(work, reader.words, loop, operands[1], &entry_values) catch |err| {
+                    // complex_unroll's: the words unrolled on, and read
+                    // again (since 1.296).
+                    if (loop.complex) work.complex = .{ .header = label, .runs = loop.continues, .force = loop.force };
+                    return err;
+                };
                 loop.active = true;
                 two_ways = false;
             },
@@ -6581,6 +6670,12 @@ const Loop = struct {
     /// it steps (since 1.293).
     has_inner: bool = false,
     inner_steps: bool = false,
+    /// `planLoop` found it complex_unroll's: a for or a while loop of a
+    /// trip count with one more way out, a break that ends an arm of an
+    /// if at the top level of its body; or that, with a loop in it, which
+    /// process_loops unrolls first (since 1.296).
+    complex: bool = false,
+    complex_waits: bool = false,
 };
 
 /// A kept loop's header phi, whose way back is set where the body ends
@@ -6997,6 +7092,11 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     var heading = false;
     var place: u16 = 0;
     var label = loop.header;
+    // A break that ends an arm of a selection at the top level, or is its
+    // branch: a second terminator, of the condition of that selection
+    // (since 1.296).
+    var top_condition: u16 = 0;
+    var second: ?u16 = null;
     // The loops in it, and the variables they store into (since 1.293).
     var inner: InnerLoops = .{};
     var inner_stored: [most_locals]bool = @splat(false);
@@ -7040,11 +7140,19 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             .branch_conditional => {
                 if (heading) {
                     // A selection's: neither way may leave the loop or
-                    // go to its continue target but through its merge.
+                    // go to its continue target but through its merge;
+                    // but for a break of one at the top level (since
+                    // 1.296).
                     heading = false;
                     if (operands.len < 3) return Error.Body;
+                    if (open == 1) top_condition = try idOf(operands[0]);
                     for (operands[1..3]) |to| {
-                        if (to == loop.merge or to == loop.header) return Error.Branches;
+                        if (to == loop.merge) {
+                            if (open != 1 or second != null or in_inner) return Error.Branches;
+                            second = top_condition;
+                            continue;
+                        }
+                        if (to == loop.header) return Error.Branches;
                         if (to == continue_target and merges[open - 1] != continue_target) return Error.Branches;
                     }
                     continue;
@@ -7077,7 +7185,10 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     back_edges += 1;
                     back_from = label;
                 } else if (to == loop.merge) {
-                    return Error.Branches;
+                    // The end of an arm of a selection at the top level
+                    // (since 1.296).
+                    if (open != 1 or second != null or in_inner) return Error.Branches;
+                    second = top_condition;
                 } else if (to == continue_target and open != 0 and merges[open - 1] != continue_target) {
                     return Error.Branches;
                 }
@@ -7267,6 +7378,35 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     const straight = !selection_before;
     const last = (if (test_branch.yes == loop.merge) test_branch.no else test_branch.yes) == loop.header;
     const test_of = Test{ .cmp = shape.cmp, .limit = limit, .limit_rhs = limit_rhs, .invert = invert, .on_def = true };
+    // The second terminator's test: one of a phi is no trivial loop if,
+    // and the loop complex (find_loop_terminators, nir_loop_analyze.c:
+    // 369-372); one of an induction variable and a constant has a trip
+    // count of its own, which find_trip_count counts (:1141-1366), the
+    // loop simple_unroll's with the if in each copy: refused. A
+    // variable's is a phi where the loop stores into it, as
+    // nir_lower_vars_to_ssa leaves it, and the value it came in with
+    // where it does not (since 1.296).
+    if (second) |condition| {
+        var at_second = resolved(defined, condition);
+        if (at_second & local_bit == 0 and defined[at_second].op == .logical_not) at_second = resolved(defined, defined[at_second].a);
+        if (at_second & local_bit != 0) {
+            const local = at_second & ~local_bit;
+            if (stored[local] != 0 or in_arm[local] or inner_stored[local]) return Error.Branches;
+        } else if (defined[at_second].op == .phi) {
+            return Error.Branches;
+        } else if (comparedOf(defined[at_second].op) != null) {
+            const both = [2]u16{ defined[at_second].a, defined[at_second].b };
+            for (both, 0..) |side, k| {
+                if (side == 0 or both[1 - k] == 0) continue;
+                const value = resolved(defined, side);
+                const other = resolved(defined, both[1 - k]);
+                const counted = for (candidates[0..count]) |candidate| {
+                    if (candidate.induction != null and (value == candidate.basis or value == candidate.back)) break true;
+                } else false;
+                if (counted and other & local_bit == 0 and defined[other].op == .nop and constantBits(work, other) != null) return Error.Branches;
+            }
+        }
+    }
     if (straight and !last and !ind.on_def and update_order > test_branch.order) {
         // A for or a while loop: its first test peeled, constant here,
         // and the loop in do-while form, the test of the update def. One
@@ -7281,6 +7421,10 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
         }
         loop.trips = tripCount(test_of, induction) orelse return Error.Branches;
         loop.continues = loop.trips + 1;
+    } else if (second != null) {
+        // A do-while loop's or one of no peel: which terminator is the
+        // second turns on what nir_opt_loop peels, not done here.
+        return Error.Branches;
     } else if (last and ind.on_def) {
         // A do-while loop, its test the last of it. One whose header has
         // a phi of a constant way back, or that asks to be unrolled, is
@@ -7298,6 +7442,20 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
         return Error.Branches;
     }
     if (loop.continues > most_steps) return Error.Steps;
+    // complex_unroll's: `readUnrolled` unrolls it on the words (since
+    // 1.296). With a loop in it, process_loops unrolls it only in a pass
+    // after the one that unrolled the loops in it (has_nested_loop,
+    // nir_opt_loop_unroll.c:1112-1114, :1157): `keptPlanOf` keeps it for
+    // them, and once the walk finds it keeps none (`Work.unnested`), or
+    // a loop in it was unrolled on the words, it is unrolled.
+    if (second != null) {
+        if (loop.has_inner and !work.unroll_nested.has(loop.header)) {
+            loop.complex_waits = true;
+            return Error.Branches;
+        }
+        loop.complex = true;
+        return Error.Branches;
+    }
 }
 
 /// A loop Mesa keeps a nir_loop, which `read` reads once (since 1.291):
@@ -7365,7 +7523,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
         // one it would unroll, or whose count waits on a loop in it; one
         // of no count is kept whatever is in it (since 1.293).
         const counted = if (planLoop(work, words, &trial, plan.continue_target, entry)) |_| true else |err| if (err != Error.Branches) return null else false;
-        const waits = if (counted) trial.trips > 1 else trial.inner_steps;
+        const waits = if (counted) trial.trips > 1 else trial.inner_steps or trial.complex_waits;
         if (trial.has_inner and !work.unroll_nested.has(header) and waits) {
             plan.nested = true;
             any = true;
@@ -7526,7 +7684,8 @@ fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: 
                 else
                     null;
                 if (local) |each| {
-                    if (work.local_bool[each]) return false;
+                    // A bool's too, ~0 or 0 as any value, its phis
+                    // `isBool`'s (since 1.295; refused before).
                     plan.stored.set(each);
                     stores.count[each] +|= 1;
                     stores.value[each] = idOf(operands[1]) catch 0;
@@ -8082,7 +8241,8 @@ fn closeLoop(work: *Work, loop: *Loop, named: std.StaticBitSet(most_locals)) Err
 /// A phi of a kept loop's merge block, of what its breaks brought: the
 /// one value they agree on (since 1.291), or a phi of each float of
 /// values that differ, each break's by the block it leaves from (since
-/// 1.292). Of bools that differ, not yet.
+/// 1.292), of bools too, ~0 and 0 as nir_lower_bool_to_int32 makes them
+/// (since 1.295).
 fn exitPhiOf(work: *Work, operands: []const u32) Error!void {
     if (operands.len < 4 or operands.len % 2 != 0) return Error.Branches;
     const type_id = try idOf(operands[0]);
@@ -8101,14 +8261,14 @@ fn exitPhiOf(work: *Work, operands: []const u32) Error!void {
         work.step_of[try idOf(operands[1])] = value;
         return;
     }
-    if (boolean or work.closed_exits > most_exits or operands.len / 2 - 1 != work.closed_exits) return Error.Branches;
+    if (work.closed_exits > most_exits or operands.len / 2 - 1 != work.closed_exits) return Error.Branches;
     var brought: [most_exits]u16 = undefined;
     for (0..work.closed_exits) |exit| {
         at = 2;
         const found = while (at < operands.len) : (at += 2) {
             if (operands[at + 1] == work.closed_label[exit]) break operands[at];
         } else return Error.Branches;
-        brought[exit] = try operand(work, found, kind);
+        brought[exit] = if (boolean) try boolOf(work, found) else try operand(work, found, kind);
     }
     var made = Step{ .tag = .construct, .kind = kind };
     for (0..kind.parts()) |k| {
@@ -8215,6 +8375,51 @@ const CostlyLoops = struct {
     }
 };
 
+/// A loop complex_unroll takes (process_loops, nir_opt_loop_unroll.c:
+/// 1119-1148), as `planLoop` finds it: its header, the copies of its
+/// body, its trip count and one more, and whether it asks to be
+/// unrolled, which check_unrolling_restrictions then lets past its cost
+/// (:901-902; since 1.296).
+const Complex = struct { header: u32 = 0, runs: u32 = 0, force: bool = false };
+
+/// The loops `unroll` unrolled on the words, each by its header, the
+/// labels a trip's cost is measured between (`unroll.Unrolled`), its trip
+/// count and whether it asks to be unrolled; and the step the walk was at
+/// where it read the first label (since 1.296).
+const ComplexTrips = struct {
+    first: [most_complex]u32 = @splat(0),
+    measure_from: [most_complex]u32 = @splat(0),
+    measure_to: [most_complex]u32 = @splat(0),
+    trips: [most_complex]u32 = @splat(0),
+    force: [most_complex]bool = @splat(false),
+    from: [most_complex]u16 = @splat(0),
+    count: u32 = 0,
+
+    const most_complex = 8;
+
+    fn has(trips: *const ComplexTrips, header: u32) bool {
+        for (trips.first[0..trips.count]) |each| if (each == header) return true;
+        return false;
+    }
+
+    /// Where the walk reads a block's label: a trip's cost, once it
+    /// reads the second label, measured as `checkLoopCost` measures a trip
+    /// of a loop it unrolls. Over check_unrolling_restrictions' (:924-928),
+    /// process_loops keeps the loop (:1116-1117): the loop's header is
+    /// noted for the words to be read again with it kept.
+    fn reached(work: *Work, label: u32) Error!void {
+        const trips = &work.unrolled;
+        for (0..trips.count) |k| {
+            if (label == trips.measure_from[k]) trips.from[k] = @intCast(work.step_count);
+            if (label != trips.measure_to[k] or trips.force[k]) continue;
+            if (loopCost(work, trips.from[k], @intCast(work.step_count)) * trips.trips[k] > max_unroll_iterations * loop_unroll_limit) {
+                work.complex_costly = trips.first[k];
+                return Error.Branches;
+            }
+        }
+    }
+};
+
 /// A header phi's value for this trip: on the way in, the value of the
 /// block the walk came from; on the way back, the other.
 fn loopPhiOf(work: *Work, operands: []const u32, from: u32, back: bool) Error!Settled {
@@ -8271,6 +8476,10 @@ const Selection = struct {
     lone: bool = false,
     collapses: bool = false,
     quiet_no: bool = false,
+    /// Whether the true arm of the last selection nested in it is a block
+    /// NIR has empty: none, or nothing NIR keeps and no constant stored,
+    /// whose load_const would be there (since 1.295).
+    inner_empty: bool = false,
     /// Its SelectionControl, which sets the limit it is flattened under
     /// (since 1.159).
     control: u32 = 0,
@@ -22209,7 +22418,7 @@ test "a pixel dropped in the arm taken of a selection on a known bool is dropped
 /// `words` read as a fragment program, specialized as `specialization`
 /// says.
 fn readSpecialized(work: *Work, words: []const u32, specialization: Specialization) Error!void {
-    return readStage(work, words, specialization, .fragment, .{}, .{}, .{}, .{});
+    return readStage(work, words, specialization, .fragment, .{}, .{}, .{}, .{}, .{}, .{});
 }
 
 /// The specialization `reference.assembled_spec_ops` is read with: an
@@ -23095,12 +23304,10 @@ const recursive_call = [_]u32{
     0x000200FE, 0x00000010, 0x00010038,
 };
 
-test "a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+test "a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+    // A return in a loop of four trips, refused until 1.296, is
+    // complex_unroll's (`glslc_return_in_loop_twin_o0`).
     var work: Work = .{};
-    // nir_lower_returns makes the return a break (nir_lower_returns.c:
-    // 216-222), which the walk refuses as every break.
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_return_in_loop));
-    work = .{};
     try expectRefusal(Error.Discards, throughMesa(&work, &reference.glslc_discarding_calls));
     work = .{};
     try expectRefusal(Error.Branches, throughMesa(&work, &reference.assembled_header_call));
@@ -23187,49 +23394,140 @@ test "a default that falls into a case is emitted right before it, a case that f
     for (0..8) |column| {
         for (0..8) |row| {
             const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
-            var c = [4]f32{ 0, 0, 0, 1 };
-            switch (column & 3) {
-                1 => c[0] = 0.5,
-                2 => c[2] = 0.5,
-                else => {
-                    c[1] = 0.25;
-                    c[2] = 0.5;
-                },
-            }
-            switch (row & 3) {
-                0 => if (column == 7) {
-                    c[1] += 0.5;
-                },
-                3 => {
-                    c[3] = 0.75;
-                    c[0] += 0.125;
-                },
-                else => c[0] += 0.125,
-            }
-            const picked: f32 = switch (column + row) {
-                0 => 0.125,
-                2, 5 => 0.375,
-                else => 0.625,
-            };
-            c[1] += picked * 0.25;
-            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(fallsColour(@intCast(column), @intCast(row)), evaluatedOf(&work, work.stored[0], color, 0));
         }
     }
 }
 
-test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, is refused; a switch in a loop is not since 1.294" {
-    // needs_nloop (vtn_structured_cfg.c:868-876): a loop with a break,
-    // which the walk refuses as every break (since 1.279).
+/// What `glslc_switch_falls` writes at the cell (column, row), as GLSL
+/// says: its switches' cases falling through, and its helper's returns.
+fn fallsColour(column: u32, row: u32) [4]f32 {
+    var c = [4]f32{ 0, 0, 0, 1 };
+    switch (column & 3) {
+        1 => c[0] = 0.5,
+        2 => c[2] = 0.5,
+        else => {
+            c[1] = 0.25;
+            c[2] = 0.5;
+        },
+    }
+    switch (row & 3) {
+        0 => if (column == 7) {
+            c[1] += 0.5;
+        },
+        3 => {
+            c[3] = 0.75;
+            c[0] += 0.125;
+        },
+        else => c[0] += 0.125,
+    }
+    const picked: f32 = switch (column + row) {
+        0 => 0.125,
+        2, 5 => 0.375,
+        else => 0.625,
+    };
+    c[1] += picked * 0.25;
+    return c;
+}
+
+test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, comes to what GLSL says once nir_opt_loop takes that loop away (since 1.295; refused before); a switch in a loop is unrolled since 1.294" {
+    // needs_nloop (vtn_structured_cfg.c:869-876): a loop of one trip, its
+    // breaks moved into arms (opt_loop_last_block, opt_loop_merge_break_
+    // continue; nir_opt_loop.c:208-299, :69-98), the loop then a block
+    // and taken away.
     var work: Work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_merged_returns));
-    work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break));
+    var mid_twin: Work = .{};
+    try expectSameCode(try throughMesa(&mid_twin, &reference.glslc_switch_mid_break_twin_o0), try throughMesa(&work, &reference.glslc_switch_mid_break));
+    var merged: Work = .{};
+    _ = try throughMesa(&merged, &reference.glslc_switch_merged_returns);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop) + stepsOf(&merged, .begin_loop));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var c: [4]f32 = @splat(0.25);
+            if (column != 3) {
+                c[0] = 0.5;
+            } else if (row <= 2) c[1] = 0.75;
+            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(fallsColour(@intCast(column), @intCast(row)), evaluatedOf(&merged, merged.stored[0], color, 0));
+        }
+    }
     // A loop of three trips: process_loops' three copies, each case an
     // if on a constant, as the copies written out make them.
     work = .{};
     var twin: Work = .{};
     try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loop_unrolled_twin), try throughMesa(&work, &reference.glslc_switch_in_loop));
     try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+}
+
+test "a case that breaks before its end comes to what GLSL says where it falls into the next, where its last if breaks in both arms and where it breaks in an if in an if; where it returns too it is refused, and the shapes of nested ifs the walk refuses are made all the same (since 1.295)" {
+    // opt_loop_last_block's walk and is_block_singular, and
+    // opt_loop_merge_break_continue (nir_opt_loop.c:208-299, :69-98).
+    var falls: Work = .{};
+    _ = try throughMesa(&falls, &reference.glslc_switch_mid_break_falls_o0);
+    var both: Work = .{};
+    _ = try throughMesa(&both, &reference.glslc_switch_mid_break_both_o0);
+    var nested: Work = .{};
+    _ = try throughMesa(&nested, &reference.glslc_switch_mid_break_nested_o0);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&falls, .begin_loop) + stepsOf(&both, .begin_loop) + stepsOf(&nested, .begin_loop));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var a: [4]f32 = @splat(0.25);
+            var c: [4]f32 = @splat(0.25);
+            var d: [4]f32 = @splat(0.25);
+            switch (column) {
+                3 => {
+                    if (row <= 2) {
+                        a[1] = 0.75;
+                        a[2] = 0.5;
+                    }
+                    if (row > 2) {
+                        c[2] = @as(f32, @floatFromInt(row)) * 0.125;
+                    } else c[1] = 3.0 * 0.0625;
+                    if (row > 1 and row <= 4) d[1] = 0.75;
+                },
+                4 => {
+                    a[2] = 0.5;
+                    c[0] = 0.5;
+                    d[0] = 0.5;
+                },
+                else => {
+                    a[0] = 0.5;
+                    c[0] = 0.5;
+                    d[0] = 0.5;
+                },
+            }
+            try testing.expectEqual(a, evaluatedOf(&falls, falls.stored[0], color, 0));
+            try testing.expectEqual(c, evaluatedOf(&both, both.stored[0], color, 0));
+            try testing.expectEqual(d, evaluatedOf(&nested, nested.stored[0], color, 0));
+        }
+    }
+    // vtn's loop of the case with a return in it, which nir_lower_returns
+    // breaks on its flag: refused.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break_return_o0));
+    // An if in an if whose arms both break, with code past the outer one;
+    // and at -O, the outer if's merge block empty but for the phi it
+    // feeds: no break left, the cases' ifs alone; then the walk refuses
+    // the nested ifs.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const shapes = [_][]const u32{ &reference.glslc_switch_mid_break_both_nested_o0, &reference.glslc_switch_mid_break_empty_block };
+    for (shapes) |shape| {
+        const words = try functions.inlined(shape, arena.allocator(), most_ids);
+        var reader = spirv.Reader.of(words);
+        var loops: usize = 0;
+        var switches: usize = 0;
+        while (try reader.next()) |each| switch (each.op) {
+            .loop_merge => loops += 1,
+            .switch_on => switches += 1,
+            else => {},
+        };
+        try testing.expectEqual(@as(usize, 0), loops + switches);
+        work = .{};
+        try expectFailure(Error.Branches, throughMesa(&work, shape));
+    }
 }
 
 test "a Private variable is the entry point's own, as nir_lower_global_vars_to_local makes it, its initializer stored at its top: glslc's store at main's top compiles to the code of an initializer, and both come to what glslc -O's Function variables do" {
@@ -31504,14 +31802,13 @@ test "a loop is unrolled to 16 trips and a cost of 16 * 26, more where its LoopC
     try testing.expectEqual(@as(u32, 1), work.keep_costly.count);
 }
 
-test "a loop to a push constant is kept, one left by a break is refused, and one in another is unrolled with it" {
-    // No trip count: a loop kept, ntq_emit_loop's (since 1.291). A second
-    // terminator: what only complex_unroll would take.
+test "a loop to a push constant is kept, and one in another is unrolled with it" {
+    // No trip count: a loop kept, ntq_emit_loop's (since 1.291). One left
+    // by a break, refused until 1.296, is complex_unroll's
+    // (`glslc_broken_twin_o0`).
     var work: Work = .{};
     _ = try throughMesa(&work, &reference.glslc_bounded);
     try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_broken));
     // A loop in a loop, both of two passes: process_loops unrolls the
     // inner one, and the outer, whose trip count is 1 once its first test
     // is peeled, whatever is in it (breaks_after_first_iteration,
@@ -31522,6 +31819,162 @@ test "a loop to a push constant is kept, one left by a break is refused, and one
     try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
     try testing.expectEqual(@as(u32, 0), work.unroll_nested.count);
     try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+}
+
+test "complex_unroll's loops of a count with one more way out are the ifs it nests the copies in: a break, one the false arm of its if, a return, a value read past the loop, a break on a bool and loops in loops, each its twin's program to the word (since 1.296)" {
+    // complex_unroll_loop_body (nir_opt_loop_unroll.c:236-293): each copy
+    // in the other arm of the break's if in the copy before. The twins
+    // are written so, without -O; the loops with -O, and without where
+    // the module is another.
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_broken, &reference.glslc_broken_twin_o0 },
+        .{ &reference.assembled_broken_own_branch, &reference.glslc_broken_twin_o0 },
+        .{ &reference.glslc_return_in_loop, &reference.glslc_return_in_loop_twin_o0 },
+        .{ &reference.glslc_break_else, &reference.glslc_break_else_twin_o0 },
+        .{ &reference.glslc_break_else_o0, &reference.glslc_break_else_twin_o0 },
+        .{ &reference.glslc_found_o0, &reference.glslc_found_twin_o0 },
+        .{ &reference.glslc_break_on_bool, &reference.glslc_break_on_bool_twin_o0 },
+        .{ &reference.glslc_break_on_bool_o0, &reference.glslc_break_on_bool_twin_o0 },
+        .{ &reference.glslc_break_in_break, &reference.glslc_break_in_break_twin_o0 },
+        .{ &reference.glslc_break_in_break_o0, &reference.glslc_break_in_break_twin_o0 },
+        .{ &reference.glslc_simple_in_break, &reference.glslc_simple_in_break_twin_o0 },
+    };
+    for (pairs) |pair| {
+        var work: Work = .{};
+        const made = try throughMesa(&work, pair[0]);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        try testing.expect(work.unrolled.count > 0);
+        var twin: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[1]), made);
+    }
+}
+
+test "complex_unroll with -O: the merge block's phis of the value found and the sum come to the twin's values; a compute and a vertex program's loops are unrolled too (since 1.296)" {
+    var found: Work = .{};
+    _ = try throughMesa(&found, &reference.glslc_found);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&found, .begin_loop));
+    var twin: Work = .{};
+    _ = try throughMesa(&twin, &reference.glslc_found_twin_o0);
+    for (0..8) |column| {
+        for (0..4) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 4.0, (@as(f32, @floatFromInt(row)) + 0.61) / 4.0, 0.25, 0.75 };
+            try testing.expectEqual(evaluatedOf(&twin, twin.stored[0], color, 0), evaluatedOf(&found, found.stored[0], color, 0));
+        }
+    }
+    var compute: Work = .{};
+    _ = try computeThroughMesa(&compute, &reference.glslc_break_compute);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&compute, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), compute.unrolled.count);
+    var vertex: Work = .{};
+    _ = try vertexThroughMesa(&vertex, &reference.glslc_break_vertex, .{});
+    try testing.expectEqual(@as(usize, 0), stepsOf(&vertex, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), vertex.unrolled.count);
+}
+
+/// What FacetBoth 1.142's "shipped complex loops" computes, as its
+/// cores' half does (`complexLoopsOf` there): its loops as written.
+fn complexLoopsOf(c: [4]f32) [4]f32 {
+    const r: f32 = first: {
+        var i: i32 = 0;
+        while (i < 6) : (i += 1) {
+            if (c[0] < @as(f32, @floatFromInt(i)) * 0.125) break :first @as(f32, @floatFromInt(i)) * 0.0625;
+        }
+        break :first 0.75;
+    };
+    var g: f32 = 0;
+    var i: i32 = 0;
+    while (i < 5) : (i += 1) {
+        if (!(c[1] > @as(f32, @floatFromInt(i)) * 0.1875)) break;
+        g += 0.125;
+        if (c[0] > 0.5) g += 0.03125;
+    }
+    var b: f32 = -1.0;
+    var t: f32 = 0;
+    i = 0;
+    while (i < 6) : (i += 1) {
+        t += c[2] * 0.25;
+        if (t > 0.5) {
+            b = @as(f32, @floatFromInt(i)) * 0.125;
+            break;
+        }
+    }
+    if (b < 0) b = t;
+    var a: f32 = 0.25;
+    var j: i32 = 0;
+    while (j < 3) : (j += 1) {
+        if (c[2] > @as(f32, @floatFromInt(j)) * 0.375) break;
+        var k: i32 = 0;
+        while (k < 2) : (k += 1) {
+            if (c[0] + c[1] > @as(f32, @floatFromInt(k + j)) * 0.5) break;
+            a += 0.0625;
+        }
+        a += 0.03125;
+    }
+    return .{ r, g, b, a };
+}
+
+test "FacetBoth 1.142's complex loops: the V3D's program comes to what its cores' half does at each cell (since 1.296)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_complex_loops);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    // The helper's, the green's, the blue's, and the alpha's two.
+    try testing.expectEqual(@as(u32, 5), work.unrolled.count);
+    for (0..16) |column| {
+        for (0..16) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 16.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 16.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 };
+            try testing.expectEqual(complexLoopsOf(color), evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+}
+
+test "complex_unroll's loops over the cost, or asked not to be unrolled, are kept; asked to be, unrolled whatever the cost; three ways out, a break on the counter, a do-while's and one on a bool the loop stores are refused (since 1.296)" {
+    // check_unrolling_restrictions (nir_opt_loop_unroll.c:898-931): 7
+    // trips of 65 over 16 * 26, the first copy's cost measured, and the
+    // words read again without it unrolled.
+    var costly: Work = .{};
+    _ = try throughMesa(&costly, &reference.glslc_break_costly);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&costly, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), costly.unrolled.count);
+    try testing.expectEqual(@as(u32, 1), costly.keep_costly.count);
+    // 7 trips of 57 within it: unrolled.
+    var cheap: Work = .{};
+    _ = try throughMesa(&cheap, &reference.glslc_break_cheap);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&cheap, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), cheap.unrolled.count);
+    var forced: Work = .{};
+    _ = try throughMesa(&forced, &reference.glslc_break_costly_unroll);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&forced, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), forced.unrolled.count);
+    var dont: Work = .{};
+    _ = try throughMesa(&dont, &reference.glslc_break_dont_unroll);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&dont, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), dont.unrolled.count);
+    // A break in an if in an arm: no trivial loop if, the loop complex
+    // (find_loop_terminators, nir_loop_analyze.c:361-364) and kept.
+    var nested: Work = .{};
+    _ = try throughMesa(&nested, &reference.glslc_break_nested_if);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&nested, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), nested.unrolled.count);
+    // In a loop of two trips, unrolled with it, and in one of a push
+    // constant's count, kept: both unrolled on the words.
+    var in_loops: Work = .{};
+    _ = try throughMesa(&in_loops, &reference.glslc_break_in_loops);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&in_loops, .begin_loop));
+    try testing.expectEqual(@as(u32, 2), in_loops.unrolled.count);
+    // A precise sum: each copy's.
+    var precise: Work = .{};
+    _ = try throughMesa(&precise, &reference.glslc_break_precise);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&precise, .begin_loop));
+    // Three terminators (process_loops, :1123-1124); two of a trip count,
+    // which simple_unroll takes with the second's if in each copy; a
+    // do-while's, whose second terminator turns on what nir_opt_loop
+    // peels; a phi's, no trivial loop if (nir_loop_analyze.c:369-372).
+    for ([_][]const u32{ &reference.glslc_three_ways, &reference.glslc_break_on_counter, &reference.glslc_break_do_while, &reference.glslc_break_on_stored, &reference.glslc_break_on_stored_o0, &reference.glslc_break_on_arm_stored_o0 }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
 }
 
 test "kept loops of 1.291: a do-while, a break in an arm, a continue and a uniform buffer's count, beside a switch and in a function, each one loop left on all lanes" {
@@ -32079,13 +32532,11 @@ test "kept in 1.292: phis past a uniform loop, a continue's divergent arm in a u
     try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
 }
 
-test "refused in 1.292: a test of a logical and, a bool the breaks leave different, a phi past a loop of more than four breaks, and an unsigned count from a varying" {
+test "refused in 1.292: a test of a logical and, a phi past a loop of more than four breaks, and an unsigned count from a varying (a bool the breaks leave different is kept since 1.295)" {
     var work: Work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_unsigned_start));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_logical_test));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_bool_exit));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_five_exits));
 }
@@ -32769,25 +33220,12 @@ test "a phi past a loop reads each break's float where a rule put another step i
     try expectSameCode(try throughMesa(&twin, &reference.glslc_loop_break_after_select_o0), try throughMesa(&work, &reference.assembled_switch_case_break));
 }
 
-test "refused in 1.294: a case falling into the next in a kept loop, a return or a break before a case's end in a loop, a switch whose merge block no case reaches, and a continue in an if in a case" {
-    // vtn's fallthrough variable, a bool stored in a kept loop
-    // (vtn_structured_cfg.c:1708-1709).
-    var work: Work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_loop_falls_o0));
-    // spirv-opt's merge-return: a switch of a default alone, a loop
-    // break and a bool phi past the loop; and needs_nloop's loop
-    // (:868-876). 1.295's.
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_loop));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_loop_o0));
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break_in_loop_o0));
+test "refused in 1.294: a switch whose merge block no case reaches, and a continue in an if in a case (a case falling into the next in a kept loop, and a return or a break before a case's end in a loop, are kept since 1.295)" {
     // A switch each case of which continues: its merge block
     // OpUnreachable, or a block no case reaches, which vtn never reads.
     // With one case breaking, the walk would take the two jumps; the
     // merge block is what is refused.
-    work = .{};
+    var work: Work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_all_continue_o0));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_merge));
@@ -32819,6 +33257,156 @@ test "refused in 1.294: a case falling into the next in a kept loop, a return or
     try testing.expectEqual(@as(usize, 2), continues);
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_jump_continue));
+}
+
+test "a return in a kept loop is the flag set and a break of the loop, and what follows the loop an if on the flag, as nir_lower_returns makes them: in main, in a helper through its return variable, in a case of a switch in a loop and in an if there; spirv-opt's merge-return at -O comes to the same (since 1.295)" {
+    // lower_returns_in_block in a loop, predicate_following
+    // (nir_lower_returns.c:216-223, :48-80), each twin written with a flag
+    // and a break.
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_return_in_kept_loop_twin_o0, &reference.glslc_return_in_kept_loop_o0 },
+        .{ &reference.glslc_return_in_kept_loop_twin_o0, &reference.glslc_return_in_kept_loop },
+        .{ &reference.glslc_helper_return_in_kept_loop_twin_o0, &reference.glslc_helper_return_in_kept_loop_o0 },
+        .{ &reference.glslc_helper_return_in_kept_loop_twin_o0, &reference.glslc_helper_return_in_kept_loop },
+        .{ &reference.glslc_switch_if_return_in_loop_twin_o0, &reference.glslc_switch_if_return_in_loop_o0 },
+        .{ &reference.glslc_switch_return_in_loop_twin_o0, &reference.glslc_switch_return_in_loop_o0 },
+    };
+    for (pairs) |pair| {
+        var twin: Work = .{};
+        var work: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[0]), try throughMesa(&work, pair[1]));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    }
+    // spirv-opt's merge-return of a return in a case: a switch of a
+    // default alone around the loop, and a bool phi past it, ~0 or 0, on
+    // which the colour each break stored is chosen.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_switch_return_in_loop);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // Two compares' ~0 under their flags, and the break's.
+    try testing.expectEqual(@as(usize, 3), countOf(code, ", -1"));
+    // FacetBoth 1.141's "shipped loop returns": five loops kept.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_shipped_loop_returns_o0);
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .begin_loop));
+}
+
+test "a break out of a case before its end in a kept loop, vtn's loop of the case taken away; a case falling into the next there, vtn's fallthrough variable a bool of the loop's; and a bool the breaks leave different, carried past the loop (since 1.295)" {
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_mid_break_in_loop_twin_o0), try throughMesa(&work, &reference.glslc_switch_mid_break_in_loop_o0));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    twin = .{};
+    work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_falls_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_falls_o0));
+    // The hit, ~0 at the break and 0 where the count ends the loop, moved
+    // into the exit phi's float under the execute mask, and hit ? 1.0 :
+    // 0.0 its iand with 1.0's bits.
+    work = .{};
+    const code = try throughMesa(&work, &reference.glslc_divergent_bool_exit);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), countOf(code, ", -1"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "and rf"));
+}
+
+/// The breaks `breakOnFlag` makes in `words`: each an OpLoad, an
+/// OpSelectionMerge and an OpBranchConditional on that load to the merge
+/// block of a loop begun before it, otherwise to the selection's merge,
+/// in a block that is a loop's merge block itself; how many of those
+/// selections' merges head a loop; and the branches to one of them from
+/// ahead of it but the break's, which go past the break (since 1.295).
+fn flagBreaksOf(words: []const u32) !struct { breaks: usize, to_headers: usize, past: usize } {
+    var merges: [16]u32 = undefined;
+    var merge_count: usize = 0;
+    var afters: [16]u32 = undefined;
+    var breaks: usize = 0;
+    var to_headers: usize = 0;
+    var label: u32 = 0;
+    var last: [2]?spirv.Instruction = .{ null, null };
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        switch (each.op) {
+            .label => label = each.operands()[0],
+            .loop_merge => {
+                merges[merge_count] = each.operands()[0];
+                merge_count += 1;
+                for (afters[0..breaks]) |after| {
+                    if (after == label) to_headers += 1;
+                }
+            },
+            .branch_conditional => if (last[0] != null and last[0].?.op == .load and last[1].?.op == .selection_merge) {
+                const operands = each.operands();
+                const loaded = last[0].?.operands()[1] == operands[0];
+                const merged = last[1].?.operands()[0] == operands[2];
+                const looped = std.mem.indexOfScalar(u32, merges[0..merge_count], label) != null;
+                if (loaded and merged and looped and std.mem.indexOfScalar(u32, merges[0..merge_count], operands[1]) != null) {
+                    afters[breaks] = operands[2];
+                    breaks += 1;
+                }
+            },
+            else => {},
+        }
+        last = .{ last[1], each };
+    }
+    // The branches to each selection's merge ahead of its label: the
+    // break's alone.
+    var past: usize = 0;
+    for (afters[0..breaks]) |after| {
+        var ahead: usize = 0;
+        var walk = spirv.Reader.of(words);
+        while (try walk.next()) |each| {
+            if (each.op == .label and each.operands()[0] == after) break;
+            const targets: []const u32 = switch (each.op) {
+                .branch => each.operands()[0..1],
+                .branch_conditional => each.operands()[1..3],
+                else => &.{},
+            };
+            if (std.mem.indexOfScalar(u32, targets, after) != null) ahead += 1;
+        }
+        past += ahead - 1;
+    }
+    return .{ .breaks = breaks, .to_headers = to_headers, .past = past };
+}
+
+test "a return in a loop in a kept loop breaks the inner one, and the outer one on the flag in a block of its own the inner one's breaks go to, ahead of its merge block, which may head a loop; in a loop in a case of a switch in a loop, past the inner loop in the case (since 1.295)" {
+    // predicate_following in a loop (nir_lower_returns.c:60-67).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const nested = try flagBreaksOf(try functions.inlined(&reference.glslc_return_in_nested_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), nested.breaks);
+    try testing.expectEqual(@as(usize, 0), nested.to_headers + nested.past);
+    const header = try flagBreaksOf(try functions.inlined(&reference.assembled_return_inner_merge_header, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), header.breaks);
+    try testing.expectEqual(@as(usize, 1), header.to_headers);
+    try testing.expectEqual(@as(usize, 0), header.past);
+    // Three loops: the middle one broken on the flag past the innermost,
+    // the outer past the middle.
+    const third = try flagBreaksOf(try functions.inlined(&reference.glslc_return_in_third_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 2), third.breaks);
+    try testing.expectEqual(@as(usize, 0), third.to_headers + third.past);
+    // The return in a case of a switch in the inner loop.
+    const in_case = try flagBreaksOf(try functions.inlined(&reference.glslc_switch_return_in_nested_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), in_case.breaks);
+    try testing.expectEqual(@as(usize, 0), in_case.to_headers + in_case.past);
+    // The loop in a case: the flag tested in its merge block.
+    const cased = try flagBreaksOf(try functions.inlined(&reference.glslc_switch_loop_return_in_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), cased.breaks);
+    try testing.expectEqual(@as(usize, 0), cased.to_headers + cased.past);
+}
+
+test "refused in 1.295: a kept loop with a loop in it that a return breaks, as one that a break leaves" {
+    // `loopScan`: a loop in a kept loop that breaks, its twin of a flag
+    // and breaks refused as well.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_return_in_nested_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_return_inner_merge_header));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_loop_return_in_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_nested_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_return_in_third_loop_o0));
 }
 
 test "calculate_iterations: a count Mesa's bias test finds no exit for, a loop peeled, and an ine of no step" {
@@ -34472,16 +35060,20 @@ test "through Mesa's back end, a robust store at a constant offset is held by it
 
 test "through Mesa's back end, a robust store in the deepest of the selections a program may nest is a branch one deeper" {
     // Eight selections, each kept a branch for its store, and each store
-    // a branch in its arm: the last nine deep, which the back end's
-    // branches hold one more than `most_nesting` for (since 1.255).
-    var loose: Work = .{};
-    const unkeyed = try computeThroughMesaKeyed(&loose, &reference.glslc_robust_deep, .{});
-    try testing.expectEqual(@as(usize, most_nesting), stepsOf(&loose, .begin_if));
-    try testing.expectEqual(@as(usize, most_nesting), countOf(unkeyed, "bu."));
-    var work: Work = .{};
-    const code = try computeThroughMesaKeyed(&work, &reference.glslc_robust_deep, .{ .robust = Robust.of(true) });
-    try testing.expectEqual(@as(usize, 2 * most_nesting), stepsOf(&work, .begin_if));
-    try testing.expectEqual(@as(usize, 2 * most_nesting), countOf(code, "bu."));
+    // a branch in its arm: the last nine deep (since 1.255). Since 1.296
+    // a program may nest 25 (`most_nesting`), the last store 26 deep,
+    // which the back end's branches hold one more than `most_nesting`
+    // for.
+    for ([_]struct { words: []const u32, deep: usize }{ .{ .words = &reference.glslc_robust_deep, .deep = 8 }, .{ .words = &reference.glslc_robust_deepest, .deep = most_nesting } }) |each| {
+        var loose: Work = .{};
+        const unkeyed = try computeThroughMesaKeyed(&loose, each.words, .{});
+        try testing.expectEqual(each.deep, stepsOf(&loose, .begin_if));
+        try testing.expectEqual(each.deep, countOf(unkeyed, "bu."));
+        var work: Work = .{};
+        const code = try computeThroughMesaKeyed(&work, each.words, .{ .robust = Robust.of(true) });
+        try testing.expectEqual(2 * each.deep, stepsOf(&work, .begin_if));
+        try testing.expectEqual(2 * each.deep, countOf(code, "bu."));
+    }
 }
 
 test "through Mesa's back end, a robust fragment program's uniform buffer reads and a robust vertex program's atomic are held to the ranges bound, and an atomic's value is 0 past it" {
