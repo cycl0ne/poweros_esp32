@@ -16,8 +16,11 @@
 //! holding each against the host tests' answers, reads decimal numbers
 //! longer than the 38 digits read the first time, and writes numbers
 //! that look random as few digits as read back - 20000 in radix 10, 300
-//! in each other radix - and reads them back as themselves; it prints a
-//! line for each that fails, a count, and the time each part took.
+//! in each other radix - and reads them back as themselves; then it
+//! writes whole numbers of 64 bits, signed and not, against known texts
+//! and against its own digit-by-digit writing - 300 in each radix. It
+//! prints a line for each that fails, a count, and the time each part
+//! took.
 //!
 //! The return code is 0, 10 when a check fails or NUMBER is no number,
 //! 20 when the library cannot be opened.
@@ -34,7 +37,7 @@ const timer = sdk.devices.timer;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Numeral";
-const VERSION_STRING = "\x00$VER: Numeral 1.0 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Numeral 1.1 (10.12.2026)\r\n";
 
 const template = "NUMBER,RADIX/K/N,DIGITS/K/N,PRECISION/S,FRACTION/S,EXPONENT/S,NOEXPONENT/S,CHECK/S";
 const arg_number = 0;
@@ -259,6 +262,78 @@ fn checkRoundTrips(run: *Run) void {
     }
 }
 
+const Whole = struct { value: u64, radix: u32, flags: u32, want: []const u8 };
+
+/// Whole numbers written, from the host tests.
+const whole_cases = [_]Whole{
+    .{ .value = 0, .radix = 10, .flags = 0, .want = "0" },
+    .{ .value = 35, .radix = 36, .flags = 0, .want = "z" },
+    .{ .value = 0xDEADBEEF, .radix = 16, .flags = 0, .want = "deadbeef" },
+    .{ .value = 0x100000000, .radix = 10, .flags = 0, .want = "4294967296" },
+    .{ .value = 0xFFFFFFFFFFFFFFFF, .radix = 10, .flags = 0, .want = "18446744073709551615" },
+    .{ .value = 0xFFFFFFFFFFFFFFFF, .radix = 10, .flags = numeral.NUMERALIF_SIGNED, .want = "-1" },
+    .{ .value = 0xFFFFFFFFFFFFFFFF, .radix = 36, .flags = 0, .want = "3w5e11264sgsf" },
+    .{ .value = 0x8000000000000000, .radix = 10, .flags = numeral.NUMERALIF_SIGNED, .want = "-9223372036854775808" },
+    .{ .value = 0x7FFFFFFFFFFFFFFF, .radix = 10, .flags = numeral.NUMERALIF_SIGNED, .want = "9223372036854775807" },
+    .{ .value = 0xFFFFFFFFFFFFFF01, .radix = 16, .flags = numeral.NUMERALIF_SIGNED, .want = "-ff" },
+    .{ .value = 9007199254740993, .radix = 10, .flags = 0, .want = "9007199254740993" },
+};
+
+/// `value`'s digits in `radix` the slow way, one 64-bit division each,
+/// into `run.other`; its NUL-ended start.
+fn slowWhole(run: *Run, value: u64, radix: u32, negative: bool) [*:0]const u8 {
+    var digits: [64]u8 = undefined;
+    var count: usize = 0;
+    var left = if (negative) 0 -% value else value;
+    while (true) {
+        const digit: u8 = @intCast(left % radix);
+        digits[count] = if (digit < 10) '0' + digit else 'a' + digit - 10;
+        count += 1;
+        left /= radix;
+        if (left == 0) break;
+    }
+    var at: usize = 0;
+    if (negative) {
+        run.other[0] = '-';
+        at = 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        run.other[at] = digits[count];
+        at += 1;
+    }
+    run.other[at] = 0;
+    return @ptrCast(&run.other);
+}
+
+fn checkWhole(run: *Run) void {
+    for (whole_cases) |case| {
+        _ = run.nb.FormatInteger(case.value, case.radix, case.flags, &run.text, run.text.len);
+        const text: [*:0]const u8 = @ptrCast(&run.text);
+        if (!run.check(same(text, case.want))) {
+            _ = Printf(run.dl, "%s: FAIL writing the whole 0x%016lx in radix %lu: %s\n", .{ COMMAND_NAME, case.value, @as(u64, case.radix), text });
+        }
+    }
+    var random: Random = .{ .state = 0x2545F4914F6CDD1D };
+    var radix: u32 = 2;
+    while (radix <= 36) : (radix += 1) {
+        var failed_here: u32 = 0;
+        for (0..300) |index| {
+            // Every width of number, not only the long ones; half signed.
+            const value = random.next() >> @intCast(index % 64);
+            const flags: u32 = if (index & 1 != 0) numeral.NUMERALIF_SIGNED else 0;
+            const negative = flags != 0 and value >> 63 != 0;
+            const length = run.nb.FormatInteger(value, radix, flags, &run.text, run.text.len);
+            const want = slowWhole(run, value, radix, negative);
+            const text: [*:0]const u8 = @ptrCast(&run.text);
+            if (!run.check(length == lengthOf(want) and same(text, want[0..lengthOf(want)]))) {
+                failed_here += 1;
+                if (failed_here <= 3) _ = Printf(run.dl, "%s: FAIL the whole 0x%016lx in radix %lu as \"%s\", not \"%s\"\n", .{ COMMAND_NAME, value, @as(u64, radix), text, want });
+            }
+        }
+    }
+}
+
 fn timed(run: *Run, comptime part: fn (*Run) void, what: [*:0]const u8) void {
     const passed = run.passed;
     const failed = run.failed;
@@ -273,6 +348,7 @@ fn checks(run: *Run) void {
     timed(run, checkRead, "texts read");
     timed(run, checkLong, "long numbers read");
     timed(run, checkRoundTrips, "numbers written and read back");
+    timed(run, checkWhole, "whole numbers written");
     _ = Printf(run.dl, "%s: %lu passed, %lu failed\n", .{ COMMAND_NAME, @as(u64, run.passed), @as(u64, run.failed) });
 }
 

@@ -17,6 +17,10 @@
 //! to the even one: an optional sign, digits with or without a point,
 //! and an exponent; `Infinity`; and with a radix of 0, `0x` before hex
 //! digits. The text needs no NUL; where the number ends is handed back.
+//!
+//! **A whole number** of 64 bits (`FormatInteger`) is written as its
+//! digits in any radix, with a `-` before it where `NUMERALIF_SIGNED`
+//! reads it as signed and it is below zero.
 
 pub const NUMERALNAME = "numeral.library";
 
@@ -60,3 +64,9 @@ pub const NUMERALPF_PREFIXES: u32 = 1 << 1;
 pub const NUMERALPF_LEGACYOCTAL: u32 = 1 << 2;
 /// `_` between two digits is passed over: `1_000_000`.
 pub const NUMERALPF_UNDERSCORES: u32 = 1 << 3;
+
+// --- how a whole number is written ------------------------------------------
+
+/// The value is a signed 64-bit number, written with a `-` where it is
+/// below zero; without it the value is unsigned.
+pub const NUMERALIF_SIGNED: u32 = 1 << 0;

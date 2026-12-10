@@ -13,6 +13,7 @@ const numeral_init = @import("numeral_init.zig");
 
 const FormatDouble = @import("format/formatdouble.zig").FormatDouble;
 const ParseDouble = @import("parse/parsedouble.zig").ParseDouble;
+const FormatInteger = @import("format/formatinteger.zig").FormatInteger;
 
 /// numeral.library's interface, as the SDK generates it from
 /// sdk/fd/numeral_lib.fd.
@@ -39,6 +40,7 @@ comptime {
 const contract_files = [_][]const u8{
     @embedFile("format/formatdouble.zig"),
     @embedFile("parse/parsedouble.zig"),
+    @embedFile("format/formatinteger.zig"),
 };
 
 fn lvoFormatDouble(base: *NumeralBase, value: f64, radix: u32, digits: u32, flags: u32, into: ?[*]u8, size: usize) callconv(.c) usize {
@@ -46,6 +48,9 @@ fn lvoFormatDouble(base: *NumeralBase, value: f64, radix: u32, digits: u32, flag
 }
 fn lvoParseDouble(base: *NumeralBase, text: [*]const u8, length: usize, radix: u32, flags: u32, used: ?*usize) callconv(.c) f64 {
     return ParseDouble(base, text, length, radix, flags, used);
+}
+fn lvoFormatInteger(base: *NumeralBase, value: u64, radix: u32, flags: u32, into: ?[*]u8, size: usize) callconv(.c) usize {
+    return FormatInteger(base, value, radix, flags, into, size);
 }
 
 /// The jump table, in slot order: the standard vectors, then one
@@ -57,6 +62,7 @@ pub const vectors = [_]*const anyopaque{
     vec(exec.libExtFunc),
     vec(lvoFormatDouble),
     vec(lvoParseDouble),
+    vec(lvoFormatInteger),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

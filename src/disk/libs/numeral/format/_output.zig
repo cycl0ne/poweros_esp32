@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Text written into a caller's buffer of a given size - as much as fits
 //! before a NUL - with every byte counted, fitted or not, so that
-//! `FormatDouble` answers the length the whole takes and a caller can
-//! ask with no buffer first; and the digits of a whole number put down
-//! from its top, a point among them.
+//! `FormatDouble` and `FormatInteger` answer the length the whole takes
+//! and a caller can ask with no buffer first; the digits of a large
+//! number put down from its top, a point among them; and those of a
+//! whole number of 64 bits.
 
 const _big = @import("../big/_big.zig");
 const _radix = @import("../radix/_radix.zig");
@@ -85,16 +86,43 @@ pub fn putDigits(out: *Output, big: *Big, radix: u32, count: u32, dot: u32, drop
     }
 }
 
-/// A whole number's digits in `radix`.
+/// A whole number's digits in `radix`, from the highest, no leading
+/// zeros. A power of two is taken apart by shifts; in another radix a
+/// limb's worth of digits is cut off the top by a 64-bit division while
+/// the number is past 32 bits - twice at the most - and the rest is
+/// worked in 32 bits.
 pub fn putWhole(out: *Output, whole: u64, radix: u32) void {
     var text: [64]u8 = undefined;
     var at: usize = text.len;
-    var left = whole;
-    while (true) {
-        at -= 1;
-        text[at] = _radix.characterOf(@intCast(left % radix));
-        left /= radix;
-        if (left == 0) break;
+    if (radix & (radix - 1) == 0) {
+        const radix_bits: u6 = @intCast(@ctz(radix));
+        var left = whole;
+        while (true) {
+            at -= 1;
+            text[at] = _radix.characterOf(@intCast(left & (radix - 1)));
+            left >>= radix_bits;
+            if (left == 0) break;
+        }
+    } else {
+        const per_limb = _radix.digits_per_limb[radix - 2];
+        const limb_base: u64 = _radix.limb_base[radix - 2];
+        var left = whole;
+        while (left > 0xFFFF_FFFF) {
+            var low: u32 = @intCast(left % limb_base);
+            left /= limb_base;
+            for (0..per_limb) |_| {
+                at -= 1;
+                text[at] = _radix.characterOf(low % radix);
+                low /= radix;
+            }
+        }
+        var small: u32 = @intCast(left);
+        while (true) {
+            at -= 1;
+            text[at] = _radix.characterOf(small % radix);
+            small /= radix;
+            if (small == 0) break;
+        }
     }
     out.put(text[at..]);
 }

@@ -16,6 +16,7 @@ pub const NAME = "numeral.library";
 pub const LVO = struct {
     pub const FormatDouble = libraries.lvo(4);
     pub const ParseDouble = libraries.lvo(5);
+    pub const FormatInteger = libraries.lvo(6);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -23,6 +24,7 @@ pub const LVO = struct {
 pub const Fn = struct {
     pub const FormatDouble = *const fn (*NumeralBase, f64, u32, u32, u32, ?[*]u8, usize) callconv(.c) usize;
     pub const ParseDouble = *const fn (*NumeralBase, [*]const u8, usize, u32, u32, ?*usize) callconv(.c) f64;
+    pub const FormatInteger = *const fn (*NumeralBase, u64, u32, u32, ?[*]u8, usize) callconv(.c) usize;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -41,5 +43,10 @@ pub const NumeralBase = opaque {
     /// The double nearest the number `text` starts with; NaN, with 0 in `used`, when it starts with none.
     pub fn ParseDouble(self: *NumeralBase, text: [*]const u8, length: usize, radix: u32, flags: u32, used: ?*usize) f64 {
         return libraries.call(self, LVO.ParseDouble, Fn.ParseDouble, .{ text, length, radix, flags, used });
+    }
+
+    /// A whole number of 64 bits, signed with `NUMERALIF_SIGNED`, written as text into `into`, cut to `size` with a NUL; the length the whole takes, 0 for a radix past 2 to 36.
+    pub fn FormatInteger(self: *NumeralBase, value: u64, radix: u32, flags: u32, into: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.FormatInteger, Fn.FormatInteger, .{ value, radix, flags, into, size });
     }
 };

@@ -4,8 +4,9 @@
 //! number of significant digits and of digits after the point, in radix
 //! 10 and others, with and without an exponent - each against the text
 //! ECMAScript's own conversions write -; the text cut to the room given,
-//! its length asked with no room, and the arguments refused. The library
-//! is made from its ROM tag and nothing is left behind.
+//! its length asked with no room, and the arguments refused; and whole
+//! numbers of 64 bits, signed and not, in every radix against std's own.
+//! The library is made from its ROM tag and nothing is left behind.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -205,5 +206,105 @@ test "arguments asking for nothing it writes: 0, and an empty text" {
     _ = try rig.format(1.5, 10, 101, fraction, &room);
     _ = try rig.format(1.5, 10, 0, fraction, &room);
     _ = try rig.format(1.5, 10, 1, precision, &room);
+    try rig.deinit();
+}
+
+// --- FormatInteger -------------------------------------------------------------
+
+const signed = numeral.NUMERALIF_SIGNED;
+
+/// `value` written by FormatInteger into `room`, its length checked
+/// against the length asked with no room.
+fn formatInteger(rig: *Rig, value: u64, radix: u32, flags: u32, room: []u8) ![]const u8 {
+    const len = rig.nb.FormatInteger(value, radix, flags, room.ptr, room.len);
+    try testing.expectEqual(len, rig.nb.FormatInteger(value, radix, flags, null, 0));
+    try testing.expect(len >= 1 and len < room.len);
+    try testing.expectEqual(@as(u8, 0), room[len]);
+    return room[0..len];
+}
+
+test "whole numbers written: the edges of 32 and 64 bits, signed and not, in radix 2, 10, 16 and 36" {
+    var rig: Rig = .{};
+    try rig.init();
+    const Case = struct { value: u64, radix: u32, flags: u32, want: []const u8 };
+    const cases = [_]Case{
+        .{ .value = 0, .radix = 10, .flags = 0, .want = "0" },
+        .{ .value = 0, .radix = 10, .flags = signed, .want = "0" },
+        .{ .value = 0, .radix = 2, .flags = 0, .want = "0" },
+        .{ .value = 7, .radix = 10, .flags = 0, .want = "7" },
+        .{ .value = 35, .radix = 36, .flags = 0, .want = "z" },
+        .{ .value = 36, .radix = 36, .flags = 0, .want = "10" },
+        .{ .value = 0xDEADBEEF, .radix = 16, .flags = 0, .want = "deadbeef" },
+        .{ .value = 0xFFFFFFFF, .radix = 10, .flags = 0, .want = "4294967295" },
+        .{ .value = 0x100000000, .radix = 10, .flags = 0, .want = "4294967296" },
+        .{ .value = 999_999_999, .radix = 10, .flags = 0, .want = "999999999" },
+        .{ .value = 1_000_000_000, .radix = 10, .flags = 0, .want = "1000000000" },
+        .{ .value = 10_000_000_000_000_000_000, .radix = 10, .flags = 0, .want = "10000000000000000000" },
+        .{ .value = std.math.maxInt(u64), .radix = 10, .flags = 0, .want = "18446744073709551615" },
+        .{ .value = std.math.maxInt(u64), .radix = 10, .flags = signed, .want = "-1" },
+        .{ .value = std.math.maxInt(u64), .radix = 16, .flags = 0, .want = "ffffffffffffffff" },
+        .{ .value = std.math.maxInt(u64), .radix = 36, .flags = 0, .want = "3w5e11264sgsf" },
+        .{ .value = std.math.maxInt(u64), .radix = 2, .flags = 0, .want = "1" ** 64 },
+        .{ .value = 1 << 63, .radix = 2, .flags = signed, .want = "-1" ++ "0" ** 63 },
+        .{ .value = 1 << 63, .radix = 10, .flags = signed, .want = "-9223372036854775808" },
+        .{ .value = 1 << 63, .radix = 10, .flags = 0, .want = "9223372036854775808" },
+        .{ .value = std.math.maxInt(i64), .radix = 10, .flags = signed, .want = "9223372036854775807" },
+        .{ .value = @bitCast(@as(i64, -42)), .radix = 10, .flags = signed, .want = "-42" },
+        .{ .value = @bitCast(@as(i64, -255)), .radix = 16, .flags = signed, .want = "-ff" },
+        .{ .value = @bitCast(@as(i64, std.math.minInt(i32))), .radix = 10, .flags = signed, .want = "-2147483648" },
+        .{ .value = 9007199254740993, .radix = 10, .flags = 0, .want = "9007199254740993" },
+    };
+    var room: [80]u8 = undefined;
+    for (cases) |case| {
+        try testing.expectEqualStrings(case.want, try formatInteger(&rig, case.value, case.radix, case.flags, &room));
+    }
+    try rig.deinit();
+}
+
+test "whole numbers written in every radix as std writes them, around each power of the radix and at random" {
+    var rig: Rig = .{};
+    try rig.init();
+    var prng = std.Random.DefaultPrng.init(0x6e756d6572616c);
+    const random = prng.random();
+    var room: [80]u8 = undefined;
+    var want: [80]u8 = undefined;
+    var radix: u32 = 2;
+    while (radix <= 36) : (radix += 1) {
+        // Each power of the radix, one below and one above it.
+        var power: u64 = 1;
+        while (true) {
+            for ([_]u64{ power -% 1, power, power + 1 }) |value| {
+                const length = std.fmt.printInt(&want, value, @intCast(radix), .lower, .{});
+                try testing.expectEqualStrings(want[0..length], try formatInteger(&rig, value, radix, 0, &room));
+            }
+            power = std.math.mul(u64, power, radix) catch break;
+        }
+        for (0..2000) |index| {
+            // Every width of number, not only the long ones.
+            const value = random.int(u64) >> @intCast(index % 64);
+            const plain = std.fmt.printInt(&want, value, @intCast(radix), .lower, .{});
+            try testing.expectEqualStrings(want[0..plain], try formatInteger(&rig, value, radix, 0, &room));
+            const as_signed: i64 = @bitCast(value ^ (@as(u64, index & 1) << 63));
+            const with_sign = std.fmt.printInt(&want, as_signed, @intCast(radix), .lower, .{});
+            try testing.expectEqualStrings(want[0..with_sign], try formatInteger(&rig, @bitCast(as_signed), radix, signed, &room));
+        }
+    }
+    try rig.deinit();
+}
+
+test "whole numbers: the text cut to the room, its whole length answered, a radix past 2 to 36 refused" {
+    var rig: Rig = .{};
+    try rig.init();
+    var room: [5]u8 = undefined;
+    try testing.expectEqual(@as(usize, 20), rig.nb.FormatInteger(1 << 63, 10, signed, &room, room.len));
+    try testing.expectEqualStrings("-922", std.mem.sliceTo(&room, 0));
+    try testing.expectEqual(@as(usize, 65), rig.nb.FormatInteger(1 << 63, 2, signed, null, 0));
+    try testing.expectEqual(@as(usize, 3), rig.nb.FormatInteger(123, 10, 0, &room, 1));
+    try testing.expectEqual(@as(u8, 0), room[0]);
+    for ([_]u32{ 0, 1, 37, 1000 }) |radix| {
+        var refused = [_]u8{'x'} ** 4;
+        try testing.expectEqual(@as(usize, 0), rig.nb.FormatInteger(123, radix, 0, &refused, refused.len));
+        try testing.expectEqual(@as(u8, 0), refused[0]);
+    }
     try rig.deinit();
 }

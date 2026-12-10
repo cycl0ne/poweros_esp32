@@ -14,7 +14,8 @@ const numeral_lvo = @import("numeral_lvo.zig");
 pub const LIBRARY_NAME = numeral.NUMERALNAME;
 pub const LIBRARY_VERSION = 1;
 // 0: numbers written and read - FormatDouble, ParseDouble.
-pub const LIBRARY_REVISION = 0;
+// 1: whole numbers of 64 bits written - FormatInteger.
+pub const LIBRARY_REVISION = 1;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

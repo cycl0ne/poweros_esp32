@@ -623,8 +623,8 @@ with its time.
 
 ## Numbers as text
 
-numeral.library writes a double as text and reads one from text, in any
-radix from 2 to 36. `FormatDouble` writes as few digits as read back as
+numeral.library writes a double or a whole number as text and reads a
+double from text, in any radix from 2 to 36. `FormatDouble` writes as few digits as read back as
 the same double (`NUMERALF_SHORTEST`: `0.1` for 0.1,
 `0.30000000000000004` for 0.1 + 0.2), a number of significant digits
 (`NUMERALF_PRECISION`), or a number of digits after the point
@@ -649,6 +649,17 @@ and `toFixed` write one; `NUMERALF_EXPONENT` always writes one and
 `NUMERALF_NOEXPONENT` never. It follows `e` in radix 10, `p` in radix 2,
 4, 8 and 16, where it is an exponent of 2, and `@` in the others.
 
+`FormatInteger` writes a whole number of 64 bits as its digits in any
+radix, the same way into the same kind of room: unsigned, or signed with
+`NUMERALIF_SIGNED`, which reads the value's bits as an `i64` - 66 bytes
+hold the longest with its NUL, 64 binary digits and a sign, and 21 every
+decimal one:
+
+```zig
+_ = nb.FormatInteger(@bitCast(@as(i64, -42)), 10, numeral.NUMERALIF_SIGNED, &text, text.len); // "-42"
+_ = nb.FormatInteger(0xFFFFFFFFFFFFFFFF, 36, 0, &text, text.len); // "3w5e11264sgsf"
+```
+
 `ParseDouble` reads the number a text starts with and says in `used`
 how many bytes it took - `12.5px` gives 12.5 and 4 -, NaN and 0 where
 the text starts with no number. With a radix of 0 it reads radix 10, or
@@ -658,13 +669,14 @@ passes over a `_` between digits, and `NUMERALPF_INTEGER` stops before a
 point or an exponent. In radix 10 and the powers of two the double is
 the nearest to the exact value of every digit, however many there are.
 
-Neither call allocates or waits, so any task, and an interrupt, may
-call them; each takes up to 1 KiB of the caller's stack, and a decimal
+None of the calls allocates or waits, so any task, and an interrupt,
+may call them; each takes up to 1 KiB of the caller's stack, and a decimal
 number of more than 38 digits read takes 800 bytes more. numeral.library
 is on the disks of the 64-bit machines, in the `gui` set;
 `C:test/Numeral` reads a number and writes it again with the time each
-took, and `C:test/Numeral CHECK` holds both calls against known answers
-and writes 20000 numbers and reads them back.
+took, and `C:test/Numeral CHECK` holds the calls against known answers,
+writes 20000 numbers and reads them back, and writes whole numbers in
+every radix.
 
 ## When a check fails
 
