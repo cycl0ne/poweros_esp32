@@ -6,8 +6,11 @@
 //! letters - and its body; some hold more boxes. The index is the `moov`
 //! box: read whole into memory, wherever it lies in a file. Through a read
 //! function the boxes are passed in order, so the index has to come before
-//! the packets (`mdat`). A file in fragments - its index in `moof` boxes
-//! among the packets, `mvex` in the `moov` saying so - is not read.
+//! the packets (`mdat`). A file in fragments - its packets indexed in
+//! `moof` boxes among them, `mvex` in the `moov` saying so - has every
+//! fragment walked once at open (`fragments.zig`), for each track's
+//! totals and the list a seek looks in; it is read where it lies, not
+//! through a read function.
 //!
 //! **A track** (`trak`) is its header (`tkhd`: its number, a picture's
 //! size), its media's header (`mdhd`: its timescale, its language), its
@@ -18,6 +21,7 @@
 //! nothing before it. Only the first edit that shows the track is used.
 //!
 //! The tags - `udta`'s `meta`/`ilst`, the chapters - are `tags.zig`'s.
+//! An MP4 is written in fragments by `writer.zig`.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -32,6 +36,8 @@ const be64 = _file.be64;
 const cursor = @import("cursor.zig");
 const packets = @import("packets.zig");
 const tags = @import("tags.zig");
+const writer = @import("writer.zig");
+const fragments = @import("fragments.zig");
 
 /// The largest index read: a film of hours has a few megabytes.
 const max_index: u64 = 256 * 1024 * 1024;
@@ -103,13 +109,14 @@ pub fn identify(bytes: []const u8) bool {
 /// the index, and where the cursor is in them; where presenting starts in
 /// the track's ticks (its edit), and the microseconds of nothing before
 /// the track begins; the number of the text track that names this one's
-/// chapters (`tref`'s `chap`), 0 for none.
+/// chapters (`tref`'s `chap`), 0 for none; its fragments.
 pub const Own = struct {
     tables: cursor.Tables,
     at: cursor.Cursor,
     media_start: i64,
     empty_us: i64,
     chapter_ref: u32,
+    frag: fragments.Fragments,
 };
 
 /// What the kind keeps of a file.
@@ -128,6 +135,18 @@ pub fn own(track: *const Track) *Own {
 
 pub const read = packets.read;
 pub const seek = packets.seek;
+
+pub const startWriting = writer.startWriting;
+pub const addTrack = writer.addTrack;
+pub const writePacket = writer.writePacket;
+pub const finishWriting = writer.finishWriting;
+
+/// The memory the kind holds of the file given back: the tracks'
+/// fragments.
+pub fn free(file: *File) void {
+    const state = stateOf(file);
+    for (&state.tracks) |*mine| fragments.free(file.base.sys_base, &mine.frag);
+}
 
 /// The file's index found and read, its tracks and tags made out of it;
 /// with `check`, MERR_UNKNOWN when its first box is not an MP4's.
@@ -174,13 +193,13 @@ pub fn open(file: *File, check: bool) i32 {
         at += size;
     }
     if (file.index == null) return if (at == 0) media.MERR_READ else media.MERR_CORRUPT;
-    return movie(file);
+    return movie(file, at);
 }
 
-/// The tracks and the tags out of the index.
-fn movie(file: *File) i32 {
+/// The tracks and the tags out of the index; the fragments from
+/// `fragments_at` on - the box after the index - where it says there are.
+fn movie(file: *File, fragments_at: u64) i32 {
     const index = file.index.?[0..file.index_size];
-    if (child(index, kind("mvex")) != null) return media.MERR_UNSUPPORTED;
     var duration: u64 = 0;
     if (child(index, kind("mvhd"))) |mvhd| {
         if (mvhd.len >= 20 and mvhd[0] == 0) {
@@ -191,11 +210,23 @@ fn movie(file: *File) i32 {
             duration = be64(mvhd[24..32]);
         }
     }
+    var traks: [_file.max_tracks][]const u8 = undefined;
     var boxes = Boxes{ .rest = index };
     while (boxes.next()) |box| {
         if (box.kind != kind("trak") or file.track_count == _file.max_tracks) continue;
         const track = &file.tracks[file.track_count];
-        if (makeTrack(file, box.body, track)) file.track_count += 1;
+        if (makeTrack(file, box.body, track)) {
+            traks[file.track_count] = box.body;
+            file.track_count += 1;
+        }
+    }
+    var totals: [_file.max_tracks]fragments.Totals = @splat(.{});
+    if (child(index, kind("mvex"))) |mvex| {
+        const scanned = fragments.scan(file, mvex, fragments_at, totals[0..file.track_count]);
+        if (scanned != media.MERR_OK) return scanned;
+    }
+    for (file.tracks[0..file.track_count], traks[0..file.track_count], totals[0..file.track_count]) |*track, trak, *total| {
+        measure(file, trak, track, total);
     }
 
     const info = &file.info;
@@ -266,14 +297,21 @@ fn makeTrack(file: *File, trak: []const u8, track: *Track) bool {
     if (child(stbl, kind("stsd"))) |stsd| sampleEntry(track, stsd);
     readTables(&own(track).tables, stbl);
     if (!own(track).tables.sound()) own(track).tables = .{};
+    return true;
+}
 
+/// A track's totals - its packets, its length and where presenting
+/// starts, its largest packet, its rate - from its sample tables and the
+/// fragments counted after them, and its cursor at the first packet.
+fn measure(file: *File, trak: []const u8, track: *Track, fragmented: *const fragments.Totals) void {
+    const out = &track.info;
     const t = &own(track).tables;
-    out.packets = t.samples;
-    const total = cursor.totalTicks(t);
+    out.packets = t.samples + fragmented.packets;
+    const total = @max(cursor.totalTicks(t), fragmented.end);
     edits(file, trak, track, total);
     out.duration = @intCast(_file.micros(@intCast(out.length), out.timescale) + own(track).empty_us);
-    var bytes: u64 = 0;
-    var largest: u32 = 0;
+    var bytes: u64 = fragmented.bytes;
+    var largest: u32 = fragmented.largest;
     for (0..t.samples) |n| {
         const size = t.sizeOf(@intCast(n));
         bytes += size;
@@ -282,10 +320,9 @@ fn makeTrack(file: *File, trak: []const u8, track: *Track) bool {
     out.max_packet = largest;
     if (total != 0) {
         if (out.bitrate == 0) out.bitrate = @intCast(@min(bytes * 8 * out.timescale / total, std.math.maxInt(u32)));
-        if (out.kind == media.MTRACK_VIDEO) out.frame_rate = @intCast(@min(@as(u64, t.samples) * 1000 * out.timescale / total, std.math.maxInt(u32)));
+        if (out.kind == media.MTRACK_VIDEO) out.frame_rate = @intCast(@min(@as(u64, out.packets) * 1000 * out.timescale / total, std.math.maxInt(u32)));
     }
     cursor.reset(t, &own(track).at);
-    return true;
 }
 
 /// Where presenting starts in the track and for how long, from its edits:
@@ -334,7 +371,8 @@ fn edits(file: *File, trak: []const u8, track: *Track, total: u64) void {
     // What is left after the start: frames shown after they are decoded
     // (`ctts`) are shown up to the start's ticks later, so for them the
     // decode times' whole length.
-    const rest: u64 = if (own(track).tables.ctts.len != 0) total else total -| @as(u64, @intCast(start));
+    const shown_later = own(track).tables.ctts.len != 0 or own(track).frag.shown_later;
+    const rest: u64 = if (shown_later) total else total -| @as(u64, @intCast(start));
     out.length = if (length) |presented| @min(presented, rest) else rest;
 }
 

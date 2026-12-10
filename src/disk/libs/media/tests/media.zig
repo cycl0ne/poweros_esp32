@@ -37,14 +37,15 @@ const DosBase = sdk.interface.dos.DosBase;
 const MediaBase = sdk.interface.media.MediaBase;
 
 test {
+    _ = @import("writing.zig");
     _ = @import("../media_lvo.zig");
     _ = @import("../mp4/cursor.zig");
     _ = @import("../mkv/ebml.zig");
 }
 
-const film_mp4 = @embedFile("film.mp4");
+pub const film_mp4 = @embedFile("film.mp4");
 const tail_m4a = @embedFile("tail.m4a");
-const film_mkv = @embedFile("film.mkv");
+pub const film_mkv = @embedFile("film.mkv");
 /// When film.mkv's blocks of sound are due, in milliseconds - ffmpeg's
 /// rounding of the MP4's times, the priming's 23 added.
 const sound_ms = [_]i64{ 0, 23, 46, 69, 93, 116, 139, 162, 186, 209, 232, 255, 278, 302, 325, 348, 371, 395, 418, 441, 464, 487, 511, 534, 557, 580, 603, 627, 650, 673, 696, 720, 743, 766, 789, 812 };
@@ -79,7 +80,7 @@ var lent: [4 * 1024 * 1024]u8 align(16) = undefined;
 
 /// exec, utility and dos with memory lent; a process with WORK: behind
 /// it; media.library made and opened.
-const Rig = struct {
+pub const Rig = struct {
     db: *host.dos.DosBase,
     region: *exec.MemHeader = undefined,
     proc: dos.Process = .{},
@@ -92,7 +93,7 @@ const Rig = struct {
 
     containers: container_modules.Made = undefined,
 
-    fn init(rig: *Rig) !void {
+    pub fn init(rig: *Rig) !void {
         rig.* = .{ .db = try host.dos.testSetUp() };
         rig.region = rig.sysLib().AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
         rig.proc.task.node.name = "test process";
@@ -118,17 +119,17 @@ const Rig = struct {
         rig.mb = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoBase);
     }
 
-    fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
+    pub fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
         return kexec.SysBase.iface();
     }
 
-    fn dosLib(rig: *Rig) *DosBase {
+    pub fn dosLib(rig: *Rig) *DosBase {
         return host.dos.testBase(rig.db);
     }
 
     /// The library closed and expunged, the disk taken down, and nothing
     /// left behind.
-    fn deinit(rig: *Rig) !void {
+    pub fn deinit(rig: *Rig) !void {
         rig.sysLib().CloseLibrary(rig.mb.lib());
         _ = rig.sysLib().RemLibrary(rig.library);
         container_modules.take(rig.sysLib(), &rig.containers);
@@ -143,7 +144,7 @@ const Rig = struct {
     }
 
     /// A file on the disk.
-    fn write(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !void {
+    pub fn write(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !void {
         const dl = rig.dosLib();
         const fh = dl.Open(name, dos.MODE_NEWFILE) orelse return error.NoFile;
         defer _ = dl.Close(fh);
@@ -153,7 +154,7 @@ const Rig = struct {
 
 /// Bytes in memory, handed over by a read function in pieces of `piece`
 /// at most.
-const Memory = struct {
+pub const Memory = struct {
     bytes: []const u8,
     at: usize = 0,
     piece: usize = 700,
@@ -167,7 +168,7 @@ const Memory = struct {
     }
 };
 
-fn openMemory(mb: *MediaBase, memory: *Memory, err: *i32) ?*media.MediaFile {
+pub fn openMemory(mb: *MediaBase, memory: *Memory, err: *i32) ?*media.MediaFile {
     return mb.OpenMedia(&[_]utility.TagItem{
         .{ .tag = media.MDA_ReadFunc, .data = @intFromPtr(&Memory.read) },
         .{ .tag = media.MDA_ReadData, .data = @intFromPtr(memory) },
@@ -175,7 +176,7 @@ fn openMemory(mb: *MediaBase, memory: *Memory, err: *i32) ?*media.MediaFile {
     }, err);
 }
 
-fn openFile(mb: *MediaBase, name: [*:0]const u8, err: *i32) ?*media.MediaFile {
+pub fn openFile(mb: *MediaBase, name: [*:0]const u8, err: *i32) ?*media.MediaFile {
     return mb.OpenMedia(&[_]utility.TagItem{
         .{ .tag = media.MDA_Name, .data = @intFromPtr(name) },
         .{ .tag = media.MDA_KeepPicture, .data = 1 },
@@ -183,7 +184,7 @@ fn openFile(mb: *MediaBase, name: [*:0]const u8, err: *i32) ?*media.MediaFile {
     }, err);
 }
 
-fn textOf(text: []const u8) []const u8 {
+pub fn textOf(text: []const u8) []const u8 {
     return std.mem.sliceTo(text, 0);
 }
 

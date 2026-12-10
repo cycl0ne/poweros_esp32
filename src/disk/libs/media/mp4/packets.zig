@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! An MP4 track's packets: read from where its sample tables say they lie,
-//! each with the rest of its chunk where the buffer has room, and the
-//! cursor moved for a seek.
+//! each with the rest of its chunk where the buffer has room, then from
+//! its fragments (`fragments.zig`); and the cursor moved for a seek.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -11,15 +11,16 @@ const File = _file.File;
 const Track = _file.Track;
 const cursor = @import("cursor.zig");
 const mp4 = @import("_mp4.zig");
+const fragments = @import("fragments.zig");
 
 /// The track's next packet into `packet`.
 pub fn read(file: *File, t: *Track, packet: *media.MediaPacket) i32 {
     const own = mp4.own(t);
     const tables = &own.tables;
     const at = &own.at;
-    if (at.sample >= tables.samples) return media.MERR_END;
+    if (at.sample >= tables.samples) return fragments.read(file, t, packet);
     const size = tables.sizeOf(at.sample);
-    const result = bytesOf(file, t, at.offset, size);
+    const result = bytesAt(file, t, at.offset, size, chunkRest(t, size));
     if (result != media.MERR_OK) return result;
 
     const timescale = t.info.timescale;
@@ -38,19 +39,51 @@ pub fn read(file: *File, t: *Track, packet: *media.MediaPacket) i32 {
     return media.MERR_OK;
 }
 
-/// The track at the key packet at or before `time`.
-pub fn seek(_: *File, t: *Track, time: i64) i32 {
+/// The track at the key packet at or before `time`: in its fragments,
+/// where one has a key packet then, else in its sample tables - else, for
+/// a track of fragments alone, at the first key packet.
+pub fn seek(file: *File, t: *Track, time: i64) i32 {
     const own = mp4.own(t);
-    const ticks = _file.ticksOf(time - own.empty_us, t.info.timescale) + own.media_start;
-    const sample = cursor.sampleAt(&own.tables, @intCast(@max(ticks, 0)));
+    const ticks: u64 = @intCast(@max(0, _file.ticksOf(time - own.empty_us, t.info.timescale) + own.media_start));
+    if (own.frag.count != 0) {
+        const in_fragment = fragments.keyFragment(t, ticks) orelse
+            if (own.tables.samples == 0) fragments.firstKeyFragment(t) else null;
+        if (in_fragment) |n| {
+            cursor.moveTo(&own.tables, &own.at, own.tables.samples);
+            return fragments.seekIn(file, t, n, ticks);
+        }
+    }
+    const sample = cursor.sampleAt(&own.tables, ticks);
     cursor.moveTo(&own.tables, &own.at, own.tables.keyAtOrBefore(sample));
+    fragments.rewind(t);
     return media.MERR_OK;
 }
 
+/// How much to read for the packet of `size` bytes the cursor is at: it
+/// and the rest of its chunk - the samples after it lie right behind it -
+/// as far as the buffer holds.
+fn chunkRest(track: *Track, size: u32) u64 {
+    const own = mp4.own(track);
+    const tables = &own.tables;
+    const room: u64 = @max(_file.min_buffer, track.info.max_packet, size);
+    var want: u64 = size;
+    var next = own.at.sample + 1;
+    var left = own.at.chunk_samples -| (own.at.in_chunk + 1);
+    while (left > 0 and next < tables.samples) : ({
+        left -= 1;
+        next += 1;
+    }) {
+        const more = tables.sizeOf(next);
+        if (want + more > room) break;
+        want += more;
+    }
+    return want;
+}
+
 /// The packet's `size` bytes at `offset` in the track's buffer: there
-/// already, or read with as much of the rest of its chunk as the buffer
-/// holds.
-fn bytesOf(file: *File, track: *Track, offset: u64, size: u32) i32 {
+/// already, or read with what follows it up to `wanted` bytes - what the
+/// caller knows to lie right behind it, which the buffer holds.
+pub fn bytesAt(file: *File, track: *Track, offset: u64, size: u32, wanted: u64) i32 {
     if (track.buffer != null and offset >= track.cached_at and offset + size <= track.cached_at + track.cached) return media.MERR_OK;
     const sys = file.base.sys_base;
     if (track.buffer == null or size > track.buffer_size) {
@@ -64,21 +97,7 @@ fn bytesOf(file: *File, track: *Track, offset: u64, size: u32) i32 {
     }
     if (!_file.seekable(file) and offset < file.position) return media.MERR_NOSEEK;
 
-    // The rest of the chunk: the samples after this one in it lie right
-    // behind it.
-    const own = mp4.own(track);
-    const tables = &own.tables;
-    var want: u64 = size;
-    var next = own.at.sample + 1;
-    var left = own.at.chunk_samples -| (own.at.in_chunk + 1);
-    while (left > 0 and next < tables.samples) : ({
-        left -= 1;
-        next += 1;
-    }) {
-        const more = tables.sizeOf(next);
-        if (want + more > track.buffer_size) break;
-        want += more;
-    }
+    var want: u64 = @max(size, @min(wanted, track.buffer_size));
     if (file.size != 0 and offset + want > file.size) want = @max(size, file.size -| offset);
 
     // A chunk the file ends inside of: the packet alone, then.

@@ -22,6 +22,10 @@ const SeekMedia = @import("file/seekmedia.zig").SeekMedia;
 const IdentifyMedia = @import("identify/identifymedia.zig").IdentifyMedia;
 const MediaErrorText = @import("text/mediaerrortext.zig").MediaErrorText;
 const GetMediaAttrs = @import("file/getmediaattrs.zig").GetMediaAttrs;
+const OpenMediaWriter = @import("writer/openmediawriter.zig").OpenMediaWriter;
+const AddMediaTrack = @import("writer/addmediatrack.zig").AddMediaTrack;
+const WriteMediaPacket = @import("writer/writemediapacket.zig").WriteMediaPacket;
+const CloseMediaWriter = @import("writer/closemediawriter.zig").CloseMediaWriter;
 
 /// media.library's interface, as the SDK generates it from
 /// sdk/fd/media_lib.fd.
@@ -55,6 +59,10 @@ const contract_files = [_][]const u8{
     @embedFile("identify/identifymedia.zig"),
     @embedFile("text/mediaerrortext.zig"),
     @embedFile("file/getmediaattrs.zig"),
+    @embedFile("writer/openmediawriter.zig"),
+    @embedFile("writer/addmediatrack.zig"),
+    @embedFile("writer/writemediapacket.zig"),
+    @embedFile("writer/closemediawriter.zig"),
 };
 
 fn lvoOpenMedia(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*media.MediaFile {
@@ -84,6 +92,18 @@ fn lvoMediaErrorText(base: *MediaBase, code: i32) callconv(.c) [*:0]const u8 {
 fn lvoGetMediaAttrs(base: *MediaBase, file: *media.MediaFile, tags: ?[*]const utility.TagItem) callconv(.c) u32 {
     return GetMediaAttrs(base, file, tags);
 }
+fn lvoOpenMediaWriter(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*media.MediaWriter {
+    return OpenMediaWriter(base, tags, err);
+}
+fn lvoAddMediaTrack(base: *MediaBase, writer: *media.MediaWriter, track: *const media.MediaTrack) callconv(.c) i32 {
+    return AddMediaTrack(base, writer, track);
+}
+fn lvoWriteMediaPacket(base: *MediaBase, writer: *media.MediaWriter, track: u32, packet: *const media.MediaPacket) callconv(.c) i32 {
+    return WriteMediaPacket(base, writer, track, packet);
+}
+fn lvoCloseMediaWriter(base: *MediaBase, writer: ?*media.MediaWriter) callconv(.c) i32 {
+    return CloseMediaWriter(base, writer);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -101,6 +121,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoIdentifyMedia),
     vec(lvoMediaErrorText),
     vec(lvoGetMediaAttrs),
+    vec(lvoOpenMediaWriter),
+    vec(lvoAddMediaTrack),
+    vec(lvoWriteMediaPacket),
+    vec(lvoCloseMediaWriter),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

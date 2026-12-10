@@ -1,23 +1,111 @@
 # media.library
 
-media.library's functions: container files - MP4 - opened, their
-tracks listed, and each track's packets handed out as they are coded,
-for a decoder. Open it with OpenLibrary("media.library", 1); the
+media.library's functions: container files - MP4, Matroska - opened,
+their tracks listed, and each track's packets handed out as they are
+coded, for a decoder; and written, a track and its packets at a time.
+Open it with OpenLibrary("media.library", 1); the
 structures are in sdk.media.
 
 Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [AddMediaTrack](#addmediatrack) - Adds a track to a file being written, before its first packet.
 - [CloseMedia](#closemedia) - Closes a container file.
+- [CloseMediaWriter](#closemediawriter) - Finishes a file being written, closes it and frees the writer.
 - [GetMediaAttrs](#getmediaattrs) - Says what a container file's tags say, each answer where its tag points.
 - [GetMediaInfo](#getmediainfo) - Says what a container file is.
 - [GetMediaTrack](#getmediatrack) - Says what a track of a container file is.
 - [IdentifyMedia](#identifymedia) - Says what kind of container a file is, by its first bytes.
 - [MediaErrorText](#mediaerrortext) - Says what an error code means, in words.
 - [OpenMedia](#openmedia) - Opens a container file - MP4, Matroska - and reads its index.
+- [OpenMediaWriter](#openmediawriter) - Opens a container file to be written - an MP4 or a Matroska file - with the tags it is to carry.
 - [ReadMediaPacket](#readmediapacket) - Hands out a track's next packet, as it is coded.
 - [SeekMedia](#seekmedia) - Moves a track to the packet a decoder can start at, at or before a time.
+- [WriteMediaPacket](#writemediapacket) - Writes a packet of a track into a file being written.
+
+## AddMediaTrack
+
+Adds a track to a file being written, before its first packet.
+
+**SYNOPSIS**
+
+```zig
+fn AddMediaTrack(base: *MediaBase, writer: *media.MediaWriter, track: *const media.MediaTrack) i32
+```
+
+**SINCE**
+
+1.13. LVO -60.
+
+**INPUTS**
+
+- `writer`: what OpenMediaWriter made.
+- `track`: the track, as GetMediaTrack describes one: `kind` and
+  `codec`, `config` and `config_size` - the setup in the form
+  GetMediaTrack hands it out for the codec (the avcC, hvcC or av1C
+  record, the AudioSpecificConfig, Opus's dOps, FLAC's metadata blocks)
+  - `timescale`, a picture's `width`, `height` and `frame_rate`, a
+  sound's `rate`, `channels` and `bits`, the ticks of priming before
+  what is presented (`delay`) and how many are presented (`length`, 0
+  for all of it), `bitrate`, `max_packet`, the colours, `language` and
+  `name`. `id`, `packets` and `duration` are not looked at.
+
+**RESULT**
+
+The track's number, from 0, which WriteMediaPacket is given; or
+MERR_UNSUPPORTED for a codec the kind cannot carry, a codec without
+the setup it must have, a 17th track, or a track added after the
+first packet; MERR_NOMEMORY; or the error the writing met before.
+
+**BEHAVIOR**
+
+An MP4 carries H.264, H.265, AV1 and Motion JPEG pictures, and AAC,
+MP3, Opus, FLAC and ALAC sound. A Matroska file carries them all and
+VP8, VP9, MPEG-4 Part 2, Vorbis, AC-3, E-AC-3, DTS and the subtitles
+SubRip, SubStation Alpha and PGS; text tracks of an MP4's own form
+are not written.
+
+A timescale of 0 is made the sound's rate, or 90000 for pictures; an
+MP4's track counts in it, so a track copied from an MP4 keeps its
+ticks. A Matroska file counts in milliseconds, its sound's priming as
+the track's CodecDelay.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The setup is copied: `track` and what it points to are the caller's
+again when the call returns.
+
+**NOTES**
+
+A track copied from a file a reader opened, as GetMediaTrack filled
+it in, is written as it was: its packets read back from the copy have
+the bytes, the key flags and the times they had - to the millisecond
+in a Matroska file, which counts in them.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenMediaWriter`, `WriteMediaPacket`, `GetMediaTrack`
+
+**EXAMPLES**
+
+```zig
+var track: media.MediaTrack = .{};
+_ = mb.GetMediaTrack(film, info.video, &track);
+const into = mb.AddMediaTrack(copy, &track);
+if (into < 0) return into;
+```
 
 ## CloseMedia
 
@@ -75,6 +163,75 @@ None known.
 
 ```zig
 mb.CloseMedia(film);
+```
+
+## CloseMediaWriter
+
+Finishes a file being written, closes it and frees the writer.
+
+**SYNOPSIS**
+
+```zig
+fn CloseMediaWriter(base: *MediaBase, writer: ?*media.MediaWriter) i32
+```
+
+**SINCE**
+
+1.13. LVO -68.
+
+**INPUTS**
+
+- `writer`: what OpenMediaWriter made, or null.
+
+**RESULT**
+
+MERR_OK when the whole file was written; else the first error the
+writing met - MERR_WRITE, MERR_NOMEMORY - or MERR_WRITE when the file
+made would not close.
+
+**BEHAVIOR**
+
+What is held is written - an MP4's last fragment, a Matroska file's
+last cluster - then the file's index at its end: an MP4's `mfra`, a
+Matroska file's cues. Where the file can go back, what was known only
+at the end is put in its place: an MP4's length, a Matroska file's
+length and the sizes of its segment and its last cluster. A writer
+with no packet written still writes the file's head: a file of
+tracks without packets.
+
+After an error nothing more is written: what was written before stays
+- an MP4's fragments up to the failure can be read.
+
+**CONTEXT**
+
+- Waits: yes, on the file.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a process for a file; a task will do with MDA_WriteFunc.
+
+**OWNERSHIP**
+
+The writer is gone after the call, whatever it answers. A file made
+with MDA_Name is closed; a handle the program gave (MDA_FileHandle)
+is still the program's, its place past the container's end.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenMediaWriter`, `WriteMediaPacket`
+
+**EXAMPLES**
+
+```zig
+const done = mb.CloseMediaWriter(copy);
+if (done != media.MERR_OK) _ = Printf(dl, "%s\n", .{mb.MediaErrorText(done)});
 ```
 
 ## GetMediaAttrs
@@ -445,7 +602,7 @@ fn OpenMedia(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*me
 The file, or null - and `err` says why: MERR_OPEN without a source or
 when the file would not open, MERR_UNKNOWN for bytes that are not a
 container the library knows, MERR_UNSUPPORTED for an MP4 in fragments
-or one whose index lies behind its packets read through a function,
+or one whose index lies behind its packets, read through a function,
 MERR_READ, MERR_CORRUPT, MERR_NOMEMORY. MERR_UNSUPPORTED too when the
 disk has no module for the kind (SINCE 1.5).
 
@@ -473,6 +630,10 @@ it - its kind, its codec and the codec's setup, its sample tables, its
 edits - and every track's cursor is at its first packet. The tags, the
 chapters - Nero's list, or the text track a track names for them,
 read from a file - and iTunes's note of the priming are read with it.
+An MP4 in fragments - `mvex` in its index - has every fragment's index
+(`moof`) read once (SINCE 1.13), for each track's packets and length
+and the list a seek looks in; a fragment the file does not hold to the
+end - a recording cut off - gives the packets it holds.
 
 A Matroska file's segment is read up to its first cluster, and what
 its seek heads say lies behind the clusters is read from there: its
@@ -521,6 +682,100 @@ const film = mb.OpenMedia(&[_]utility.TagItem{
     .{},
 }, &err) orelse return;
 defer mb.CloseMedia(film);
+```
+
+## OpenMediaWriter
+
+Opens a container file to be written - an MP4 or a Matroska file - with the tags it is to carry.
+
+**SYNOPSIS**
+
+```zig
+fn OpenMediaWriter(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*media.MediaWriter
+```
+
+**SINCE**
+
+1.13. LVO -56.
+
+**INPUTS**
+
+- `tags`: where the bytes go - one of `MDA_Name` (a file to make, or
+  to write over), `MDA_FileHandle` (a file the program has open, the
+  container beginning where it is) or `MDA_WriteFunc` with
+  `MDA_WriteData` (a function of the program's) - and `MDA_Kind`,
+  `MEDIA_MP4` (the default) or `MEDIA_MKV`. The texts `MDA_Title`,
+  `MDA_Artist`, `MDA_Album`, `MDA_AlbumArtist`, `MDA_Composer`,
+  `MDA_Genre` and `MDA_Comment` (each a `[*:0]const u8`, UTF-8) and the
+  numbers `MDA_Year`, `MDA_Track` and `MDA_Tracks` are the file's tags.
+- `err`: where why it failed goes (MERR_*), or null.
+
+**RESULT**
+
+The writer, or null - and `err` says why: MERR_OPEN without a place
+for the bytes or when the file could not be made, MERR_UNKNOWN for a
+kind of `MEDIA_UNKNOWN`, MERR_UNSUPPORTED when no module on this disk
+writes the kind, MERR_NOMEMORY.
+
+**BEHAVIOR**
+
+The kind's code is a module of its own in LIBS:codecs/, as for
+reading: the first that says in its tag that it writes the kind, the
+higher priority first - mp4.container writes MP4, mkv.container
+Matroska. Nothing is written yet: the file's head is written once its
+tracks are known, with the first packet or at `CloseMediaWriter`.
+
+An MP4 is written in fragments - a fragment at each key picture, or
+every two seconds of a file of sound - each its own index (`moof`)
+and its packets (`mdat`), so a file cut off keeps every fragment
+written before; the fragments' index for seeking (`mfra`) goes at its
+end. A Matroska file's clusters start at each key picture too; its
+cues and its length are written at the end, and where it can go back,
+the sizes of its segment and its clusters and where the cues lie
+(`MDA_WriteFunc` cannot: they are left not known, which a reader of a
+recording takes). Matroska's DocType is "webm" for a file of VP8, VP9
+or AV1 with Opus or Vorbis.
+
+**CONTEXT**
+
+- Waits: yes, on the file.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a process for a file (MDA_Name, MDA_FileHandle); a task will
+  do with MDA_WriteFunc.
+
+**OWNERSHIP**
+
+The writer is the caller's, finished and freed with
+`CloseMediaWriter`. A file made with MDA_Name is closed with it; a
+handle given with MDA_FileHandle stays the program's, and must stay
+open until then. The tags' texts are copied.
+
+**NOTES**
+
+A file made for a writer that could not be opened is deleted again. A
+writer takes 64 KiB for its buffer, and an MP4 writer holds a
+fragment's packets - a key picture's interval of the film - until the
+fragment is written.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddMediaTrack`, `WriteMediaPacket`, `CloseMediaWriter`, `OpenMedia`
+
+**EXAMPLES**
+
+```zig
+var err: i32 = 0;
+const copy = mb.OpenMediaWriter(&[_]utility.TagItem{
+    .{ .tag = media.MDA_Name, .data = @intFromPtr("RAM:trip.mkv") },
+    .{ .tag = media.MDA_Kind, .data = media.MEDIA_MKV },
+    .{ .tag = media.MDA_Title, .data = @intFromPtr("Trip") },
+    .{},
+}, &err) orelse return;
 ```
 
 ## ReadMediaPacket
@@ -696,4 +951,88 @@ None known.
 
 ```zig
 _ = mb.SeekMedia(film, info.video, 90 * 1_000_000); // a minute and a half in
+```
+
+## WriteMediaPacket
+
+Writes a packet of a track into a file being written.
+
+**SYNOPSIS**
+
+```zig
+fn WriteMediaPacket(base: *MediaBase, writer: *media.MediaWriter, track: u32, packet: *const media.MediaPacket) i32
+```
+
+**SINCE**
+
+1.13. LVO -64.
+
+**INPUTS**
+
+- `writer`: what OpenMediaWriter made.
+- `track`: the track, as AddMediaTrack numbered it.
+- `packet`: the packet, as ReadMediaPacket describes one: its bytes,
+  coded, `MPKT_KEY` on one a decoder can start at, when it is shown
+  (`pts`) and decoded (`dts`) in microseconds - below 0 for priming -
+  and how long it lasts (`duration`); and `padding_ns`, which a
+  Matroska file keeps. `index` and `ticks` are not looked at.
+
+**RESULT**
+
+MERR_OK; MERR_NOTRACK for a track not added; MERR_WRITE when the
+bytes could not be written, MERR_NOMEMORY - each kept, and answered by
+every call after it.
+
+**BEHAVIOR**
+
+Each track's packets are handed in the order they are decoded; the
+tracks side by side, by when they are decoded, as a reader hands them
+out. The first packet fixes the tracks and writes the file's head.
+
+An MP4's packets are held until their fragment is written: when a key
+picture of the first track of pictures begins the next - for a file of
+sound alone, after two seconds - or when the fragment has 8 MiB. Its
+times are counted in the track's ticks: a time made of ticks by a
+reader is turned back into the very ticks. A track whose decode times
+go back - a Matroska file's pictures, which keep only when each is
+shown - is given decode times of its own from when its pictures are
+shown, and an edit that starts it at its first.
+
+A Matroska file's packets are written as they come, a block each, in
+clusters that begin at the first track of pictures' key pictures - or
+every two seconds - each block at its time to the millisecond.
+
+**CONTEXT**
+
+- Waits: yes, on the file.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a process for a file; a task will do with MDA_WriteFunc.
+
+**OWNERSHIP**
+
+The bytes are copied or written: the packet is the caller's again when
+the call returns.
+
+**NOTES**
+
+A packet a reader handed out can be written as it is, before the
+track's next is read.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddMediaTrack`, `CloseMediaWriter`, `ReadMediaPacket`
+
+**EXAMPLES**
+
+```zig
+var packet: media.MediaPacket = .{};
+while (mb.ReadMediaPacket(film, info.video, &packet) == media.MERR_OK) {
+    const wrote = mb.WriteMediaPacket(copy, picture_track, &packet);
+    if (wrote != media.MERR_OK) break;
+}
 ```

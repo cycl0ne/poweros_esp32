@@ -33,7 +33,7 @@ const ebml = @import("../mkv/ebml.zig");
 /// The file, or null - and `err` says why: MERR_OPEN without a source or
 /// when the file would not open, MERR_UNKNOWN for bytes that are not a
 /// container the library knows, MERR_UNSUPPORTED for an MP4 in fragments
-/// or one whose index lies behind its packets read through a function,
+/// or one whose index lies behind its packets, read through a function,
 /// MERR_READ, MERR_CORRUPT, MERR_NOMEMORY. MERR_UNSUPPORTED too when the
 /// disk has no module for the kind (SINCE 1.5).
 ///
@@ -60,6 +60,10 @@ const ebml = @import("../mkv/ebml.zig");
 /// edits - and every track's cursor is at its first packet. The tags, the
 /// chapters - Nero's list, or the text track a track names for them,
 /// read from a file - and iTunes's note of the priming are read with it.
+/// An MP4 in fragments - `mvex` in its index - has every fragment's index
+/// (`moof`) read once (SINCE 1.13), for each track's packets and length
+/// and the list a seek looks in; a fragment the file does not hold to the
+/// end - a recording cut off - gives the packets it holds.
 ///
 /// A Matroska file's segment is read up to its first cluster, and what
 /// its seek heads say lies behind the clusters is read from there: its
@@ -172,7 +176,7 @@ fn openKind(base: *MediaBase, file: *File, kind: u32, check: bool) i32 {
     const sys = file.base.sys_base;
     var at: u32 = 0;
     var why: i32 = media.MERR_UNSUPPORTED;
-    while (_modules.nth(base, kind, at)) |found| : (at += 1) {
+    while (_modules.nth(base, kind, at, false)) |found| : (at += 1) {
         file.module = sys.OpenLibrary(@ptrCast(&found.name), 1);
         const module = _file.moduleOf(file) orelse continue;
         const result = module.OpenContainer(file, check);

@@ -20,8 +20,8 @@ shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 
 This guide is opening a film, its pictures, showing them on a video
 layer, its sound, keeping them together, moving in it, its tracks and
-subtitles, what decodes what, writing a codec module, and reading a
-stream for a decoder.
+subtitles, what decodes what, writing a film, writing a codec module,
+and reading a stream for a decoder.
 
 ## Opening a film
 
@@ -268,6 +268,67 @@ codec leaves the film without sound. Subtitles (1.3): SubRip,
 SubStation Alpha (ASS and SSA), MP4's timed text and PGS, read by the
 library.
 
+## Writing a film
+
+```zig
+const mb: *MediaBase = @ptrCast(sys.OpenLibrary(media.MEDIANAME, 1) orelse return);
+var err: i32 = 0;
+const copy = mb.OpenMediaWriter(&[_]TagItem{
+    .{ .tag = media.MDA_Name, .data = @intFromPtr("RAM:trip.mkv") },
+    .{ .tag = media.MDA_Kind, .data = media.MEDIA_MKV },
+    .{ .tag = media.MDA_Title, .data = @intFromPtr("Trip") },
+    .{},
+}, &err) orelse return;
+var track: media.MediaTrack = .{};
+_ = mb.GetMediaTrack(film, 0, &track);
+const pictures = mb.AddMediaTrack(copy, &track);
+var packet: media.MediaPacket = .{};
+while (pictures >= 0 and mb.ReadMediaPacket(film, 0, &packet) == media.MERR_OK) {
+    if (mb.WriteMediaPacket(copy, @intCast(pictures), &packet) != media.MERR_OK) break;
+}
+const done = mb.CloseMediaWriter(copy);
+```
+
+media.library writes MP4 and Matroska files too (1.13), packets that
+are already coded: `OpenMediaWriter` takes where the bytes go - a file
+to make (`MDA_Name`), one the program has open (`MDA_FileHandle`) or a
+function of its own (`MDA_WriteFunc` with `MDA_WriteData`) - the kind
+(`MDA_Kind`, `MEDIA_MP4` without it) and the tags, the same as
+`GetMediaAttrs` hands out, the texts and numbers themselves.
+`AddMediaTrack` takes a track as `GetMediaTrack` describes one, its
+setup in the form it is handed out (the avcC, hvcC or av1C record, the
+AudioSpecificConfig, Opus's dOps, FLAC's metadata blocks), and answers
+its number in the file; `WriteMediaPacket` takes the packets as
+`ReadMediaPacket` hands them out - each track's in the order they are
+decoded, the tracks side by side by when they are decoded - and
+`CloseMediaWriter` finishes the file. A track copied from a file a
+reader opened is written as it was: read back, its packets have the
+same bytes, key flags and times.
+
+An **MP4** is written in fragments: a head that describes the tracks
+and holds no packet, then a fragment at each key picture of the first
+track of pictures - every two seconds in a file of sound alone - each
+its own index (`moof`) and its packets (`mdat`), then the fragments'
+index (`mfra`). A file cut off keeps every fragment before the cut. An
+MP4 carries H.264, H.265, AV1 and Motion JPEG, AAC, MP3, Opus, FLAC and
+ALAC; its times are each track's ticks, so a track copied from an MP4
+keeps its very ticks and its edit. Pictures from a Matroska file, which
+keeps only when each is shown, are given decode times of their own in
+the order they are shown, and an edit that starts them as far later as
+the deepest waits for its turn. media.library reads MP4s in fragments
+as well - its own, and ffmpeg's `-movflags +frag_keyframe+empty_moov` -
+walking every fragment when the file is opened for each track's length
+and the list a seek looks in; it reads them where they lie, not through
+a read function.
+
+A **Matroska** file counts in milliseconds, a sound's priming as its
+track's CodecDelay; its clusters begin at the key pictures, which its
+cues name at the end, and its DocType is `webm` for a film of VP8, VP9
+or AV1 with Opus or Vorbis. Where the file can go back, the sizes of its
+segment and its clusters, its length and where its cues lie are put in
+at the end; through a write function, which cannot, they are left as
+not known, which a reader of a recording takes.
+
 ## Codec modules
 
 The pictures' decoders are libraries of their own in `LIBS:codecs/`
@@ -333,7 +394,11 @@ media.library's containers are modules the same way (1.5):
 `mp4.container` and `mkv.container` in `LIBS:codecs/`, with the calls of
 `sdk.interface.mcontainer` ([md](../autodocs/mcontainer.md)) and the file
 they share, `sdk.mcontainer`; the kind names the file, and without its
-module a file is refused, `MERR_UNSUPPORTED`. audiocodec.library's kinds
+module a file is refused, `MERR_UNSUPPORTED`. A module that writes a
+kind says so in its tag's `writes` and has `OpenContainerWriter`,
+`AddContainerTrack`, `WriteContainerPacket` and `CloseContainerWriter`
+(1.13): the library keeps where the bytes go and a buffer before it, the
+module lays out the file. audiocodec.library's kinds
 are `.acodec` modules there ([Sound](audio.md)).
 
 ## Reading a stream
@@ -451,3 +516,6 @@ planes to compare with ffmpeg's, `SEEK s` moves to a second at the end
 (with `TO` and no `FRAME`, the frame it lands on is written), `TOGETHER` decodes the sound on a process of its own while the pictures
 are decoded. `C:test/VideoDec` feeds the chip's decoder an elementary
 stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
+`C:test/Remux FROM TO KIND` copies a film's packets into an MP4 or a
+Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
+decoded, with its tags.

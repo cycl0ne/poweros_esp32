@@ -25,6 +25,13 @@
 //! **A file's state**: `state`, and each track's `own`, are the module's,
 //! given back at CloseContainer with what they hold. The file is one
 //! allocation, cleared.
+//!
+//! **Writing** (SINCE media 1.13) is shared the same way: the library
+//! keeps where the bytes go, a buffer of them, the tracks as they were
+//! added and the tags (`MediaContainerWriter`); the module lays out the
+//! kind's boxes or elements, and keeps what it needs of the file being
+//! written in `state` and each track's `own`. A module says which kinds it
+//! writes in its tag's `writes`.
 
 const exec = @import("../exec/exec.zig");
 const dos = @import("../dos/dos.zig");
@@ -57,6 +64,9 @@ pub const ResidentMContainer = extern struct {
     kinds: u32,
     /// Among the modules for one kind, the higher is tried first.
     priority: i32 = 0,
+    /// The kinds it writes, a bit each (SINCE media 1.13): none for a
+    /// module that only reads.
+    writes: u32 = 0,
 };
 
 /// A kind's bit in `ResidentMContainer.kinds`.
@@ -66,7 +76,7 @@ pub fn kindBit(kind: u32) u32 {
 
 /// `MediaContainerFile.layout`: which layout the file has. Raised whenever
 /// the structures here change.
-pub const MCONTAINER_LAYOUT: u32 = 2;
+pub const MCONTAINER_LAYOUT: u32 = 3;
 
 /// The most tracks a file's are read of; past them, tracks are passed
 /// over.
@@ -150,6 +160,54 @@ pub const MediaContainerFile = extern struct {
     tags: MContainerTags,
     /// The module that reads it, the library's to open and close; and
     /// what the module made of the file.
+    module: ?*exec.Library,
+    state: ?*anyopaque,
+};
+
+/// A track being written, as the library and its module share it.
+pub const MContainerWriterTrack = extern struct {
+    /// What AddMediaTrack was given, its setup (`config`) copied into
+    /// memory of the writer's own.
+    info: media.MediaTrack,
+    /// What the module keeps of the track.
+    own: ?*anyopaque,
+};
+
+/// A file being written, as the library and its module share it (SINCE
+/// media 1.13).
+pub const MediaContainerWriter = extern struct {
+    /// MCONTAINER_LAYOUT.
+    layout: u32,
+    base: MContainerLibs,
+    /// What is written, MEDIA_*.
+    kind: u32,
+    /// Where the bytes go: a file - the library's to close when
+    /// `owns_file` - or a function of the program's.
+    file: ?*dos.FileHandle,
+    owns_file: bool,
+    write_fn: ?media.WriteFn,
+    write_data: ?*anyopaque,
+    /// Where in the file the container begins - where a handle the program
+    /// gave was - and how many bytes of it are written, those still in the
+    /// buffer with them: where the next byte goes.
+    origin: u64 align(4),
+    position: u64 align(4),
+    /// The last bytes written, not yet handed on: `buffered` of them, in a
+    /// buffer `buffer_size` large.
+    buffer: ?[*]u8,
+    buffer_size: u32,
+    buffered: u32,
+    /// The first error the writing met, MERR_OK until then; every call
+    /// after it answers it.
+    failed: i32,
+    tracks: [MCONTAINER_MOST_TRACKS]MContainerWriterTrack,
+    track_count: u32,
+    /// Whether a packet has been written: the tracks are then fixed.
+    started: bool,
+    /// The tags OpenMediaWriter was given: the texts and the numbers.
+    tags: MContainerTags,
+    /// The module that writes it, the library's to open and close; and
+    /// what the module keeps of the file.
     module: ?*exec.Library,
     state: ?*anyopaque,
 };
