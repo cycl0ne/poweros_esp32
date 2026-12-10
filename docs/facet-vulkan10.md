@@ -5155,6 +5155,45 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - vtn stores a fallthrough variable's false before the switch's header block's code; the walk's inlined words store it before the first case's if. No instruction between reads it: the same program (*facet-wide*).
   - As since 1.293: an outer loop's counter stepped in a loop Mesa unrolls, an unsigned loop from a start that is no constant with a loop in it unrolled, and a conditional branch of no selection past a loop in an arm; as since 1.292, a test of a logical operation, an unsigned test from a start that is no constant, a phi of bools past a loop or one of more than four breaks, complex_unroll's loops of a known count, arrays and scratch in a kept loop, nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
 
+**Done in 1.295: returns in loops, a break before a case's end, and bools past a loop** (*facet-wide*: nir_lower_returns in loops, vtn's loop of a case taken away as nir_opt_loop takes it, and bools in kept loops; *V3D-only*: each break's bool moved into the phi's register). The rest of item 3.
+- **A return in a loop** (*facet-wide*): nir_lower_returns' break (lower_returns_in_block, nir_lower_returns.c:216-223), the value stored to the return variable and the flag set, in the inlined words; what follows the loop is predicated on the flag (lower_returns_in_loop, :83-102; predicate_following, :48-80).
+  - In a loop in a loop, the loop around is broken on the flag in a block of its own, which the inner loop's breaks go to ahead of its merge block, whatever that block heads; past a loop in a case of a switch in a loop, in its merge block.
+  - A return in a case of a switch in a loop, or in an if there, breaks the same way.
+  - glslc -O's merge-return, a switch of a default alone around the loop and a bool phi past it, comes to the same code.
+- **A break out of a case before its end** (*facet-wide*): vtn's loop of the case (needs_nloop, vtn_structured_cfg.c:869-876, :1729-1733) is taken away as v3d's nir_opt_loop and nir_opt_loop_unroll take it (opt_loop_merge_break_continue, opt_loop_last_block, is_block_singular; nir_opt_loop.c:69-98, :208-299, :18-24; wrapper_unroll, nir_opt_loop_unroll.c:547-608).
+  - What follows an if with an arm that breaks goes into its other arm, and the breaks left at the arms' ends go.
+  - vtn's break at the loop's end is not made: opt_loop_last_block takes it away as trivial, then walks the block as one that ends in no jump (:219-232), which `lastBlock` does at once.
+  - An inner if whose then arm is empty, which nir_opt_collapse_if does not take (nir_opt_peephole_select.c:426-428), is flattened.
+- **Bools in kept loops** (*facet-wide*): one stored in a kept loop, as vtn's fallthrough variable or a flag is, and a phi of bools past a loop. Each break's ~0 or 0 is moved into the phi's register under the execute mask (*V3D-only*).
+- **Correction** to 1.294 and 1.292: glslc_switch_return_in_loop and its _o0, glslc_switch_mid_break_in_loop_o0, glslc_switch_loop_falls_o0 and glslc_divergent_bool_exit, refused, are kept; glslc_switch_mid_break and glslc_switch_merged_returns (1.279) come to what GLSL says, cell by cell.
+- **The references,** 24, each through spirv-val, 3 at -O, 20 at -O0 and 1 assembled from glslc's by hand:
+  - returns in kept loops, each against its twin of a flag and a break: glslc_return_in_kept_loop, _o0, _twin_o0 (in main), glslc_helper_return_in_kept_loop, _o0, _twin_o0 (in a helper), glslc_switch_if_return_in_loop_o0, _twin_o0 (in an if in a case), glslc_switch_return_in_loop_twin_o0;
+  - returns in loops in loops, whose inlined words are checked: glslc_return_in_nested_loop_o0, glslc_return_in_third_loop_o0, glslc_switch_return_in_nested_loop_o0, glslc_switch_loop_return_in_loop_o0, and the merge block a loop's header (assembled_return_inner_merge_header);
+  - breaks before a case's end: glslc_switch_mid_break_twin_o0, glslc_switch_mid_break_in_loop_twin_o0, glslc_switch_mid_break_falls_o0, _both_o0, _nested_o0, _both_nested_o0, _return_o0, glslc_switch_mid_break_empty_block;
+  - a fall in a kept loop: glslc_switch_loop_falls_twin_o0; FacetBoth's program: glslc_shipped_loop_returns_o0.
+- **The host tests,** 5 new, 5 rewritten:
+  - returns in kept loops word for word with their twins, at -O0 and -O, the merge-return's switch, and FacetBoth's program, five loops kept;
+  - a break before a case's end in a kept loop and a fall in one, word for word with their twins, and a bool past a loop;
+  - the inlined words of returns in loops in loops: each flag's break in a block a loop names, no branch past it, and the merge block heading a loop;
+  - breaks before a case's end, cell by cell: falling into the next, an if both arms of which break, in an if in an if; one beside a return refused; nested ifs the walk refuses made all the same;
+  - the refusals of 1.295;
+  - rewritten: the test of breaks before a case's end, now against a twin and cell by cell; the falls test, its colour a function the merged returns share; the refusals of 1.292 and 1.294, the shapes now kept taken out; and the return in a loop of four trips, complex_unroll's.
+- **FacetBoth 1.141:** "shipped loop returns: in a helper's loop, in a case in a loop, in main's loop, a break before a case's end, a fall in a loop, and a bool out of one", glslc's own output at -O0, so that the returns reach facet as written (at -O spirv-opt merges them), against `loopReturnsFragment`.
+  - The first triangle to counts of 6 and 4; the second to 3 and 0, the loop falling through and main's last passed over.
+- **Mutations,** 31, each failing a test.
+  - **Survivors were answered by shapes:** a case that breaks before its end and returns, an if both arms of which break in another if, a block empty but for the phi it feeds, glslc's empty then arm, and three loops nested (marking only the innermost loop survived two). Two mutants did not compile at first and were rewritten to fail a test.
+  - Two pieces that changed nothing were taken out: vtn's break at the end of its loop of the case (see above), and a mark that a function's return variable is set in a loop, as the flag's if is then always the tree's last node.
+- **The tests.** The V3D's are 668 (663 at 1.294). `zig build test` counts 5476, one of which fails, as at 1.294: the CSS web-platform-tests, which read toolchain/wpt as they run. The gate's SPIR-V step has 805 modules, none refused (781).
+- **On the CM5:** not run at 1.295, the board not connected. f332 holds the package.
+- **Left out:**
+  - A return or a break in a loop of a count: a second terminator, which only complex_unroll would take, as since 1.292 (glslc_return_in_loop, glslc_broken; *facet-wide*).
+  - A kept loop with a loop in it that a return or a break leaves (`loopScan`): refused, the inlined words made all the same (*facet-wide*).
+  - A case that breaks before its end and returns, or holds a loop's jump: refused (*facet-wide*).
+  - A case whose break is left after nir_opt_loop, as where the block past an if holds a phi, which is_block_singular does not take: Mesa keeps the loop, a complex one; refused (*facet-wide*).
+  - A constant stored in an inner arm of a collapse-shaped if, a phi of bools at a loop's header, and a kept selection's phi of bools: refused as before (*facet-wide*).
+  - The inlined words keep the OpNames of an inlined helper, as since 1.278: names of ids no longer defined, which spirv-val reports; facet's compiler reads no name (*facet-wide*).
+  - As since 1.294: a switch in a loop whose merge block no case reaches, and a continue in an if in a case; as since 1.293: an outer loop's counter stepped in a loop Mesa unrolls, an unsigned loop from a start that is no constant with a loop in it unrolled, and a conditional branch of no selection past a loop in an arm; as since 1.292: a test of a logical operation, an unsigned test from a start that is no constant, a phi of more than four breaks, complex_unroll's loops of a known count, arrays and scratch in a kept loop, nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -7429,6 +7468,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.292: a loop its lanes leave apart, which the V3D runs under its execute mask, and a value a loop's breaks leave different. Still refused, whatever the device: a loop in a loop or in a selection's arm, a test of a logical operation, a phi of bools past a loop, a continue deeper than one if, and the return and the switch in a loop named at 1.278 and 1.279.
 - At 1.293: a loop in a loop or in a selection's arm, kept or unrolled as Mesa's process_loops does it. Still refused, whatever the device: the return and the switch in a loop named at 1.278 and 1.279 (1.294's), an outer loop's counter stepped in a loop Mesa unrolls, a test of a logical operation, a phi of bools past a loop, and a continue deeper than one if.
 - At 1.294: a switch in a loop, each case an if in the loop's words as vtn makes it, a continue or break of the loop from a case. Still refused, whatever the device: a return in a loop and a break before a case's end (1.295's), a case falling through in a kept loop, a merge block no case reaches, an outer loop's counter stepped in a loop Mesa unrolls, a test of a logical operation, a phi of bools past a loop, and a continue deeper than one if.
+- At 1.295: a return in a loop, nir_lower_returns' flag and break; a break before a case's end, vtn's loop of the case taken away as nir_opt_loop takes it; a bool stored in a kept loop, and one past it. Still refused, whatever the device: a return or a break in a loop of a count (complex_unroll's), a kept loop with a loop in it that a return or a break leaves, a case that breaks before its end and returns, a merge block no case reaches, an outer loop's counter stepped in a loop Mesa unrolls, a test of a logical operation, a phi of bools at a loop's header, and a continue deeper than one if.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
