@@ -510,21 +510,25 @@ test "slider.gadget: levels spread over the pot, the knob on its level, and the 
     try testing.expectEqual(@as(usize, 15), attr(ib, knob, sl.SLIDER_Level));
     _ = ib.SetAttrsTagList(knob, &[_]TagItem{ .{ .tag = sl.SLIDER_Level, .data = 0 }, .{} });
 
-    // A press beside the knob, at the right: one level that way, reported
-    // and told.
+    // A press beside the knob, at the right: the knob taken there and
+    // held - the last level, told at once as a drag's level is - and let
+    // go there, reported.
     var termination: i32 = -1;
     const width: i32 = @intCast(attr(ib, knob, gc.GA_Width));
     var beside = input(gc.GM_GOACTIVE, &press, width - 6, 5, &termination);
-    try testing.expect(ib.SendMessage(knob, @ptrCast(&beside)) & gc.GMR_VERIFY != 0);
-    try testing.expectEqual(@as(i32, 1), termination);
-    try testing.expectEqual(@as(usize, 1), attr(ib, knob, sl.SLIDER_Level));
-    try testing.expectEqual(@as(?usize, 1), heard.value);
+    try testing.expectEqual(gc.GMR_MEACTIVE, ib.SendMessage(knob, @ptrCast(&beside)));
+    try testing.expectEqual(@as(usize, 15), attr(ib, knob, sl.SLIDER_Level));
+    try testing.expectEqual(@as(?usize, 15), heard.value);
     try testing.expectEqual(@as(?usize, 4), heard.id);
+    var let_go_beside = input(gc.GM_HANDLEINPUT, &release, width - 6, 5, &termination);
+    try testing.expect(ib.SendMessage(knob, @ptrCast(&let_go_beside)) & gc.GMR_VERIFY != 0);
+    try testing.expectEqual(@as(i32, 15), termination);
 
     // Dragged to the far end and let go: the last level.
     _ = ib.SetAttrsTagList(knob, &[_]TagItem{ .{ .tag = sl.SLIDER_Level, .data = 0 }, .{} });
     var grab = input(gc.GM_GOACTIVE, &press, 6, 5, &termination);
     try testing.expectEqual(gc.GMR_MEACTIVE, ib.SendMessage(knob, @ptrCast(&grab)));
+    try testing.expectEqual(@as(usize, 0), attr(ib, knob, sl.SLIDER_Level));
     const moving = ie.InputEvent{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON };
     var drag = input(gc.GM_HANDLEINPUT, &moving, width + 40, 5, &termination);
     try testing.expectEqual(gc.GMR_MEACTIVE, ib.SendMessage(knob, @ptrCast(&drag)));
@@ -535,10 +539,9 @@ test "slider.gadget: levels spread over the pot, the knob on its level, and the 
     ib.DisposeObject(knob);
 
     // Many levels, and a knob as long as the slider is high - far longer
-    // than a level: a press
-    // beside it pages the pot by its length, tens of levels, and only the
-    // one level the press moves it is told, never where the length took
-    // it.
+    // than a level: a press beside it puts the knob's middle under the
+    // pointer, at the ends as far as it goes, and tells that level once;
+    // a drag goes on from where it was pressed.
     const long = ib.NewObjectTagList(null, sl.SLIDER_CLASS, &[_]TagItem{
         .{ .tag = gc.GA_ID, .data = 5 },
         .{ .tag = sl.SLIDER_Max, .data = 200 },
@@ -549,15 +552,33 @@ test "slider.gadget: levels spread over the pot, the knob on its level, and the 
         .{},
     }).?;
     const long_width: i32 = @intCast(attr(ib, long, gc.GA_Width));
-    for ([_]struct { x: i32, level: usize }{ .{ .x = 4, .level = 29 }, .{ .x = long_width - 6, .level = 30 } }) |press_at| {
+    for ([_]struct { x: i32, level: usize }{ .{ .x = 1, .level = 0 }, .{ .x = long_width - 2, .level = 200 } }) |press_at| {
+        _ = ib.SetAttrsTagList(long, &[_]TagItem{ .{ .tag = sl.SLIDER_Level, .data = 30 }, .{} });
         heard.times = 0;
-        var paged = input(gc.GM_GOACTIVE, &press, press_at.x, 5, &termination);
-        try testing.expect(ib.SendMessage(long, @ptrCast(&paged)) & gc.GMR_VERIFY != 0);
-        try testing.expectEqual(@as(i32, @intCast(press_at.level)), termination);
+        var taken = input(gc.GM_GOACTIVE, &press, press_at.x, 5, &termination);
+        try testing.expectEqual(gc.GMR_MEACTIVE, ib.SendMessage(long, @ptrCast(&taken)));
         try testing.expectEqual(press_at.level, attr(ib, long, sl.SLIDER_Level));
         try testing.expectEqual(@as(?usize, press_at.level), heard.value);
         try testing.expectEqual(@as(u32, 1), heard.times);
+        var let_go_long = input(gc.GM_HANDLEINPUT, &release, press_at.x, 5, &termination);
+        try testing.expect(ib.SendMessage(long, @ptrCast(&let_go_long)) & gc.GMR_VERIFY != 0);
+        try testing.expectEqual(@as(i32, @intCast(press_at.level)), termination);
     }
+    // In the middle: the middle level, give or take the knob's rounding;
+    // then dragged on from there.
+    _ = ib.SetAttrsTagList(long, &[_]TagItem{ .{ .tag = sl.SLIDER_Level, .data = 0 }, .{} });
+    const middle = @divTrunc(long_width, 2);
+    var in_middle = input(gc.GM_GOACTIVE, &press, middle, 5, &termination);
+    try testing.expectEqual(gc.GMR_MEACTIVE, ib.SendMessage(long, @ptrCast(&in_middle)));
+    const there = attr(ib, long, sl.SLIDER_Level);
+    try testing.expect(there >= 95 and there <= 105);
+    var further = input(gc.GM_HANDLEINPUT, &moving, middle + 20, 5, &termination);
+    try testing.expectEqual(gc.GMR_MEACTIVE, ib.SendMessage(long, @ptrCast(&further)));
+    const dragged_to = attr(ib, long, sl.SLIDER_Level);
+    try testing.expect(dragged_to > there + 20);
+    var let_go_middle = input(gc.GM_HANDLEINPUT, &release, middle + 20, 5, &termination);
+    try testing.expect(ib.SendMessage(long, @ptrCast(&let_go_middle)) & gc.GMR_VERIFY != 0);
+    try testing.expectEqual(@as(i32, @intCast(dragged_to)), termination);
     ib.DisposeObject(long);
 
     // The level shown through its format, and through a hook first.
