@@ -51,12 +51,12 @@
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const vchiq = sdk.resources.vchiq;
 const mmal = sdk.hardware.mmal;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VchiqBase = sdk.interface.vchiq.VchiqBase;
-const VideoDecBase = @import("../videodec_base.zig").VideoDecBase;
+const VideoBase = @import("../video_base.zig").VideoBase;
 
 /// The sizes the firmware's encoder takes, each way, in pixels.
 pub const least_side: u32 = 32;
@@ -314,7 +314,7 @@ const none: u32 = most_packets;
 
 /// An encoder on the firmware: what `open` gives and the other calls take.
 pub const Session = struct {
-    vb: *VideoDecBase,
+    vb: *VideoBase,
     vq: *VchiqBase = undefined,
     client: mmal.Client = undefined,
     service_open: bool = false,
@@ -378,7 +378,7 @@ pub const Session = struct {
     }
 
     fn log(session: *Session, comptime fmt: [:0]const u8, args: anytype) void {
-        exec.kprintf(session.sys(), "%s: the H.264 encoder: " ++ fmt ++ "\n", .{types.VIDEODECNAME} ++ args);
+        exec.kprintf(session.sys(), "%s: the H.264 encoder: " ++ fmt ++ "\n", .{types.VIDEONAME} ++ args);
     }
 
     fn fail(session: *Session, why: Error) void {
@@ -1096,7 +1096,7 @@ pub const Session = struct {
 ///
 /// OWNERSHIP:
 /// The session and its buffers are system memory, freed by `close`.
-pub fn open(vb: *VideoDecBase, params: *const Params) Error!*Session {
+pub fn open(vb: *VideoBase, params: *const Params) Error!*Session {
     const choice = try choose(params);
     const sys_base = vb.sys_base;
     const memory = sys_base.AllocMem(@sizeOf(Session), exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return error.NoMemory;
@@ -1542,7 +1542,7 @@ fn repeatRows(plane: [*]u8, pitch: usize, rows: usize, fill_rows: usize, bytes: 
 const std = @import("std");
 const testing = std.testing;
 const kexec = @import("../../../libs/exec/exec.zig");
-const videodec_init = @import("../videodec_init.zig");
+const video_init = @import("../video_init.zig");
 
 /// The video group's parameters in the firmware's order,
 /// mmal_parameters_video.h:41-110: each id the one before plus one, the
@@ -2068,7 +2068,7 @@ comptime {
 }
 
 const Rig = struct {
-    vb: *VideoDecBase,
+    vb: *VideoBase,
     fake: ?*exec.Library,
 
     /// exec, the resource and - unless `with_fake` is false - `fw` behind a
@@ -2076,8 +2076,8 @@ const Rig = struct {
     fn up(fw: *Firmware, with_fake: bool) !Rig {
         try kexec.setUp();
         fw.reset();
-        const made = kexec.InitResident(kexec.SysBase, &videodec_init.videodec_resource_tag, null) orelse return error.NoResource;
-        const vb: *VideoDecBase = @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
+        const made = kexec.InitResident(kexec.SysBase, &video_init.video_resource_tag, null) orelse return error.NoResource;
+        const vb: *VideoBase = @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
         var fake: ?*exec.Library = null;
         if (with_fake) {
             const lib = kexec.MakeLibrary(kexec.SysBase, &fake_vectors, @sizeOf(FakeBase), null, null) orelse return error.NoMemory;

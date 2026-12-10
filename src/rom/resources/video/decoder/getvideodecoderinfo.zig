@@ -2,19 +2,19 @@
 //! GetVideoDecoderInfo: what a decoder's stream is.
 
 const sdk = @import("sdk");
-const types = sdk.resources.videodec;
-const VideoDecBase = @import("../videodec_base.zig").VideoDecBase;
+const types = sdk.resources.video;
+const VideoBase = @import("../video_base.zig").VideoBase;
 const Decoder = @import("_decoder.zig").Decoder;
-const Session = @import("../videodec_init.zig").Session;
-const engine = @import("../videodec_init.zig").engine;
-const sessions = @import("../videodec_init.zig").sessions;
+const Session = @import("../video_init.zig").Session;
+const engine = @import("../video_init.zig").engine;
+const sessions = @import("../video_init.zig").sessions;
 const wave511 = @import("../codec/_wave511.zig");
 
 /// Says what a decoder's stream is, once its sequence is read.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn GetVideoDecoderInfo(vb: *VideoDecBase, decoder: *VideoDecoder,
+/// fn GetVideoDecoderInfo(vb: *VideoBase, decoder: *VideoDecoder,
 ///     info: *VideoDecInfo) u32
 /// ```
 ///
@@ -58,10 +58,10 @@ const wave511 = @import("../codec/_wave511.zig");
 ///
 /// EXAMPLES:
 /// ```zig
-/// var info: videodec.VideoDecInfo = .{};
-/// if (vb.GetVideoDecoderInfo(decoder, &info) == videodec.VDERR_OK) open(info.width, info.height);
+/// var info: video.VideoDecInfo = .{};
+/// if (vb.GetVideoDecoderInfo(decoder, &info) == video.VDERR_OK) open(info.width, info.height);
 /// ```
-pub fn GetVideoDecoderInfo(vb: *VideoDecBase, decoder: *types.VideoDecoder, info: *types.VideoDecInfo) u32 {
+pub fn GetVideoDecoderInfo(vb: *VideoBase, decoder: *types.VideoDecoder, info: *types.VideoDecInfo) u32 {
     const sys = vb.sys_base;
     info.* = .{};
     sys.ObtainSemaphore(&vb.lock);

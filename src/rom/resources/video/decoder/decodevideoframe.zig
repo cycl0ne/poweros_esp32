@@ -2,19 +2,19 @@
 //! DecodeVideoFrame: the next frame in the order frames are shown.
 
 const sdk = @import("sdk");
-const types = sdk.resources.videodec;
-const VideoDecBase = @import("../videodec_base.zig").VideoDecBase;
+const types = sdk.resources.video;
+const VideoBase = @import("../video_base.zig").VideoBase;
 const Decoder = @import("_decoder.zig").Decoder;
-const Session = @import("../videodec_init.zig").Session;
-const engine = @import("../videodec_init.zig").engine;
-const sessions = @import("../videodec_init.zig").sessions;
+const Session = @import("../video_init.zig").Session;
+const engine = @import("../video_init.zig").engine;
+const sessions = @import("../video_init.zig").sessions;
 
 /// Hands out a decoder's next frame, decoding as many pictures as that
 /// takes.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn DecodeVideoFrame(vb: *VideoDecBase, decoder: *VideoDecoder,
+/// fn DecodeVideoFrame(vb: *VideoBase, decoder: *VideoDecoder,
 ///     frame: *VideoDecFrame) u32
 /// ```
 ///
@@ -81,13 +81,13 @@ const sessions = @import("../videodec_init.zig").sessions;
 ///
 /// EXAMPLES:
 /// ```zig
-/// var frame: videodec.VideoDecFrame = .{};
-/// if (vb.DecodeVideoFrame(decoder, &frame) == videodec.VDERR_OK) {
+/// var frame: video.VideoDecFrame = .{};
+/// if (vb.DecodeVideoFrame(decoder, &frame) == video.VDERR_OK) {
 ///     defer vb.ReleaseVideoFrame(decoder, &frame);
 ///     show(frame.y.?, frame.cbcr.?, frame.pitch, frame.width, frame.height);
 /// }
 /// ```
-pub fn DecodeVideoFrame(vb: *VideoDecBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) u32 {
+pub fn DecodeVideoFrame(vb: *VideoBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) u32 {
     const sys = vb.sys_base;
     sys.ObtainSemaphore(&vb.lock);
     defer sys.ReleaseSemaphore(&vb.lock);

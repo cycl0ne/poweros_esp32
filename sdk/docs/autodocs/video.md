@@ -1,10 +1,10 @@
-# videodec.resource
+# video.resource
 
-videodec.resource's functions: the chip's video decoder, a stream fed
+video.resource's functions: the chip's video decoder, a stream fed
 a picture at a time and its frames handed out in the order they are
-shown (sdk/resources/videodec.zig). A resource: no Open or Close, its
+shown (sdk/resources/video.zig). A resource: no Open or Close, its
 first function in the first slot. The base comes from
-OpenResource("videodec.resource").
+OpenResource("video.resource").
 
 Generated from the source by `./zig build autodoc`.
 
@@ -26,7 +26,7 @@ Closes a decoder OpenVideoDecoder made.
 **SYNOPSIS**
 
 ```zig
-fn CloseVideoDecoder(vb: *VideoDecBase, decoder: ?*VideoDecoder) void
+fn CloseVideoDecoder(vb: *VideoBase, decoder: ?*VideoDecoder) void
 ```
 
 **SINCE**
@@ -84,7 +84,7 @@ Hands out a decoder's next frame, decoding as many pictures as that takes.
 **SYNOPSIS**
 
 ```zig
-fn DecodeVideoFrame(vb: *VideoDecBase, decoder: *VideoDecoder,
+fn DecodeVideoFrame(vb: *VideoBase, decoder: *VideoDecoder,
     frame: *VideoDecFrame) u32
 ```
 
@@ -162,8 +162,8 @@ None known.
 **EXAMPLES**
 
 ```zig
-var frame: videodec.VideoDecFrame = .{};
-if (vb.DecodeVideoFrame(decoder, &frame) == videodec.VDERR_OK) {
+var frame: video.VideoDecFrame = .{};
+if (vb.DecodeVideoFrame(decoder, &frame) == video.VDERR_OK) {
     defer vb.ReleaseVideoFrame(decoder, &frame);
     show(frame.y.?, frame.cbcr.?, frame.pitch, frame.width, frame.height);
 }
@@ -176,7 +176,7 @@ Feeds a decoder one picture of its stream.
 **SYNOPSIS**
 
 ```zig
-fn FeedVideoDecoder(vb: *VideoDecBase, decoder: *VideoDecoder,
+fn FeedVideoDecoder(vb: *VideoBase, decoder: *VideoDecoder,
     data: ?[*]const u8, length: u32, time: u64, flags: u32) u32
 ```
 
@@ -253,8 +253,8 @@ None known.
 **EXAMPLES**
 
 ```zig
-while (vb.FeedVideoDecoder(decoder, unit.ptr, @intCast(unit.len), pts, 0) == videodec.VDERR_FULL) {
-    if (vb.DecodeVideoFrame(decoder, &frame) == videodec.VDERR_OK) show(&frame);
+while (vb.FeedVideoDecoder(decoder, unit.ptr, @intCast(unit.len), pts, 0) == video.VDERR_FULL) {
+    if (vb.DecodeVideoFrame(decoder, &frame) == video.VDERR_OK) show(&frame);
 }
 ```
 
@@ -265,7 +265,7 @@ Drops what a decoder was fed and has not shown yet, for a seek.
 **SYNOPSIS**
 
 ```zig
-fn FlushVideoDecoder(vb: *VideoDecBase, decoder: *VideoDecoder) void
+fn FlushVideoDecoder(vb: *VideoBase, decoder: *VideoDecoder) void
 ```
 
 **SINCE**
@@ -323,7 +323,7 @@ Says what a decoder's stream is, once its sequence is read.
 **SYNOPSIS**
 
 ```zig
-fn GetVideoDecoderInfo(vb: *VideoDecBase, decoder: *VideoDecoder,
+fn GetVideoDecoderInfo(vb: *VideoBase, decoder: *VideoDecoder,
     info: *VideoDecInfo) u32
 ```
 
@@ -378,8 +378,8 @@ None known.
 **EXAMPLES**
 
 ```zig
-var info: videodec.VideoDecInfo = .{};
-if (vb.GetVideoDecoderInfo(decoder, &info) == videodec.VDERR_OK) open(info.width, info.height);
+var info: video.VideoDecInfo = .{};
+if (vb.GetVideoDecoderInfo(decoder, &info) == video.VDERR_OK) open(info.width, info.height);
 ```
 
 ## OpenVideoDecoder
@@ -389,7 +389,7 @@ Opens a decoder for one of the chip's codecs.
 **SYNOPSIS**
 
 ```zig
-fn OpenVideoDecoder(vb: *VideoDecBase, codec: u32,
+fn OpenVideoDecoder(vb: *VideoBase, codec: u32,
     tags: ?[*]const TagItem, err: ?*u32) ?*VideoDecoder
 ```
 
@@ -482,7 +482,7 @@ None known.
 
 ```zig
 var err: u32 = 0;
-const decoder = vb.OpenVideoDecoder(videodec.VDCODEC_H264, null, &err) orelse return;
+const decoder = vb.OpenVideoDecoder(video.VDCODEC_H264, null, &err) orelse return;
 defer vb.CloseVideoDecoder(decoder);
 ```
 
@@ -493,7 +493,7 @@ Gives a frame DecodeVideoFrame handed out back to the decoder.
 **SYNOPSIS**
 
 ```zig
-fn ReleaseVideoFrame(vb: *VideoDecBase, decoder: *VideoDecoder,
+fn ReleaseVideoFrame(vb: *VideoBase, decoder: *VideoDecoder,
     frame: *VideoDecFrame) void
 ```
 
@@ -549,7 +549,7 @@ Says which codecs the chip's decoder takes.
 **SYNOPSIS**
 
 ```zig
-fn VideoDecCodecs(vb: *VideoDecBase) u32
+fn VideoDecCodecs(vb: *VideoBase) u32
 ```
 
 **SINCE**
@@ -598,5 +598,5 @@ None known.
 **EXAMPLES**
 
 ```zig
-if (vb.VideoDecCodecs() & videodec.VDCODEC_H264 != 0) { ... }
+if (vb.VideoDecCodecs() & video.VDCODEC_H264 != 0) { ... }
 ```

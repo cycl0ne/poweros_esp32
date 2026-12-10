@@ -51,14 +51,14 @@
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const amdgpu = sdk.resources.amdgpu;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const vp = sdk.videoparse;
 const reg = sdk.hardware.mmio.reg;
 const systimer = sdk.hardware.systimer;
 const ExecBase = sdk.interface.exec.ExecBase;
 const AMDGPUBase = sdk.interface.amdgpu.AMDGPUBase;
 
-const owner = types.VIDEODECNAME;
+const owner = types.VIDEONAME;
 
 /// The video block this drives, and the segment of its registers the
 /// decoder's are in.
@@ -180,7 +180,7 @@ const COMMAND_TRAP: u32 = 0x4;
 /// A stream's own context, which the firmware keeps for it.
 pub const session_bytes: u32 = 128 * 1024;
 
-/// The decoder's state, kept in videodec.resource's base.
+/// The decoder's state, kept in video.resource's base.
 pub const State = extern struct {
     /// amdgpu.resource, and the decoder's registers in the machine; null
     /// and 0 where there is no such decoder.

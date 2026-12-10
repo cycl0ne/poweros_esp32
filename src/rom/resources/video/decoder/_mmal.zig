@@ -55,15 +55,15 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const vchiq = sdk.resources.vchiq;
 const mmal = sdk.hardware.mmal;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VchiqBase = sdk.interface.vchiq.VchiqBase;
 const vp = sdk.videoparse;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
-const base = @import("../videodec_base.zig");
-const VideoDecBase = base.VideoDecBase;
+const base = @import("../video_base.zig");
+const VideoBase = base.VideoBase;
 
 /// The input buffers, and the bytes each takes.
 const in_count = 3;
@@ -100,7 +100,7 @@ const Frame = struct {
 };
 
 pub const MmalSession = struct {
-    vb: *VideoDecBase,
+    vb: *VideoBase,
     vq: *VchiqBase = undefined,
     c: mmal.Client = undefined,
     open: bool = false,
@@ -159,7 +159,7 @@ pub const MmalSession = struct {
     }
 
     fn log(s: *MmalSession, comptime fmt: []const u8, args: anytype) void {
-        exec.kprintf(s.sys(), "%s: the H.264 decoder: " ++ fmt ++ "\n", .{types.VIDEODECNAME} ++ args);
+        exec.kprintf(s.sys(), "%s: the H.264 decoder: " ++ fmt ++ "\n", .{types.VIDEONAME} ++ args);
     }
 
     fn fail(s: *MmalSession, why: u32) void {

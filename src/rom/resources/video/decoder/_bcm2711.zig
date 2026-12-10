@@ -34,14 +34,14 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const vp = sdk.videoparse;
 const hevc = vp.hevc;
 const utility = sdk.utility;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
-const base = @import("../videodec_base.zig");
-const VideoDecBase = base.VideoDecBase;
+const base = @import("../video_base.zig");
+const VideoBase = base.VideoBase;
 const bcm = @import("../codec/_bcm2711.zig");
 const MmalSession = @import("_mmal.zig").MmalSession;
 
@@ -143,7 +143,7 @@ const Frame = struct {
 const Placed = struct { entry: u32, offset: u32 };
 
 pub const Session = struct {
-    vb: *VideoDecBase,
+    vb: *VideoBase,
     /// Its place in the base's table of open decoders.
     slot: u32,
     codec: u32,
@@ -225,7 +225,7 @@ pub const Session = struct {
             return m.start();
         }
         const lib = s.sys().OpenLibrary(vp.VIDEOPARSENAME, 1) orelse {
-            exec.kprintf(s.sys(), "%s: no %s for the H.265 block\n", .{ types.VIDEODECNAME, vp.VIDEOPARSENAME });
+            exec.kprintf(s.sys(), "%s: no %s for the H.265 block\n", .{ types.VIDEONAME, vp.VIDEOPARSENAME });
             return types.VDERR_NO_ENGINE;
         };
         const library: *VideoParseBase = @ptrCast(lib);
@@ -288,7 +288,7 @@ pub const Session = struct {
                 for (s.frames) |f| {
                     if (f.lent != 0) return types.VDERR_FULL;
                 }
-                exec.kprintf(s.sys(), "%s: the H.265 block's stream has no slot free and no frame lent\n", .{types.VIDEODECNAME});
+                exec.kprintf(s.sys(), "%s: the H.265 block's stream has no slot free and no frame lent\n", .{types.VIDEONAME});
                 s.fail(types.VDERR_CORRUPT);
             }
         }
@@ -362,7 +362,7 @@ pub const Session = struct {
         }
         if (s.decoded > 0) {
             exec.kprintf(sys_base, "%s: the H.265 block: %u pictures, %lu us each in phase 1, %lu us in phase 2, %lu us copied out\n", .{
-                types.VIDEODECNAME, s.decoded, s.phase1_us / s.decoded, s.phase2_us / s.decoded, s.copy_us / s.decoded,
+                types.VIDEONAME, s.decoded, s.phase1_us / s.decoded, s.phase2_us / s.decoded, s.copy_us / s.decoded,
             });
         }
         if (s.library) |library| {
@@ -436,7 +436,7 @@ pub const Session = struct {
             seq.width == 0 or seq.height == 0)
         {
             exec.kprintf(s.sys(), "%s: the H.265 block does not take a stream of profile %d, %d bits (chroma %d), chroma format %d, %u x %u, %d slots\n", .{
-                types.VIDEODECNAME,              @as(u32, sps.profile_idc), @as(u32, depth), @as(u32, sps.bit_depth_chroma),
+                types.VIDEONAME,              @as(u32, sps.profile_idc), @as(u32, depth), @as(u32, sps.bit_depth_chroma),
                 @as(u32, sps.chroma_format_idc), sps.width,                 sps.height,      seq.slots,
             });
             return s.fail(types.VDERR_UNSUPPORTED);
@@ -461,7 +461,7 @@ pub const Session = struct {
         s.pu = Dma.forBlock(sys_base, layout.pu_bytes) orelse return s.fail(types.VDERR_NO_MEMORY);
         s.coeff = Dma.forBlock(sys_base, layout.coeff_bytes) orelse return s.fail(types.VDERR_NO_MEMORY);
         exec.kprintf(sys_base, "%s: the H.265 block lays out %u x %u at %d bits: frames of %u KiB, buffers of %u and %u KiB\n", .{
-            types.VIDEODECNAME,  layout.width,           layout.height,             @as(u32, depth),
+            types.VIDEONAME,  layout.width,           layout.height,             @as(u32, depth),
             layout.bytes / 1024, layout.pu_bytes / 1024, layout.coeff_bytes / 1024,
         });
     }
@@ -487,7 +487,7 @@ pub const Session = struct {
         const sps = pic.hevc_sps orelse return s.fail(types.VDERR_CORRUPT);
         const pps = pic.hevc_pps orelse return s.fail(types.VDERR_CORRUPT);
         if (!bcm.Program.takes(sps, pps)) {
-            exec.kprintf(s.sys(), "%s: the H.265 block does not take this stream's tools (range extensions, or wavefronts over tiles)\n", .{types.VIDEODECNAME});
+            exec.kprintf(s.sys(), "%s: the H.265 block does not take this stream's tools (range extensions, or wavefronts over tiles)\n", .{types.VIDEONAME});
             return s.fail(types.VDERR_UNSUPPORTED);
         }
         s.picture = pic.*;
@@ -520,7 +520,7 @@ pub const Session = struct {
             return;
         }
         if (s.segments == most_segments) {
-            exec.kprintf(s.sys(), "%s: the H.265 block takes %d slice segments a picture at most\n", .{ types.VIDEODECNAME, @as(u32, most_segments) });
+            exec.kprintf(s.sys(), "%s: the H.265 block takes %d slice segments a picture at most\n", .{ types.VIDEONAME, @as(u32, most_segments) });
             s.passed = true;
             return;
         }
@@ -590,12 +590,12 @@ pub const Session = struct {
                 .done => break,
                 .short => |which| {
                     if (tries == regrowths or !s.grow(which)) {
-                        exec.kprintf(sys_base, "%s: the H.265 block's buffers between the phases ran out\n", .{types.VIDEODECNAME});
+                        exec.kprintf(sys_base, "%s: the H.265 block's buffers between the phases ran out\n", .{types.VIDEONAME});
                         return s.greyFrame(f);
                     }
                 },
                 .failed => |done| {
-                    exec.kprintf(sys_base, "%s: the H.265 block stopped a picture's phase 1 at command %u of %u\n", .{ types.VIDEODECNAME, done, c.len });
+                    exec.kprintf(sys_base, "%s: the H.265 block stopped a picture's phase 1 at command %u of %u\n", .{ types.VIDEONAME, done, c.len });
                     return s.greyFrame(f);
                 },
             }
@@ -657,7 +657,7 @@ pub const Session = struct {
     fn dead(s: *Session, what: [*:0]const u8) void {
         const r = bcm.registers(s.vb.vpu);
         exec.kprintf(s.sys(), "%s: the H.265 block %s within a second (ICTRL %08x, STATUS %08x, %u of %u commands); it is not used again\n", .{
-            types.VIDEODECNAME, what, r.ictrl, r.status, r.done, r.count,
+            types.VIDEONAME, what, r.ictrl, r.status, r.done, r.count,
         });
         s.vb.state = base.STATE_DEAD;
         s.fail(types.VDERR_CORRUPT);
@@ -699,7 +699,7 @@ pub const Session = struct {
                 h.raised &= ~bit;
                 sys_base.Enable();
                 if (!got_late) return false;
-                exec.kprintf(sys_base, "%s: the H.265 block's interrupt did not come; ICTRL said the phase ended\n", .{types.VIDEODECNAME});
+                exec.kprintf(sys_base, "%s: the H.265 block's interrupt did not come; ICTRL said the phase ended\n", .{types.VIDEONAME});
                 sdk.hardware.barrier.fromDevice();
                 return true;
             }

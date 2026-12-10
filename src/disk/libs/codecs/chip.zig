@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! chip.vcodec: a codec module in LIBS:codecs/ - H.264, H.265 and VP9
-//! decoded by the board's chip, through videodec.resource. On a board
+//! decoded by the board's chip, through video.resource. On a board
 //! without one, or whose chip has not the codec, it opens no decoder
 //! (VCERR_NOCODEC), and videocodec.library tries the next module.
 //!

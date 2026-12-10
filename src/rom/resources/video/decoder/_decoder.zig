@@ -20,9 +20,9 @@
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const ExecBase = sdk.interface.exec.ExecBase;
-const VideoDecBase = @import("../videodec_base.zig").VideoDecBase;
+const VideoBase = @import("../video_base.zig").VideoBase;
 const wave511 = @import("../codec/_wave511.zig");
 
 /// How long the chip may take over a command it queued: far longer than
@@ -151,7 +151,7 @@ pub const Phase = enum(u8) {
 pub const Pending = enum(u8) { none, sequence, picture };
 
 pub const Decoder = struct {
-    vb: *VideoDecBase,
+    vb: *VideoBase,
     instance: wave511.Instance,
     codec: u32,
     /// The frames the caller may hold, besides what the stream needs.

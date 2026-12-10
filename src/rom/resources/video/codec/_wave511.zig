@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The JH7110's video decoder, Chips&Media's WAVE511, as videodec.resource
+//! The JH7110's video decoder, Chips&Media's WAVE511, as video.resource
 //! drives it: where the board has it, how it is woken and its firmware
 //! started, and the commands a decoder is run by.
 //!

@@ -8,7 +8,7 @@
 //! The file - H.264, or H.265 with H265 or a name ending in .h265, .265
 //! or .hevc, in Annex B form as `ffmpeg -c:v copy -bsf:v
 //! h264_mp4toannexb out.h264` writes it - is read into memory and cut into
-//! pictures at their access units; each is fed to videodec.resource with
+//! pictures at their access units; each is fed to video.resource with
 //! a time of 40 ms a picture, and the frames are taken as they come. A
 //! name ending in .ivf is an IVF file, as `ffmpeg -c:v copy out.ivf`
 //! writes it, of VP9 or AV1 as its header says: each of its packets - a
@@ -69,20 +69,20 @@ const intuition = sdk.intuition;
 const rtg = sdk.rtg;
 const wn = intuition.windows;
 const TagItem = sdk.utility.TagItem;
-const videodec = sdk.resources.videodec;
+const video = sdk.resources.video;
 const timer = sdk.devices.timer;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
-const VideoDecBase = videodec.VideoDecBase;
+const VideoBase = video.VideoBase;
 const TimerBase = timer.TimerBase;
 const watchdog = sdk.resources.watchdog;
 const WatchdogBase = sdk.interface.watchdog.WatchdogBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "VideoDec";
-const VERSION_STRING = "\x00$VER: VideoDec 1.7 (17.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: VideoDec 1.8 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A,H265/S,FRAME/K/N,TO/K,RGB/S,SHOW/S,SMOOTH/S,WIDTH/K/N,PACE/S,PQ/S,HLG/S,BT2020/S,PEAK/K/N,WATCHDOG/K/N,SUMS/S";
@@ -130,12 +130,12 @@ const Splitter = struct {
     at: usize,
 
     fn init(bytes: []const u8, codec: u32) Splitter {
-        if (codec == videodec.VDCODEC_VP9 or codec == videodec.VDCODEC_AV1) {
+        if (codec == video.VDCODEC_VP9 or codec == video.VDCODEC_AV1) {
             // After the file's header, as long as it says.
             const header: usize = if (bytes.len >= 8) @as(usize, bytes[6]) | @as(usize, bytes[7]) << 8 else bytes.len;
             return .{ .bytes = bytes, .h265 = false, .ivf = true, .at = header };
         }
-        const h265 = codec == videodec.VDCODEC_H265;
+        const h265 = codec == video.VDCODEC_H265;
         return .{ .bytes = bytes, .h265 = h265, .ivf = false, .at = startCode(bytes, 0) };
     }
 
@@ -266,7 +266,7 @@ const Show = struct {
         return value;
     }
 
-    fn open(s: *Show, dl: *DosBase, frame: *const videodec.VideoDecFrame) bool {
+    fn open(s: *Show, dl: *DosBase, frame: *const video.VideoDecFrame) bool {
         const w = if (s.width != 0) s.width else frame.width;
         const h = @max(1, @as(u64, w) * frame.height / @max(frame.width, 1));
         s.window = s.ib.OpenWindowTagList(&[_]TagItem{
@@ -307,7 +307,7 @@ const Show = struct {
 
     /// A frame put in the window, the frame keeping its shape: false when
     /// the window was closed or Ctrl-C came.
-    fn put(s: *Show, dl: *DosBase, frame: *const videodec.VideoDecFrame) bool {
+    fn put(s: *Show, dl: *DosBase, frame: *const video.VideoDecFrame) bool {
         if (s.failed) return true;
         if (s.window == null and !s.open(dl, frame)) return true;
         const window = s.window.?;
@@ -377,7 +377,7 @@ const Show = struct {
 /// BT.709's colours for high definition and BT.601's below - what a
 /// stream that says nothing else about itself is in - or what `look` was
 /// told the stream is.
-fn pictureOf(frame: *const videodec.VideoDecFrame, look: Look) rtg.RtgYuv {
+fn pictureOf(frame: *const video.VideoDecFrame, look: Look) rtg.RtgYuv {
     return .{
         .y = frame.y.?,
         .cb = frame.cbcr.?,
@@ -391,7 +391,7 @@ fn pictureOf(frame: *const videodec.VideoDecFrame, look: Look) rtg.RtgYuv {
     };
 }
 
-fn take(dl: *DosBase, vb: *VideoDecBase, decoder: *videodec.VideoDecoder, frame: *videodec.VideoDecFrame, t: *Tally) void {
+fn take(dl: *DosBase, vb: *VideoBase, decoder: *video.VideoDecoder, frame: *video.VideoDecFrame, t: *Tally) void {
     if (frame.number != t.frames or (t.frames > 0 and frame.time <= t.last_time)) {
         if (t.out_of_order < 4) {
             _ = Printf(dl, "frame %u: number %u, time %lu after %lu\n", .{ t.frames, frame.number, frame.time, t.last_time });
@@ -415,7 +415,7 @@ fn take(dl: *DosBase, vb: *VideoDecBase, decoder: *videodec.VideoDecoder, frame:
 }
 
 /// The CRC-32 of the frame as writeFrame writes it.
-fn frameSum(frame: *const videodec.VideoDecFrame) u32 {
+fn frameSum(frame: *const video.VideoDecFrame) u32 {
     var crc = std.hash.Crc32.init();
     var row: u32 = 0;
     while (row < frame.height) : (row += 1) crc.update((frame.y.? + row * frame.pitch)[0..frame.width]);
@@ -425,7 +425,7 @@ fn frameSum(frame: *const videodec.VideoDecFrame) u32 {
 }
 
 /// The frame as it is shown, as raw NV12, into the file `name`.
-fn writeFrame(dl: *DosBase, name: [*:0]const u8, frame: *const videodec.VideoDecFrame) bool {
+fn writeFrame(dl: *DosBase, name: [*:0]const u8, frame: *const video.VideoDecFrame) bool {
     const file = dl.Open(name, dos.MODE_NEWFILE) orelse {
         _ = Printf(dl, "%s: cannot be written\n", .{name});
         return false;
@@ -445,7 +445,7 @@ fn writeFrame(dl: *DosBase, name: [*:0]const u8, frame: *const videodec.VideoDec
 
 /// The frame as colours, BGRA, into the file `name`: put down in memory
 /// by WriteYUVPixelArray, as it is put in a window.
-fn writeColours(sys: *ExecBase, dl: *DosBase, gb: *GraphicsBase, name: [*:0]const u8, frame: *const videodec.VideoDecFrame, look: Look) bool {
+fn writeColours(sys: *ExecBase, dl: *DosBase, gb: *GraphicsBase, name: [*:0]const u8, frame: *const video.VideoDecFrame, look: Look) bool {
     const bytes = @as(usize, frame.width) * frame.height * 4;
     const memory = sys.AllocVec(bytes, exec.MEMF_ANY) orelse {
         _ = Printf(dl, "RGB: no memory for the frame\n", .{});
@@ -474,24 +474,24 @@ fn writeColours(sys: *ExecBase, dl: *DosBase, gb: *GraphicsBase, name: [*:0]cons
 
 fn errorName(code: u32) [*:0]const u8 {
     return switch (code) {
-        videodec.VDERR_OK => "ok",
-        videodec.VDERR_NEED_DATA => "needs data",
-        videodec.VDERR_END => "ended",
-        videodec.VDERR_FULL => "full",
-        videodec.VDERR_CORRUPT => "corrupt, or the chip stopped",
-        videodec.VDERR_NO_ENGINE => "no decoder (or no firmware in DEVS:firmware/)",
-        videodec.VDERR_UNSUPPORTED => "not supported",
-        videodec.VDERR_NO_MEMORY => "no memory",
-        videodec.VDERR_BUSY => "every decoder in use",
+        video.VDERR_OK => "ok",
+        video.VDERR_NEED_DATA => "needs data",
+        video.VDERR_END => "ended",
+        video.VDERR_FULL => "full",
+        video.VDERR_CORRUPT => "corrupt, or the chip stopped",
+        video.VDERR_NO_ENGINE => "no decoder (or no firmware in DEVS:firmware/)",
+        video.VDERR_UNSUPPORTED => "not supported",
+        video.VDERR_NO_MEMORY => "no memory",
+        video.VDERR_BUSY => "every decoder in use",
         else => "?",
     };
 }
 
 fn codecName(codec: u32) [*:0]const u8 {
     return switch (codec) {
-        videodec.VDCODEC_H265 => "H.265",
-        videodec.VDCODEC_VP9 => "VP9",
-        videodec.VDCODEC_AV1 => "AV1",
+        video.VDCODEC_H265 => "H.265",
+        video.VDCODEC_VP9 => "VP9",
+        video.VDCODEC_AV1 => "AV1",
         else => "H.264",
     };
 }
@@ -507,7 +507,7 @@ fn endsWith(name: [*:0]const u8, tail: []const u8) bool {
     return true;
 }
 
-fn run(dl: *DosBase, vb: *VideoDecBase, tb: *TimerBase, file: []const u8, codec: u32, t: *Tally) i32 {
+fn run(dl: *DosBase, vb: *VideoBase, tb: *TimerBase, file: []const u8, codec: u32, t: *Tally) i32 {
     var err: u32 = 0;
     const opened = now(tb);
     const decoder = vb.OpenVideoDecoder(codec, null, &err) orelse {
@@ -519,22 +519,22 @@ fn run(dl: *DosBase, vb: *VideoDecBase, tb: *TimerBase, file: []const u8, codec:
 
     var splitter = Splitter.init(file, codec);
     var pictures: u32 = 0;
-    var frame: videodec.VideoDecFrame = .{};
+    var frame: video.VideoDecFrame = .{};
     var told = false;
     var started: u64 = 0;
-    var failure: u32 = videodec.VDERR_OK;
+    var failure: u32 = video.VDERR_OK;
     feeding: while (splitter.next()) |picture| {
         if (t.stopped) break;
         if (t.watchdog) |wb| wb.FeedWatchdog();
         while (true) {
             const fed = vb.FeedVideoDecoder(decoder, picture.ptr, @intCast(picture.len), pictures * picture_us, 0);
-            if (fed == videodec.VDERR_OK) break;
-            if (fed != videodec.VDERR_FULL) {
+            if (fed == video.VDERR_OK) break;
+            if (fed != video.VDERR_FULL) {
                 failure = fed;
                 break :feeding;
             }
             const got = vb.DecodeVideoFrame(decoder, &frame);
-            if (got == videodec.VDERR_OK) {
+            if (got == video.VDERR_OK) {
                 take(dl, vb, decoder, &frame, t);
                 if (t.stopped) break :feeding;
             } else {
@@ -544,9 +544,9 @@ fn run(dl: *DosBase, vb: *VideoDecBase, tb: *TimerBase, file: []const u8, codec:
         }
         pictures += 1;
         if (!told) {
-            var info: videodec.VideoDecInfo = .{};
+            var info: video.VideoDecInfo = .{};
             const asked = vb.GetVideoDecoderInfo(decoder, &info);
-            if (asked == videodec.VDERR_OK) {
+            if (asked == video.VDERR_OK) {
                 told = true;
                 _ = Printf(dl, "%u x %u (coded %u x %u from %u,%u), %u bit, profile %u, %u/%u frames a second, %u frames\n", .{
                     info.width,     info.height,  info.coded_width, info.coded_height, info.left,   info.top,
@@ -556,17 +556,17 @@ fn run(dl: *DosBase, vb: *VideoDecBase, tb: *TimerBase, file: []const u8, codec:
                 if (t.show) |show| {
                     if (info.rate_num != 0) show.frame_us = @as(u64, info.rate_den) * 1_000_000 / info.rate_num;
                 }
-            } else if (asked != videodec.VDERR_NEED_DATA) {
+            } else if (asked != video.VDERR_NEED_DATA) {
                 failure = asked;
                 break :feeding;
             }
         }
         while (true) {
             const got = vb.DecodeVideoFrame(decoder, &frame);
-            if (got == videodec.VDERR_OK) {
+            if (got == video.VDERR_OK) {
                 take(dl, vb, decoder, &frame, t);
                 if (t.stopped) break :feeding;
-            } else if (got == videodec.VDERR_NEED_DATA) {
+            } else if (got == video.VDERR_NEED_DATA) {
                 break;
             } else {
                 failure = got;
@@ -574,15 +574,15 @@ fn run(dl: *DosBase, vb: *VideoDecBase, tb: *TimerBase, file: []const u8, codec:
             }
         }
     }
-    if (failure == videodec.VDERR_OK and !t.stopped) {
-        _ = vb.FeedVideoDecoder(decoder, null, 0, 0, videodec.VDFEED_END);
+    if (failure == video.VDERR_OK and !t.stopped) {
+        _ = vb.FeedVideoDecoder(decoder, null, 0, 0, video.VDFEED_END);
         while (true) {
             const got = vb.DecodeVideoFrame(decoder, &frame);
-            if (got == videodec.VDERR_OK) {
+            if (got == video.VDERR_OK) {
                 take(dl, vb, decoder, &frame, t);
                 if (t.stopped) break;
             } else {
-                if (got != videodec.VDERR_END) failure = got;
+                if (got != video.VDERR_END) failure = got;
                 break;
             }
         }
@@ -602,7 +602,7 @@ fn run(dl: *DosBase, vb: *VideoDecBase, tb: *TimerBase, file: []const u8, codec:
     if (t.to) |name| {
         if (t.written) _ = Printf(dl, "frame %u written to %s\n", .{ t.wanted.?, name }) else _ = Printf(dl, "frame %u not written\n", .{t.wanted.?});
     }
-    if (failure != videodec.VDERR_OK) {
+    if (failure != video.VDERR_OK) {
         _ = Printf(dl, "stopped: %s\n", .{errorName(failure)});
         return dos.RETURN_ERROR;
     }
@@ -624,7 +624,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const name: [*:0]const u8 = @ptrFromInt(argv[arg_file]);
     const h265 = argv[arg_h265] != 0 or endsWith(name, ".h265") or endsWith(name, ".265") or endsWith(name, ".hevc");
     const ivf = endsWith(name, ".ivf");
-    var codec = if (ivf) videodec.VDCODEC_VP9 else if (h265) videodec.VDCODEC_H265 else videodec.VDCODEC_H264;
+    var codec = if (ivf) video.VDCODEC_VP9 else if (h265) video.VDCODEC_H265 else video.VDCODEC_H264;
     var tally: Tally = .{};
     if (argv[arg_frame] != 0) tally.wanted = @intCast(@max(0, @as(*const i32, @ptrFromInt(argv[arg_frame])).*));
     if (argv[arg_to] != 0) tally.to = @ptrFromInt(argv[arg_to]);
@@ -635,11 +635,11 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .peak = if (argv[arg_peak] != 0) @intCast(@max(0, @min(10000, @as(*const i32, @ptrFromInt(argv[arg_peak])).*))) else 0,
     };
 
-    const found = sys.OpenResource(videodec.VIDEODECNAME) orelse {
-        _ = Printf(dl, "No %s on this machine\n", .{videodec.VIDEODECNAME});
+    const found = sys.OpenResource(video.VIDEONAME) orelse {
+        _ = Printf(dl, "No %s on this machine\n", .{video.VIDEONAME});
         return dos.RETURN_WARN;
     };
-    const vb: *VideoDecBase = @ptrCast(found);
+    const vb: *VideoBase = @ptrCast(found);
 
     var timer_req: timer.TimeRequest = .{};
     if (sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &timer_req.node, 0) != 0) return dos.RETURN_FAIL;
@@ -708,7 +708,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     dl.UnLock(lock);
     defer sys.FreeVec(file.ptr);
     // An IVF file names its codec at bytes 8 to 11.
-    if (ivf and file.len >= 12 and file[8] == 'A' and file[9] == 'V' and file[10] == '0' and file[11] == '1') codec = videodec.VDCODEC_AV1;
+    if (ivf and file.len >= 12 and file[8] == 'A' and file[9] == 'V' and file[10] == '0' and file[11] == '1') codec = video.VDCODEC_AV1;
     if (vb.VideoDecCodecs() & codec == 0) {
         _ = Printf(dl, "The decoder does not take %s\n", .{codecName(codec)});
         return dos.RETURN_WARN;

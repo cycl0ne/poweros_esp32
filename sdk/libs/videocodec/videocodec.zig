@@ -8,7 +8,7 @@
 //! opens it with media.library, takes its first track of pictures and
 //! its first of sound, and finds a decoder for each: a codec module in
 //! LIBS:codecs/ for the pictures (SINCE 1.4; `sdk.vcodec`) - chip.vcodec
-//! H.264 and H.265 on the chip (videodec.resource, where the board has
+//! H.264 and H.265 on the chip (video.resource, where the board has
 //! one), h264.vcodec H.264, vp8.vcodec VP8, vp9.vcodec VP9 and
 //! mjpeg.vcodec Motion JPEG in software - and audiocodec.library for the
 //! sound. `GetVideoStreamInfo`
@@ -79,7 +79,7 @@ pub const VideoStream = opaque {};
 /// Not a codec the library knows, or no pictures.
 pub const VCODEC_UNKNOWN: u32 = 0;
 /// H.264 (AVC) and H.265 (HEVC): chip.vcodec, the chip's decoder through
-/// videodec.resource; h264.vcodec and hevc.vcodec in software, for what
+/// video.resource; h264.vcodec and hevc.vcodec in software, for what
 /// the chip refuses and where there is none.
 pub const VCODEC_H264: u32 = 1;
 pub const VCODEC_H265: u32 = 2;

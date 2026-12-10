@@ -2,18 +2,18 @@
 //! FlushVideoDecoder: what a decoder was fed and has not shown dropped.
 
 const sdk = @import("sdk");
-const types = sdk.resources.videodec;
-const VideoDecBase = @import("../videodec_base.zig").VideoDecBase;
+const types = sdk.resources.video;
+const VideoBase = @import("../video_base.zig").VideoBase;
 const Decoder = @import("_decoder.zig").Decoder;
-const Session = @import("../videodec_init.zig").Session;
-const engine = @import("../videodec_init.zig").engine;
-const sessions = @import("../videodec_init.zig").sessions;
+const Session = @import("../video_init.zig").Session;
+const engine = @import("../video_init.zig").engine;
+const sessions = @import("../video_init.zig").sessions;
 
 /// Drops what a decoder was fed and has not shown yet, for a seek.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn FlushVideoDecoder(vb: *VideoDecBase, decoder: *VideoDecoder) void
+/// fn FlushVideoDecoder(vb: *VideoBase, decoder: *VideoDecoder) void
 /// ```
 ///
 /// SINCE: 1.0. LVO -32.
@@ -52,7 +52,7 @@ const sessions = @import("../videodec_init.zig").sessions;
 /// vb.FlushVideoDecoder(decoder);
 /// feedFrom(keyFrameBefore(target));
 /// ```
-pub fn FlushVideoDecoder(vb: *VideoDecBase, decoder: *types.VideoDecoder) void {
+pub fn FlushVideoDecoder(vb: *VideoBase, decoder: *types.VideoDecoder) void {
     const sys = vb.sys_base;
     sys.ObtainSemaphore(&vb.lock);
     defer sys.ReleaseSemaphore(&vb.lock);

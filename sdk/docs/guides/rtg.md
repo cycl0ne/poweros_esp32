@@ -1881,7 +1881,7 @@ command processor's three (`gc_11_0_1_pfp.bin`, `gc_11_0_1_me.bin`,
 two pipes' (`gc_11_0_1_mes_2.bin`, `gc_11_0_1_mes1.bin`), its power
 controller's (`gc_11_0_1_imu.bin`) and its DMA engine's
 (`sdma_6_0_1.bin`); and the video decoder that films are decoded on
-(videodec.resource) needs `vcn_4_0_2.bin`. A file that is missing costs
+(video.resource) needs `vcn_4_0_2.bin`. A file that is missing costs
 only what stands on it, and the log says so: without the controller's
 the board keeps the firmware's mode and is blank instead of asleep, and
 without the graphics block's every drawing is the cores'.

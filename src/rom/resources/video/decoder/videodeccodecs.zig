@@ -2,14 +2,14 @@
 //! VideoDecCodecs: which codecs the chip decodes.
 
 const sdk = @import("sdk");
-const base = @import("../videodec_base.zig");
-const VideoDecBase = base.VideoDecBase;
+const base = @import("../video_base.zig");
+const VideoBase = base.VideoBase;
 
 /// Says which codecs the chip's decoder takes.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn VideoDecCodecs(vb: *VideoDecBase) u32
+/// fn VideoDecCodecs(vb: *VideoBase) u32
 /// ```
 ///
 /// SINCE: 1.0. LVO -4.
@@ -47,9 +47,9 @@ const VideoDecBase = base.VideoDecBase;
 ///
 /// EXAMPLES:
 /// ```zig
-/// if (vb.VideoDecCodecs() & videodec.VDCODEC_H264 != 0) { ... }
+/// if (vb.VideoDecCodecs() & video.VDCODEC_H264 != 0) { ... }
 /// ```
-pub fn VideoDecCodecs(vb: *VideoDecBase) u32 {
+pub fn VideoDecCodecs(vb: *VideoBase) u32 {
     if (vb.codecs == 0 or vb.state == base.STATE_DEAD) return 0;
     return vb.codecs;
 }

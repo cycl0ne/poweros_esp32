@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! videodec.resource's ROM tag, and the init routine it names: the
+//! video.resource's ROM tag, and the init routine it names: the
 //! JH7110's WAVE511 found among the board's parts and the server on its
 //! interrupt. The chip is woken, and its firmware read and started, by
 //! the first OpenVideoDecoder, so its power domain stays off until a
@@ -23,22 +23,22 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const hardware = sdk.hardware;
 const ExecBase = sdk.interface.exec.ExecBase;
-const videodec_lvo = @import("videodec_lvo.zig");
-const base = @import("videodec_base.zig");
-const VideoDecBase = base.VideoDecBase;
+const video_lvo = @import("video_lvo.zig");
+const base = @import("video_base.zig");
+const VideoBase = base.VideoBase;
 const Decoder = @import("decoder/_decoder.zig").Decoder;
 const wave511 = @import("codec/_wave511.zig");
 const vcn = @import("codec/_vcn.zig");
 const bcm2711 = @import("codec/_bcm2711.zig");
 
 /// The name it is opened by. The SDK's.
-pub const RESOURCE_NAME = types.VIDEODECNAME;
+pub const RESOURCE_NAME = types.VIDEONAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 12;
-const BUILD_DATE = "26.11.2026";
+pub const RESOURCE_REVISION = 13;
+const BUILD_DATE = "10.12.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++
@@ -63,7 +63,7 @@ pub const Session = switch (engine) {
     else => @import("decoder/_session.zig").Session,
 };
 
-fn videoDecBase(lib: *exec.Library) *VideoDecBase {
+fn videoBase(lib: *exec.Library) *VideoBase {
     return @alignCast(@fieldParentPtr("lib", lib));
 }
 
@@ -76,7 +76,7 @@ fn videoDecBase(lib: *exec.Library) *VideoDecBase {
 /// - Locks: none needed. - Process: a Task will do.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     _ = seg_list;
-    const vb = videoDecBase(lib);
+    const vb = videoBase(lib);
     lib.revision = RESOURCE_REVISION;
     vb.sys_base = sys_base;
     sys_base.InitSemaphore(&vb.lock);
@@ -109,7 +109,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
 
 /// The JH7110's decoder found on the board and its interrupt hooked; it
 /// stays asleep until the first decoder is opened.
-fn findVdec(vb: *VideoDecBase, sys: *ExecBase) void {
+fn findVdec(vb: *VideoBase, sys: *ExecBase) void {
     const part = wave511.find(sys) orelse return;
     vb.vpu = part.regs;
     vb.vpu_irq = part.irq;
@@ -128,7 +128,7 @@ fn findVdec(vb: *VideoDecBase, sys: *ExecBase) void {
 /// told.
 fn vdecServer(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     _ = int_number;
-    const vb: *VideoDecBase = @ptrCast(@alignCast(is_data.?));
+    const vb: *VideoBase = @ptrCast(@alignCast(is_data.?));
     if (vb.state != base.STATE_RUNNING) return 0;
     const raised = wave511.takeInterrupt(vb.vpu);
     if (raised.reason == 0) return 0;
@@ -149,7 +149,7 @@ fn vdecServer(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
 /// cleared, and the decode waiting told.
 pub fn hevcServer(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     _ = int_number;
-    const vb: *VideoDecBase = @ptrCast(@alignCast(is_data.?));
+    const vb: *VideoBase = @ptrCast(@alignCast(is_data.?));
     const raised = bcm2711.takeInterrupt(vb.vpu) orelse return 0;
     vb.hevc.raised |= raised;
     vb.sys_base.SignalWaitable(&vb.hevc.done);
@@ -157,17 +157,17 @@ pub fn hevcServer(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
 }
 
 const init_table = exec.InitTable{
-    .data_size = @sizeOf(VideoDecBase),
-    .vectors = &videodec_lvo.vectors,
-    .vector_count = videodec_lvo.vectors.len,
+    .data_size = @sizeOf(VideoBase),
+    .vectors = &video_lvo.vectors,
+    .vector_count = video_lvo.vectors.len,
     .init = &init,
 };
 
 /// Cold start at 60: after expansion.library (102), which has the
 /// JH7110's part. At 40 on x86-64: after amdgpu.resource (45), which
 /// holds the graphics device.
-pub export const videodec_resource_tag: exec.Resident linksection(".resident") = .{
-    .match_tag = &videodec_resource_tag,
+pub export const video_resource_tag: exec.Resident linksection(".resident") = .{
+    .match_tag = &video_resource_tag,
     .flags = exec.RTF_COLDSTART | exec.RTF_AUTOINIT,
     .version = RESOURCE_VERSION,
     .type = .resource,

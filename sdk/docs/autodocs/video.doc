@@ -1,20 +1,20 @@
 TABLE OF CONTENTS
 
-videodec.resource/CloseVideoDecoder
-videodec.resource/DecodeVideoFrame
-videodec.resource/FeedVideoDecoder
-videodec.resource/FlushVideoDecoder
-videodec.resource/GetVideoDecoderInfo
-videodec.resource/OpenVideoDecoder
-videodec.resource/ReleaseVideoFrame
-videodec.resource/VideoDecCodecs
-videodec.resource/CloseVideoDecoder        videodec.resource/CloseVideoDecoder
+video.resource/CloseVideoDecoder
+video.resource/DecodeVideoFrame
+video.resource/FeedVideoDecoder
+video.resource/FlushVideoDecoder
+video.resource/GetVideoDecoderInfo
+video.resource/OpenVideoDecoder
+video.resource/ReleaseVideoFrame
+video.resource/VideoDecCodecs
+video.resource/CloseVideoDecoder              video.resource/CloseVideoDecoder
 
    NAME
 	CloseVideoDecoder -- Closes a decoder OpenVideoDecoder made.
 
    SYNOPSIS
-	    fn CloseVideoDecoder(vb: *VideoDecBase, decoder: ?*VideoDecoder) void
+	    fn CloseVideoDecoder(vb: *VideoBase, decoder: ?*VideoDecoder) void
 
    SINCE
 	1.0. LVO -12.
@@ -51,13 +51,13 @@ videodec.resource/VideoDecCodecs
 
    EXAMPLES
 	    defer vb.CloseVideoDecoder(decoder);
-videodec.resource/DecodeVideoFrame          videodec.resource/DecodeVideoFrame
+video.resource/DecodeVideoFrame                video.resource/DecodeVideoFrame
 
    NAME
 	DecodeVideoFrame -- Hands out a decoder's next frame, decoding as many pictures as that takes.
 
    SYNOPSIS
-	    fn DecodeVideoFrame(vb: *VideoDecBase, decoder: *VideoDecoder,
+	    fn DecodeVideoFrame(vb: *VideoBase, decoder: *VideoDecoder,
 	        frame: *VideoDecFrame) u32
 
    SINCE
@@ -123,18 +123,18 @@ videodec.resource/VideoDecCodecs
 	`FeedVideoDecoder`, `ReleaseVideoFrame`, `GetVideoDecoderInfo`
 
    EXAMPLES
-	    var frame: videodec.VideoDecFrame = .{};
-	    if (vb.DecodeVideoFrame(decoder, &frame) == videodec.VDERR_OK) {
+	    var frame: video.VideoDecFrame = .{};
+	    if (vb.DecodeVideoFrame(decoder, &frame) == video.VDERR_OK) {
 	        defer vb.ReleaseVideoFrame(decoder, &frame);
 	        show(frame.y.?, frame.cbcr.?, frame.pitch, frame.width, frame.height);
 	    }
-videodec.resource/FeedVideoDecoder          videodec.resource/FeedVideoDecoder
+video.resource/FeedVideoDecoder                video.resource/FeedVideoDecoder
 
    NAME
 	FeedVideoDecoder -- Feeds a decoder one picture of its stream.
 
    SYNOPSIS
-	    fn FeedVideoDecoder(vb: *VideoDecBase, decoder: *VideoDecoder,
+	    fn FeedVideoDecoder(vb: *VideoBase, decoder: *VideoDecoder,
 	        data: ?[*]const u8, length: u32, time: u64, flags: u32) u32
 
    SINCE
@@ -199,16 +199,16 @@ videodec.resource/VideoDecCodecs
 	`DecodeVideoFrame`, `FlushVideoDecoder`
 
    EXAMPLES
-	    while (vb.FeedVideoDecoder(decoder, unit.ptr, @intCast(unit.len), pts, 0) == videodec.VDERR_FULL) {
-	        if (vb.DecodeVideoFrame(decoder, &frame) == videodec.VDERR_OK) show(&frame);
+	    while (vb.FeedVideoDecoder(decoder, unit.ptr, @intCast(unit.len), pts, 0) == video.VDERR_FULL) {
+	        if (vb.DecodeVideoFrame(decoder, &frame) == video.VDERR_OK) show(&frame);
 	    }
-videodec.resource/FlushVideoDecoder        videodec.resource/FlushVideoDecoder
+video.resource/FlushVideoDecoder              video.resource/FlushVideoDecoder
 
    NAME
 	FlushVideoDecoder -- Drops what a decoder was fed and has not shown yet, for a seek.
 
    SYNOPSIS
-	    fn FlushVideoDecoder(vb: *VideoDecBase, decoder: *VideoDecoder) void
+	    fn FlushVideoDecoder(vb: *VideoBase, decoder: *VideoDecoder) void
 
    SINCE
 	1.0. LVO -32.
@@ -245,13 +245,13 @@ videodec.resource/VideoDecCodecs
    EXAMPLES
 	    vb.FlushVideoDecoder(decoder);
 	    feedFrom(keyFrameBefore(target));
-videodec.resource/GetVideoDecoderInfo    videodec.resource/GetVideoDecoderInfo
+video.resource/GetVideoDecoderInfo          video.resource/GetVideoDecoderInfo
 
    NAME
 	GetVideoDecoderInfo -- Says what a decoder's stream is, once its sequence is read.
 
    SYNOPSIS
-	    fn GetVideoDecoderInfo(vb: *VideoDecBase, decoder: *VideoDecoder,
+	    fn GetVideoDecoderInfo(vb: *VideoBase, decoder: *VideoDecoder,
 	        info: *VideoDecInfo) u32
 
    SINCE
@@ -294,15 +294,15 @@ videodec.resource/VideoDecCodecs
 	`FeedVideoDecoder`, `DecodeVideoFrame`
 
    EXAMPLES
-	    var info: videodec.VideoDecInfo = .{};
-	    if (vb.GetVideoDecoderInfo(decoder, &info) == videodec.VDERR_OK) open(info.width, info.height);
-videodec.resource/OpenVideoDecoder          videodec.resource/OpenVideoDecoder
+	    var info: video.VideoDecInfo = .{};
+	    if (vb.GetVideoDecoderInfo(decoder, &info) == video.VDERR_OK) open(info.width, info.height);
+video.resource/OpenVideoDecoder                video.resource/OpenVideoDecoder
 
    NAME
 	OpenVideoDecoder -- Opens a decoder for one of the chip's codecs.
 
    SYNOPSIS
-	    fn OpenVideoDecoder(vb: *VideoDecBase, codec: u32,
+	    fn OpenVideoDecoder(vb: *VideoBase, codec: u32,
 	        tags: ?[*]const TagItem, err: ?*u32) ?*VideoDecoder
 
    SINCE
@@ -383,15 +383,15 @@ videodec.resource/VideoDecCodecs
 
    EXAMPLES
 	    var err: u32 = 0;
-	    const decoder = vb.OpenVideoDecoder(videodec.VDCODEC_H264, null, &err) orelse return;
+	    const decoder = vb.OpenVideoDecoder(video.VDCODEC_H264, null, &err) orelse return;
 	    defer vb.CloseVideoDecoder(decoder);
-videodec.resource/ReleaseVideoFrame        videodec.resource/ReleaseVideoFrame
+video.resource/ReleaseVideoFrame              video.resource/ReleaseVideoFrame
 
    NAME
 	ReleaseVideoFrame -- Gives a frame DecodeVideoFrame handed out back to the decoder.
 
    SYNOPSIS
-	    fn ReleaseVideoFrame(vb: *VideoDecBase, decoder: *VideoDecoder,
+	    fn ReleaseVideoFrame(vb: *VideoBase, decoder: *VideoDecoder,
 	        frame: *VideoDecFrame) void
 
    SINCE
@@ -426,13 +426,13 @@ videodec.resource/VideoDecCodecs
 
    EXAMPLES
 	    defer vb.ReleaseVideoFrame(decoder, &frame);
-videodec.resource/VideoDecCodecs              videodec.resource/VideoDecCodecs
+video.resource/VideoDecCodecs                    video.resource/VideoDecCodecs
 
    NAME
 	VideoDecCodecs -- Says which codecs the chip's decoder takes.
 
    SYNOPSIS
-	    fn VideoDecCodecs(vb: *VideoDecBase) u32
+	    fn VideoDecCodecs(vb: *VideoBase) u32
 
    SINCE
 	1.0. LVO -4.
@@ -469,4 +469,4 @@ videodec.resource/VideoDecCodecs
 	`OpenVideoDecoder`
 
    EXAMPLES
-	    if (vb.VideoDecCodecs() & videodec.VDCODEC_H264 != 0) { ... }
+	    if (vb.VideoDecCodecs() & video.VDCODEC_H264 != 0) { ... }

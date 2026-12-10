@@ -609,7 +609,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// states, DTS's module with its large tables, and the video codecs
 /// in software: the ESP32s have neither the room for them on their flash
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
-/// chip.vcodec goes with them: it drives videodec.resource, which no
+/// chip.vcodec goes with them: it drives video.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there. css.library is
 /// built for every chip, as svg.datatype is, which styles through it

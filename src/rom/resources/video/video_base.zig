@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! videodec.resource's base: the chip's decoder - where it is, whether it
+//! video.resource's base: the chip's decoder - where it is, whether it
 //! runs, the firmware's code buffer, an AMD graphics device's decoder and
 //! its ring, or the BCM2711's H.265 block - the lock its commands are
 //! given under, and the decoders open on it, by their instance number.
@@ -20,7 +20,7 @@ pub const STATE_ASLEEP: u32 = 0;
 pub const STATE_RUNNING: u32 = 1;
 pub const STATE_DEAD: u32 = 2;
 
-pub const VideoDecBase = extern struct {
+pub const VideoBase = extern struct {
     lib: exec.Library,
     sys_base: *ExecBase,
     /// The decoder's commands, one caller at a time: held for each call

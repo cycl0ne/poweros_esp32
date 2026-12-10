@@ -710,7 +710,7 @@ pub const PARTKIND_CRYPTO: u32 = 24;
 /// which, PART_Address its registers (BUS_MEMORY), PART_Irq its
 /// interrupt.
 pub const PARTKIND_JPEG: u32 = 25;
-/// A video decoder in the chip, which videodec.resource decodes with:
+/// A video decoder in the chip, which video.resource decodes with:
 /// PART_Chip which, PART_Address its registers (BUS_MEMORY), PART_Irq its
 /// interrupt.
 pub const PARTKIND_VIDEODEC: u32 = 26;

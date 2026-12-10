@@ -54,7 +54,7 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// in LIBS:codecs/ whose tags name its codec (SINCE 1.4): a chip's before
 /// software, the higher priority first; the first that opens a decoder
 /// for the track decodes it - chip.vcodec H.264 and H.265 on the chip
-/// (videodec.resource), reading the track's parameter sets; h264.vcodec,
+/// (video.resource), reading the track's parameter sets; h264.vcodec,
 /// hevc.vcodec, vp8.vcodec, vp9.vcodec, av1.vcodec and mjpeg.vcodec in
 /// software. Its first track of sound - in a Matroska file the
 /// marked one, or `VCA_SoundTrack`'s - is opened with audiocodec.library

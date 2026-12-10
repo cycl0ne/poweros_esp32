@@ -68,15 +68,15 @@
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const amdgpu = sdk.resources.amdgpu;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const vp = sdk.videoparse;
 const utility = sdk.utility;
 const timer = sdk.devices.timer;
 const systimer = sdk.hardware.systimer;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
-const base = @import("../videodec_base.zig");
-const VideoDecBase = base.VideoDecBase;
+const base = @import("../video_base.zig");
+const VideoBase = base.VideoBase;
 const vcn = @import("../codec/_vcn.zig");
 
 /// The slots a parser hands out at most: the stream's buffer and two,
@@ -128,7 +128,7 @@ const Frame = struct {
 };
 
 pub const Session = struct {
-    vb: *VideoDecBase,
+    vb: *VideoBase,
     /// Its place in the base's table of open decoders.
     slot: u32,
     codec: u32,
@@ -223,7 +223,7 @@ pub const Session = struct {
     /// videoparse.library, VDERR_NO_MEMORY.
     pub fn start(s: *Session) u32 {
         const lib = s.sys().OpenLibrary(vp.VIDEOPARSENAME, 1) orelse {
-            exec.kprintf(s.sys(), "%s: no %s for the AMD video decoder\n", .{ types.VIDEODECNAME, vp.VIDEOPARSENAME });
+            exec.kprintf(s.sys(), "%s: no %s for the AMD video decoder\n", .{ types.VIDEONAME, vp.VIDEOPARSENAME });
             return types.VDERR_NO_ENGINE;
         };
         const library: *VideoParseBase = @ptrCast(lib);
@@ -293,7 +293,7 @@ pub const Session = struct {
                 for (s.frames) |f| {
                     if (f.lent != 0) return types.VDERR_FULL;
                 }
-                exec.kprintf(s.sys(), "%s: the AMD video decoder's stream %d has no slot free and no frame lent\n", .{ types.VIDEODECNAME, s.stream });
+                exec.kprintf(s.sys(), "%s: the AMD video decoder's stream %d has no slot free and no frame lent\n", .{ types.VIDEONAME, s.stream });
                 s.fail(types.VDERR_CORRUPT);
             }
         }
@@ -360,7 +360,7 @@ pub const Session = struct {
         const sys_base = s.sys();
         if (s.decoded > 0) {
             exec.kprintf(sys_base, "%s: the AMD video decoder's stream %d: %u pictures, %lu us each on the decoder, %lu us each read back\n", .{
-                types.VIDEODECNAME, s.stream, s.decoded, s.decode_us / s.decoded, s.read_us / s.decoded,
+                types.VIDEONAME, s.stream, s.decoded, s.decode_us / s.decoded, s.read_us / s.decoded,
             });
         }
         s.unmake();
@@ -455,7 +455,7 @@ pub const Session = struct {
             seq.bit_depth_chroma != 8 or seq.slots > most_slots or seq.width == 0 or seq.height == 0)
         {
             exec.kprintf(s.sys(), "%s: the AMD video decoder does not take an H.264 stream of profile %d, %d bits, chroma %d, %d slots\n", .{
-                types.VIDEODECNAME,          @as(u32, sps.profile_idc), @as(u32, seq.bit_depth_luma),
+                types.VIDEONAME,          @as(u32, sps.profile_idc), @as(u32, seq.bit_depth_luma),
                 @as(u32, seq.chroma_format), seq.slots,
             });
             s.fail(types.VDERR_UNSUPPORTED);
@@ -479,7 +479,7 @@ pub const Session = struct {
             seq.coded_width > vcn.hevc_most_width or seq.coded_height > vcn.hevc_most_height)
         {
             exec.kprintf(s.sys(), "%s: the AMD video decoder does not take an H.265 stream of profile %d, %d bits, chroma %d, %u x %u, %d slots\n", .{
-                types.VIDEODECNAME,          @as(u32, sps.profile_idc), @as(u32, seq.bit_depth_luma),
+                types.VIDEONAME,          @as(u32, sps.profile_idc), @as(u32, seq.bit_depth_luma),
                 @as(u32, seq.chroma_format), seq.coded_width,           seq.coded_height,
                 seq.slots,
             });
@@ -498,7 +498,7 @@ pub const Session = struct {
             seq.width > vcn.vp9_most_width or seq.height > vcn.vp9_most_height)
         {
             exec.kprintf(s.sys(), "%s: the AMD video decoder does not take a VP9 stream of profile %d, %d bits, chroma %d, %u x %u\n", .{
-                types.VIDEODECNAME,          @as(u32, seq.profile), @as(u32, depth),
+                types.VIDEONAME,          @as(u32, seq.profile), @as(u32, depth),
                 @as(u32, seq.chroma_format), seq.width,             seq.height,
             });
             s.fail(types.VDERR_UNSUPPORTED);
@@ -523,7 +523,7 @@ pub const Session = struct {
             width > vcn.av1_most_width or height > vcn.av1_most_height)
         {
             exec.kprintf(s.sys(), "%s: the AMD video decoder does not take an AV1 stream of profile %d, %d bits, chroma %d, up to %u x %u\n", .{
-                types.VIDEODECNAME,          @as(u32, seq.profile), @as(u32, depth),
+                types.VIDEONAME,          @as(u32, seq.profile), @as(u32, depth),
                 @as(u32, seq.chroma_format), width,                 height,
             });
             s.fail(types.VDERR_UNSUPPORTED);
@@ -552,7 +552,7 @@ pub const Session = struct {
         if (pic.slot >= most_slots) return s.fail(types.VDERR_CORRUPT);
         if (pic.h264_pps) |pps| {
             if (pps.num_slice_groups > 1) {
-                exec.kprintf(s.sys(), "%s: the AMD video decoder does not take slice groups\n", .{types.VIDEODECNAME});
+                exec.kprintf(s.sys(), "%s: the AMD video decoder does not take slice groups\n", .{types.VIDEONAME});
                 return s.fail(types.VDERR_UNSUPPORTED);
             }
         }
@@ -626,13 +626,13 @@ pub const Session = struct {
     fn slice(s: *Session, sl: *const vp.VideoSlice) void {
         if (!s.open_picture) return;
         if (sl.partitioned) {
-            exec.kprintf(s.sys(), "%s: the AMD video decoder does not take data partitions\n", .{types.VIDEODECNAME});
+            exec.kprintf(s.sys(), "%s: the AMD video decoder does not take data partitions\n", .{types.VIDEONAME});
             return s.fail(types.VDERR_UNSUPPORTED);
         }
         const start_code: u32 = if (s.codec == types.VDCODEC_VP9 or s.codec == types.VDCODEC_AV1) 0 else 3;
         if (s.codec == types.VDCODEC_AV1) {
             if (sl.tile >= vcn.av1_most_tiles) {
-                exec.kprintf(s.sys(), "%s: the AMD video decoder takes %d tiles a frame at most\n", .{ types.VIDEODECNAME, @as(u32, vcn.av1_most_tiles) });
+                exec.kprintf(s.sys(), "%s: the AMD video decoder takes %d tiles a frame at most\n", .{ types.VIDEONAME, @as(u32, vcn.av1_most_tiles) });
                 return s.fail(types.VDERR_UNSUPPORTED);
             }
             s.av1_tiles[sl.tile] = .{ .offset = s.staged_bytes, .size = sl.unit_bytes };
@@ -777,7 +777,7 @@ pub const Session = struct {
             for (header.ref_frame_idx) |idx| {
                 const slot = pic.refs[idx & 7].slot;
                 if (slot < most_slots and s.frames[slot].decoded) continue;
-                exec.kprintf(s.sys(), "%s: the AMD video decoder lost the pictures a VP9 frame is predicted from: a larger frame made its stream anew\n", .{types.VIDEODECNAME});
+                exec.kprintf(s.sys(), "%s: the AMD video decoder lost the pictures a VP9 frame is predicted from: a larger frame made its stream anew\n", .{types.VIDEONAME});
                 s.fail(types.VDERR_UNSUPPORTED);
                 return false;
             }
@@ -810,7 +810,7 @@ pub const Session = struct {
             for (header.ref_frame_idx) |idx| {
                 const slot = pic.refs[idx & 7].slot;
                 if (slot < most_slots and s.frames[slot].decoded) continue;
-                exec.kprintf(s.sys(), "%s: the AMD video decoder lost the pictures an AV1 frame is predicted from: a larger sequence made its stream anew\n", .{types.VIDEODECNAME});
+                exec.kprintf(s.sys(), "%s: the AMD video decoder lost the pictures an AV1 frame is predicted from: a larger sequence made its stream anew\n", .{types.VIDEONAME});
                 s.fail(types.VDERR_UNSUPPORTED);
                 return false;
             }
@@ -914,7 +914,7 @@ pub const Session = struct {
             !gpu.AllocGPUMemory(layout.targetBytes(), 4096, &s.target) or
             (av1 and !gpu.AllocGPUMemory(@sizeOf(vcn.Av1Tables), 4096, &s.tables)))
         {
-            exec.kprintf(sys_base, "%s: no room for a %u x %u stream on the AMD video decoder\n", .{ types.VIDEODECNAME, layout.width, layout.height });
+            exec.kprintf(sys_base, "%s: no room for a %u x %u stream on the AMD video decoder\n", .{ types.VIDEONAME, layout.width, layout.height });
             s.freePieces();
             return s.fail(types.VDERR_NO_MEMORY);
         }
@@ -943,7 +943,7 @@ pub const Session = struct {
             f.decoded = false;
         }
         exec.kprintf(sys_base, "%s: the AMD video decoder made stream %d for %u x %u, %u references: context %u KiB, surfaces %u KiB, target %u KiB\n", .{
-            types.VIDEODECNAME,     s.stream,                layout.width,          layout.height, layout.ids - 1,
+            types.VIDEONAME,     s.stream,                layout.width,          layout.height, layout.ids - 1,
             s.context.bytes / 1024, s.surfaces.bytes / 1024, s.target.bytes / 1024,
         });
     }

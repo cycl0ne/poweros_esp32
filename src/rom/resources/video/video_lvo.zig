@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! videodec.resource's jump table: every `lvo<Name>` wrapper, the table of
+//! video.resource's jump table: every `lvo<Name>` wrapper, the table of
 //! them in slot order, and the checks that hold the table to the SDK's
 //! contract - the signatures and the documented LVOs at compile time, the
 //! slots and the forwarding in the tests at the end.
@@ -8,9 +8,9 @@ const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const utility = sdk.utility;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const vec = exec.vec;
-const VideoDecBase = @import("videodec_base.zig").VideoDecBase;
+const VideoBase = @import("video_base.zig").VideoBase;
 const VideoDecCodecs = @import("decoder/videodeccodecs.zig").VideoDecCodecs;
 const OpenVideoDecoder = @import("decoder/openvideodecoder.zig").OpenVideoDecoder;
 const CloseVideoDecoder = @import("decoder/closevideodecoder.zig").CloseVideoDecoder;
@@ -20,16 +20,16 @@ const ReleaseVideoFrame = @import("decoder/releasevideoframe.zig").ReleaseVideoF
 const GetVideoDecoderInfo = @import("decoder/getvideodecoderinfo.zig").GetVideoDecoderInfo;
 const FlushVideoDecoder = @import("decoder/flushvideodecoder.zig").FlushVideoDecoder;
 
-/// videodec.resource's interface, as the SDK generates it from
-/// sdk/fd/videodec_lib.fd.
-const interface = sdk.interface.videodec;
+/// video.resource's interface, as the SDK generates it from
+/// sdk/fd/video_lib.fd.
+const interface = sdk.interface.video;
 const LVO = interface.LVO;
 
 comptime {
     for (@typeInfo(LVO).@"struct".decls) |d| {
         const f = @field(@This(), "lvo" ++ d.name);
         if (!exec.libraries.sameSignature(@TypeOf(&f), @field(interface.Fn, d.name))) {
-            @compileError("videodec.resource: lvo" ++ d.name ++ " does not match the SDK's type");
+            @compileError("video.resource: lvo" ++ d.name ++ " does not match the SDK's type");
         }
     }
 }
@@ -38,7 +38,7 @@ comptime {
 // .fd gives it.
 comptime {
     @setEvalBranchQuota(10_000_000);
-    exec.libraries.checkContractFiles(&contract_files, LVO, "videodec.resource", "pub fn ");
+    exec.libraries.checkContractFiles(&contract_files, LVO, "video.resource", "pub fn ");
 }
 
 /// The files whose call carries its contract, above `pub fn <Name>`.
@@ -53,28 +53,28 @@ const contract_files = [_][]const u8{
     @embedFile("decoder/flushvideodecoder.zig"),
 };
 
-fn lvoVideoDecCodecs(vb: *VideoDecBase) callconv(.c) u32 {
+fn lvoVideoDecCodecs(vb: *VideoBase) callconv(.c) u32 {
     return VideoDecCodecs(vb);
 }
-fn lvoOpenVideoDecoder(vb: *VideoDecBase, codec: u32, tags: ?[*]const utility.TagItem, err: ?*u32) callconv(.c) ?*types.VideoDecoder {
+fn lvoOpenVideoDecoder(vb: *VideoBase, codec: u32, tags: ?[*]const utility.TagItem, err: ?*u32) callconv(.c) ?*types.VideoDecoder {
     return OpenVideoDecoder(vb, codec, tags, err);
 }
-fn lvoCloseVideoDecoder(vb: *VideoDecBase, decoder: ?*types.VideoDecoder) callconv(.c) void {
+fn lvoCloseVideoDecoder(vb: *VideoBase, decoder: ?*types.VideoDecoder) callconv(.c) void {
     CloseVideoDecoder(vb, decoder);
 }
-fn lvoFeedVideoDecoder(vb: *VideoDecBase, decoder: *types.VideoDecoder, data: ?[*]const u8, length: u32, time: u64, flags: u32) callconv(.c) u32 {
+fn lvoFeedVideoDecoder(vb: *VideoBase, decoder: *types.VideoDecoder, data: ?[*]const u8, length: u32, time: u64, flags: u32) callconv(.c) u32 {
     return FeedVideoDecoder(vb, decoder, data, length, time, flags);
 }
-fn lvoDecodeVideoFrame(vb: *VideoDecBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) callconv(.c) u32 {
+fn lvoDecodeVideoFrame(vb: *VideoBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) callconv(.c) u32 {
     return DecodeVideoFrame(vb, decoder, frame);
 }
-fn lvoReleaseVideoFrame(vb: *VideoDecBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) callconv(.c) void {
+fn lvoReleaseVideoFrame(vb: *VideoBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) callconv(.c) void {
     ReleaseVideoFrame(vb, decoder, frame);
 }
-fn lvoGetVideoDecoderInfo(vb: *VideoDecBase, decoder: *types.VideoDecoder, info: *types.VideoDecInfo) callconv(.c) u32 {
+fn lvoGetVideoDecoderInfo(vb: *VideoBase, decoder: *types.VideoDecoder, info: *types.VideoDecInfo) callconv(.c) u32 {
     return GetVideoDecoderInfo(vb, decoder, info);
 }
-fn lvoFlushVideoDecoder(vb: *VideoDecBase, decoder: *types.VideoDecoder) callconv(.c) void {
+fn lvoFlushVideoDecoder(vb: *VideoBase, decoder: *types.VideoDecoder) callconv(.c) void {
     FlushVideoDecoder(vb, decoder);
 }
 
@@ -104,5 +104,5 @@ test "the jump table: this resource's own, from the first slot" {
 }
 
 test "every wrapper hands its parameters on, in order, to the call it is named after" {
-    try exec.libraries.checkForwarding(@embedFile("videodec_lvo.zig"), LVO, &.{});
+    try exec.libraries.checkForwarding(@embedFile("video_lvo.zig"), LVO, &.{});
 }

@@ -2,18 +2,18 @@
 //! ReleaseVideoFrame: a frame handed back to its decoder.
 
 const sdk = @import("sdk");
-const types = sdk.resources.videodec;
-const VideoDecBase = @import("../videodec_base.zig").VideoDecBase;
+const types = sdk.resources.video;
+const VideoBase = @import("../video_base.zig").VideoBase;
 const Decoder = @import("_decoder.zig").Decoder;
-const Session = @import("../videodec_init.zig").Session;
-const engine = @import("../videodec_init.zig").engine;
-const sessions = @import("../videodec_init.zig").sessions;
+const Session = @import("../video_init.zig").Session;
+const engine = @import("../video_init.zig").engine;
+const sessions = @import("../video_init.zig").sessions;
 
 /// Gives a frame DecodeVideoFrame handed out back to the decoder.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn ReleaseVideoFrame(vb: *VideoDecBase, decoder: *VideoDecoder,
+/// fn ReleaseVideoFrame(vb: *VideoBase, decoder: *VideoDecoder,
 ///     frame: *VideoDecFrame) void
 /// ```
 ///
@@ -50,7 +50,7 @@ const sessions = @import("../videodec_init.zig").sessions;
 /// ```zig
 /// defer vb.ReleaseVideoFrame(decoder, &frame);
 /// ```
-pub fn ReleaseVideoFrame(vb: *VideoDecBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) void {
+pub fn ReleaseVideoFrame(vb: *VideoBase, decoder: *types.VideoDecoder, frame: *types.VideoDecFrame) void {
     const sys = vb.sys_base;
     sys.ObtainSemaphore(&vb.lock);
     defer sys.ReleaseSemaphore(&vb.lock);

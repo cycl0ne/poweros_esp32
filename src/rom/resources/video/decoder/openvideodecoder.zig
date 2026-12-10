@@ -7,20 +7,20 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const dos = sdk.dos;
 const utility = sdk.utility;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
-const base = @import("../videodec_base.zig");
-const VideoDecBase = base.VideoDecBase;
+const base = @import("../video_base.zig");
+const VideoBase = base.VideoBase;
 const _decoder = @import("_decoder.zig");
 const Decoder = _decoder.Decoder;
 const Block = _decoder.Block;
 const wave511 = @import("../codec/_wave511.zig");
 const vcn = @import("../codec/_vcn.zig");
 const bcm = @import("../codec/_bcm2711.zig");
-const Session = @import("../videodec_init.zig").Session;
-const engine = @import("../videodec_init.zig").engine;
-const sessions = @import("../videodec_init.zig").sessions;
+const Session = @import("../video_init.zig").Session;
+const engine = @import("../video_init.zig").engine;
+const sessions = @import("../video_init.zig").sessions;
 const amdgpu = sdk.resources.amdgpu;
 
 /// Where the firmware is read from.
@@ -36,7 +36,7 @@ const ring_most: u32 = 64 * 1024 * 1024;
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn OpenVideoDecoder(vb: *VideoDecBase, codec: u32,
+/// fn OpenVideoDecoder(vb: *VideoBase, codec: u32,
 ///     tags: ?[*]const TagItem, err: ?*u32) ?*VideoDecoder
 /// ```
 ///
@@ -118,10 +118,10 @@ const ring_most: u32 = 64 * 1024 * 1024;
 /// EXAMPLES:
 /// ```zig
 /// var err: u32 = 0;
-/// const decoder = vb.OpenVideoDecoder(videodec.VDCODEC_H264, null, &err) orelse return;
+/// const decoder = vb.OpenVideoDecoder(video.VDCODEC_H264, null, &err) orelse return;
 /// defer vb.CloseVideoDecoder(decoder);
 /// ```
-pub fn OpenVideoDecoder(vb: *VideoDecBase, codec: u32, tags: ?[*]const utility.TagItem, err: ?*u32) ?*types.VideoDecoder {
+pub fn OpenVideoDecoder(vb: *VideoBase, codec: u32, tags: ?[*]const utility.TagItem, err: ?*u32) ?*types.VideoDecoder {
     const sys = vb.sys_base;
     if (comptime sessions) return openSession(vb, codec, tags, err);
     if (vb.vpu == 0) return failed(err, types.VDERR_NO_ENGINE);
@@ -198,7 +198,7 @@ fn failed(err: ?*u32, code: u32) ?*types.VideoDecoder {
 /// The chip woken and its firmware started: STATE_RUNNING, or
 /// STATE_DEAD when either failed - or STATE_ASLEEP still when the caller
 /// could not read the firmware (a Task, no file), to be tried again.
-fn start(vb: *VideoDecBase) void {
+fn start(vb: *VideoBase) void {
     if (comptime engine != .wave511) return;
     const sys = vb.sys_base;
     const task = sys.FindTask(null) orelse return;
@@ -223,14 +223,14 @@ fn start(vb: *VideoDecBase) void {
     if (!wave511.wake(vb.vpu, sys, Sleep{ .sys = sys })) {
         sys.FreeMem(block, block_size);
         vb.state = base.STATE_DEAD;
-        exec.kprintf(sys, "%s: the jh7110 vdec does not wake\n", .{types.VIDEODECNAME});
+        exec.kprintf(sys, "%s: the jh7110 vdec does not wake\n", .{types.VIDEONAME});
         return;
     }
     const version = wave511.boot(sys, vb.vpu, @intCast(code)) orelse {
         wave511.halt(sys);
         sys.FreeMem(block, block_size);
         vb.state = base.STATE_DEAD;
-        exec.kprintf(sys, "%s: the wave511 firmware does not start\n", .{types.VIDEODECNAME});
+        exec.kprintf(sys, "%s: the wave511 firmware does not start\n", .{types.VIDEONAME});
         return;
     };
     vb.code_block = block;
@@ -243,7 +243,7 @@ fn start(vb: *VideoDecBase) void {
 /// A decoder on an AMD graphics device's decoder, or on the BCM2711's
 /// H.265 block: the decoder started for the first, a parser opened for
 /// the stream, which is made on the decoder when its sequence is read.
-fn openSession(vb: *VideoDecBase, codec: u32, tags: ?[*]const utility.TagItem, err: ?*u32) ?*types.VideoDecoder {
+fn openSession(vb: *VideoBase, codec: u32, tags: ?[*]const utility.TagItem, err: ?*u32) ?*types.VideoDecoder {
     const sys = vb.sys_base;
     if (vb.codecs == 0) return failed(err, types.VDERR_NO_ENGINE);
     if (codec == 0 or codec & (codec - 1) != 0 or codec & vb.codecs == 0) return failed(err, types.VDERR_UNSUPPORTED);
@@ -282,32 +282,32 @@ fn openSession(vb: *VideoDecBase, codec: u32, tags: ?[*]const utility.TagItem, e
 /// The BCM2711's H.265 block started - its clock at its most, its
 /// interrupt controller set and its server hooked: STATE_RUNNING, or
 /// STATE_DEAD when the firmware did not set its clock.
-fn startHevc(vb: *VideoDecBase) void {
+fn startHevc(vb: *VideoBase) void {
     if (comptime engine != .bcm2711) return;
     const sys = vb.sys_base;
     if (vb.vpu == 0) return;
     const rate = bcm.start(sys, vb.vpu, vb.hevc.mailbox) orelse {
-        exec.kprintf(sys, "%s: the firmware does not set the H.265 block's clock\n", .{types.VIDEODECNAME});
+        exec.kprintf(sys, "%s: the firmware does not set the H.265 block's clock\n", .{types.VIDEONAME});
         vb.state = base.STATE_DEAD;
         return;
     };
     vb.hevc.rate = rate;
     vb.server = .{
-        .node = .{ .type = .interrupt, .pri = 0, .name = types.VIDEODECNAME },
+        .node = .{ .type = .interrupt, .pri = 0, .name = types.VIDEONAME },
         .data = vb,
-        .code = &@import("../videodec_init.zig").hevcServer,
+        .code = &@import("../video_init.zig").hevcServer,
     };
     sys.AddIntServer(vb.vpu_irq, &vb.server);
     vb.hooked = true;
     vb.state = base.STATE_RUNNING;
-    exec.kprintf(sys, "%s: the H.265 block runs at %u MHz\n", .{ types.VIDEODECNAME, rate / 1_000_000 });
+    exec.kprintf(sys, "%s: the H.265 block runs at %u MHz\n", .{ types.VIDEONAME, rate / 1_000_000 });
 }
 
 /// The AMD graphics device's decoder started: STATE_RUNNING, or
 /// STATE_DEAD when the security processor, the firmware or the decoder
 /// failed - or STATE_ASLEEP still when it may not be started yet: the
 /// caller a Task, a file missing.
-fn startVcn(vb: *VideoDecBase) void {
+fn startVcn(vb: *VideoBase) void {
     if (comptime engine != .vcn) return;
     const sys = vb.sys_base;
     const gpu = vb.vcn.gpu orelse return;
@@ -330,7 +330,7 @@ fn startVcn(vb: *VideoDecBase) void {
     if (!gpu.StartGPUSecurity(toc.ptr, @intCast(toc.len)) or
         !gpu.LoadGPUFirmware(amdgpu.GPUFIRMWARE_VIDEO, firmware.ptr, @intCast(firmware.len), &address))
     {
-        exec.kprintf(sys, "%s: the AMD video decoder's firmware is not loaded\n", .{types.VIDEODECNAME});
+        exec.kprintf(sys, "%s: the AMD video decoder's firmware is not loaded\n", .{types.VIDEONAME});
         vb.state = base.STATE_DEAD;
         return;
     }
@@ -346,13 +346,13 @@ fn readFile(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8) ?[]u8 {
     var length: usize = 0;
     const bytes = dl.ReadFile(name, ~@as(usize, 0), exec.MEMF_ANY, &length) orelse {
         if (dl.IoErr() == dos.ERROR_OBJECT_NOT_FOUND) {
-            exec.kprintf(sys, "%s: no %s\n", .{ types.VIDEODECNAME, name });
-        } else exec.kprintf(sys, "%s: %s cannot be read\n", .{ types.VIDEODECNAME, name });
+            exec.kprintf(sys, "%s: no %s\n", .{ types.VIDEONAME, name });
+        } else exec.kprintf(sys, "%s: %s cannot be read\n", .{ types.VIDEONAME, name });
         return null;
     };
     if (length == 0) {
         sys.FreeVec(bytes);
-        exec.kprintf(sys, "%s: %s cannot be read\n", .{ types.VIDEODECNAME, name });
+        exec.kprintf(sys, "%s: %s cannot be read\n", .{ types.VIDEONAME, name });
         return null;
     }
     return bytes[0..length];

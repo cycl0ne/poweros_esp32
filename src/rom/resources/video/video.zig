@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! videodec.resource: the chip's video decoder - the JH7110's WAVE511
+//! video.resource: the chip's video decoder - the JH7110's WAVE511
 //! (the VisionFive 2's), an AMD graphics device's on x86-64, or the
 //! BCM2711's H.265 block and its VideoCore firmware's H.264 (the Compute
 //! Module 4's) - a stream fed a picture at a time and its frames handed
@@ -21,31 +21,31 @@
 //! `decoder/_bcm2711.zig`, which hands an H.264 stream on to the
 //! firmware's decoder through vchiq.resource (`decoder/_mmal.zig`); each
 //! call hands such a decoder to its own path. Each call is a file of its
-//! own under `decoder/`. The jump table is videodec_lvo.zig, the ROM tag and init
-//! videodec_init.zig, the base videodec_base.zig. This file holds the
+//! own under `decoder/`. The jump table is video_lvo.zig, the ROM tag and init
+//! video_init.zig, the base video_base.zig. This file holds the
 //! names the rest of the kernel reaches the resource by, and the tests of
 //! it working as a whole - on the host, without the chip.
 
 const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
-const types = sdk.resources.videodec;
+const types = sdk.resources.video;
 
-const videodec_base = @import("videodec_base.zig");
-const videodec_init = @import("videodec_init.zig");
+const video_base = @import("video_base.zig");
+const video_init = @import("video_init.zig");
 
 // The tag is an export in .resident, found there by its address; this
-// keeps it in whatever is built from videodec.resource.
+// keeps it in whatever is built from video.resource.
 comptime {
-    _ = &videodec_init.videodec_resource_tag;
+    _ = &video_init.video_resource_tag;
 }
 
 /// The resource's base.
-pub const VideoDecBase = videodec_base.VideoDecBase;
+pub const VideoBase = video_base.VideoBase;
 /// What the resource is on exec's list as.
-pub const RESOURCE_NAME = videodec_init.RESOURCE_NAME;
+pub const RESOURCE_NAME = video_init.RESOURCE_NAME;
 /// The ROM tag, for the host tests that make the resource from it.
-pub const videodec_resource_tag = videodec_init.videodec_resource_tag;
+pub const video_resource_tag = video_init.video_resource_tag;
 
 // --- tests ------------------------------------------------------------------------
 
@@ -56,9 +56,9 @@ const OpenVideoDecoder = @import("decoder/openvideodecoder.zig").OpenVideoDecode
 const CloseVideoDecoder = @import("decoder/closevideodecoder.zig").CloseVideoDecoder;
 
 test {
-    _ = videodec_base;
-    _ = videodec_init;
-    _ = @import("videodec_lvo.zig");
+    _ = video_base;
+    _ = video_init;
+    _ = @import("video_lvo.zig");
     _ = @import("codec/_wave511.zig");
     _ = @import("codec/_vcn.zig");
     _ = @import("codec/_bcm2711.zig");
@@ -69,13 +69,13 @@ test {
     _ = @import("encoder/_mmal.zig");
 }
 
-fn setUp() !*VideoDecBase {
+fn setUp() !*VideoBase {
     try kexec.setUp();
-    const made = kexec.InitResident(kexec.SysBase, &videodec_resource_tag, null) orelse return error.NoResource;
+    const made = kexec.InitResident(kexec.SysBase, &video_resource_tag, null) orelse return error.NoResource;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));
 }
 
-fn tearDown(vb: *VideoDecBase) !void {
+fn tearDown(vb: *VideoBase) !void {
     kexec.RemResource(kexec.SysBase, @ptrCast(&vb.lib));
     kexec.freeLibraryMemory(kexec.SysBase, &vb.lib);
     try kexec.expectNoLeaks();
