@@ -9824,4 +9824,58 @@ pub const LIBRARY_VERSION = 1;
 ///   bounds, and spirv-opt's phi of an OpUndef; as since 295, the rest of 296's list but a continue in an
 ///   if in a case (*facet-wide*); the hand-made path keeps no loop
 ///   (*V3D-only*).
-pub const LIBRARY_REVISION = 297;
+/// 298: **Loops tested on && and ||, and loops of one break.** A loop
+/// whose test is a logical and or or, refused since 292, and a loop of
+/// no test whose one way out is a break at its top level, are kept where
+/// Mesa keeps them.
+/// - The count (*facet-wide*): find_trip_count (nir_loop_analyze.c:
+///   1141-1366) of such a test, as try_find_trip_count_vars_in_logical_op
+///   reads it (:1080-1132): a loop leaving where the test is false needs
+///   an and, one leaving where it is true an or; each operand a
+///   comparison of two values (nir_loop_analyze.h:96-105) with an
+///   induction variable on one side, the first before the second, the
+///   first of a constant limit taken, else the last found; the count not
+///   exact. A limit no constant is judged as try_find_limit judges it
+///   (:558-601), by `inductionFree`. No count is no limiting terminator
+///   (:1334-1340): the loop is kept.
+/// - The short circuit (`logicalOf`, *facet-wide*): an OpLogicalAnd or
+///   OpLogicalOr; glslc's selection on the first operand whose merge
+///   block has a phi of it and of the second, which the arm computes and
+///   nir_opt_peephole_select flattens; that phi made a variable, as the
+///   continue lowering leaves it, stored at the top level and in the arm
+///   alone (`Shorts`, `ArmStore`). A load in the arm reads what was
+///   stored before the selection (`Defined.arm`). The logical nots of the
+///   selection's condition swap its arms.
+/// - A break of a loop of no test: the then arm's, or the else arm's with
+///   an empty then arm, as opt_if_simplification leaves it (nir_opt_if.c:
+///   741-782). glslc -O's loop merge block ahead of the loop's last
+///   blocks is read past (`merge_passed`). spirv-opt's loop test made the
+///   way to the continue target, where the header tests nothing, is no
+///   second terminator (`Continues.endsBody`).
+/// - Which loops (*facet-wide*): no count, or one over
+///   max_unroll_iterations + 1, of no Unroll loop control: kept. A count
+///   within it, or an Unroll loop control: refused, where process_loops
+///   unrolls the loop (nir_opt_loop_unroll.c:1112-1156):
+///   complex_unroll_single_terminator (:466-538) for a logical test,
+///   simple_unroll (:105) for an exact count. The one over is nir_opt_
+///   loop's peel of the first trip (opt_loop_peel_initial_break,
+///   nir_opt_loop.c:413-495).
+/// - 37 references, 3 new host tests (V3D: 683), 32 mutants each failing
+///   a test. FacetBoth 1.144: "shipped logical loops", at -O.
+/// Left out:
+/// - The unrolls above: refused, for 299 (*facet-wide*).
+/// - A logical test beside a second way out, or with a loop in the loop;
+///   an operand that is a logical not, which nir_opt_algebraic folds into
+///   a comparison where it is used once (nir_opt_algebraic.py:745-754);
+///   an unordered comparison; a short circuit's phi of a constant way,
+///   bcsel(a, b, false); a bool stored in the arms of two selections; a
+///   continue beside a test that ends the body, which glslc makes none
+///   of: each refused (*facet-wide*).
+/// - As since 297: a continue in a loop with a return in its body, a
+///   continue construct whose blocks do not follow one another, complex_
+///   unroll's copies as nir_opt_collapse_if nests them, a complex loop
+///   counted by an outer loop the walk unrolls, opt_loop_merge_terminators
+///   and v3dv's force_indirect_unrolling not checked; as since 296 and
+///   before, the rest of 297's list but a test of a logical operation
+///   (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 298;
