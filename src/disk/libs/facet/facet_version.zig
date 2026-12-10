@@ -9878,4 +9878,103 @@ pub const LIBRARY_VERSION = 1;
 ///   and v3dv's force_indirect_unrolling not checked; as since 296 and
 ///   before, the rest of 297's list but a test of a logical operation
 ///   (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 298;
+/// 299: **Loops of one terminator unrolled.** A loop tested on && or ||,
+/// or of no test but one break at its top level, of a count within
+/// max_unroll_iterations, refused at 298, is unrolled as Mesa unrolls it,
+/// and kept or unrolled as nir_opt_loop's peel of its first trip decides.
+/// - The unroll on the words (`unroll.zig`, *facet-wide*):
+///   complex_unroll_single_terminator (nir_opt_loop_unroll.c:466-538)
+///   with its count + 1 copies of the code ahead of the terminator, and
+///   simple_unroll (:105) of a lone break. A test at the header is kept
+///   in each copy (`Kind.kept_test`): a selection whose true way, the
+///   break, goes to the copy's merge block, an inot of the test where
+///   its true way was the body, as opt_if_simplification leaves the
+///   terminator (nir_opt_if.c:741-782); the rest of the copy and the
+///   copies after it its false way (complex_unroll_loop_body, :222-234,
+///   :261-289). A short circuit in the code ahead of the test is copied
+///   with it (`laterIn`); a branch from it to the continue target is
+///   refused. A lone break's copies end at its selection
+///   (`Kind.no_test`), a value of its arm read past the loop refused.
+///   glslc -O's merge block ahead of the loop's last blocks is put past
+///   them first (`mergeLast`).
+/// - The peel (`peelOf`, *facet-wide*): should_peel_initial_break
+///   (nir_opt_loop.c:352-410). None of a do-while loop, marked where its
+///   break is a way back too (vtn_structured_cfg.c:1226-1236); else a
+///   header phi of a constant way back, of any width, a bool's too
+///   (:331-350), or the condition folded and work past the if.
+///   can_constant_fold (:301-327, `foldable`): constants, header phis
+///   that come in with one, a variable the loop does not store into that
+///   holds one, and scalar operations of them in any block but an inner
+///   loop's, a short circuit's arm flattened; yes, no or not known
+///   (`Known`). The if is the first control flow past the header block
+///   where every selection ahead of it is its condition's short circuit,
+///   flattened (`shortsOf`). Unsure where another selection is ahead of
+///   it, the test is of the update def, or the fold or the constant way
+///   back is not known.
+/// - The short circuit flattened (`armOps`, *facet-wide*): its arm, at
+///   v3d's limit of 24 (nir_to_vir.c:2273-2278), of comparisons,
+///   logical and arithmetic operations, conversions, selects, selections
+///   of them, and loads of inputs, push constants and the function's own
+///   variables. A texture is never flattened (nir_opt_peephole_select.c:
+///   319): the terminator a phi of no count, which Mesa keeps.
+/// - Which loops (`oneTerminator`, *facet-wide*): a count over
+///   max_unroll_iterations once peeled, of no Unroll: kept; within it:
+///   unrolled, the cost of the trips left judged (:924-928). An unsure
+///   peel: refused, kept where either count is over. Unroll: unrolled at
+///   any count, peeled or not (check_unrolling_restrictions, :901-902),
+///   within the walk's own bounds; one nir_opt_loop peels a trip at a
+///   time (nir_opt_loop.c:361-364) of no count here: refused, never kept
+///   (`Loop.peels`); of no count and a condition that does not fold:
+///   kept, process_loops unrolling no loop without a limiting terminator
+///   (nir_opt_loop_unroll.c:1112-1114).
+/// - Found by review before the commit, each now with a reference: an
+///   Unroll loop over the limit kept or refused, which Mesa unrolls; one
+///   peeled away kept; a short circuit's arm nir_opt_peephole_select
+///   does not flatten read as an iand; a variable the loop does not store
+///   into, an operation `foldable` does not read and a load through a
+///   chain taken for values that do not fold; a header phi of a vector
+///   whose way back is a constant not seen.
+/// - **Correction** to 298: glslc_logical_count17, refused at 298 as a
+///   loop Mesa unrolls, is kept: should_peel_initial_break peels it not,
+///   can_constant_fold folding no test of a varying, and 17 is over the
+///   limit (nir_opt_loop_unroll.c:899-931). glslc_logical_forced stays
+///   refused, as a loop process_loops unrolls into 65 copies, past
+///   most_nesting.
+/// - 51 references, 3 new host tests (V3D: 686), 64 mutants each failing
+///   a test; four more change nothing: a copy fewer or more past the
+///   count, which the walk folds away, `mergeLast` taking a merge block
+///   that is a loop block, which none is, and a do-while loop refused only
+///   on a constant way back known, not known only where an arm, ahead of
+///   its test, takes it off that path. FacetBoth 1.145:
+///   "shipped unrolled loops", at -O.
+/// Left out:
+/// - A peel that turns on a selection ahead of the terminator being
+///   flattened, on the work past a test of the update def, on what
+///   `foldable` does not read, or on the constant way back of a variable
+///   stored into in an arm: refused, kept where both counts are over
+///   (*facet-wide*).
+/// - A loop peeled on a test that folds on the first trip but not on
+///   later ones: its copies in the taken arm of a selection on a known
+///   bool, which the walk refuses where it holds a selection kept (since
+///   273): refused (*facet-wide*).
+/// - A short circuit in a loop's test whose arm nir_opt_peephole_select
+///   may not flatten as far as the walk knows (an extended instruction, a
+///   buffer's load, a call, a loop, more than six operations) or does not
+///   (a texture, an image): refused, where Mesa keeps those it does not
+///   flatten (*facet-wide*).
+/// - A do-while loop of a count within the limit, its test at the end of
+///   its body: refused (*facet-wide*).
+/// - A lone break's arm that is a block of its own, whose value is read
+///   past the loop, which glslc makes none of: Mesa clones it into the
+///   last copy (:499-528); refused (*facet-wide*).
+/// - An Unroll loop whose copies nest past the walk's most_nesting, or
+///   whose steps run past most_steps: refused (*facet-wide*).
+/// - opt_loop_merge_terminators (nir_opt_loop.c:649-713) and the loops
+///   that break on a bool they store into, for 300 (*facet-wide*).
+/// - As since 298: a logical test beside a second way out or with a loop
+///   in the loop, an operand that is a logical not, an unordered
+///   comparison, a short circuit's phi of a constant way, a bool stored
+///   in the arms of two selections, a continue beside a test that ends
+///   the body; as since 297 and before, the rest of 298's list
+///   (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 299;
