@@ -1,0 +1,812 @@
+// SPDX-License-Identifier: MIT
+//! VideoEnc: pictures encoded by the chip's encoder into an H.264 file,
+//! timed and checked. Built against the SDK only.
+//!
+//!   VideoEnc TO/A,FROM/K,WIDTH/K/N,HEIGHT/K/N,FRAMES/K/N,RATE/K/N,FORMAT/K,
+//!            QP/K/N,BITRATE/K/N,CBR/S,GOP/K/N,PROFILE/K/N,LEVEL/K/N,
+//!            PRESET/K/N,GRADIENT/S,WATCHDOG/K/N
+//!
+//! The pictures go to video.resource's encoder one at a time, and the
+//! packets it hands out into TO as they come: an H.264 stream in Annex B
+//! form, which `ffprobe TO` and `ffmpeg -xerror -i TO -f null -` read
+//! on the PC. A machine whose chip has no encoder is told so, and
+//! nothing is written.
+//!
+//! The pictures are made here - WIDTH x HEIGHT (1280 x 720 unless given),
+//! FRAMES of them (300), RATE a second (30): eight colour bars moving
+//! four pixels a picture, or with GRADIENT a ramp of brightness across
+//! and of colour down that changes with each picture. FORMAT says how
+//! they are laid out for the encoder: NV12 (the default), I420, BGRA or
+//! RGBA. FROM takes them from a film instead - its pictures as
+//! videocodec.library decodes them, at the film's size and rate, FRAMES
+//! of them at the most.
+//!
+//! The encoder codes at a quantiser (QP for every picture, or its own
+//! two), or at BITRATE kilobits a second on average - a constant rate
+//! with CBR - with a key picture every GOP pictures (two seconds'
+//! worth), the PROFILE and LEVEL asked for (H.264's numbers: 66, 77,
+//! 100; 31, 40, 51, ...) and PRESET 0 (speed) to 3 (quality). The
+//! headers are written here with videoparse.library from what
+//! GetVideoEncoderInfo says: the sequence and picture parameter sets in
+//! front of each key picture, each picture's slice header. Every picture
+//! is a reference: an IDR picture each GOP, P pictures between.
+//!
+//! What the encoder codes to is printed, then the first eight packets'
+//! sizes as its feedback gave them, then the pictures, the bytes and
+//! the speed, and the packets' sizes - the key pictures' and the
+//! others' - and whether the packets came in order: their numbers one
+//! after another, their times rising. Ctrl-C stops it, and the file
+//! written so far ends with the pictures received.
+//!
+//! WATCHDOG arms the watchdog for that many milliseconds before the
+//! encoder is opened, feeds it with each picture, and disarms it at the
+//! end: an encoder that stops the machine has it reset.
+
+const sdk = @import("sdk");
+const dos = sdk.dos;
+const exec = sdk.exec;
+const video = sdk.resources.video;
+const videoparse = sdk.videoparse;
+const h264 = videoparse.h264;
+const videocodec = sdk.videocodec;
+const rtg = sdk.rtg;
+const TagItem = sdk.utility.TagItem;
+const ExecBase = sdk.interface.exec.ExecBase;
+const DosBase = sdk.interface.dos.DosBase;
+const VideoBase = video.VideoBase;
+const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
+const VideoCodecBase = sdk.interface.videocodec.VideoCodecBase;
+const watchdog = sdk.resources.watchdog;
+const WatchdogBase = sdk.interface.watchdog.WatchdogBase;
+const Printf = dos.stdio.Printf;
+
+pub const COMMAND_NAME = "VideoEnc";
+const VERSION_STRING = "\x00$VER: VideoEnc 1.0 (10.12.2026)\r\n";
+export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
+
+const template = "TO/A,FROM/K,WIDTH/K/N,HEIGHT/K/N,FRAMES/K/N,RATE/K/N,FORMAT/K,QP/K/N,BITRATE/K/N,CBR/S,GOP/K/N,PROFILE/K/N,LEVEL/K/N,PRESET/K/N,GRADIENT/S,WATCHDOG/K/N";
+const arg_to = 0;
+const arg_from = 1;
+const arg_width = 2;
+const arg_height = 3;
+const arg_frames = 4;
+const arg_rate = 5;
+const arg_format = 6;
+const arg_qp = 7;
+const arg_bitrate = 8;
+const arg_cbr = 9;
+const arg_gop = 10;
+const arg_profile = 11;
+const arg_level = 12;
+const arg_preset = 13;
+const arg_gradient = 14;
+const arg_watchdog = 15;
+const arg_count = 16;
+
+/// videoparse.library's revision that writes headers.
+const writing_revision = 5;
+
+/// How many packets' sizes are printed one by one.
+const listed_packets = 8;
+
+/// log2 of MaxFrameNum the sequence parameter set gives.
+const log2_frame_num = 8;
+
+/// What is encoded, its headers and what came out.
+const State = struct {
+    sys: *ExecBase,
+    dl: *DosBase,
+    vb: *VideoBase,
+    vpb: *VideoParseBase,
+    encoder: ?*video.VideoEncoder = null,
+    file: ?*dos.FileHandle = null,
+    info: video.VideoEncInfo = .{},
+    width: u32 = 0,
+    height: u32 = 0,
+    rate_num: u32 = 30,
+    rate_den: u32 = 1,
+    /// Whether the sequence says the pictures are BT.709's at video's
+    /// range - the ones made here are.
+    colour: bool = true,
+    sps: h264.H264Sps = .{},
+    pps: h264.H264Pps = .{},
+    slice: h264.H264SliceHeader = .{},
+    /// The parameter sets as NAL units after start codes, given with each
+    /// key picture.
+    units: [256]u8 = undefined,
+    unit_bytes: u32 = 0,
+    /// A parameter set's RBSP on its way.
+    rbsp: [128]u8 = undefined,
+    /// The picture's slice NAL unit up to its data: its header byte, then
+    /// the slice header; `header_bits` of it.
+    header: [128]u8 = undefined,
+    header_bits: u32 = 0,
+    marks: h264.H264SliceMarks = .{},
+    /// IDR pictures begun, for idr_pic_id.
+    idr_count: u32 = 0,
+    /// What came out.
+    received: u32 = 0,
+    bytes: u64 = 0,
+    key_count: u32 = 0,
+    key_bytes: u64 = 0,
+    key_most: u32 = 0,
+    other_count: u32 = 0,
+    other_bytes: u64 = 0,
+    other_least: u32 = 0xFFFF_FFFF,
+    other_most: u32 = 0,
+    out_of_order: u32 = 0,
+    last_time: u64 = 0,
+    write_failed: bool = false,
+    watchdog: ?*WatchdogBase = null,
+};
+
+/// The pictures made here: their layout and memory.
+const Maker = struct {
+    format: u32,
+    gradient: bool,
+    width: u32,
+    height: u32,
+    /// The planes, `pitch` bytes a luma (or RGB) row; NV12's second plane
+    /// and I420's two after it.
+    memory: [*]u8,
+    bytes: usize,
+    pitch: u32,
+    chroma_pitch: u32,
+    planes: [3]?[*]u8 = .{ null, null, null },
+    /// One row of colour or of brightness, made once and copied down.
+    row: [*]u8,
+    row_bytes: usize,
+};
+
+// --- the pictures -----------------------------------------------------------------
+
+/// Eight colour bars at three quarters, as red, green and blue.
+const bars = [8][3]u8{
+    .{ 191, 191, 191 }, .{ 191, 191, 0 }, .{ 0, 191, 191 }, .{ 0, 191, 0 },
+    .{ 191, 0, 191 },   .{ 191, 0, 0 },   .{ 0, 0, 191 },   .{ 16, 16, 16 },
+};
+
+/// BT.709 at video's range: Y from 16 to 235, Cb and Cr from 16 to 240.
+fn yuvOf(colour: [3]u8) [3]u8 {
+    const red: i32 = colour[0];
+    const green: i32 = colour[1];
+    const blue: i32 = colour[2];
+    const luma = 16 + ((47 * red + 157 * green + 16 * blue + 128) >> 8);
+    const cb = 128 + ((-26 * red - 87 * green + 112 * blue + 128) >> 8);
+    const cr = 128 + ((112 * red - 102 * green - 10 * blue + 128) >> 8);
+    return .{ clampByte(luma), clampByte(cb), clampByte(cr) };
+}
+
+fn clampByte(value: i32) u8 {
+    return @intCast(@max(0, @min(255, value)));
+}
+
+fn isRgb(format: u32) bool {
+    return format == video.VEFMT_BGRA32 or format == video.VEFMT_RGBA32;
+}
+
+/// The memory for pictures of `width` x `height` in `format`: false
+/// where there is none.
+fn makerOpen(sys: *ExecBase, maker: *Maker, format: u32, gradient: bool, width: u32, height: u32) bool {
+    const rgb = isRgb(format);
+    const pitch = if (rgb) width * 4 else width;
+    const chroma_pitch: u32 = if (format == video.VEFMT_I420) width / 2 else width;
+    const luma_bytes = @as(usize, pitch) * height;
+    const chroma_bytes: usize = if (rgb) 0 else if (format == video.VEFMT_I420) @as(usize, chroma_pitch) * (height / 2) * 2 else @as(usize, chroma_pitch) * (height / 2);
+    const bytes = luma_bytes + chroma_bytes;
+    const memory: [*]u8 = @ptrCast(sys.AllocVec(bytes, exec.MEMF_ANY) orelse return false);
+    const row_bytes = @as(usize, pitch);
+    const row: [*]u8 = @ptrCast(sys.AllocVec(row_bytes, exec.MEMF_ANY) orelse {
+        sys.FreeVec(memory);
+        return false;
+    });
+    maker.* = .{
+        .format = format,
+        .gradient = gradient,
+        .width = width,
+        .height = height,
+        .memory = memory,
+        .bytes = bytes,
+        .pitch = pitch,
+        .chroma_pitch = chroma_pitch,
+        .row = row,
+        .row_bytes = row_bytes,
+    };
+    maker.planes[0] = memory;
+    if (!rgb) maker.planes[1] = memory + luma_bytes;
+    if (format == video.VEFMT_I420) maker.planes[2] = memory + luma_bytes + @as(usize, chroma_pitch) * (height / 2);
+    return true;
+}
+
+fn makerClose(sys: *ExecBase, maker: *Maker) void {
+    sys.FreeVec(maker.memory);
+    sys.FreeVec(maker.row);
+}
+
+/// A row copied into `rows` rows of a plane, `pitch` apart.
+fn copyDown(plane: [*]u8, pitch: u32, rows: u32, row: []const u8) void {
+    for (0..rows) |y| @memcpy((plane + y * pitch)[0..row.len], row);
+}
+
+/// The colour of bar picture `number` at column `x`: the bars move four
+/// pixels a picture.
+fn barAt(maker: *const Maker, number: u32, x: u32) [3]u8 {
+    const moved = (x + number * 4) % maker.width;
+    return bars[moved * 8 / maker.width];
+}
+
+/// Picture `number` made.
+fn makePicture(maker: *Maker, number: u32) void {
+    const width = maker.width;
+    const height = maker.height;
+    const row = maker.row[0..maker.row_bytes];
+    if (isRgb(maker.format)) {
+        const red_at: usize = if (maker.format == video.VEFMT_BGRA32) 2 else 0;
+        const blue_at: usize = 2 - red_at;
+        const plane = maker.planes[0].?;
+        for (0..height) |y| {
+            // Bars are the same each row: one made and copied.
+            if (!maker.gradient and y > 0) {
+                @memcpy((plane + y * maker.pitch)[0..row.len], row);
+                continue;
+            }
+            for (0..width) |x| {
+                const colour: [3]u8 = if (maker.gradient) .{
+                    @intCast(x * 255 / width),
+                    @intCast(y * 255 / height),
+                    @truncate(number * 2),
+                } else barAt(maker, number, @intCast(x));
+                row[x * 4 + red_at] = colour[0];
+                row[x * 4 + 1] = colour[1];
+                row[x * 4 + blue_at] = colour[2];
+                row[x * 4 + 3] = 255;
+            }
+            @memcpy((plane + y * maker.pitch)[0..row.len], row);
+        }
+        return;
+    }
+    // Brightness: the same each row.
+    for (0..width) |x| {
+        row[x] = if (maker.gradient) @intCast(16 + x * 219 / width) else yuvOf(barAt(maker, number, @intCast(x)))[0];
+    }
+    copyDown(maker.planes[0].?, maker.pitch, height, row);
+    // Colour: the same each row for the bars, down the picture for the
+    // ramp.
+    const chroma_width = width / 2;
+    for (0..height / 2) |y| {
+        if (!maker.gradient and y > 0) break;
+        for (0..chroma_width) |x| {
+            const pair: [2]u8 = if (maker.gradient) .{
+                @intCast(16 + y * 2 * 224 / height),
+                @intCast(16 + (number * 2) % 224),
+            } else blk: {
+                const yuv = yuvOf(barAt(maker, number, @intCast(x * 2)));
+                break :blk .{ yuv[1], yuv[2] };
+            };
+            if (maker.format == video.VEFMT_I420) {
+                row[x] = pair[0];
+                row[chroma_width + x] = pair[1];
+            } else {
+                row[x * 2] = pair[0];
+                row[x * 2 + 1] = pair[1];
+            }
+        }
+        const rows: u32 = if (maker.gradient) 1 else height / 2;
+        const from: u32 = @intCast(y);
+        if (maker.format == video.VEFMT_I420) {
+            copyDown(maker.planes[1].? + from * maker.chroma_pitch, maker.chroma_pitch, rows, row[0..chroma_width]);
+            copyDown(maker.planes[2].? + from * maker.chroma_pitch, maker.chroma_pitch, rows, row[chroma_width..width]);
+        } else {
+            copyDown(maker.planes[1].? + from * maker.chroma_pitch, maker.chroma_pitch, rows, row[0..width]);
+        }
+    }
+}
+
+// --- the headers -------------------------------------------------------------------
+
+/// The sequence and picture parameter sets made from what the encoder
+/// codes to, and written as NAL units: false where they cannot be.
+fn makeHeaders(s: *State) bool {
+    const info = &s.info;
+    s.sps = .{
+        .valid = true,
+        .profile_idc = @intCast(info.profile),
+        // Constrained baseline: no slice groups, no redundant pictures.
+        .constraint_flags = if (info.profile == 66) 0x40 else 0,
+        .level_idc = @intCast(info.level),
+        .log2_max_frame_num = log2_frame_num,
+        // The order the pictures are shown in is the order they come:
+        // no counts in the slice headers.
+        .poc_type = 2,
+        .max_num_ref_frames = @intCast(@max(1, info.references)),
+        .frame_mbs_only = true,
+        .direct_8x8_inference = true,
+        .width_mbs = info.coded_width / 16,
+        .height_map_units = info.coded_height / 16,
+        .crop_right = (info.coded_width - s.width) / 2,
+        .crop_bottom = (info.coded_height - s.height) / 2,
+        .vui_present = true,
+        .timing = true,
+        .num_units_in_tick = s.rate_den,
+        .time_scale = 2 * s.rate_num,
+        .fixed_frame_rate = true,
+        .video_signal_present = s.colour,
+        .colour_description_present = s.colour,
+        .matrix = if (s.colour) 1 else 2,
+        .colour_primaries = if (s.colour) 1 else 2,
+        .transfer = if (s.colour) 1 else 2,
+        .restriction = true,
+        .num_reorder_frames = 0,
+        .max_dec_frame_buffering = @max(1, info.references),
+    };
+    s.pps = .{
+        .valid = true,
+        .cabac = info.flags & video.VEINFO_CABAC != 0,
+        .num_ref_idx_default = .{ 1, 1 },
+        .init_qp = info.init_qp,
+        .init_qs = 26,
+        .chroma_qp_offset = .{ info.chroma_qp_offset, info.chroma_qp_offset },
+        .deblocking_control = info.deblocking != 0 or info.alpha_offset != 0 or info.beta_offset != 0,
+        .transform_8x8 = info.flags & video.VEINFO_TRANSFORM_8X8 != 0,
+    };
+    var out: videoparse.VideoBits = .{ .buffer = &s.units, .size = s.units.len };
+    var rbsp: videoparse.VideoBits = .{ .buffer = &s.rbsp, .size = s.rbsp.len };
+    if (s.vpb.WriteH264Sps(&rbsp, &s.sps) != videoparse.VPERR_OK) return false;
+    if (s.vpb.WriteNalUnit(&out, videoparse.VPCODEC_H264, 7, 3, &s.rbsp, rbsp.bit_pos / 8, videoparse.VPNAL_START_CODE) != videoparse.VPERR_OK) return false;
+    rbsp = .{ .buffer = &s.rbsp, .size = s.rbsp.len };
+    if (s.vpb.WriteH264Pps(&rbsp, &s.pps, &s.sps) != videoparse.VPERR_OK) return false;
+    if (s.vpb.WriteNalUnit(&out, videoparse.VPCODEC_H264, 8, 3, &s.rbsp, rbsp.bit_pos / 8, videoparse.VPNAL_START_CODE) != videoparse.VPERR_OK) return false;
+    s.unit_bytes = out.bit_pos / 8;
+    return true;
+}
+
+/// The slice NAL unit of picture `place` of its GOP, up to its data -
+/// an IDR picture for the first, a P picture after - with the marks of
+/// the two fields the encoder fills in: false where it cannot be.
+fn makeSlice(s: *State, place: u32) bool {
+    const key = place == 0;
+    if (key) s.idr_count +%= 1;
+    const info = &s.info;
+    s.slice = .{
+        .nal_kind = if (key) 5 else 1,
+        .nal_ref_idc = if (key) 3 else 2,
+        .idr = key,
+        .kind = if (key) .i else .p,
+        .num_ref_idx = .{ 1, 1 },
+        .cabac_init_idc = @intCast(info.cabac_init_idc),
+        .disable_deblocking = @intCast(info.deblocking),
+        .alpha_offset = @intCast(info.alpha_offset),
+        .beta_offset = @intCast(info.beta_offset),
+        .frame_num = place % (1 << log2_frame_num),
+        .idr_pic_id = (s.idr_count -% 1) & 1,
+        .qp = info.init_qp,
+    };
+    s.header[0] = (s.slice.nal_ref_idc << 5) | s.slice.nal_kind;
+    var bits: videoparse.VideoBits = .{ .buffer = &s.header, .size = s.header.len, .bit_pos = 8 };
+    s.marks = .{};
+    if (s.vpb.WriteH264Slice(&bits, &s.slice, &s.sps, &s.pps, &s.marks) != videoparse.VPERR_OK) return false;
+    s.header_bits = bits.bit_pos;
+    return true;
+}
+
+// --- the packets -------------------------------------------------------------------
+
+/// A packet written into TO, counted, and given back.
+fn take(s: *State, packet: *video.VideoEncPacket) void {
+    const dl = s.dl;
+    if (packet.number != s.received or (s.received > 0 and packet.time <= s.last_time)) {
+        if (s.out_of_order < 4) {
+            _ = Printf(dl, "packet %u: number %u, time %lu after %lu\n", .{ s.received, packet.number, packet.time, s.last_time });
+        }
+        s.out_of_order += 1;
+    }
+    const key = packet.flags & video.VEPKT_KEY != 0;
+    if (s.received < listed_packets) {
+        _ = Printf(dl, "packet %u: %u bytes coded, %u in all%s\n", .{ packet.number, packet.coded, packet.length, if (key) " (key)" else "" });
+    }
+    if (key) {
+        s.key_count += 1;
+        s.key_bytes += packet.coded;
+        s.key_most = @max(s.key_most, packet.coded);
+    } else {
+        s.other_count += 1;
+        s.other_bytes += packet.coded;
+        s.other_least = @min(s.other_least, packet.coded);
+        s.other_most = @max(s.other_most, packet.coded);
+    }
+    if (!s.write_failed) {
+        const length: isize = @intCast(packet.length);
+        if (dl.Write(s.file, packet.data.?, length) != length) s.write_failed = true;
+    }
+    s.bytes += packet.length;
+    s.last_time = packet.time;
+    s.received += 1;
+    s.vb.ReleaseVideoPacket(s.encoder.?, packet);
+}
+
+/// Every packet there is taken: VDERR_NEED_DATA once none is ready, or
+/// what stopped it.
+fn takeReady(s: *State) u32 {
+    var packet: video.VideoEncPacket = .{};
+    while (true) {
+        const got = s.vb.ReceiveVideoPacket(s.encoder.?, &packet);
+        if (got != video.VDERR_OK) return got;
+        take(s, &packet);
+    }
+}
+
+/// One picture fed, packets taken while the encoder is full: VDERR_OK
+/// or what stopped it.
+fn feed(s: *State, picture: *const video.VideoEncPicture) u32 {
+    while (true) {
+        const fed = s.vb.FeedVideoEncoder(s.encoder.?, picture);
+        if (fed != video.VDERR_FULL) return fed;
+        var packet: video.VideoEncPacket = .{};
+        const got = s.vb.ReceiveVideoPacket(s.encoder.?, &packet);
+        if (got == video.VDERR_OK) {
+            take(s, &packet);
+        } else if (got != video.VDERR_NEED_DATA) return got;
+    }
+}
+
+/// A picture of `planes` and `pitches` - number `number` - fed with its
+/// headers: VDERR_OK or what stopped it.
+fn encodePicture(s: *State, planes: [3]?[*]const u8, pitches: [3]u32, number: u32) u32 {
+    const place = number % s.info.gop;
+    const key = place == 0;
+    if (!makeSlice(s, place)) return video.VDERR_UNSUPPORTED;
+    const picture: video.VideoEncPicture = .{
+        .planes = planes,
+        .pitches = pitches,
+        .time = @as(u64, number) * 1_000_000 * s.rate_den / s.rate_num,
+        .kind = if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY,
+        .units = if (key) &s.units else null,
+        .unit_bytes = if (key) s.unit_bytes else 0,
+        .slice = &s.header,
+        .slice_bits = s.header_bits,
+        .marks = .{ .h264 = s.marks },
+    };
+    if (s.watchdog) |wb| wb.FeedWatchdog();
+    const fed = feed(s, &picture);
+    if (fed != video.VDERR_OK) return fed;
+    const got = takeReady(s);
+    return if (got == video.VDERR_NEED_DATA) video.VDERR_OK else got;
+}
+
+/// The rest of the packets, once every picture was fed.
+fn finish(s: *State) u32 {
+    s.vb.FlushVideoEncoder(s.encoder.?);
+    const got = takeReady(s);
+    return if (got == video.VDERR_NEED_DATA) video.VDERR_OK else got;
+}
+
+fn errorName(code: u32) [*:0]const u8 {
+    return switch (code) {
+        video.VDERR_OK => "ok",
+        video.VDERR_NEED_DATA => "needs data",
+        video.VDERR_END => "ended",
+        video.VDERR_FULL => "full",
+        video.VDERR_CORRUPT => "refused, or the chip stopped",
+        video.VDERR_NO_ENGINE => "no encoder (or no firmware in DEVS:firmware/, or too old a one)",
+        video.VDERR_UNSUPPORTED => "not supported",
+        video.VDERR_NO_MEMORY => "no memory",
+        video.VDERR_BUSY => "every encoder in use",
+        else => "?",
+    };
+}
+
+fn formatName(format: u32) [*:0]const u8 {
+    return switch (format) {
+        video.VEFMT_I420 => "I420",
+        video.VEFMT_BGRA32 => "BGRA",
+        video.VEFMT_RGBA32 => "RGBA",
+        else => "NV12",
+    };
+}
+
+fn lower(letter: u8) u8 {
+    return if (letter >= 'A' and letter <= 'Z') letter + 32 else letter;
+}
+
+/// The VEFMT_* FORMAT names, or 0 for none.
+fn formatOf(name: [*:0]const u8) u32 {
+    const names = [_]struct { []const u8, u32 }{
+        .{ "nv12", video.VEFMT_NV12 },   .{ "i420", video.VEFMT_I420 },
+        .{ "bgra", video.VEFMT_BGRA32 }, .{ "rgba", video.VEFMT_RGBA32 },
+    };
+    for (names) |entry| {
+        const word = entry[0];
+        var same = true;
+        for (word, 0..) |letter, n| {
+            if (lower(name[n]) != letter) {
+                same = false;
+                break;
+            }
+        }
+        if (same and name[word.len] == 0) return entry[1];
+    }
+    return 0;
+}
+
+fn argNumber(argv: []const usize, at: usize, otherwise: u32) u32 {
+    if (argv[at] == 0) return otherwise;
+    return @intCast(@max(0, @as(*const i32, @ptrFromInt(argv[at])).*));
+}
+
+fn stopAsked(sys: *ExecBase) bool {
+    return sys.SetSignal(0, exec.SIGBREAKF_CTRL_C) & exec.SIGBREAKF_CTRL_C != 0;
+}
+
+// --- the run -----------------------------------------------------------------------
+
+/// The pictures fed - made here, or a film's through `film` - and what
+/// came out said.
+fn run(s: *State, maker: ?*Maker, film: ?Film, frames: u32) i32 {
+    const sys = s.sys;
+    const dl = s.dl;
+    var fed: u32 = 0;
+    var making_us: u64 = 0;
+    var failure: u32 = video.VDERR_OK;
+    var stopped = false;
+    const started = sys.UptimeUs();
+    while (fed < frames) : (fed += 1) {
+        if (stopAsked(sys)) {
+            stopped = true;
+            break;
+        }
+        if (maker) |pictures| {
+            const made = sys.UptimeUs();
+            makePicture(pictures, fed);
+            making_us += sys.UptimeUs() - made;
+            const pitches = [3]u32{ pictures.pitch, pictures.chroma_pitch, pictures.chroma_pitch };
+            failure = encodePicture(s, .{ pictures.planes[0], pictures.planes[1], pictures.planes[2] }, pitches, fed);
+        } else {
+            const source = film.?;
+            var frame: videocodec.VideoFrame = .{};
+            const made = sys.UptimeUs();
+            const got = source.vcb.DecodeVideoFrame(source.stream, &frame);
+            making_us += sys.UptimeUs() - made;
+            if (got == videocodec.VCERR_END) break;
+            if (got != videocodec.VCERR_OK) {
+                _ = Printf(dl, "the film: %s\n", .{source.vcb.VideoErrorText(got)});
+                break;
+            }
+            const yuv = &frame.picture;
+            const planes = [3]?[*]const u8{ yuv.y, yuv.cb, yuv.cr };
+            failure = encodePicture(s, planes, .{ yuv.y_pitch, yuv.c_pitch, yuv.c_pitch }, fed);
+            source.vcb.ReleaseVideoFrame(source.stream, &frame);
+        }
+        if (failure != video.VDERR_OK) break;
+    }
+    if (failure == video.VDERR_OK) failure = finish(s);
+    const took = sys.UptimeUs() - started;
+    const coding = took -| making_us;
+
+    _ = Printf(dl, "%u pictures fed, %u packets, %lu bytes in %lu ms", .{ fed, s.received, s.bytes, took / 1000 });
+    if (coding > 0 and s.received > 0) {
+        const per_100s = @as(u64, s.received) * 100_000_000 / coding;
+        _ = Printf(dl, ": %lu.%02lu pictures a second (%lu ms making them)", .{ per_100s / 100, per_100s % 100, making_us / 1000 });
+    }
+    _ = Printf(dl, "\n", .{});
+    if (s.received > 0) {
+        const kbits = s.bytes * 8 * s.rate_num / (@as(u64, s.received) * s.rate_den) / 1000;
+        _ = Printf(dl, "%lu kbit/s at %u/%u pictures a second\n", .{ kbits, s.rate_num, s.rate_den });
+    }
+    if (s.key_count > 0) {
+        _ = Printf(dl, "%u key pictures: %lu bytes each, %u at the most\n", .{ s.key_count, s.key_bytes / s.key_count, s.key_most });
+    }
+    if (s.other_count > 0) {
+        _ = Printf(dl, "%u others: %lu bytes each, %u to %u\n", .{ s.other_count, s.other_bytes / s.other_count, s.other_least, s.other_most });
+    }
+    if (s.out_of_order > 0) _ = Printf(dl, "%u packets out of order\n", .{s.out_of_order});
+    if (s.write_failed) _ = Printf(dl, "the file could not be written whole\n", .{});
+    if (stopped) _ = Printf(dl, "stopped before the end\n", .{});
+    if (failure != video.VDERR_OK) {
+        _ = Printf(dl, "stopped: %s\n", .{errorName(failure)});
+        return dos.RETURN_ERROR;
+    }
+    if (s.write_failed) return dos.RETURN_ERROR;
+    return if (s.out_of_order == 0) dos.RETURN_OK else dos.RETURN_WARN;
+}
+
+/// A film the pictures come from.
+const Film = struct {
+    vcb: *VideoCodecBase,
+    stream: *videocodec.VideoStream,
+};
+
+export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
+    _ = args;
+    _ = len;
+    const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
+    defer sys.CloseLibrary(lib);
+    const dl: *DosBase = @ptrCast(lib);
+    var argv: [arg_count]usize = @splat(0);
+    const rda = dl.ReadArgs(template, &argv, null) orelse {
+        _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
+        return dos.RETURN_ERROR;
+    };
+    defer dl.FreeArgs(rda);
+    const to: [*:0]const u8 = @ptrFromInt(argv[arg_to]);
+
+    const found = sys.OpenResource(video.VIDEONAME) orelse {
+        _ = Printf(dl, "No %s on this machine: no encoder\n", .{video.VIDEONAME});
+        return dos.RETURN_WARN;
+    };
+    const vb: *VideoBase = @ptrCast(found);
+    var limits: video.VideoEncLimits = .{};
+    if (vb.VideoEncCodecs(video.VDCODEC_H264, &limits) & video.VDCODEC_H264 == 0) {
+        _ = Printf(dl, "No H.264 encoder on this machine's video block\n", .{});
+        return dos.RETURN_WARN;
+    }
+    _ = Printf(dl, "H.264 encoder: %u x %u to %u x %u, in steps of %u x %u\n", .{
+        limits.least_width, limits.least_height, limits.most_width, limits.most_height, limits.align_width, limits.align_height,
+    });
+
+    const vp_lib = sys.OpenLibrary(videoparse.VIDEOPARSENAME, 1) orelse {
+        _ = Printf(dl, "No %s\n", .{videoparse.VIDEOPARSENAME});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(vp_lib);
+    if (vp_lib.revision < writing_revision) {
+        _ = Printf(dl, "%s 1.%u writes no headers; 1.%u does\n", .{ videoparse.VIDEOPARSENAME, @as(u32, vp_lib.revision), @as(u32, writing_revision) });
+        return dos.RETURN_FAIL;
+    }
+
+    const memory = sys.AllocVec(@sizeOf(State), exec.MEMF_ANY) orelse {
+        _ = Printf(dl, "No memory\n", .{});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.FreeVec(memory);
+    const s: *State = @ptrCast(@alignCast(memory));
+    s.* = .{ .sys = sys, .dl = dl, .vb = vb, .vpb = @ptrCast(vp_lib) };
+
+    var params: video.VideoEncParams = .{
+        .format = video.VEFMT_NV12,
+        .qp_i = argNumber(&argv, arg_qp, 0),
+        .qp_p = argNumber(&argv, arg_qp, 0),
+        .gop = argNumber(&argv, arg_gop, 0),
+        .profile = argNumber(&argv, arg_profile, 0),
+        .level = argNumber(&argv, arg_level, 0),
+        .preset = argNumber(&argv, arg_preset, video.VEPRESET_SPEED),
+    };
+    const kbits = argNumber(&argv, arg_bitrate, 0);
+    if (kbits != 0) {
+        params.rate_control = if (argv[arg_cbr] != 0) video.VERC_CBR else video.VERC_ABR;
+        params.bit_rate = kbits *| 1000;
+    }
+    var frames = argNumber(&argv, arg_frames, 300);
+
+    // The pictures: a film's, or made here.
+    var vc_lib: ?*exec.Library = null;
+    var film: ?Film = null;
+    var maker: Maker = undefined;
+    var making = false;
+    defer {
+        if (film) |source| source.vcb.CloseVideoStream(source.stream);
+        if (vc_lib) |opened| sys.CloseLibrary(opened);
+        if (making) makerClose(sys, &maker);
+    }
+    if (argv[arg_from] != 0) {
+        const name: [*:0]const u8 = @ptrFromInt(argv[arg_from]);
+        vc_lib = sys.OpenLibrary(videocodec.VIDEOCODECNAME, 1) orelse {
+            _ = Printf(dl, "No %s\n", .{videocodec.VIDEOCODECNAME});
+            return dos.RETURN_FAIL;
+        };
+        const vcb: *VideoCodecBase = @ptrCast(vc_lib.?);
+        var err: i32 = 0;
+        const stream = vcb.OpenVideoStream(&[_]TagItem{
+            .{ .tag = videocodec.VCA_Name, .data = @intFromPtr(name) },
+            .{ .tag = videocodec.VCA_Sound, .data = 0 },
+            .{},
+        }, &err) orelse {
+            _ = Printf(dl, "%s: %s\n", .{ name, vcb.VideoErrorText(err) });
+            return dos.RETURN_ERROR;
+        };
+        film = .{ .vcb = vcb, .stream = stream };
+        var info: videocodec.VideoStreamInfo = .{};
+        vcb.GetVideoStreamInfo(stream, &info);
+        // The film's frames as they come out decide the format: a first
+        // one decoded and looked at, then the film started over.
+        var frame: videocodec.VideoFrame = .{};
+        const got = vcb.DecodeVideoFrame(stream, &frame);
+        if (got != videocodec.VCERR_OK) {
+            _ = Printf(dl, "%s: %s\n", .{ name, vcb.VideoErrorText(got) });
+            return dos.RETURN_ERROR;
+        }
+        const layout = frame.picture.layout;
+        const depth = frame.picture.depth;
+        s.width = frame.width & ~@as(u32, 1);
+        s.height = frame.height & ~@as(u32, 1);
+        s.colour = frame.picture.matrix == rtg.RTGYUV_BT709 and frame.picture.range == rtg.RTGYUV_LIMITED and frame.picture.transfer == rtg.RTGYUV_SDR;
+        vcb.ReleaseVideoFrame(stream, &frame);
+        if (depth != 8) {
+            _ = Printf(dl, "%s: %u-bit pictures; the encoder takes 8\n", .{ name, @as(u32, depth) });
+            return dos.RETURN_ERROR;
+        }
+        _ = vcb.SeekVideo(stream, 0);
+        params.format = if (layout == rtg.RTGYUV_I420) video.VEFMT_I420 else video.VEFMT_NV12;
+        if (info.rate_num != 0 and info.rate_den != 0) {
+            s.rate_num = info.rate_num;
+            s.rate_den = info.rate_den;
+        } else {
+            s.rate_num = 25;
+            s.rate_den = 1;
+        }
+        _ = Printf(dl, "%s: %u x %u, %u/%u pictures a second, %u pictures\n", .{ name, frame.width, frame.height, s.rate_num, s.rate_den, info.frames });
+        if (argv[arg_frames] == 0 and info.frames != 0) frames = info.frames;
+        if (argv[arg_frames] == 0 and info.frames == 0) frames = 0xFFFF_FFFF;
+    } else {
+        s.width = argNumber(&argv, arg_width, 1280) & ~@as(u32, 1);
+        s.height = argNumber(&argv, arg_height, 720) & ~@as(u32, 1);
+        s.rate_num = @max(1, argNumber(&argv, arg_rate, 30));
+        s.rate_den = 1;
+        if (argv[arg_format] != 0) {
+            params.format = formatOf(@ptrFromInt(argv[arg_format]));
+            if (params.format == 0) {
+                _ = Printf(dl, "FORMAT is NV12, I420, BGRA or RGBA\n", .{});
+                return dos.RETURN_ERROR;
+            }
+        }
+        if (s.width == 0 or s.height == 0 or !makerOpen(sys, &maker, params.format, argv[arg_gradient] != 0, s.width, s.height)) {
+            _ = Printf(dl, "No memory for %u x %u pictures\n", .{ s.width, s.height });
+            return dos.RETURN_FAIL;
+        }
+        making = true;
+    }
+    params.width = s.width;
+    params.height = s.height;
+    params.rate_num = s.rate_num;
+    params.rate_den = s.rate_den;
+
+    if (argv[arg_watchdog] != 0) {
+        const millis: u32 = @max(1, argNumber(&argv, arg_watchdog, 1));
+        const wb: *WatchdogBase = @ptrCast(sys.OpenResource(watchdog.WATCHDOGNAME) orelse {
+            _ = Printf(dl, "No %s\n", .{watchdog.WATCHDOGNAME});
+            return dos.RETURN_FAIL;
+        });
+        if (!wb.ArmWatchdog(millis, watchdog.WATCHDOG_RESET_SYSTEM)) {
+            _ = Printf(dl, "The watchdog refuses %u ms\n", .{millis});
+            return dos.RETURN_FAIL;
+        }
+        _ = Printf(dl, "Watchdog armed: %u ms\n", .{millis});
+        s.watchdog = wb;
+    }
+    defer if (s.watchdog) |wb| wb.DisarmWatchdog();
+
+    var err: u32 = 0;
+    const opened = sys.UptimeUs();
+    s.encoder = vb.OpenVideoEncoder(&params, &err) orelse {
+        _ = Printf(dl, "OpenVideoEncoder (%u x %u, %s): %s\n", .{ s.width, s.height, formatName(params.format), errorName(err) });
+        return dos.RETURN_FAIL;
+    };
+    defer vb.CloseVideoEncoder(s.encoder);
+    _ = Printf(dl, "opened in %lu us\n", .{sys.UptimeUs() - opened});
+    if (vb.GetVideoEncoderInfo(s.encoder.?, &s.info) != video.VDERR_OK or s.info.gop == 0) {
+        _ = Printf(dl, "GetVideoEncoderInfo answers nothing\n", .{});
+        return dos.RETURN_FAIL;
+    }
+    const info = &s.info;
+    _ = Printf(dl, "%u x %u (coded %u x %u), %s, profile %u, level %u, %s, a key picture every %u, %u bytes a packet at the most\n", .{
+        s.width,                   s.height,            info.coded_width, info.coded_height,
+        formatName(params.format), info.profile,        info.level,       if (info.flags & video.VEINFO_CABAC != 0) "CABAC" else "CAVLC",
+        info.gop,                  info.largest_packet,
+    });
+    if (info.flags & video.VEINFO_OWN_HEADERS != 0) {
+        _ = Printf(dl, "The encoder writes its own headers; this command writes them for one that does not\n", .{});
+        return dos.RETURN_WARN;
+    }
+    if (!makeHeaders(s)) {
+        _ = Printf(dl, "The parameter sets cannot be written\n", .{});
+        return dos.RETURN_FAIL;
+    }
+
+    s.file = dl.Open(to, dos.MODE_NEWFILE) orelse {
+        _ = Printf(dl, "%s: cannot be written\n", .{to});
+        return dos.RETURN_ERROR;
+    };
+    defer _ = dl.Close(s.file);
+    const result = run(s, if (making) &maker else null, film, frames);
+    _ = Printf(dl, "%s: %lu bytes of H.264\n", .{ to, s.bytes });
+    return result;
+}

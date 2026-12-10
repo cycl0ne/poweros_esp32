@@ -824,3 +824,18 @@ average bit rate in kbit/s, or `QP` a quantiser, `KEY` a key picture
 every so many frames, `FRAMES` so many and no more, `KIND MP4` or
 `MKV` - and says the frames, bytes and bit rate written, how long the encoder
 took and the frames a second that is, and the module that encoded them.
+
+`C:test/VideoEnc TO` (x86-64) encodes pictures on the chip into an
+H.264 file in Annex B form: colour bars moving across, or a ramp
+(`GRADIENT`), `WIDTH` x `HEIGHT` at `RATE` a second, `FRAMES` of them,
+laid out as `FORMAT` says (NV12, I420, BGRA, RGBA) - or a film's
+pictures as videocodec.library decodes them (`FROM film`). `QP n`
+codes every picture at one quantiser, `BITRATE kbit/s` at an average
+rate (`CBR` a constant one); `GOP`, `PROFILE`, `LEVEL` and `PRESET` go
+to `OpenVideoEncoder` as they are. It writes the headers with
+videoparse.library from what `GetVideoEncoderInfo` says, and prints
+the first packets' sizes, the pictures a second, the bit rate and the
+key pictures' and the others' sizes. `WATCHDOG ms` arms the watchdog
+around it. On a machine without an encoder it says so and writes
+nothing. `ffprobe` and `ffmpeg -xerror -i file -f null -` check the
+file on the PC.
