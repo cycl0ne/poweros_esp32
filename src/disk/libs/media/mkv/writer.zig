@@ -674,8 +674,11 @@ fn nameOf(name: []const u8) []const u8 {
 
 // --- EBML written -------------------------------------------------------------------
 
-/// An ID's bytes, as many as it has.
-fn putId(into: []u8, from: usize, id: u32) usize {
+/// An ID's bytes, as many as it has. Not inlined: with the ID known where
+/// it is called, the ESP32-S3's compiler folds the bytes into a constant
+/// it then cannot load (LLVM's Xtensa backend: "Cannot select
+/// PCREL_WRAPPER TargetConstantPool").
+noinline fn putId(into: []u8, from: usize, id: u32) usize {
     var at = from;
     var shift: u5 = if (id > 0xFF_FFFF) 24 else if (id > 0xFFFF) 16 else if (id > 0xFF) 8 else 0;
     while (true) {
