@@ -3125,38 +3125,29 @@ pub fn compileVir(work: *Work, words: []const u32, specialization: Specializatio
 /// walk finds complex_unroll's (`Work.complex`) is unrolled on the words
 /// (`unroll`), which are read again, with invariance found of them again;
 /// one whose first copy is then found over the cost is kept, the words
-/// read again without it unrolled (since 1.296). Each loop is unrolled
-/// once, of `ComplexTrips.most_complex` at most.
+/// read again without it unrolled (since 1.296), from the module's
+/// (since 1.297). Each loop is unrolled once, of
+/// `ComplexTrips.most_complex` at most.
 fn readUnrolled(work: *Work, inlined: []const u32, allocator: std.mem.Allocator, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) (Error || std.mem.Allocator.Error)!void {
     var words = inlined;
     var found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
     var unrolled: ComplexTrips = .{};
-    var runs: [ComplexTrips.most_complex]u32 = undefined;
     var kept: CostlyLoops = .{};
     while (true) {
         readStage(work, words, specialization, stage, key, tiles, robust, found, unrolled, kept) catch |err| {
             if (err != Error.Branches) return err;
             const complex = work.complex;
             if (work.complex_costly != 0 and kept.add(work.complex_costly)) {
-                // Kept: the words again, of the loops unrolled before it
-                // but that one.
-                var left: ComplexTrips = .{};
-                var left_runs: [ComplexTrips.most_complex]u32 = undefined;
+                // Kept: the words again, the module's, every unroll
+                // undone. The walk unrolls each loop again but that one;
+                // a loop it is in, which has a loop nested in it now,
+                // only where that loop breaks after its first trip
+                // (has_nested_loop, nir_opt_loop_unroll.c:1108-1114;
+                // since 1.297, found by review: until then the words
+                // were made again of every other unroll, a loop around
+                // the kept one's too).
                 words = inlined;
-                for (0..unrolled.count) |k| {
-                    if (unrolled.first[k] == work.complex_costly) continue;
-                    const made = unroll.unrolled(words, allocator, unrolled.first[k], runs[k], most_ids) catch |failed| return if (failed == error.OutOfMemory) error.OutOfMemory else err;
-                    words = made.words;
-                    left.first[left.count] = unrolled.first[k];
-                    left.measure_from[left.count] = made.from;
-                    left.measure_to[left.count] = made.to;
-                    left.trips[left.count] = unrolled.trips[k];
-                    left.force[left.count] = unrolled.force[k];
-                    left_runs[left.count] = runs[k];
-                    left.count += 1;
-                }
-                unrolled = left;
-                runs = left_runs;
+                unrolled = .{};
             } else if (complex.header != 0 and !unrolled.has(complex.header) and !kept.has(complex.header) and unrolled.count < ComplexTrips.most_complex) {
                 const made = unroll.unrolled(words, allocator, complex.header, complex.runs, most_ids) catch |failed| return if (failed == error.OutOfMemory) error.OutOfMemory else err;
                 words = made.words;
@@ -3166,7 +3157,6 @@ fn readUnrolled(work: *Work, inlined: []const u32, allocator: std.mem.Allocator,
                 unrolled.measure_to[k] = made.to;
                 unrolled.trips[k] = complex.runs - 1;
                 unrolled.force[k] = complex.force;
-                runs[k] = complex.runs;
                 unrolled.count += 1;
             } else return err;
             found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
@@ -4623,8 +4613,14 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                             if (loop.kept and loop.closed and id == loop.merge) {
                                 // A loop kept for the loops in it alone,
                                 // which were each unrolled: the walk
-                                // again, unrolling it (since 1.293).
-                                if (loop.nested and !loop.inner_kept) {
+                                // again, unrolling it (since 1.293). A
+                                // complex one that breaks after its first
+                                // trip is unrolled with kept loops in it
+                                // all the same, in the pass after theirs
+                                // (breaks_after_first_iteration,
+                                // nir_opt_loop_unroll.c:1104-1114; since
+                                // 1.297, found by review).
+                                if (loop.nested and (!loop.inner_kept or loop.once)) {
                                     work.unnested = loop.header;
                                     return Error.Branches;
                                 }
@@ -4656,6 +4652,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                                     .continue_target = plan.continue_target,
                                     .depth = depth,
                                     .nested = plan.nested,
+                                    .once = plan.once,
                                 };
                                 // A selection whose arm holds a loop is
                                 // kept, as nir_opt_peephole_select takes
@@ -4932,8 +4929,8 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             } else {
                 // An arm's end, to the merge block. Any other OpBranch is
                 // a jump to a block no selection names, or of no
-                // structure; in a kept loop, a break or a continue (since
-                // 1.291).
+                // structure; in a kept loop, a break (since 1.291), a
+                // continue taken out ahead since 1.297.
                 if (operands.len < 1) return Error.Branches;
                 // A loop in the arm: its blocks read as the body's are,
                 // the arm going on in its merge block, where it ends or
@@ -4957,25 +4954,15 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     if (!loop.kept) return Error.Branches;
                     const to = operands[0];
                     const side: usize = if (selection.arm == selection.yes) 0 else 1;
-                    if (to == loop.merge) {
-                        try keptBreak(work, selection, @intCast(side), label);
-                    } else if (to == loop.continue_target and to != loop.header) {
-                        // vtn's nir_jump_continue, of the selection at the
-                        // loop's top level, whose other way is its merge
-                        // block: nir_lower_continue_constructs takes it
-                        // out and moves what follows the selection, to the
-                        // continue construct, into the other arm
-                        // (lower_loop_continue_block, simplify_loop_continues,
-                        // lower_jumps_in_if; nir_lower_continue_constructs.c:
-                        // 290-316, :273-288, :108-200). So the merge block
-                        // is that arm's first, and the continue target the
-                        // merge. One deeper, a second, or one of an else is
-                        // not yet.
-                        const other = if (side == 0) selection.no else selection.yes;
-                        if (depth != loop.depth + 1 or selection.continued or other != selection.merge) return Error.Branches;
-                        selection.merge = to;
-                        selection.continued = true;
-                    } else return Error.Branches;
+                    // vtn's nir_jump_continue is none here: since 1.297
+                    // functions.zig takes every continue out ahead of the
+                    // walk, as nir_lower_continue_constructs does
+                    // (`treeLoop`). One left is of a loop whose body it
+                    // does not read, which returns or whose blocks go on
+                    // past its merge block: refused. From 1.291 to 1.296
+                    // the walk took one itself, at the loop's top level.
+                    if (to != loop.merge) return Error.Branches;
+                    try keptBreak(work, selection, @intCast(side), label);
                 }
                 // What the arm leaves the variables holding, and the
                 // other arm begins from what they held before. The block
@@ -5068,7 +5055,19 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 };
                 planLoop(work, reader.words, loop, operands[1], &entry_values) catch |err| {
                     // complex_unroll's: the words unrolled on, and read
-                    // again (since 1.296).
+                    // again (since 1.296). Not where its count is one the
+                    // walk worked out from a trip of a loop around it
+                    // that it unrolls, whose every trip would read the
+                    // copies of one: Mesa keeps it, its count a phi, and
+                    // unrolls each copy of it once the loop around is
+                    // unrolled (process_loops, nir_opt_loop_unroll.c:
+                    // 1108-1157). Kept where `keptPlanOf` keeps it, else
+                    // refused (since 1.297, found by review).
+                    if (loop.complex and !loop.in_words) {
+                        for (loops[1..loop_depth]) |outer| {
+                            if (outer.active and !outer.kept) loop.complex = false;
+                        }
+                    }
                     if (loop.complex) work.complex = .{ .header = label, .runs = loop.continues, .force = loop.force };
                     return err;
                 };
@@ -6641,6 +6640,11 @@ const Loop = struct {
     /// Its trip count found over max_unroll_iterations, which Mesa keeps
     /// a loop (since 1.291).
     over: bool = false,
+    /// Its count is of constants in the words: its limit, and the value
+    /// its induction variable comes in with, each an OpConstant. One the
+    /// walk worked out from a trip of a loop around it is not, and words
+    /// unrolled on are read on every trip (since 1.297).
+    in_words: bool = false,
     /// The steps before its first trip, which `loopCost` counts from.
     from: u16 = 0,
     active: bool = false,
@@ -6661,9 +6665,10 @@ const Loop = struct {
     deferred_at: u32 = 0,
     deferred_end: u32 = 0,
     /// Kept for the loops in it alone, and whether one of those was kept
-    /// (since 1.293).
+    /// (since 1.293); unrolled whether one was or not (since 1.297).
     nested: bool = false,
     inner_kept: bool = false,
+    once: bool = false,
     /// Where its header phis start in `Work.loop_phis` (since 1.293).
     phis_from: u16 = 0,
     /// `planLoop` found a loop in it, and a side of its test a loop in
@@ -7264,13 +7269,13 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // Each candidate for a basic induction variable: a header phi, or a
     // variable stored into at the top level, which nir_lower_vars_to_ssa
     // makes one. Its value on the way in, and the id of its way back.
-    const Candidate = struct { basis: u16, init: ?u32, back: u16, induction: ?Induction = null };
+    const Candidate = struct { basis: u16, init: ?u32, back: u16, induction: ?Induction = null, init_in_words: bool = false };
     var candidates: [most_settled + most_locals]Candidate = undefined;
     var count: u32 = 0;
     for (phis[0..phi_count]) |phi| {
         const in_side: usize = if (phi.parents[0] == loop.entered_from) 0 else if (phi.parents[1] == loop.entered_from) 1 else return Error.Branches;
         if (phi.parents[1 - in_side] != back_from) return Error.Branches;
-        candidates[count] = .{ .basis = phi.id, .init = constantBits(work, phi.values[in_side]), .back = resolved(defined, phi.values[1 - in_side]) };
+        candidates[count] = .{ .basis = phi.id, .init = constantBits(work, phi.values[in_side]), .back = resolved(defined, phi.values[1 - in_side]), .init_in_words = isConstant(work, phi.values[in_side]) };
         count += 1;
     }
     for (0..most_locals) |local| {
@@ -7372,6 +7377,7 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     const limit_at = resolved(defined, limit_id);
     if (limit_at & local_bit != 0 or defined[limit_at].op != .nop) return Error.Branches;
     const limit = constantBits(work, limit_at) orelse return Error.Branches;
+    loop.in_words = isConstant(work, limit_at) and candidates[ind.candidate].init_in_words;
     const induction = candidates[ind.candidate].induction.?;
     const update_order = defined[candidates[ind.candidate].back].order;
 
@@ -7469,6 +7475,9 @@ const KeptPlan = struct {
     /// Kept for the loops in it alone until the walk has read them
     /// (since 1.293).
     nested: bool = false,
+    /// complex_unroll's, of a count of one: unrolled once the walk has
+    /// read the loops in it, whether it kept one or not (since 1.297).
+    once: bool = false,
 };
 
 /// The loop whose header's instructions start at `header_at`, where Mesa
@@ -7526,6 +7535,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
         const waits = if (counted) trial.trips > 1 else trial.inner_steps or trial.complex_waits;
         if (trial.has_inner and !work.unroll_nested.has(header) and waits) {
             plan.nested = true;
+            plan.once = !counted and trial.complex_waits and trial.trips <= 1;
             any = true;
         } else if (counted) return null else any = trial.over;
     }
@@ -8530,10 +8540,8 @@ const Selection = struct {
     /// held before, on the bool constant, which :1933-1934 take out.
     known: ?bool = null,
     untaken: u32 = 0,
-    /// In a kept loop: the arms a break ends, and whether a continue
-    /// made the continue target its merge (since 1.291).
+    /// In a kept loop: the arms a break ends (since 1.291).
     broke: [2]bool = .{ false, false },
-    continued: bool = false,
 
     /// An arm holds what is not flattened: the selection is kept a branch
     /// (since 1.171), in a program of any stage (since 1.205), and in an
@@ -31929,6 +31937,313 @@ test "FacetBoth 1.142's complex loops: the V3D's program comes to what its cores
     }
 }
 
+test "continues are taken out as nir_lower_continue_constructs takes them out: at a loop's top level, two, one in an arm past its merge block, one in an if in an if on the flag, in a kept loop, of a loop in a loop, in a helper called twice, in an if in a case, one of no merge instruction, and in a do-while loop and one whose update is a ternary, each the program of its twin; one with a block of its body past its continue construct, that of its base (since 1.297)" {
+    // nir_simplify_loop (nir_lower_continue_constructs.c:249-270), each
+    // twin written as it leaves the loop: what follows an if whose arm
+    // continued in the other arm, and an if on the flag where it ended an
+    // arm of an if nested deeper (lower_jumps_in_if, :107-199).
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_one_continue, &reference.glslc_one_continue_twin_o0 },
+        .{ &reference.glslc_one_continue_o0, &reference.glslc_one_continue_twin_o0 },
+        .{ &reference.assembled_mergeless_continue, &reference.glslc_one_continue_twin_o0 },
+        .{ &reference.glslc_two_continues, &reference.glslc_two_continues_twin_o0 },
+        .{ &reference.glslc_two_continues_o0, &reference.glslc_two_continues_twin_o0 },
+        .{ &reference.glslc_continue_else, &reference.glslc_continue_else_twin_o0 },
+        .{ &reference.glslc_continue_else_o0, &reference.glslc_continue_else_twin_o0 },
+        .{ &reference.assembled_continue_then_past, &reference.glslc_continue_else_twin_o0 },
+        .{ &reference.glslc_continue_deep_o0, &reference.glslc_continue_deep_twin_o0 },
+        .{ &reference.glslc_continue_kept_o0, &reference.glslc_continue_kept_twin_o0 },
+        .{ &reference.glslc_continue_inner, &reference.glslc_continue_inner_twin },
+        .{ &reference.glslc_continue_helper_o0, &reference.glslc_continue_helper_twin_o0 },
+        .{ &reference.glslc_switch_cond_continue_o0, &reference.glslc_switch_cond_continue_twin_o0 },
+        // A do-while loop's continue construct, its test, leaves to the
+        // merge block; a ternary's makes it a selection's blocks.
+        .{ &reference.glslc_continue_do_while, &reference.glslc_continue_do_while_twin_o0 },
+        .{ &reference.glslc_continue_do_while_o0, &reference.glslc_continue_do_while_twin_o0 },
+        .{ &reference.glslc_continue_ternary, &reference.glslc_continue_ternary_twin_o0 },
+        .{ &reference.glslc_continue_ternary_o0, &reference.glslc_continue_ternary_twin_o0 },
+        // A block of the body past the continue construct, ahead of the
+        // loop's merge block: read once, in the body.
+        .{ &reference.assembled_continue_after, &reference.glslc_continue_after_o0 },
+    };
+    for (pairs) |pair| {
+        var work: Work = .{};
+        var twin: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[1]), try throughMesa(&work, pair[0]));
+    }
+    // At -O the same loops: unrolled, or kept where the count is a push
+    // constant's. Their code is the twins' but for spirv-opt's own order,
+    // and the phis vtn reads as variables of their own: one stored where
+    // the continue was is carried round a kept loop (vtn_cfg.c:529-598),
+    // as in Mesa, where nir_lower_continue_constructs runs on vtn's
+    // variables.
+    const kept = [_]struct { words: []const u32, loops: usize }{
+        .{ .words = &reference.glslc_continue_deep, .loops = 0 },
+        .{ .words = &reference.glslc_continue_kept, .loops = 1 },
+        .{ .words = &reference.glslc_continue_helper, .loops = 0 },
+        .{ .words = &reference.glslc_switch_cond_continue, .loops = 1 },
+    };
+    for (kept) |each| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, each.words);
+        try testing.expectEqual(each.loops, stepsOf(&work, .begin_loop));
+    }
+    var deep: Work = .{};
+    var deep_twin: Work = .{};
+    try testing.expectEqual((try throughMesa(&deep_twin, &reference.glslc_continue_deep_twin_o0)).words.len, (try throughMesa(&deep, &reference.glslc_continue_deep)).words.len);
+}
+
+test "a continue in a loop with a return in its body, or with a block of the body among its continue construct's, is left and refused, one spirv-opt has made a break of taken out; and with a continue out, copies nir_opt_collapse_if would take refused, as their twin is (since 1.297)" {
+    // nir_lower_returns runs once nir_lower_continue_constructs has: the
+    // loop's words are read whole, the walk refuses the continue.
+    var work: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_continue_return_o0));
+    // At -O the return a break and a phi past the loop: the continue
+    // taken out, the loop of a push constant's count kept in each copy
+    // of the helper.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_continue_return);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    // `continueEnd` takes a continue construct whose blocks follow one
+    // another, as glslc and spirv-opt put them, and leaves the loop whole
+    // where a block of the body lies among them.
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.assembled_continue_split));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_continue_split_o0);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // Both arms jump: once the continue is out, the loop is complex_
+    // unroll's, each copy all of the true arm of the copy before's if
+    // of no false arm. The walk's nir_opt_collapse_if (since 1.159)
+    // refuses that shape, and so it does the twin written without the
+    // continue.
+    for ([_][]const u32{ &reference.glslc_both_jump, &reference.glslc_both_jump_o0, &reference.assembled_mergeless_both, &reference.glslc_both_jump_twin_o0 }) |words| {
+        work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+test "a loop whose continues are taken out: in the words made, the body's end the one way to its continue target, and a flag where an if on it is made, each copy of a helper's its own (since 1.297)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // `ways`: to the continue targets, where a continue is left; `made`:
+    // words made, not the module's own.
+    const all = [_]struct { words: []const u32, loops: usize, flags: usize, ways: ?usize = null, made: bool = true }{
+        .{ .words = &reference.glslc_one_continue, .loops = 1, .flags = 0 },
+        .{ .words = &reference.assembled_mergeless_continue, .loops = 1, .flags = 0 },
+        // Both arms jump: the body's end reached once the continue is
+        // out; spirv-opt's block of the break past the continue target;
+        // the merge block's OpUnreachable no way reaches, and one with
+        // no merge instruction.
+        .{ .words = &reference.glslc_both_jump, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_both_jump_o0, .loops = 1, .flags = 0 },
+        .{ .words = &reference.assembled_mergeless_both, .loops = 1, .flags = 0 },
+        // A return in the body: its loops' words whole, their continues
+        // left (each copy's: the if's and the body's end), the flags
+        // nir_lower_returns' (since 1.295).
+        .{ .words = &reference.glslc_continue_return_o0, .loops = 2, .flags = 2, .ways = 4 },
+        // The body's end: none reached past a discard; one past a switch
+        // whose default is its merge block.
+        .{ .words = &reference.glslc_end_kill_o0, .loops = 2, .flags = 0, .ways = 1 },
+        .{ .words = &reference.glslc_end_switch_o0, .loops = 2, .flags = 0 },
+        // The continue construct a selection's blocks; and with a block of
+        // the body among them, the loop's words whole, its continue left.
+        .{ .words = &reference.glslc_continue_split_o0, .loops = 1, .flags = 0 },
+        .{ .words = &reference.assembled_continue_split, .loops = 1, .flags = 0, .ways = 2, .made = false },
+        // A block of the body past the continue construct: in the body,
+        // and once.
+        .{ .words = &reference.assembled_continue_after, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_two_continues_o0, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_continue_else, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_continue_deep, .loops = 1, .flags = 1 },
+        .{ .words = &reference.glslc_continue_inner, .loops = 2, .flags = 0 },
+        .{ .words = &reference.glslc_continue_helper, .loops = 2, .flags = 2 },
+        .{ .words = &reference.glslc_switch_cond_continue, .loops = 1, .flags = 1 },
+    };
+    for (all) |each| {
+        const words = try functions.inlined(each.words, arena.allocator(), most_ids);
+        try testing.expectEqual(each.made, words.ptr != each.words.ptr);
+        // The continue targets, the pointer to a bool of StorageClass
+        // Function, and the flags: variables of it stored a constant.
+        var targets: [4]u32 = undefined;
+        var loops: usize = 0;
+        var bool_type: u32 = 0;
+        var bool_pointer: u32 = 0;
+        var reader = spirv.Reader.of(words);
+        while (try reader.next()) |instruction| {
+            const operands = instruction.operands();
+            switch (instruction.op) {
+                .loop_merge => {
+                    targets[loops] = operands[1];
+                    loops += 1;
+                },
+                .type_bool => bool_type = operands[0],
+                .type_pointer => if (operands[1] == 7 and operands[2] == bool_type) {
+                    bool_pointer = operands[0];
+                },
+                else => {},
+            }
+        }
+        try testing.expectEqual(each.loops, loops);
+        var ways: usize = 0;
+        var flags: usize = 0;
+        reader = spirv.Reader.of(words);
+        while (try reader.next()) |instruction| {
+            const operands = instruction.operands();
+            switch (instruction.op) {
+                .branch => for (targets[0..loops]) |target| {
+                    if (operands[0] == target) ways += 1;
+                },
+                .branch_conditional => for (operands[1..3]) |label| for (targets[0..loops]) |target| {
+                    if (label == target) ways += 1;
+                },
+                .variable => if (bool_pointer != 0 and operands[0] == bool_pointer) {
+                    flags += 1;
+                },
+                else => {},
+            }
+        }
+        try testing.expectEqual(each.ways orelse each.loops, ways);
+        try testing.expectEqual(each.flags, flags);
+        try expectBlocks(arena.allocator(), words);
+    }
+}
+
+/// That each block of `words` is one: its label made once, its code in
+/// it, one terminator ending it, and each block branched to one of the
+/// words (since 1.297).
+fn expectBlocks(allocator: std.mem.Allocator, words: []const u32) !void {
+    const labelled = try allocator.alloc(bool, words[3]);
+    @memset(labelled, false);
+    var targets: std.ArrayList(u32) = .empty;
+    var in_function = false;
+    var open = false;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| {
+        const operands = instruction.operands();
+        switch (instruction.op) {
+            .function => in_function = true,
+            .function_parameter => {},
+            .function_end => {
+                try testing.expect(!open);
+                in_function = false;
+            },
+            .label => {
+                try testing.expect(!open and !labelled[operands[0]]);
+                labelled[operands[0]] = true;
+                open = true;
+            },
+            .branch, .branch_conditional, .switch_on, .returns, .return_value, .kill, .@"unreachable" => {
+                try testing.expect(open);
+                open = false;
+                switch (instruction.op) {
+                    .branch => try targets.append(allocator, operands[0]),
+                    .branch_conditional => try targets.appendSlice(allocator, operands[1..3]),
+                    else => {},
+                }
+            },
+            else => if (in_function) try testing.expect(open),
+        }
+    }
+    for (targets.items) |target| try testing.expect(labelled[target]);
+}
+
+/// What FacetBoth 1.143's "shipped continues" computes, as its cores'
+/// half does (`continuesOf` there): its loops as written.
+fn continuesOf(c: [4]f32) [4]f32 {
+    const skip = struct {
+        fn of(x: f32, stride: f32) f32 {
+            var s: f32 = 0;
+            var i: i32 = 0;
+            while (i < 4) : (i += 1) {
+                if (x > @as(f32, @floatFromInt(i)) * stride) {
+                    if (x < 0.625) continue;
+                    s += 0.03125;
+                }
+                s += 0.0625;
+            }
+            return s;
+        }
+    }.of;
+    var r: f32 = 0;
+    var i: i32 = 0;
+    while (i < 5) : (i += 1) {
+        if (c[0] > @as(f32, @floatFromInt(i)) * 0.1875) continue;
+        r += 0.0625;
+        if (c[1] > @as(f32, @floatFromInt(i)) * 0.25) continue;
+        r += 0.03125;
+    }
+    var g: f32 = 0;
+    i = 0;
+    while (i < 4) : (i += 1) {
+        if (!(c[1] > @as(f32, @floatFromInt(i)) * 0.25)) continue;
+        g += 0.0625;
+        g += c[0] * 0.125;
+    }
+    var b: f32 = 0;
+    i = 0;
+    while (i < 6) : (i += 1) {
+        if (i & 1 == 0) {
+            if (c[2] > @as(f32, @floatFromInt(i)) * 0.125) continue;
+            b += 0.0625;
+        } else {
+            b += c[0] * 0.0625;
+        }
+        b += 0.015625;
+    }
+    var j: i32 = 0;
+    while (j < 2) : (j += 1) {
+        var k: i32 = 0;
+        while (k < 2) : (k += 1) {
+            if (c[0] + c[2] > @as(f32, @floatFromInt(k + j)) * 0.5) continue;
+            b += 0.03125;
+        }
+    }
+    return .{ r, g, b, skip(c[0], 0.25) + skip(c[2], 0.125) };
+}
+
+test "FacetBoth 1.143's continues: the V3D's program comes to what its cores' half does at each cell, and its kept continues are three loops kept (since 1.297)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_continues);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    for (0..16) |column| {
+        for (0..16) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 16.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 16.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 };
+            try testing.expectEqual(continuesOf(color), evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+    var kept: Work = .{};
+    _ = try throughMesa(&kept, &reference.glslc_kept_continues);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&kept, .begin_loop));
+}
+
+test "complex_unroll's loops in loops as process_loops takes them: one whose count a loop around it unrolled by the walk gives is refused; one of one trip is unrolled with kept loops in it; one of more is kept with a loop in it kept for its cost (since 1.297, found by review)" {
+    // The inner loop's count is the outer one's counter: the words
+    // unrolled on would be read on each of the walk's trips, of one
+    // trip's count. Refused, -O0's too, whose limit is a variable's load.
+    // So is one whose start is that counter.
+    for ([_][]const u32{ &reference.glslc_outer_count, &reference.glslc_outer_count_o0, &reference.glslc_outer_count_plus1, &reference.glslc_outer_start }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+    // breaks_after_first_iteration (nir_opt_loop_unroll.c:1108-1114):
+    // the outer loop unrolled once the loop in it is read, and kept, a
+    // kept loop in each copy; its twin's program to the instruction.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_once_kept_inner_twin_o0), try throughMesa(&work, &reference.glslc_once_kept_inner));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), work.unrolled.count);
+    // The inner loop kept for its cost, and the outer one, of three
+    // runs, with it: both loops kept, none unrolled on the words.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_costly_inner);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), work.unrolled.count);
+}
+
 test "complex_unroll's loops over the cost, or asked not to be unrolled, are kept; asked to be, unrolled whatever the cost; three ways out, a break on the counter, a do-while's and one on a bool the loop stores are refused (since 1.296)" {
     // check_unrolling_restrictions (nir_opt_loop_unroll.c:898-931): 7
     // trips of 65 over 16 * 26, the first copy's cost measured, and the
@@ -33220,7 +33535,7 @@ test "a phi past a loop reads each break's float where a rule put another step i
     try expectSameCode(try throughMesa(&twin, &reference.glslc_loop_break_after_select_o0), try throughMesa(&work, &reference.assembled_switch_case_break));
 }
 
-test "refused in 1.294: a switch whose merge block no case reaches, and a continue in an if in a case (a case falling into the next in a kept loop, and a return or a break before a case's end in a loop, are kept since 1.295)" {
+test "refused in 1.294: a switch whose merge block no case reaches, and a continue in an if in a case (a case falling into the next in a kept loop, and a return or a break before a case's end in a loop, are kept since 1.295; the continue is taken out since 1.297)" {
     // A switch each case of which continues: its merge block
     // OpUnreachable, or a block no case reaches, which vtn never reads.
     // With one case breaking, the walk would take the two jumps; the
@@ -33231,10 +33546,17 @@ test "refused in 1.294: a switch whose merge block no case reaches, and a contin
     try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_merge));
     work = .{};
     try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_break));
-    // A continue deeper than one if, as since 1.291; with the if's arm
-    // the continue target itself, the case's if is made all the same.
+    // A continue deeper than one if, refused as since 1.291 till 1.297,
+    // which takes it out (nir_simplify_loop, nir_lower_continue_
+    // constructs.c:249-270): the flag, and what follows the case's if an
+    // if on it. With the if's arm the continue target itself, the case's
+    // if is made all the same; the phi's value for that way is stored at
+    // the end of the case's block, ahead of the if, as vtn stores it
+    // (vtn_handle_phi_second_pass, vtn_cfg.c:567-598): a program of its
+    // own, the loop kept too.
     work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_cond_continue));
+    _ = try throughMesa(&work, &reference.glslc_switch_cond_continue);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const words = try functions.inlined(&reference.assembled_switch_jump_continue, arena.allocator(), most_ids);
@@ -33253,10 +33575,12 @@ test "refused in 1.294: a switch whose merge block no case reaches, and a contin
         },
         else => {},
     };
+    // The body's end alone goes to the continue target since 1.297.
     try testing.expectEqual(@as(usize, 0), switches);
-    try testing.expectEqual(@as(usize, 2), continues);
-    work = .{};
-    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_jump_continue));
+    try testing.expectEqual(@as(usize, 1), continues);
+    var jump: Work = .{};
+    _ = try throughMesa(&jump, &reference.assembled_switch_jump_continue);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&jump, .begin_loop));
 }
 
 test "a return in a kept loop is the flag set and a break of the loop, and what follows the loop an if on the flag, as nir_lower_returns makes them: in main, in a helper through its return variable, in a case of a switch in a loop and in an if there; spirv-opt's merge-return at -O comes to the same (since 1.295)" {

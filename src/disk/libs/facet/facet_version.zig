@@ -9760,4 +9760,68 @@ pub const LIBRARY_VERSION = 1;
 ///   selection's phi of bools, and the OpNames of an inlined helper; as
 ///   since 294, 293 and 292, the rest of 295's list but complex_unroll's
 ///   loops (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 296;
+/// 297: **Continues taken out, and 296's loops in loops as
+/// process_loops takes them.** A continue anywhere in a loop's body is
+/// taken out as Mesa takes it out.
+/// - The lowering (*facet-wide*): nir_lower_continue_constructs
+///   (nir_lower_continue_constructs.c:317-372), which spirv_to_nir runs on
+///   each function (spirv_to_nir.c:7522), on the words before the walk
+///   reads them (`functions.zig`'s `treeLoop`, `Continues`). A loop's body
+///   is read into a tree, and each continue taken out, the loop's flag set
+///   in its place: what follows the selection it ends an arm of moves into
+///   the other arm, or into an if on the flag where it ended an arm of one
+///   nested deeper (nir_simplify_loop, lower_jumps_in_if,
+///   lower_jumps_in_cf_list; :107-270). Nothing follows an if both of
+///   whose arms jump (cf_list_ends_in_jump, :89-105). The loop is made
+///   anew from that tree, its continue construct as it was
+///   (`Emit.emitTree`), the flag made only where an if loads it.
+/// - From 291 to 296 the walk took a continue at a loop's top level
+///   itself; it refuses any continue left now.
+/// - Taken out: a continue deeper than one if, in an if in a case
+///   (refused since 294), in a kept loop, of a loop in a loop, in a helper
+///   called twice, of no merge instruction, in a do-while loop, in a loop
+///   whose update is a ternary, in an arm spirv-opt puts past its merge
+///   block, and with a block of the body past the continue construct.
+/// - Found by review, 296's loops in loops as process_loops takes them
+///   (nir_opt_loop_unroll.c:1104-1157, *facet-wide*):
+///   - a complex loop whose count or start is the counter of an outer
+///     loop the walk unrolls: 296 unrolled it for one trip's count in
+///     every trip, wrong values. Refused, where Mesa keeps it until the
+///     outer loop is unrolled and then unrolls each copy;
+///   - one of one trip with kept loops in it is unrolled
+///     (breaks_after_first_iteration, :1104-1114), kept in 296;
+///   - a loop around one kept for its cost is kept too (has_nested_loop,
+///     :1112-1114): the words are made again from the module's, where 296
+///     left it unrolled. Each with the same values.
+/// - 51 references, 5 new host tests (V3D: 680), 38 mutants each failing
+///   a test. FacetBoth 1.143: "shipped continues" and "shipped kept
+///   continues", at -O.
+/// Left out:
+/// - A continue in a loop with a return in its body: left, and refused.
+///   Mesa takes it out before nir_lower_returns runs (vk_nir.c:302); at
+///   -O spirv-opt has made a break of it, which is taken (*facet-wide*).
+/// - A loop whose continue construct's blocks do not follow one another,
+///   or end in a switch, and one whose body is no tree `listOf` reads: its
+///   words whole, a continue in it refused (*facet-wide*).
+/// - complex_unroll's copies as nir_opt_collapse_if nests them, each
+///   copy all of the true arm of the one before: refused by the walk, as
+///   since 159 (*facet-wide*).
+/// - Not checked against Mesa: opt_loop_merge_terminators (nir_opt_loop.c:
+///   649-713) and v3dv's force_indirect_unrolling.
+/// - **Correction** to 296: a loop of a count that breaks on a bool it
+///   stores into, ahead of the body's work (glslc_break_on_stored, _o0,
+///   glslc_break_on_arm_stored_o0), is not kept by Mesa. v3dv's
+///   preprocess runs v3d_optimize_nir with no unroll (v3dv_pipeline.c:
+///   413, :443; nir_to_vir.c:2287, :2344-2348): nir_opt_loop merges the
+///   break's if with the count's test (opt_loop_merge_terminators,
+///   nir_opt_loop.c:648-713) and peels the first trip (:370-377), which
+///   leaves no phi for find_loop_terminators, and nir_opt_loop_unroll
+///   unrolls it by complex_unroll_single_terminator
+///   (nir_opt_loop_unroll.c:1151-1153). Read, not run. Still refused:
+///   that unroll is not ported (*facet-wide*).
+/// - As since 296: three terminators, a break on the counter, a do-while
+///   loop of a count with a break, an Unroll loop control past the walk's
+///   bounds, and spirv-opt's phi of an OpUndef; as since 295, the rest of 296's list but a continue in an
+///   if in a case (*facet-wide*); the hand-made path keeps no loop
+///   (*V3D-only*).
+pub const LIBRARY_REVISION = 297;
