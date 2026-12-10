@@ -9,7 +9,9 @@
 //! system's look for documents where the program asks for it), the
 //! user's, and the page's own - each `<style>`, and each `<link
 //! rel="stylesheet">` the program's hook fetches - in the order of the
-//! tree.
+//! tree; those in a shadow tree in shadow-including tree order, each
+//! read as its tree's (`CSSA_Tree`), which it styles alone - the trees
+//! numbered from 1 as they are met (`trees`).
 //!
 //! **Its pictures**, each fetched and made once through the picture
 //! seam - an `<img>`'s as its box is made, a background's as it is
@@ -51,6 +53,7 @@ const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
 const walk = @import("../walk.zig");
+const flat = @import("../flat.zig");
 const position = @import("position.zig");
 const restyle = @import("restyle.zig");
 const animate_mod = @import("animate.zig");
@@ -136,6 +139,10 @@ pub const Page = struct {
     options: Options,
     cascade: ?*css.Cascade = null,
     sheets: List(*css.Sheet) = .{},
+    /// Its shadow trees by their roots, numbered from 1 in
+    /// shadow-including tree order as their sheets were read: what each
+    /// host is styled with (`walk.Describer.trees`).
+    trees: walk.Trees = .{},
     /// The boxes: made again when the page is styled again.
     boxes: Pool,
     /// What layout leaves: given back before each layout.
@@ -368,14 +375,16 @@ pub const Page = struct {
         if (page.cascade) |c| s.vtable.disposeCascade(s.context, c);
         for (page.sheets.items()) |sheet| s.vtable.disposeSheet(s.context, sheet);
         page.sheets.deinit(page.memory);
+        page.trees.deinit(page.memory);
         page.memory.destroy(Page, page);
     }
 
     /// A sheet read: `address` where it was fetched from, null for one
-    /// whose `url()`s are read against the page's address and `<base>`.
-    fn addSheet(page: *Page, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) Error!void {
+    /// whose `url()`s are read against the page's address and `<base>`;
+    /// `in_tree` the shadow tree it is in, 0 for the document's.
+    fn addSheet(page: *Page, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, in_tree: u32) Error!void {
         const s = page.options.styler;
-        const sheet = s.vtable.parseSheet(s.context, bytes, origin, address, media) orelse return error.OutOfMemory;
+        const sheet = s.vtable.parseSheet(s.context, bytes, origin, address, media, in_tree) orelse return error.OutOfMemory;
         page.sheets.append(page.memory, sheet) catch |e| {
             s.vtable.disposeSheet(s.context, sheet);
             return e;
@@ -383,30 +392,35 @@ pub const Page = struct {
     }
 
     /// The system's sheets, the user's, and the page's in the order of
-    /// its tree.
+    /// its tree - those of its shadow trees too, in shadow-including tree
+    /// order, each tree numbered from 1 as it is met (`trees`).
     fn readSheets(page: *Page) Error!void {
-        try page.addSheet(look.standard, .user_agent, null, null);
-        try page.addSheet(look.svg, .user_agent, null, null);
-        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null);
+        try page.addSheet(look.standard, .user_agent, null, null, 0);
+        try page.addSheet(look.svg, .user_agent, null, null, 0);
+        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null, 0);
         const top = page.document.node;
         var sheet_text: List(u8) = .{};
         defer sheet_text.deinit(page.memory);
         if (page.options.system) |system| {
             if (!look.ownLook(top)) {
                 try look.writeSystem(page.memory, &sheet_text, system);
-                try page.addSheet(sheet_text.items(), .user_agent, null, null);
+                try page.addSheet(sheet_text.items(), .user_agent, null, null, 0);
                 page.in_system_look = true;
             }
         }
-        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null);
+        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null, 0);
         var at = top.first;
         while (at) |n| : (at = tree.nextInTree(n, top)) {
             if (tree.isHtml(n, .base) and page.base == null) page.base = tree.attributeValue(n, "href");
         }
-        at = top.first;
-        while (at) |n| : (at = tree.nextInTree(n, top)) {
+        _ = try walk.numberTrees(page.memory, top, &page.trees);
+        var walked: ?*const Node = top.first;
+        while (walked) |n| : (walked = walk.nextIncludingShadows(n, top)) {
             if (n.kind != tree.ELEMENT) continue;
             const is_style = tree.isHtml(n, .style) or tree.isNamed(n, tree.NS_SVG, "style");
+            if (!is_style and !tree.isHtml(n, .link)) continue;
+            // The shadow tree the element is in: its sheet's.
+            const in_tree: u32 = if (flat.treeHost(n)) |host| page.trees.get(host.shadow.?).?.* else 0;
             if (is_style) {
                 if (tree.attributeValue(n, "type")) |t| {
                     if (t.len > 0 and !ascii.eqlIgnoreCase(t, "text/css")) continue;
@@ -416,16 +430,14 @@ pub const Page = struct {
                 while (child) |c| : (child = c.next) {
                     if (c.kind == tree.TEXT) try sheet_text.appendSlice(page.memory, c.text.?[0..c.length]);
                 }
-                try page.addSheet(sheet_text.items(), .author, null, tree.attributeValue(n, "media"));
-            } else if (tree.isHtml(n, .link)) {
-                try page.linkSheet(n);
-            }
+                try page.addSheet(sheet_text.items(), .author, null, tree.attributeValue(n, "media"), in_tree);
+            } else try page.linkSheet(n, in_tree);
         }
     }
 
     /// A `<link rel="stylesheet">`'s sheet, through the fetch hook; one
     /// that cannot be fetched is passed over.
-    fn linkSheet(page: *Page, n: *const Node) Error!void {
+    fn linkSheet(page: *Page, n: *const Node, in_tree: u32) Error!void {
         const f = page.options.fetch orelse return;
         const rel = tree.attributeValue(n, "rel") orelse return;
         var stylesheet = false;
@@ -445,7 +457,7 @@ pub const Page = struct {
         defer f.release(f.context, bytes);
         var room: [most_address]u8 = undefined;
         const address = f.resolve(f.context, href, page.base, &room);
-        try page.addSheet(bytes, .author, if (address) |a| a.ptr else null, tree.attributeValue(n, "media"));
+        try page.addSheet(bytes, .author, if (address) |a| a.ptr else null, tree.attributeValue(n, "media"), in_tree);
     }
 
     /// Styled for a viewport `width` by `height` pixels: the cascade
@@ -486,6 +498,7 @@ pub const Page = struct {
         defer b.deinit();
         b.abort = &page.abort;
         b.describer.user = page.user;
+        b.describer.trees = &page.trees;
         b.describer.forms = &page.forms;
         b.forms = &page.forms;
         b.describer.top = &page.top;
@@ -1781,10 +1794,10 @@ pub const Page = struct {
             var low: usize = 0;
             var high: usize = std.math.maxInt(usize);
             if (m[0].node) |first| {
-                if (first == node) low = m[0].offset else if (!tree.precedes(first, node)) continue;
+                if (first == node) low = m[0].offset else if (!flat.precedes(first, node)) continue;
             }
             if (m[1].node) |last| {
-                if (last == node) high = m[1].offset else if (!tree.precedes(node, last)) continue;
+                if (last == node) high = m[1].offset else if (!flat.precedes(node, last)) continue;
             }
             if (high <= low) continue;
             // That part of the run, in the block's text.
@@ -1911,8 +1924,10 @@ pub const Page = struct {
         var out = sdk_html.Hit{ .node = node, .place = .{ .node = h.text, .offset = h.offset }, .part = h.part };
         out.cursor = @intFromEnum(cursorAt(&h, node));
         if (h.scroller) |sb| out.scroller = elementOf(sb);
+        // The link it is in, up the flat tree: one in a shadow tree
+        // around a slot holds what is put in the slot.
         var at: ?*const Node = node;
-        while (at) |n| : (at = n.parent) {
+        while (at) |n| : (at = flat.parentOf(n)) {
             if ((tree.isHtml(n, .a) or tree.isHtml(n, .area)) and tree.attributeValue(n, "href") != null) {
                 out.link = n;
                 break;
@@ -2134,7 +2149,7 @@ const Revealer = struct {
     fn holds(r: *const Revealer, n: *const Node) bool {
         for (r.wanted) |w| {
             if (w) |x| {
-                if (tree.isInclusiveAncestor(n, x)) return true;
+                if (flat.isInclusiveAncestor(n, x)) return true;
             }
         }
         return false;
@@ -2208,13 +2223,14 @@ pub const Mark = struct {
     ground: u32,
 };
 
-/// Whether place `a` comes before place `b` on the page; false where
-/// either has no node, which is the page's start or end as it is given.
+/// Whether place `a` comes before place `b` on the page - in the order of
+/// the flat tree -; false where either has no node, which is the page's
+/// start or end as it is given.
 fn placeBefore(a: sdk_html.Place, b: sdk_html.Place) bool {
     const an = a.node orelse return false;
     const bn = b.node orelse return false;
     if (an == bn) return a.offset < b.offset;
-    return tree.precedes(an, bn);
+    return flat.precedes(an, bn);
 }
 
 const Finder = struct {
@@ -2355,6 +2371,16 @@ const Hitter = struct {
 
     fn inside(h: *const Hitter, x: i32, y: i32, w: i32, height: i32) bool {
         return h.x >= x and h.x < x + w and h.y >= y and h.y < y + height;
+    }
+
+    /// The point on a text: the element it is in, as Blink's hit has it
+    /// - its parent in the flat tree, a slot it is put in or one of
+    /// `display: contents` among them -, since 1.52.
+    fn textParent(h: *Hitter, run: *const Box) void {
+        const text_node = run.node orelse return;
+        if (text_node.kind != tree.TEXT) return;
+        const p = flat.parentOf(text_node) orelse return;
+        if (p.kind == tree.ELEMENT) h.node = p;
     }
 
     /// A box and what is in it, its border box at (`x`, `y`): the
@@ -2505,6 +2531,7 @@ const Hitter = struct {
                         if (h.y >= cy + ln.top and h.y < cy + ln.top + ln.height and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
+                            h.textParent(item.box);
                         }
                         break;
                     }
@@ -2595,6 +2622,7 @@ const Hitter = struct {
                         if (h.x >= cx + ln.x and h.x < cx + ln.x + ln.width and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
+                            h.textParent(item.box);
                         }
                         break;
                     }
@@ -2673,6 +2701,7 @@ const Texter = struct {
 
     fn block(t: *Texter, box: *const Box) Error!void {
         if (box.lines) |ls| {
+            const before = t.out.len;
             for (ls.items) |item| {
                 switch (item.kind) {
                     .text => try t.textItem(ls, item),
@@ -2685,7 +2714,9 @@ const Texter = struct {
                 }
             }
             while (t.out.len > 0 and t.out.items()[t.out.len - 1] == ' ') t.out.len -= 1;
-            if (box.kind == .block) try t.out.append(t.memory, '\n');
+            // A block that shows no text - white space alone, a picture -
+            // is no line of the text, as in Chrome's.
+            if (box.kind == .block and t.out.len > before) try t.out.append(t.memory, '\n');
             return;
         }
         var child = box.first;
@@ -2730,10 +2761,10 @@ const Texter = struct {
 /// `node`'s descendants put beside the parts of `node`'s inline box.
 fn splits(block: *const Box, node: *const Node) bool {
     const own = block.node orelse return false;
-    if (own == node or !tree.isInclusiveAncestor(node, own)) return false;
+    if (own == node or !flat.isInclusiveAncestor(node, own)) return false;
     const parent = block.parent orelse return false;
     const container = parent.node orelse return false;
-    return !tree.isInclusiveAncestor(node, container);
+    return !flat.isInclusiveAncestor(node, container);
 }
 
 fn join(a: Rect, b: Rect) Rect {

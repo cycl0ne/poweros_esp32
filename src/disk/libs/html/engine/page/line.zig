@@ -148,6 +148,7 @@ const position = @import("position.zig");
 const ruby = @import("ruby.zig");
 const emphasis = @import("emphasis.zig");
 const tree = @import("../tree.zig");
+const flat = @import("../flat.zig");
 const states = @import("../states.zig");
 
 const Box = box_mod.Box;
@@ -1539,7 +1540,13 @@ fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
     var spaces: List(u32) = .{};
     defer spaces.deinit(m);
     for (c.items.items()) |item| {
-        if (item.kind != .text or item.style.text.white_space_collapse != .break_spaces) continue;
+        if (item.kind != .text) continue;
+        // White space kept in a box that does not wrap, after a space:
+        // one there too, which the space's box gives where it wraps -
+        // the line breaking rules run spaces together, Blink ends the
+        // run at the box (`X <span style="white-space: pre">\t</span>`).
+        if (!wraps(item.style) and item.start > 0 and item.start < item.end and vanishes(text[item.start]) and vanishes(text[item.start - 1])) try spaces.append(m, item.start);
+        if (item.style.text.white_space_collapse != .break_spaces) continue;
         var at = item.start;
         while (at < item.end) : (at += 1) {
             if (text[at] == ' ' and at + 1 < text.len) try spaces.append(m, at + 1);
@@ -2011,7 +2018,8 @@ fn languageOf(l: *Layout, b: *const Box) ?[]const u8 {
     while (box) |at| : (box = at.parent) {
         var node: ?*const tree.Node = at.node orelse continue;
         var document = at.node.?;
-        while (node) |n| : (node = n.parent) {
+        // Up the flat tree, as a style's locale is inherited.
+        while (node) |n| : (node = flat.parentOf(n)) {
             document = n;
             if (n.kind != tree.ELEMENT) continue;
             if (states.languageOf(n)) |lang| return mem.span(lang);

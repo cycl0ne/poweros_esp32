@@ -306,6 +306,8 @@ const Styler = struct {
         .stylePseudo = stylePseudo,
         .styleOver = styleOver,
         .leave = leave,
+        .enterShadowTree = enterShadowTree,
+        .leaveShadowTree = leaveShadowTree,
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
@@ -321,13 +323,14 @@ const Styler = struct {
         return @ptrCast(@alignCast(c));
     }
 
-    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, in_tree: u32) ?*css.Sheet {
         const sheet = style_.sheet.parse(css_memory, bytes, .{
             .origin = switch (origin) {
                 .user_agent => .user_agent,
                 .user => .user,
                 .author => .author,
             },
+            .tree = in_tree,
             .address = if (address) |a| mem.span(a) else null,
             .media = media,
         }) catch return null;
@@ -394,6 +397,13 @@ const Styler = struct {
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
+    }
+    fn enterShadowTree(_: *anyopaque, c: *css.Cascade) bool {
+        cascadeOf(c).enterShadow(null) catch return false;
+        return true;
+    }
+    fn leaveShadowTree(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).leaveShadow();
     }
     fn reset(_: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
         cascadeOf(c).reset(settingsOf(settings));

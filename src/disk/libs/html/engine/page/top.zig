@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const tree = @import("../tree.zig");
+const flat = @import("../flat.zig");
 const memory_mod = @import("../memory.zig");
 
 const Memory = memory_mod.Memory;
@@ -91,11 +92,12 @@ pub const TopLayer = struct {
     }
 
     /// Whether `node` is inside an element of the top layer from `from`
-    /// on - the element or what it holds -, or the button that showed
-    /// one of them.
+    /// on - the element or what it holds in the flat tree, its shadow
+    /// tree's and its slots' too -, or the button that showed one of
+    /// them.
     pub fn holds(t: *const TopLayer, from: usize, node: *const Node) bool {
         for (t.entries.items()[from..]) |e| {
-            if (tree.isInclusiveAncestor(e.node, node)) return true;
+            if (flat.isInclusiveAncestor(e.node, node)) return true;
         }
         return false;
     }

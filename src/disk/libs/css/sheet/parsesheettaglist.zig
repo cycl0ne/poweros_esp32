@@ -33,6 +33,17 @@ const CSSBase = _base.CSSBase;
 ///     (`[*:0]const u8`).
 ///   - `CSSA_DocumentCharset` - the encoding of the document that refers
 ///     to the sheet (`[*:0]const u8`).
+///   - `CSSA_Tree` - since 1.25, the shadow tree whose sheet it is (u32),
+///     as the caller numbers its trees from 1 (`css.Element.shadow_tree`
+///     of the host); 0, the default, the document's. A page's sheet of a
+///     shadow tree styles that tree's elements, its host (`:host`,
+///     `:host()`, `:host-context()`), the elements assigned to its slots
+///     (`::slotted()`) and its own parts (`:host::part()`) - nothing
+///     else -, and through `::part()` the parts of the shadow trees of
+///     its hosts; its `@keyframes` are for its own rules alone, and its
+///     `@font-face`, `@font-feature-values`, `@font-palette-values` and
+///     `@property` are left out, as Blink leaves them out. The user
+///     agent's and the user's sheets style every tree whatever it says.
 ///
 /// RESULT:
 /// The sheet, or null when there was not the memory for it.
@@ -100,6 +111,7 @@ pub fn ParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?
         css.CSSA_Media => options.media = _base.textOf(item.data),
         css.CSSA_Charset => options.charset = _base.textOf(item.data),
         css.CSSA_DocumentCharset => options.document_charset = _base.textOf(item.data),
+        css.CSSA_Tree => options.tree = @truncate(item.data),
         else => {},
     };
     // Its memory a heap of its own (1.13).

@@ -35,6 +35,7 @@ const css = @import("sdk").css;
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
 const tree = @import("../tree.zig");
+const flat = @import("../flat.zig");
 const states = @import("../states.zig");
 const seam = @import("seam.zig");
 
@@ -108,7 +109,7 @@ pub fn overSide(style: *const css.Style, mode: css.WritingMode, node: ?*const tr
 /// element that has one.
 fn chinese(node: ?*const tree.Node) bool {
     var at = node;
-    while (at) |n| : (at = n.parent) {
+    while (at) |n| : (at = flat.parentOf(n)) {
         if (n.kind != tree.ELEMENT) continue;
         const lang = std.mem.span(states.languageOf(n) orelse continue);
         const primary = lang[0 .. std.mem.indexOfScalar(u8, lang, '-') orelse lang.len];

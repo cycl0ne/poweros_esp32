@@ -289,10 +289,12 @@ pub fn languageOf(node: *const Node) ?[*:0]const u8 {
 const Direction = enum { none, ltr, rtl };
 
 /// Whether the element is read from right to left (`:dir(rtl)`), as
-/// HTML works an element's directionality out.
+/// HTML works an element's directionality out: up its parents, and from
+/// a shadow root on its host's (an element assigned to a slot takes its
+/// host's, not its slot's, as Blink has it).
 pub fn isRightToLeft(node: *const Node) bool {
     var at: ?*const Node = node;
-    while (at) |n| : (at = n.parent) {
+    while (at) |n| : (at = parentOrHost(n)) {
         if (n.kind != tree.ELEMENT) return false;
         if (n.space != tree.NS_HTML) continue;
         if (valueIs(n, "dir", "ltr")) return false;
@@ -301,6 +303,16 @@ pub fn isRightToLeft(node: *const Node) bool {
         if (isHtml(n, .input) and valueIs(n, "type", "tel")) return false;
     }
     return false;
+}
+
+/// A node's parent; for an element at the top of a shadow tree, the
+/// tree's host.
+fn parentOrHost(node: *const Node) ?*const Node {
+    const p = node.parent orelse return null;
+    if (p.kind == tree.FRAGMENT) {
+        if (p.host) |host| if (host.shadow == p) return host;
+    }
+    return p;
 }
 
 fn hasValidDir(node: *const Node) bool {

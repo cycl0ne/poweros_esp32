@@ -17,8 +17,12 @@ pub const LIBRARY_VERSION = 1;
 /// 7: its tables and the code that reads them its own (`tables/`).
 /// 8: how a character stands in a column of vertical text
 /// (`CharOrientation`).
-pub const LIBRARY_REVISION = 8;
-const BUILD_DATE = "08.12.2026";
+/// 9: lines break as the browsers break them (`NextLineBreak`, Chrome
+/// 158's rules: after spaces, Blink's own ASCII and Latin-1 tables,
+/// ICU 78's rules and loose, `break-all` and `keep-all` as Blink has
+/// them).
+pub const LIBRARY_REVISION = 9;
+const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

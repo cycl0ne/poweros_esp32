@@ -206,3 +206,15 @@ css/css-animations/parsing/animation-iteration-count-computed.html	cqw	row 13: c
 css/css-easing/linear-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
 css/css-easing/step-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
 css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs written to six decimals, not six digits
+
+# Row 19, shadow trees from markup (css.library 1.25): where the tests
+# and Blink disagree, css.library reads selectors as Blink does - it
+# drops ::slotted() holding :has() -; and the pseudo-classes and
+# pseudo-elements Blink alone has.
+css/selectors/parsing/parse-slotted.html	::slotted(:has(	Blink: ::slotted() holds no :has()
+css/css-shadow/slotted-parsing.html	::picker	not every browser: customizable select's pseudo-elements (Blink alone)
+css/css-shadow/slotted-parsing.html	::scroll-	not every browser: CSS Overflow 5's scroll markers and buttons
+css/css-shadow/part/pseudo-classes-after-part.html	:future	not every browser: :future and :past (no Gecko)
+css/css-shadow/part/pseudo-classes-after-part.html	:past	not every browser: :future and :past (no Gecko)
+css/css-shadow/part/pseudo-classes-after-part.html	:xr-overlay	not every browser: WebXR's :xr-overlay (Blink alone)
+css/css-shadow/part/pseudo-elements-after-part.html	::search-text	not every browser: ::search-text (Blink alone)

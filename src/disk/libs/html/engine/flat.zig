@@ -107,6 +107,116 @@ pub fn treeHost(node: *const Node) ?*const Node {
     return if (host.shadow == at) host else null;
 }
 
+/// The shadow root `node` is, where it is one: a fragment its host
+/// holds as `shadow`.
+pub fn isShadowRoot(node: *const Node) bool {
+    const host = node.host orelse return false;
+    return node.kind == tree.FRAGMENT and host.shadow == node;
+}
+
+/// A node's parent in the flat tree: a shadow root's top nodes' is its
+/// host, a host's child's the slot it is assigned to - none where it is
+/// in none, and it is not in the flat tree -, any other's its parent.
+pub fn parentOf(node: *const Node) ?*const Node {
+    const p = node.parent orelse return null;
+    if (isShadowRoot(p)) return p.host;
+    if (p.kind == tree.ELEMENT and p.shadow != null) return assignedSlot(p, node);
+    return p;
+}
+
+/// Whether `node` is assigned to a slot: a host's child its shadow tree
+/// puts in one.
+pub fn isSlotted(node: *const Node) bool {
+    const p = node.parent orelse return false;
+    if (p.kind != tree.ELEMENT or p.shadow == null) return false;
+    return assignedSlot(p, node) != null;
+}
+
+/// Whether `ancestor` is `node` or holds it in the flat tree.
+pub fn isInclusiveAncestor(ancestor: *const Node, node: *const Node) bool {
+    var at: ?*const Node = node;
+    while (at) |n| : (at = parentOf(n)) {
+        if (n == ancestor) return true;
+    }
+    return false;
+}
+
+/// Whether `a` comes before `b` in the order of the flat tree - as a
+/// page shows them -: earlier, or holding it. False for the same node,
+/// and for two not in one flat tree. The children of a node in the flat
+/// tree are siblings in a tree - a shadow root's, a host's -, so their
+/// order is theirs there.
+pub fn precedes(a: *const Node, b: *const Node) bool {
+    if (a == b) return false;
+    var depth_a: usize = 0;
+    var depth_b: usize = 0;
+    var at: ?*const Node = parentOf(a);
+    while (at) |n| : (at = parentOf(n)) depth_a += 1;
+    at = parentOf(b);
+    while (at) |n| : (at = parentOf(n)) depth_b += 1;
+    var x = a;
+    var y = b;
+    var i = depth_a;
+    var j = depth_b;
+    while (i > j) : (i -= 1) x = parentOf(x).?;
+    while (j > i) : (j -= 1) y = parentOf(y).?;
+    // One holds the other: the one that holds it comes first.
+    if (x == y) return depth_a < depth_b;
+    while (parentOf(x) != parentOf(y)) {
+        x = parentOf(x) orelse return false;
+        y = parentOf(y) orelse return false;
+    }
+    if (parentOf(x) == null) return false;
+    var next = x.next;
+    while (next) |n| : (next = n.next) {
+        if (n == y) return true;
+    }
+    return false;
+}
+
+/// Whether `node` is in the shadow tree of `host`, or of a host in it,
+/// down any depth: a shadow-including descendant through shadow roots.
+pub fn inShadowOf(host: *const Node, node: *const Node) bool {
+    var at = treeHost(node);
+    while (at) |h| : (at = treeHost(h)) {
+        if (h == host) return true;
+    }
+    return false;
+}
+
+/// Whether `slot` takes nodes of its host's: a slot in a shadow tree
+/// that assigns by name, the first of its name there, and a child of the
+/// host named for it. Its own children show where it does not.
+pub fn slotAssigns(host: *const Node, slot: *const Node) bool {
+    const shadow = host.shadow orelse return false;
+    if (shadow.flags & sdk_html.HTMLNF_MANUAL_SLOTS != 0) return false;
+    const name = nameOfSlot(slot);
+    var at = shadow.first;
+    while (at) |n| : (at = tree.nextInTree(n, shadow)) {
+        if (tree.isHtml(n, .slot) and mem.eql(u8, nameOfSlot(n), name)) {
+            if (n != slot) return false;
+            break;
+        }
+    } else return false;
+    var child = host.first;
+    while (child) |c| : (child = c.next) {
+        if (assignedByName(c, name)) return true;
+    }
+    return false;
+}
+
+/// Whether `node`, a child of a host, is assigned to `slot`, which is the
+/// first slot named `name` in the host's shadow tree and assigns by name.
+pub fn assignedByName(node: *const Node, name: []const u8) bool {
+    if (node.kind != tree.ELEMENT and node.kind != tree.TEXT) return false;
+    return mem.eql(u8, slotName(node), name);
+}
+
+/// A slot's name, as the slottables name it: its `name`, else "".
+pub fn nameOfSlot(slot: *const Node) []const u8 {
+    return tree.attributeValue(slot, "name") orelse "";
+}
+
 /// A slottable's slot name: an element's `slot`, else "".
 fn slotName(node: *const Node) []const u8 {
     if (node.kind != tree.ELEMENT) return "";
@@ -165,4 +275,37 @@ test "the flat tree: a shadow root in place of its host's children, slots filled
     try expectWalk(shadow.first.?, "<b>[<slot><span>T</span></slot>]</b>");
     try expectWalk(shadow, "<b>[<slot><span>T</span></slot>]</b><slot>a<em>e</em></slot><i><slot>fallback</slot><slot>second</slot></i><p><slot></slot></p>");
     try std.testing.expect(treeHost(host) == null);
+}
+
+test "the flat tree's parents and order: a slotted node's parent its slot, a shadow root's top nodes' its host" {
+    const parse = @import("parse.zig");
+    const parsed = try parse.parse(memory_mod.test_memory,
+        \\<p id=before>b</p><div id=h><template shadowrootmode=open shadowrootdelegatesfocus><b id=sb><slot name=t></slot></b><slot id=sd></slot></template><i id=i>x</i><span id=s slot=t>T</span><u id=u slot=gone>u</u></div><p id=after>a</p>
+    , .{});
+    defer parsed.doc.destroy();
+    const top = parsed.doc.public.node;
+    const host = tree.findId(top, "h").?;
+    const shadow = host.shadow.?;
+    try std.testing.expect(isShadowRoot(shadow) and !isShadowRoot(host));
+    try std.testing.expect(shadow.flags & sdk_html.HTMLNF_DELEGATES_FOCUS != 0);
+    const sb = tree.findId(shadow, "sb").?;
+    const sd = tree.findId(shadow, "sd").?;
+    const i = tree.findId(top, "i").?;
+    const s = tree.findId(top, "s").?;
+    const u = tree.findId(top, "u").?;
+    try std.testing.expect(parentOf(sb) == host);
+    try std.testing.expect(parentOf(s) == sb.first.?);
+    try std.testing.expect(parentOf(i) == sd);
+    try std.testing.expect(parentOf(u) == null);
+    try std.testing.expect(isSlotted(s) and isSlotted(i) and !isSlotted(u) and !isSlotted(sb));
+    try std.testing.expect(isInclusiveAncestor(host, s) and isInclusiveAncestor(sb, s) and !isInclusiveAncestor(sd, s));
+    try std.testing.expect(inShadowOf(host, sb) and !inShadowOf(host, s));
+    try std.testing.expect(slotAssigns(host, sb.first.?) and slotAssigns(host, sd));
+    // In the flat tree `T` comes before `x`, which the tree has after it.
+    try std.testing.expect(precedes(s, i) and !precedes(i, s));
+    try std.testing.expect(!tree.precedes(s, i));
+    try std.testing.expect(precedes(tree.findId(top, "before").?, sb) and precedes(sb, tree.findId(top, "after").?));
+    try std.testing.expect(precedes(host, s) and !precedes(s, host));
+    // `u` is in no flat tree.
+    try std.testing.expect(!precedes(u, i) and !precedes(i, u));
 }

@@ -260,18 +260,24 @@ test "unicode.clusterEnd, clusterStart: every line of Unicode's GraphemeBreakTes
 }
 
 /// The places `unicode.lineBreaks` answers in `text`, tailored, and
-/// which of them must be made, as "at" or "at!" one after another.
+/// which of them must be made, as "at" or "at!" one after another - as
+/// the browsers break lines (`nextLineBreak`).
 fn expectBreaks(text: []const u8, tailoring: @import("sdk").unicode.LineTailoring, expected: []const u8) !void {
+    try expectBreaksBy(text, tailoring, .browser, expected);
+}
+
+/// The same by the rules `rules`.
+fn expectBreaksBy(text: []const u8, tailoring: @import("sdk").unicode.LineTailoring, rules: @import("unicode_tables").LineRules, expected: []const u8) !void {
     const unicode = @import("unicode_tables");
     var breaks = unicode.lineBreaks(text, tailoring);
     var written: [256]u8 = undefined;
     var length: usize = 0;
-    while (unicode.nextLineBreak(&breaks)) |found| {
+    while (unicode.nextLineBreakBy(&breaks, rules)) |found| {
         const piece = try std.fmt.bufPrint(written[length..], "{s}{d}{s}", .{ if (length == 0) "" else " ", found.at, if (found.mandatory) "!" else "" });
         length += piece.len;
     }
     testing.expectEqualStrings(expected, written[0..length]) catch |err| {
-        std.debug.print("lineBreaks(\"{s}\")\n", .{text});
+        std.debug.print("lineBreaks(\"{s}\") by {t}\n", .{ text, rules });
         return err;
     };
 }
@@ -310,6 +316,47 @@ test "unicode.lineBreaks: ideographs, kana, Hangul, and the tailorings of CSS" {
     try expectBreaks("e\u{301}x y", .{ .strictness = .anywhere }, "3 4 5 6!");
 }
 
+test "unicode.lineBreaks: as the browsers break, where UAX #14 alone would not" {
+    // After a space before anything, `!` and `)` too: UAX #14 keeps
+    // them with what is before (LB13), Chrome does not.
+    try expectBreaks("gr\u{FC}n !important", .{}, "6 16!");
+    try expectBreaksBy("gr\u{FC}n !important", .{}, .unicode, "7 16!");
+    try expectBreaks("a )b ( c", .{}, "2 5 7 8!");
+    try expectBreaksBy("a )b ( c", .{}, .unicode, "5 8!");
+    // Two ASCII characters by Chrome's own table: before an opening
+    // bracket after punctuation, after a hyphen or a question mark, not
+    // after a slash nor before `!`.
+    try expectBreaks("a!(b a?b a/b x-y", .{}, "2 5 7 9 13 15 16!");
+    try expectBreaksBy("a!(b a?b a/b x-y", .{}, .unicode, "2 5 7 9 11 13 15 16!");
+    // A hyphen before a digit parts from a letter or digit before it; at
+    // a word's start it is a sign and stays.
+    try expectBreaks("-3 x-3 ABCD-1234", .{}, "3 5 7 12 16!");
+    // Up to U+00FF by the two alone: `1)` does not keep a pound after it;
+    // beyond that by the rules in full, which keep the euro.
+    try expectBreaks("1)\u{A3}x 1)\u{20AC}x", .{}, "2 6 12!");
+    // A hyphen before a letter beyond ASCII by the rules in full: after
+    // a letter it breaks, at a word's start not.
+    try expectBreaks("x-\u{E9} -\u{E9}", .{}, "2 5 8!");
+    // ICU's Unicode 17: a BA before a no-break space parts, the middle dot
+    // is a letter.
+    try expectBreaks("x|\u{A0}x x!\u{B7}x", .{}, "2 6 8 11!");
+    try expectBreaksBy("x|\u{A0}x x!\u{B7}x", .{}, .unicode, "6 11!");
+    // `word-break: break-all` adds Chrome's places to the table's: between
+    // letters and before a hyphen; `keep-all` keeps letters and numbers
+    // only.
+    try expectBreaks("ab-c", .{ .word_break = .break_all }, "1 2 3 4!");
+    try expectBreaks("\u{65E5}#\u{672C}\u{8A9E}", .{ .word_break = .keep_all }, "3 4 10!");
+    // `line-break: loose` as ICU's: leaders part from one another, not
+    // from a letter before; an iteration mark keeps no currency sign nor
+    // percent.
+    try expectBreaks("x\u{2024}\u{2024}x x$\u{3005}x", .{ .strictness = .loose }, "4 7 9 11 14 15!");
+    try expectBreaks("x\u{2024}\u{2024}x x$\u{3005}x", .{ .strictness = .normal }, "7 9 14 15!");
+    try expectBreaks("\u{65E5}\u{3005}\u{FF05}", .{ .strictness = .loose }, "3 6 9!");
+    // `hyphens: none`: nothing right after a soft hyphen.
+    try expectBreaks("x\u{AD}\u{4E2D}", .{}, "3 6!");
+    try expectBreaks("x\u{AD}\u{4E2D}", .{ .soft_hyphens = false }, "6!");
+}
+
 test "unicode.lineBreaks: every line of Unicode's LineBreakTest.txt" {
     const unicode = @import("unicode_tables");
     const test_options = @import("test_options");
@@ -345,7 +392,7 @@ test "unicode.lineBreaks: every line of Unicode's LineBreakTest.txt" {
         var found: [256]usize = undefined;
         var found_count: usize = 0;
         var breaks = unicode.lineBreaks(text[0..length], .{});
-        while (unicode.nextLineBreak(&breaks)) |at| {
+        while (unicode.nextLineBreakBy(&breaks, .unicode)) |at| {
             found[found_count] = at.at;
             found_count += 1;
         }

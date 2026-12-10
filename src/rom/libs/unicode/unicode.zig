@@ -5,8 +5,9 @@
 //! and what one is taken apart into, the script it is written in, how it
 //! joins its neighbours, its class in the bidirectional algorithm and
 //! the bracket it pairs with - and of a text, where its clusters, lines
-//! and words break and how two texts compare once folded, and its normal
-//! forms; and the sets of characters a property names.
+//! (as the browsers break them) and words break and how two texts compare
+//! once folded, and its normal forms; and the sets of characters a
+//! property names.
 //!
 //! The calls answer from constant tables, Unicode 18.0.0, which
 //! tools/foldgen writes; they keep no state, so any task, and an

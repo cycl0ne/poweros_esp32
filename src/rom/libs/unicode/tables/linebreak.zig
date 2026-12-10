@@ -37,7 +37,49 @@
 //! letters and digits break as ideographs do (`break_all`), or
 //! ideographs, Hangul, letters and digits do not break between one
 //! another (`keep_all`); `hyphens: none` - a soft hyphen goes with the
-//! letters round it. Where a line must break it must, however tailored.
+//! letters round it. Where a line must break it must, however tailored;
+//! the browsers tailor a little otherwise (below).
+//!
+//! **As the browsers break** (`next`, the library's `NextLineBreak`): the
+//! rules a browser lays a page out by, Chrome's (158, measured), which
+//! are not UAX #14's alone (`Rules`). Blink answers most places itself
+//! and asks ICU only for the rest (`browser`):
+//! - after spaces - a space, a tab, a line feed - a line may always
+//!   break, whatever comes next (`)`, `!`, `»`, `。` too: LB13 to LB17
+//!   do not hold after spaces), and never before one;
+//! - between two ASCII characters by a table of its own, older than
+//!   UAX #14 and kept for what pages expect (`asciiBreaks`): before an
+//!   opening bracket after most punctuation, after a hyphen and after a
+//!   question mark before most characters, nowhere else - not before `!`
+//!   or `/`; after a hyphen before a digit only where a letter or digit
+//!   stands before the hyphen (`ABCD-1234`, not `-3`);
+//! - between two characters up to U+00FF otherwise by the rules for the
+//!   two alone, nothing round them looked at (`pairBreaks`) - but after a
+//!   hyphen before such a letter by the rules in full;
+//! - everywhere else by the rules in full, as ICU 78 has them
+//!   (Unicode 17's; `Rules.icu`);
+//! - `line-break: loose` as ICU's loose rules have it: the leaders and
+//!   the ellipsis part from one another only, and an iteration mark keeps
+//!   no currency sign or percent with it;
+//! - `word-break: break-all` adds the places of a table of Blink's
+//!   (`breakAllBreaks`) to those above: between letters, digits and
+//!   most punctuation by their classes, never after a hyphen but before
+//!   a digit; `keep-all` takes away the places between two letters or
+//!   numbers by their general category (`keepAllKeeps`) - not between a
+//!   letter and the punctuation or symbols after it, as the tailoring by
+//!   classes does -, but not those Blink's own answer gives;
+//! - `hyphens: none`: no break right after a soft hyphen, which the rules
+//!   still read as a BA.
+//! What stays as it is: the breaks that must be made and `anywhere` -
+//! and that `〜` and `゠` may start a line unless breaking strictly,
+//! which Chrome lets them only in Chinese and Japanese text, a language
+//! a tailoring does not know. Chrome restarts the rules at the start of
+//! each line (a hyphen at the start of one keeps with the letter after
+//! it); here they read the text from its start. Blink asked at a place
+//! just after a mark does not look past it for `break-all` - as here -,
+//! but scanning on from an earlier place does; and where the writing
+//! direction changes before a character beyond U+FFFF, it does not
+//! break there for `break-all`.
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
@@ -102,20 +144,203 @@ pub fn lineBreaks(text: []const u8, tailoring: Tailoring) LineBreaker {
 /// What the rules decided before a character.
 const Decision = enum { none, allowed, mandatory };
 
-/// The next place a line may or must break at; null after the end.
+/// Which rules decide where a line may break.
+pub const Rules = enum {
+    /// UAX #14 as it stands, revision 57 - what Unicode's
+    /// LineBreakTest.txt checks.
+    unicode,
+    /// UAX #14 as ICU 78 has it, Unicode 17's - the rules the browsers
+    /// ask ICU for: a line may break between a BA and a GL (LB12a), and
+    /// some characters have the classes Unicode 17 gave them
+    /// (`unicode17`); breaking loosely as its loose rules do (`soft`).
+    icu,
+    /// As the browsers break lines (Chrome's Blink): the spaces, ASCII,
+    /// Latin-1 and `word-break` its own way, the rest as `icu`
+    /// (`browser`).
+    browser,
+};
+
+/// The next place a line may or must break at, as the browsers break
+/// lines (`Rules.browser`); null after the end.
 pub fn next(lb: *LineBreaker) ?Break {
+    return nextBy(lb, .browser);
+}
+
+/// The next place a line may or must break at by `rules`; null after
+/// the end.
+pub fn nextBy(lb: *LineBreaker, rules: Rules) ?Break {
     if (lb.tailoring.strictness == .anywhere) return nextCluster(lb);
     while (lb.at < lb.text.len) {
         const start = lb.at;
         const read = utf8.read(lb.text[start..]);
         lb.at += read.length;
-        switch (take(lb, resolved(read.char, lb.tailoring))) {
+        var decision = take(lb, resolved(read.char, lb.tailoring, rules), rules);
+        if (rules == .browser and decision != .mandatory and start > 0) decision = browser(lb, start, read.char, decision);
+        switch (decision) {
             .none => {},
             .allowed => return .{ .at = start, .mandatory = false },
             .mandatory => return .{ .at = start, .mandatory = true },
         }
     }
     return end(lb);
+}
+
+/// What Blink decides before the character `char` at `start`, where the
+/// rules in full - `word-break` aside - decided `full` and it need not
+/// break, in Blink's order: after spaces it may, before them not; after
+/// a soft hyphen that does not break not; its own answer for two
+/// characters up to U+00FF (`fast`) where that allows it; the places
+/// `break-all` adds; the ones `keep-all` takes away; its own answer
+/// where that forbids it; the rules in full.
+fn browser(lb: *const LineBreaker, start: usize, char: u32, full: Decision) Decision {
+    const text = lb.text;
+    const last = utf8.readLast(text[0..start]);
+    if (breakableSpace(char)) return .none;
+    if (breakableSpace(last.char)) return .allowed;
+    // `hyphens: none`: never right after a soft hyphen, `break-all` or
+    // not; it stays a BA to the rules.
+    if (last.char == 0xAD and !lb.tailoring.soft_hyphens) return .none;
+    const quick = fast(lb, start, last, char);
+    if (quick == .allowed) return .allowed;
+    switch (lb.tailoring.word_break) {
+        .normal => {},
+        .break_all => if (breakAllBreaks(text, start, char, lb.tailoring.strictness)) return .allowed,
+        .keep_all => if (keepAllKeeps(text, start, last, char)) return .none,
+    }
+    return quick orelse full;
+}
+
+/// Blink's own answer between two characters (`ShouldBreakFast`): none
+/// next to a control; after a hyphen before a digit as below, before a
+/// character beyond ASCII null (the rules in full decide); between two
+/// up to U+00FF by `asciiBreaks` or `pairBreaks`; null for any other
+/// two.
+fn fast(lb: *const LineBreaker, start: usize, last: utf8.Read, char: u32) ?Decision {
+    const char_before = last.char;
+    if (char_before < '!' or char < '!') return .none;
+    if (char_before == '-') {
+        if (char > 0x7F) return null;
+        // Before a digit only behind a letter or digit: not a sign.
+        if (char >= '0' and char <= '9') {
+            const at = start - last.length;
+            if (at == 0) return .none;
+            return if (asciiAlphanumeric(utf8.readLast(lb.text[0..at]).char)) .allowed else .none;
+        }
+    }
+    if (char_before > 0xFF or char > 0xFF) return null;
+    const breaks = if (char_before <= 0x7F and char <= 0x7F)
+        asciiBreaks(@intCast(char_before), @intCast(char))
+    else
+        pairBreaks(lb, start - last.length, start);
+    return if (breaks) .allowed else .none;
+}
+
+/// A space a line breaks after, as Blink has them: a space, a tab, a
+/// line feed.
+fn breakableSpace(char: u32) bool {
+    return char == ' ' or char == '\t' or char == '\n';
+}
+
+fn asciiAlphanumeric(char: u32) bool {
+    return (char >= '0' and char <= '9') or (char >= 'A' and char <= 'Z') or (char >= 'a' and char <= 'z');
+}
+
+/// Whether a line may break between the ASCII characters `before` and
+/// `after`, by Blink's own table (`kAsciiLineBreakTable`, kept from
+/// WebKit to break as IE and Firefox did): before an opening bracket
+/// after most punctuation, after a hyphen or a question mark before
+/// anything but a closing bracket and the punctuation that ends a
+/// phrase - and the dollar after the hyphen, the apostrophe and the
+/// quotation mark after the question mark -, nowhere else.
+fn asciiBreaks(before: u8, after: u8) bool {
+    return switch (before) {
+        '!', '"', '#', '%', '&', ')', '*', '+', ',', '.', ':', ';', '=', '>', '\\', ']', '|', '}', '~' => switch (after) {
+            '(', '<', '[', '{' => true,
+            else => false,
+        },
+        '-' => switch (after) {
+            '!', '$', ')', ',', '.', '/', ':', ';', '?', ']', '}' => false,
+            else => after >= '!' and after <= '~',
+        },
+        '?' => switch (after) {
+            '!', '"', '\'', ')', ',', '.', '/', ':', ';', '?', ']', '}' => false,
+            else => after >= '!' and after <= '~',
+        },
+        else => false,
+    };
+}
+
+/// Whether a line may break between the character at `from` and the
+/// one at `at`, both up to U+00FF, by the rules (as ICU has them) for
+/// the two alone, as Blink's table has them.
+fn pairBreaks(lb: *const LineBreaker, from: usize, at: usize) bool {
+    const length = utf8.read(lb.text[at..]).length;
+    var pair: LineBreaker = .{ .text = lb.text[from .. at + length], .tailoring = lb.tailoring };
+    pair.tailoring.word_break = .normal;
+    const found = nextBy(&pair, .icu) orelse return false;
+    return found.at == at - from;
+}
+
+/// Whether `word-break: break-all` lets a line break before `char` at
+/// `start`, as Blink adds the places (`kBreakAllLineBreakClassTable`):
+/// by the classes, as ICU has them, of the character and of the one
+/// just before it - none after a mark, as Blink asks at a place -, `+`
+/// a letter; before a BA only before `|` or breaking loosely; and
+/// breaking loosely before the hyphen and the en dash after a letter, a
+/// digit or an ideograph.
+fn breakAllBreaks(text: []const u8, start: usize, char: u32, strictness: sdk.unicode.LineStrictness) bool {
+    const before = breakAllClass(utf8.readLast(text[0..start]).char);
+    if (strictness == .loose and (char == 0x2010 or char == 0x2013)) {
+        switch (before) {
+            .nu, .al, .sa, .id => return true,
+            else => {},
+        }
+    }
+    const after = breakAllClass(char);
+    if (after == .ba and char != '|' and strictness != .loose) return false;
+    const letters = switch (after) {
+        .ai, .al, .ba, .hy, .nu, .hl => true,
+        else => false,
+    };
+    return switch (before) {
+        .ai, .al, .ba, .nu, .sa, .sy, .hl => letters or after == .op or after == .pr or after == .sa,
+        .cl => letters or after == .pr,
+        .cp => letters or after == .pr or after == .sa,
+        .ex, .po => letters or after == .po or after == .pr,
+        .is => letters,
+        .hy => after == .nu,
+        .pr => after == .po,
+        else => false,
+    };
+}
+
+/// A character's class to `break-all`: as ICU 78 has it, unresolved,
+/// `+` a letter.
+fn breakAllClass(char: u32) Class {
+    if (char == '+') return .al;
+    return unicode17(char, properties(char)).class;
+}
+
+/// Whether `word-break: keep-all` keeps `char` at `start` with what is
+/// before it, as Blink does (`ShouldKeepAfterKeepAll`): both letters or
+/// numbers by their general category - the one before a mark for a mark
+/// -, neither of a South East Asian script nor beyond U+FFFF (Blink
+/// reads UTF-16, and half a pair is neither).
+fn keepAllKeeps(text: []const u8, start: usize, last: utf8.Read, char: u32) bool {
+    var before = last.char;
+    if (before <= 0xFFFF and unicode.class(before) == .mark) {
+        const at = start - last.length;
+        before = if (at > 0) utf8.readLast(text[0..at]).char else 0;
+    }
+    return keptAll(before) and keptAll(char);
+}
+
+fn keptAll(char: u32) bool {
+    if (char > 0xFFFF or properties(char).class == .sa) return false;
+    return switch (unicode.class(char)) {
+        .upper, .lower, .title, .letter, .digit, .number => true,
+        else => false,
+    };
 }
 
 /// LB3: the end of a text that has any.
@@ -143,8 +368,8 @@ fn nextCluster(lb: *LineBreaker) ?Break {
     return end(lb);
 }
 
-/// Decides before the character `char`, then takes it.
-fn take(lb: *LineBreaker, char: Unit) Decision {
+/// Decides before the character `char` by `rules`, then takes it.
+fn take(lb: *LineBreaker, char: Unit, rules: Rules) Decision {
     const before = lb.before orelse {
         // LB2: never at the start of the text.
         push(lb, alone(char));
@@ -159,9 +384,9 @@ fn take(lb: *LineBreaker, char: Unit) Decision {
         // LB9.
         decision = .none;
     } else {
-        decision = soft(lb, before, alone(char));
+        decision = soft(lb, before, alone(char), rules);
     }
-    if (decision == .allowed and lb.tailoring.word_break == .keep_all and keepsTogether(before.class) and keepsTogether(alone(char).class)) decision = .none;
+    if (rules != .browser and decision == .allowed and lb.tailoring.word_break == .keep_all and keepsTogether(before.class) and keepsTogether(alone(char).class)) decision = .none;
     if (!goes_with) push(lb, alone(char));
     lb.last_char = char.class;
     return decision;
@@ -188,13 +413,13 @@ fn hard(lb: *const LineBreaker, char: Unit) ?Decision {
 
 /// LB11 to LB31, between the unit `p` and the unit `c` that starts
 /// with the character just read.
-fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
+fn soft(lb: *const LineBreaker, p: Unit, c: Unit, rules: Rules) Decision {
     const pc = p.class;
     const cc = c.class;
     const unspaced: Class = if (lb.unspaced) |u| u.class else .sp;
-    // LB11, LB12, LB12a.
+    // LB11, LB12, LB12a - Unicode 17's lets a BA before a GL part.
     if (cc == .wj or pc == .wj or pc == .gl) return .none;
-    if (cc == .gl and pc != .sp and pc != .hy and pc != .hh) return .none;
+    if (cc == .gl and pc != .sp and pc != .hy and pc != .hh and (rules == .unicode or pc != .ba)) return .none;
     // LB13.
     switch (cc) {
         .cl, .cp, .ex, .sy => return .none,
@@ -205,7 +430,7 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
     if (unspaced == .qu_pi and lb.opening_quote) return .none;
     // LB15b.
     if (cc == .qu_pf) {
-        const after = peek(lb, lb.at, cc) orelse return .none;
+        const after = peek(lb, lb.at, cc, rules) orelse return .none;
         switch (after.unit.class) {
             .sp, .gl, .wj, .cl, .qu, .qu_pi, .qu_pf, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw => return .none,
             else => {},
@@ -213,7 +438,7 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
     }
     // LB15c, LB15d.
     if (pc == .sp and cc == .is) {
-        if (peek(lb, lb.at, cc)) |after| {
+        if (peek(lb, lb.at, cc, rules)) |after| {
             if (after.unit.class == .nu) return .allowed;
         }
     }
@@ -228,7 +453,7 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
     // LB19a.
     if (isQuote(cc)) {
         if (!p.east_asian) return .none;
-        const after = peek(lb, lb.at, cc) orelse return .none;
+        const after = peek(lb, lb.at, cc, rules) orelse return .none;
         if (!after.unit.east_asian) return .none;
     }
     if (isQuote(pc)) {
@@ -259,12 +484,14 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
         }
     }
     if (pc == .sy and cc == .hl) return .none;
-    if (cc == .in) return .none;
-    // LB23, LB23a, LB24.
+    // ICU's loose parts two of them.
+    if (cc == .in and !(pc == .in and icuLoose(lb, rules))) return .none;
+    // LB23, LB23a, LB24 - ICU's loose keeps no iteration mark with a
+    // currency sign or a percent.
     if (isLetter(pc) and cc == .nu) return .none;
     if (pc == .nu and isLetter(cc)) return .none;
-    if (pc == .pr and (cc == .id or cc == .eb or cc == .em)) return .none;
-    if ((pc == .id or pc == .eb or pc == .em) and cc == .po) return .none;
+    if (pc == .pr and (cc == .id or cc == .eb or cc == .em) and !(iterationMark(c.char) and icuLoose(lb, rules))) return .none;
+    if ((pc == .id or pc == .eb or pc == .em) and cc == .po and !(iterationMark(p.char) and icuLoose(lb, rules))) return .none;
     if ((pc == .pr or pc == .po) and isLetter(cc)) return .none;
     if (isLetter(pc) and (cc == .pr or cc == .po)) return .none;
     // LB25.
@@ -272,10 +499,10 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
     if (pc == .po or pc == .pr) {
         if (cc == .nu) return .none;
         if (cc == .op) {
-            if (peek(lb, lb.at, cc)) |after| {
+            if (peek(lb, lb.at, cc, rules)) |after| {
                 if (after.unit.class == .nu) return .none;
                 if (after.unit.class == .is) {
-                    if (peek(lb, after.end, .is)) |then| {
+                    if (peek(lb, after.end, .is, rules)) |then| {
                         if (then.unit.class == .nu) return .none;
                     }
                 }
@@ -301,7 +528,7 @@ fn soft(lb: *const LineBreaker, p: Unit, c: Unit) Decision {
         }
     }
     if (isAksara(p) and isAksara(c)) {
-        if (peek(lb, lb.at, cc)) |after| {
+        if (peek(lb, lb.at, cc, rules)) |after| {
             if (after.unit.class == .vf) return .none;
         }
     }
@@ -342,11 +569,11 @@ const Peeked = struct { unit: Unit, end: usize };
 
 /// The unit at `from`, past the marks that go with a unit of class
 /// `base` before it; null at the end of the text.
-fn peek(lb: *const LineBreaker, from: usize, base: Class) ?Peeked {
+fn peek(lb: *const LineBreaker, from: usize, base: Class, rules: Rules) ?Peeked {
     var at = from;
     while (at < lb.text.len) {
         const read = utf8.read(lb.text[at..]);
-        const unit = resolved(read.char, lb.tailoring);
+        const unit = resolved(read.char, lb.tailoring, rules);
         if ((unit.class == .cm or unit.class == .zwj) and isBase(base)) {
             at += read.length;
             continue;
@@ -357,35 +584,66 @@ fn peek(lb: *const LineBreaker, from: usize, base: Class) ?Peeked {
 }
 
 /// What the rules see of `char` by itself: its class resolved (LB1) and
-/// tailored.
-fn resolved(char: u32, tailoring: Tailoring) Unit {
-    const p = properties(char);
+/// tailored - by `rules` other than `unicode` as Unicode 17 had it.
+fn resolved(char: u32, tailoring: Tailoring, rules: Rules) Unit {
+    var p = properties(char);
+    if (rules != .unicode) p = unicode17(char, p);
     var unit: Unit = .{ .class = p.class, .east_asian = p.east_asian, .reserved_pictograph = p.reserved_pictograph, .char = char };
     unit.class = switch (p.class) {
         .ai, .sg, .xx, .sa => .al,
         .cj => if (tailoring.strictness == .strict) .ns else .id,
         else => p.class,
     };
-    if (char == 0xAD and !tailoring.soft_hyphens) unit.class = .cm;
+    // `hyphens: none` - the browsers keep it a BA (`browser`).
+    if (char == 0xAD and !tailoring.soft_hyphens and rules != .browser) unit.class = .cm;
     if (tailoring.strictness != .strict) {
         // The wave dash and the double hyphen of kana.
         if (char == 0x301C or char == 0x30A0) unit.class = .id;
     }
     if (tailoring.strictness == .loose) {
-        switch (char) {
-            // The iteration marks.
-            0x3005, 0x303B, 0x309D, 0x309E, 0x30FD, 0x30FE => unit.class = .id,
-            else => {},
-        }
-        if (unit.class == .in) unit.class = .id;
+        if (iterationMark(char)) unit.class = .id;
+        // ICU's loose keeps the leaders and the ellipsis INs (`soft`).
+        if (unit.class == .in and rules == .unicode) unit.class = .id;
     }
-    if (tailoring.word_break == .break_all) {
+    if (tailoring.word_break == .break_all and rules != .browser) {
         switch (unit.class) {
             .al, .hl, .nu => unit.class = .id,
             else => {},
         }
     }
     return unit;
+}
+
+/// The iteration marks, which breaking loosely lets start a line.
+fn iterationMark(char: u32) bool {
+    return switch (char) {
+        0x3005, 0x303B, 0x309D, 0x309E, 0x30FD, 0x30FE => true,
+        else => false,
+    };
+}
+
+/// Breaking loosely as ICU does (`line_loose`), by its rules or the
+/// browsers'.
+fn icuLoose(lb: *const LineBreaker, rules: Rules) bool {
+    return rules != .unicode and lb.tailoring.strictness == .loose;
+}
+
+/// The properties ICU 78 (Unicode 17) gives the characters whose class
+/// Unicode 18 changed: the soft hyphen a BA, not an HH; the middle dots
+/// U+00B7 (AI) and U+0387 (AL), not ISs; the figure dash and the en dash
+/// HHs, not BAs; U+FE51 an ideograph, not a CL; U+1F7DB, U+1F7F1 to
+/// U+1F7FF, U+1FAF9 and U+1FAFA - places kept for pictographs then -
+/// ideographs, none of them East Asian.
+fn unicode17(char: u32, p: Properties) Properties {
+    return switch (char) {
+        0xAD => .{ .class = .ba },
+        0xB7 => .{ .class = .ai },
+        0x387 => .{ .class = .al },
+        0x2012, 0x2013 => .{ .class = .hh },
+        0xFE51 => .{ .class = .id, .east_asian = true },
+        0x1F7DB, 0x1F7F1...0x1F7FF, 0x1FAF9, 0x1FAFA => .{ .class = .id },
+        else => p,
+    };
 }
 
 /// LB10: a mark, or a zero width joiner, with nothing to go with is a

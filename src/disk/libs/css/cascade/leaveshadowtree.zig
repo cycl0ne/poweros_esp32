@@ -30,7 +30,8 @@ const CSSBase = _base.CSSBase;
 /// cascade kept of the tree goes back. After an `EnterShadowTree` that
 /// answered false, it does nothing; with no tree entered, nothing. An
 /// element left with a shadow tree of it still entered leaves the tree
-/// first.
+/// first. The elements put in the tree's slots stop being its host's
+/// children to the selectors of what follows (1.25).
 ///
 /// CONTEXT:
 /// - Waits: no.

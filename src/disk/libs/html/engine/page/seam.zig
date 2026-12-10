@@ -400,7 +400,9 @@ pub const Styler = struct {
     vtable: *const VTable,
 
     pub const VTable = struct {
-        parseSheet: *const fn (context: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet,
+        /// A sheet read; `tree` the shadow tree it is in, numbered from 1
+        /// (css.library 1.25's `CSSA_Tree`), 0 for the document's.
+        parseSheet: *const fn (context: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, tree: u32) ?*css.Sheet,
         disposeSheet: *const fn (context: *anyopaque, sheet: *css.Sheet) void,
         parseDeclarations: *const fn (context: *anyopaque, text: []const u8) ?*css.Declarations,
         parseHints: *const fn (context: *anyopaque, hints: []const css.Hint) ?*css.Declarations,
@@ -427,6 +429,13 @@ pub const Styler = struct {
         /// where no rule names that pseudo-element.
         styleOver: *const fn (context: *anyopaque, cascade: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style,
         leave: *const fn (context: *anyopaque, cascade: *css.Cascade) void,
+        /// The shadow tree of the element entered last entered, the one
+        /// its `css.Element.shadow_tree` names: what is entered until it
+        /// is left is styled by that tree's sheets (`EnterShadowTree`
+        /// with no host style); false without the memory. And the tree
+        /// entered last left (`LeaveShadowTree`).
+        enterShadowTree: *const fn (context: *anyopaque, cascade: *css.Cascade) bool,
+        leaveShadowTree: *const fn (context: *anyopaque, cascade: *css.Cascade) void,
         /// The walk begun again, the styles given back, the sheets kept.
         reset: *const fn (context: *anyopaque, cascade: *css.Cascade, settings: *const Settings) void,
         /// A calculation a style holds worked out, its percentages of

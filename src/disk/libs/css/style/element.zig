@@ -68,7 +68,8 @@ pub const State = packed struct(u64) {
     /// A custom element that is defined, or any element that is not a
     /// custom one (`:defined`).
     defined: bool = true,
-    /// A shadow root's host (`:host`, row 19).
+    /// Not read: `:host` matches a shadow host by its place, the top of
+    /// a tree whose `featureless_host` is set (row 19).
     host: bool = false,
     _: u26 = 0,
 };
@@ -89,6 +90,12 @@ pub const Element = struct {
     /// The language its `lang` (or `xml:lang`) gives it; null when it
     /// has none of its own, and the one it is in is its parent's.
     lang: ?[]const u8 = null,
+    /// The language it is in where it has none of its own, as the cascade
+    /// worked it out from the elements above it: its parent's in its own
+    /// tree, its host's at the top of a shadow tree (row 19); null where
+    /// that is not known and `:lang()` asks the elements above it in the
+    /// tree the selectors read.
+    inherited_lang: ?[]const u8 = null,
     /// Its directionality, as HTML works it out (`:dir()`).
     direction: Direction = .ltr,
     state: State = .{},
@@ -158,6 +165,28 @@ pub const Tree = struct {
     /// The language of a document whose root says none (a `Content-
     /// Language` the caller was told of); empty when unknown.
     document_lang: []const u8 = "",
+    /// `open[0]` is a shadow host as the rules of its shadow tree see it
+    /// (CSS Scoping 1 §3.1, row 19): featureless - no name, id, class nor
+    /// attribute, no siblings, nothing above it -, matched by `:host`,
+    /// `:host()`, `:host-context()`, `:scope`, `:has()` of its shadow
+    /// tree, and `:is()` and `:where()` of those.
+    featureless_host: bool = false,
+    /// What `:host()` and `:host-context()` ask of that host; null where
+    /// nothing is known of it but what `open[0]` holds.
+    host: ?*const Host = null,
+};
+
+/// A shadow host as `:host()` and `:host-context()` see it (row 19).
+pub const Host = struct {
+    /// The host in its own tree, its last open element: what `:host()`'s
+    /// compound is matched in; null where it is not known.
+    tree: ?*const Tree = null,
+    /// The host and the elements above it in the flat tree, the root
+    /// first, the host last: what `:host-context()` looks at.
+    flat: []const *const Element = &.{},
+    /// As many empty lists as `flat` has elements: the siblings each of
+    /// them is seen with.
+    none_before: []const []const *const Element = &.{},
 };
 
 /// A place in the tree: an open element (`sibling` null) or one of the

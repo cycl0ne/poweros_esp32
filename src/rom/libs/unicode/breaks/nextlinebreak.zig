@@ -28,8 +28,18 @@ const UnicodeBase = unicode_base.UnicodeBase;
 /// tab, and at the end of the text. False after the end.
 ///
 /// BEHAVIOR:
-/// Unicode's line breaking algorithm (UAX #14), tailored as CSS asks -
-/// `line-break`'s strictness, `word-break`, whether a soft hyphen breaks.
+/// As the browsers break lines - Chrome's rules, measured in Chrome 158 -,
+/// tailored as CSS asks: `line-break`'s strictness, `word-break`, whether
+/// a soft hyphen breaks (`hyphens`). That is Unicode's line breaking
+/// algorithm (UAX #14) as ICU 78 has it, with Blink's own answers before
+/// it: after a run of spaces, tabs and line feeds a line may always break
+/// (before `)` or `!` too), before one never; between two ASCII
+/// characters by Blink's table (after a hyphen or a question mark, before
+/// an opening bracket after punctuation; not after `/`, not in `-3` at a
+/// word's start); between two characters up to U+00FF by the rules for
+/// the two alone; `word-break: break-all` and `keep-all` by Blink's
+/// tables and general categories; never right after a soft hyphen with
+/// `hyphens: none`. Since 1.9; UAX #14 alone before.
 /// Each call reads on from where the last stopped. A byte that is no UTF-8
 /// is read as U+FFFD.
 ///
@@ -46,6 +56,10 @@ const UnicodeBase = unicode_base.UnicodeBase;
 /// NOTES:
 /// The text is read where it is: it stays the caller's and unchanged
 /// until the walk is done.
+/// Chrome starts its rules afresh at each line's start and lets `〜` and
+/// `゠` start a line only in Chinese and Japanese text; here the rules
+/// read from the text's start, and those two may start a line unless
+/// breaking strictly.
 /// On the ESP32s, whose ROM has not the line break tables, it answers
 /// false at once.
 ///

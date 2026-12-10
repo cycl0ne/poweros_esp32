@@ -50,6 +50,8 @@ pub const HostStyler = struct {
         .stylePseudo = stylePseudo,
         .styleOver = styleOver,
         .leave = leave,
+        .enterShadowTree = enterShadowTree,
+        .leaveShadowTree = leaveShadowTree,
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
@@ -65,13 +67,14 @@ pub const HostStyler = struct {
         return @ptrCast(@alignCast(c));
     }
 
-    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, in_tree: u32) ?*css.Sheet {
         const sheet = css_module.sheet.parse(cm, bytes, .{
             .origin = switch (origin) {
                 .user_agent => .user_agent,
                 .user => .user,
                 .author => .author,
             },
+            .tree = in_tree,
             .address = if (address) |a| mem.span(a) else null,
             .media = media,
         }) catch return null;
@@ -138,6 +141,13 @@ pub const HostStyler = struct {
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
+    }
+    fn enterShadowTree(_: *anyopaque, c: *css.Cascade) bool {
+        cascadeOf(c).enterShadow(null) catch return false;
+        return true;
+    }
+    fn leaveShadowTree(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).leaveShadow();
     }
     fn reset(_: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
         cascadeOf(c).reset(settingsOf(settings));
@@ -6564,4 +6574,252 @@ test "ruby (row 17): a level's annotations flush over bases of other sizes; an a
     }
     try testing.expect(first != base);
     try testing.expectEqual(base, annotation);
+}
+
+// --- shadow trees from markup (row 19) -------------------------------------------------
+
+const walk_mod = @import("../walk.zig");
+
+/// The element `id` of a page, in its shadow trees too: the first in
+/// shadow-including tree order.
+fn deepId(laid: *Laid, id: []const u8) *const Node {
+    const top = laid.doc.public.node;
+    var at: ?*const Node = top;
+    while (at) |n| : (at = walk_mod.nextIncludingShadows(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        if (mem.eql(u8, tree.attributeValue(n, "id") orelse continue, id)) return n;
+    }
+    std.debug.print("no #{s}\n", .{id});
+    unreachable;
+}
+
+fn expectDeepRect(laid: *Laid, id: []const u8, expected: [4]i32) !void {
+    const r = laid.page.nodeBox(deepId(laid, id)) orelse {
+        std.debug.print("#{s}: no box\n", .{id});
+        return error.NoBox;
+    };
+    const got = [4]i32{ px(r.x), px(r.y), px(r.width), px(r.height) };
+    if (!mem.eql(i32, &got, &expected)) {
+        std.debug.print("#{s}: {any}, expected {any}\n", .{ id, got, expected });
+        return error.TestExpectedEqual;
+    }
+}
+
+/// The style the element `id` was last styled in.
+fn styleOf(laid: *Laid, id: []const u8) *const css.Style {
+    return laid.page.records.get(deepId(laid, id)).?.style;
+}
+
+fn expectInk(laid: *Laid, id: []const u8, argb: u32) !void {
+    const got = styleOf(laid, id).text.color.argb;
+    if (got != argb) {
+        std.debug.print("#{s}: colour {x}, expected {x}\n", .{ id, got, argb });
+        return error.TestExpectedEqual;
+    }
+}
+
+test "shadow trees from markup: the flat tree laid out - a shadow tree in place of its host's children, its slots filled, a fallback where none is assigned, a child assigned to no slot not shown" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 200px }</style>
+        \\<div id=h><template shadowrootmode=open><p id=top style="margin: 0">top</p><slot name=a>fallback A</slot><slot>fallback D</slot><slot name=x><b id=fb>fb</b></slot></template><span id=la slot=a>light A</span><span id=no slot=nowhere>gone</span></div>
+        \\<div id=w><template shadowrootmode=open><slot>fallback</slot></template>
+        \\  </div><div id=e><template shadowrootmode=open><slot>fallback</slot></template><!-- a comment --></div><p id=after style="margin: 0">after</p>
+    , 400, 300);
+    defer laid.deinit();
+    try expectDeepRect(&laid, "top", .{ 0, 0, 200, 16 });
+    // The slots of `display: contents`: what they show on one line.
+    try expectDeepRect(&laid, "la", .{ 0, 16, 56, 16 });
+    try expectDeepRect(&laid, "fb", .{ 136, 16, 16, 16 });
+    try expectRect(&laid, "h", .{ 0, 0, 200, 32 });
+    try testing.expect(laid.page.nodeBox(byId(&laid, "no")) == null);
+    // White space alone is assigned to the default slot, and hides its
+    // fallback (as Chrome has it); a comment is not.
+    try expectRect(&laid, "w", .{ 0, 32, 200, 0 });
+    try expectRect(&laid, "e", .{ 0, 32, 200, 16 });
+    try expectRect(&laid, "after", .{ 0, 48, 400, 16 });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("top\nlight Afallback Dfb\nfallback\nafter", out.items());
+    // From a light text before a shadow tree's text to one after it.
+    try laid.page.text(.{ .node = byId(&laid, "la").first.?, .offset = 6 }, .{ .node = deepId(&laid, "fb").first.?, .offset = 1 }, &out);
+    try testing.expectEqualStrings("Afallback Df", out.items());
+}
+
+test "shadow trees from markup: each styled by its own sheets - :host, ::slotted(), ::part() -, inheriting along the flat tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } p { color: rgb(255, 0, 0); margin: 0 } #h::part(lbl) { color: rgb(0, 0, 255) } #h { color: rgb(1, 2, 3) }</style>
+        \\<div id=h><template shadowrootmode=open><style>:host { display: block; height: 50px; color: rgb(9, 9, 9) } p { color: rgb(0, 128, 0) } ::slotted(span) { color: rgb(0, 0, 255) } span { color: rgb(255, 0, 0) } div { color: rgb(4, 5, 6) }</style><p id=sp>inner</p><span id=pt part=lbl>part</span><div id=wrap><slot></slot></div><i id=si>i</i></template><span id=ls>slotted</span><em id=le>em</em></div><p id=dp>doc</p>
+    , 400, 300);
+    defer laid.deinit();
+    // The tree's own `p`, not the document's; the document's `p` not the
+    // tree's.
+    try expectInk(&laid, "sp", 0xFF008000);
+    try expectInk(&laid, "dp", 0xFFFF0000);
+    // The document's rule over `:host`'s for normal declarations; what
+    // only `:host` sets. The tree's `p` keeps its margin, which the
+    // host's top takes.
+    try expectInk(&laid, "h", 0xFF010203);
+    try expectRect(&laid, "h", .{ 0, 16, 400, 50 });
+    try expectInk(&laid, "si", 0xFF010203);
+    // `::slotted(span)`, not the tree's `span`; an element in a slot
+    // inherits from the slot, and the slot from what it is in there.
+    try expectInk(&laid, "ls", 0xFF0000FF);
+    try expectInk(&laid, "le", 0xFF040506);
+    // The document's `::part()` over the tree's own rule.
+    try expectInk(&laid, "pt", 0xFF0000FF);
+}
+
+test "shadow trees from markup: a shadow tree in a shadow tree, a slot put in a slot, a sheet of each tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .x { font-size: 8px }</style>
+        \\<div id=outer><template shadowrootmode=open><style>.x { color: rgb(0, 128, 0) } div { color: rgb(1, 1, 1) }</style><div id=inner><template shadowrootmode=open><style>::slotted(*) { font-size: 32px } div { color: rgb(2, 2, 2) }</style><div id=in>[<slot></slot>]</div></template><slot id=os></slot></div></template><b id=lb class=x>light</b></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The outer tree's `.x` is not the light `b`'s; the inner tree's
+    // `::slotted()` reaches it through the slot put in its slot, over
+    // the document's `.x` (both normal: the document's wins).
+    try expectInk(&laid, "lb", 0xFF020202);
+    try testing.expectEqual(@as(f32, 8), styleOf(&laid, "lb").font.size);
+    try expectInk(&laid, "inner", 0xFF010101);
+    try expectInk(&laid, "in", 0xFF020202);
+    try expectDeepRect(&laid, "lb", .{ 8, 7, 20, 8 });
+    try testing.expectEqual(@as(u32, 2), laid.page.trees.count);
+}
+
+test "shadow trees from markup: counters and lists along the flat tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { counter-reset: c } p { counter-increment: c } p::before { content: counter(c) ". " }</style>
+        \\<div id=h><template shadowrootmode=open><style>p { counter-increment: c } p::before { content: counter(c) ": " }</style><p>s</p><slot name=b></slot><slot name=a></slot><ol start=5><slot name=li></slot></ol></template><p slot=a>a</p><p slot=b>b</p><li slot=li>one</li><li slot=li>two</li></div><p>after</p>
+    , 400, 300);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{ "1: ", "2. ", "3. ", "5. ", "6. ", "4. " });
+}
+
+test "shadow trees from markup: :hover, :focus and :focus-within up the flat tree - a host has the focus of its shadow tree, but does not show it -, styled again as laid out whole" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } #h:hover { background-color: rgb(0, 255, 0) } #h:focus { color: rgb(0, 0, 255) } #h:focus-visible { outline: 3px solid red }
+        \\#h:focus-within { border-color: rgb(1, 2, 3) } #h { border: 1px solid black } #l:hover { color: rgb(255, 0, 0) }</style>
+        \\<div id=h><template shadowrootmode=open><style>slot:hover { color: rgb(0, 128, 0) } :host(:hover) { text-decoration: underline }</style><span id=sx>x</span><slot id=sl></slot><input id=f></template><b id=l>l</b><input id=lf></div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    const hover = state_bits.HTMLSTATE_HOVER;
+    // The pointer over the shadow tree's own text: the host hovered, the
+    // slot not.
+    try testing.expect(try laid.page.setState(deepId(&laid, "sx"), hover, hover));
+    try testing.expectEqual(@as(u32, 0xFF00FF00), styleOf(&laid, "h").background.color.argb);
+    try expectInk(&laid, "sl", 0xFF000000);
+    // The light `b` in the slot: it, its slot and the host hovered.
+    try testing.expect(try laid.page.setState(byId(&laid, "l"), hover, hover));
+    try expectInk(&laid, "l", 0xFFFF0000);
+    try expectInk(&laid, "sl", 0xFF008000);
+    try testing.expectEqual(@as(u32, 0xFF00FF00), styleOf(&laid, "h").background.color.argb);
+    try testing.expect(try laid.page.setState(byId(&laid, "l"), hover, 0));
+    try testing.expectEqual(@as(u32, 0), styleOf(&laid, "h").background.color.argb & 0xFF000000);
+    // The focus on a field in a slot: the host has `:focus-within`
+    // alone.
+    const focus = state_bits.HTMLSTATE_FOCUS;
+    _ = try laid.page.setState(byId(&laid, "lf"), focus, focus);
+    try expectInk(&laid, "h", 0xFF000000);
+    try testing.expectEqual(@as(u32, 0xFF010203), styleOf(&laid, "h").edges.border_color[0].argb);
+    // The focus in the shadow tree: the host has `:focus` and
+    // `:focus-within`, not `:focus-visible`.
+    _ = try laid.page.setState(deepId(&laid, "f"), focus, focus);
+    try expectInk(&laid, "h", 0xFF0000FF);
+    try testing.expectEqual(@as(u32, 0xFF010203), styleOf(&laid, "h").edges.border_color[0].argb);
+    try testing.expectEqual(css.OutlineStyle.none, styleOf(&laid, "h").effects.outline_style);
+    // As the page laid out whole with the same states.
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    whole.page.user.focus = deepId(&whole, "f");
+    // A text field shows its focus (`:focus-visible`), however given.
+    try testing.expect(laid.page.user.focus_visible);
+    whole.page.user.focus_visible = true;
+    try whole.page.layOut(400, 300);
+    try testing.expectEqual(drawnHash(whole.page), drawnHash(laid.page));
+}
+
+test "shadow trees from markup: Tab goes through each shadow tree in its host's place, a slot's elements in the slot's, a host that delegates the focus to its first field" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><a id=a href=x>a</a><input id=b tabindex=1>
+        \\<div id=h><template shadowrootmode=open><input id=s1><slot></slot><input id=s2><input id=s3 tabindex=2></template><input id=l1></div>
+        \\<div id=d><template shadowrootmode=open shadowrootdelegatesfocus><span id=dt>text</span><input id=t1><input id=t2></template></div>
+        \\<div id=e tabindex=0><template shadowrootmode=open><input id=u1></template></div>
+        \\<div id=n tabindex=-1><template shadowrootmode=open><input id=skipped></template></div><input id=z>
+    , 400, 300);
+    defer laid.deinit();
+    // As Chrome goes: `b, a, s3, s1, l1, s2, t1, t2, e, u1, z`.
+    const order = [_][]const u8{ "b", "a", "s3", "s1", "l1", "s2", "t1", "t2", "e", "u1", "z", "b" };
+    for (order) |id| {
+        _ = try laid.page.key(html_api.HTMLKEY_TAB);
+        try testing.expectEqual(deepId(&laid, id), laid.page.user.focus.?);
+    }
+    // A press on the text of a host that delegates the focus: its first
+    // field; the field it has kept, where it has one already.
+    const dt = deepId(&laid, "dt");
+    const r = laid.page.nodeBox(dt).?;
+    _ = try laid.page.activate(dt.first.?, r.x + 1, r.y + 1);
+    try testing.expectEqual(deepId(&laid, "t1"), laid.page.user.focus.?);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(deepId(&laid, "t2"), laid.page.user.focus.?);
+    _ = try laid.page.activate(dt.first.?, r.x + 1, r.y + 1);
+    try testing.expectEqual(deepId(&laid, "t2"), laid.page.user.focus.?);
+}
+
+test "shadow trees from markup: the focus a host delegates - to the field in its tree that says autofocus, through a host in it that delegates it too, past one not shown" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><div id=d><template shadowrootmode=open shadowrootdelegatesfocus><span id=dt>text</span><input id=t1><input id=t2 autofocus></template></div>
+        \\<div id=o><template shadowrootmode=open shadowrootdelegatesfocus><span id=ot>text</span><input id=hidden style="display: none"><div id=i><template shadowrootmode=open shadowrootdelegatesfocus><input id=deep></template></div><input id=after></template></div>
+    , 400, 300);
+    defer laid.deinit();
+    for ([_][2][]const u8{ .{ "dt", "t2" }, .{ "ot", "deep" } }) |c| {
+        const n = deepId(&laid, c[0]);
+        const r = laid.page.nodeBox(n).?;
+        _ = try laid.page.activate(n.first.?, r.x + 1, r.y + 1);
+        try testing.expectEqual(deepId(&laid, c[1]), laid.page.user.focus.?);
+    }
+}
+
+test "shadow trees from markup: a host that delegates the focus through thirty hosts in each other that delegate it, none of them with a field: each searched once" {
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(testing.allocator);
+    const a = testing.allocator;
+    try markup.appendSlice(a, "<!DOCTYPE html><div id=o><template shadowrootmode=open shadowrootdelegatesfocus><span id=t>x</span>");
+    for (0..30) |_| try markup.appendSlice(a, "<div autofocus><template shadowrootmode=open shadowrootdelegatesfocus>");
+    try markup.appendSlice(a, "<p>end</p>");
+    for (0..30) |_| try markup.appendSlice(a, "</template></div>");
+    try markup.appendSlice(a, "</template></div>");
+    var laid: Laid = undefined;
+    try laid.init(markup.items, 400, 300);
+    defer laid.deinit();
+    const t = deepId(&laid, "t");
+    const r = laid.page.nodeBox(t).?;
+    _ = try laid.page.activate(t.first.?, r.x + 1, r.y + 1);
+    try testing.expect(laid.page.user.focus == null);
+}
+
+test "shadow trees from markup: an inline <svg> with a host in its <foreignObject> - the marks of :has() its own elements', past the host's shadow tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>rect:has(+ circle) { fill: red } circle:has(+ ellipse) { fill: blue }</style>
+        \\<svg id=i width=50 height=30><foreignObject><div><template shadowrootmode=open><b></b><i></i></template></div></foreignObject><rect width=10 height=5 /><circle r=2 /><ellipse rx=1 ry=1 /></svg>
+    , 400, 300);
+    defer laid.deinit();
+    const file = laid.pictures.fileText();
+    const rect = mem.indexOf(u8, file, "<rect").?;
+    const circle = mem.indexOf(u8, file, "<circle").?;
+    const ellipse = mem.indexOf(u8, file, "<ellipse").?;
+    if (mem.indexOf(u8, file[rect..circle], "fill:#ff0000") == null or mem.indexOf(u8, file[circle..ellipse], "fill:#0000ff") == null) {
+        std.debug.print("{s}\n", .{file});
+        return error.TestUnexpectedResult;
+    }
 }

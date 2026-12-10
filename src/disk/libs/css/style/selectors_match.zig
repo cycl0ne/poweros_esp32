@@ -23,6 +23,22 @@
 //! of the element's ancestors, counted so that leaving an element takes
 //! them off again; a selector whose ancestors must have one it does not
 //! hold cannot match, and is not tried.
+//!
+//! **Shadow trees** (row 19, as Blink matches them). A shadow tree's
+//! rules see its host at the top of the tree (`Tree.featureless_host`):
+//! featureless - no name, id, class, attribute, state nor siblings -, so
+//! only `:host`, `:host()`, `:host-context()`, `:scope`, `:has()` and
+//! `:is()` and `:where()` of those match it; `:not()` never does.
+//! `:host()`'s compound is asked of the host in its own tree,
+//! `:host-context()`'s of it and each element above it in the flat tree
+//! (`Tree.host`). `::slotted()` and `::part()` reach another element
+//! than the one their compound is matched at - an element assigned to
+//! the slot, a part of the host's shadow tree -, which the cascade gives
+//! in `MatchContext.slotted` and `.part`; what is written after them is
+//! asked of that element in its own tree. A question's marks are set in
+//! the tree it is asked of alone (`Registry.add`): the document's
+//! `:has()` does not see into a shadow tree, and a shadow tree's marks
+//! its host only for its own `:host:has()`.
 
 const std = @import("std");
 const memory_zig = @import("memory.zig");
@@ -47,9 +63,24 @@ const PseudoElementSelector = selectors.PseudoElementSelector;
 /// A pseudo-element being styled.
 pub const Pseudo = struct {
     element: PseudoElement,
-    /// `::highlight()`'s name, a view transition's name, or the part
-    /// names (white-space-separated) of the element `::part()` styles.
+    /// `::highlight()`'s name, or a view transition's name.
     name: []const u8 = "",
+};
+
+/// An element in a tree of its own: where `::slotted()` and `::part()`
+/// reach (row 19).
+pub const Target = struct {
+    tree: *const Tree,
+    place: Place,
+};
+
+/// A part `::part()` is asked of (row 19).
+pub const Part = struct {
+    target: Target,
+    /// The names it is a part by, as the tree of the host the subject
+    /// compound is matched at sees them: its own `part`, or those the
+    /// hosts between gave it with `exportparts`.
+    names: []const []const u8,
 };
 
 pub const MatchContext = struct {
@@ -63,6 +94,16 @@ pub const MatchContext = struct {
     /// What numbered the look-ahead questions; null when none were
     /// asked: `:has()` and `:nth-last-child(... of S)` match nothing.
     registry: ?*const Registry = null,
+    /// The element being styled where it is assigned to the slot the
+    /// subject compound is matched at (row 19): what `::slotted()`'s
+    /// compound is asked of, and the subject must name `::slotted()`.
+    /// Null for none: `::slotted()` matches nothing.
+    slotted: ?Target = null,
+    /// The element being styled where it is a part of the shadow tree of
+    /// the host the subject compound is matched at (row 19): what
+    /// `::part()` and what follows it are asked of, and the subject must
+    /// name `::part()`. Null for none: `::part()` matches nothing.
+    part: ?Part = null,
 };
 
 /// Whether one of the list's selectors matches the element at `place`
@@ -248,20 +289,99 @@ const Matcher = struct {
 
     fn compound(m: *const Matcher, c: *const Compound, place: Place, subject: bool) bool {
         const e = place.element(m.tree);
+        const featureless = m.isFeatureless(place);
+        // The element `::slotted()` or `::part()` reaches, once read:
+        // what the simple selectors after it are asked of.
+        var reached: ?Target = null;
         var pseudo_seen = false;
+        // A featureless host is matched only by a compound that names it:
+        // `*` - `::part(x)` alone too - does not.
+        var named = false;
         for (m.list.simplesOf(c)) |*one| {
             if (one.* == .pseudo_element) {
-                const want = m.context.pseudo orelse return false;
-                if (!subject or pseudo_seen or !m.pseudoElement(&one.pseudo_element, want)) return false;
-                pseudo_seen = true;
+                const pe = &one.pseudo_element;
+                if (!subject or pseudo_seen) return false;
+                switch (pe.element) {
+                    .slotted => {
+                        const to = m.context.slotted orelse return false;
+                        if (reached != null or !m.inTree(to).anyOf(pe.list, to.place)) return false;
+                        reached = to;
+                    },
+                    .part => {
+                        const part = m.context.part orelse return false;
+                        if (reached != null or (featureless and !named) or !partNamed(m.list, pe, part.names)) return false;
+                        reached = part.target;
+                    },
+                    else => {
+                        const want = m.context.pseudo orelse return false;
+                        if (!m.pseudoElement(pe, want)) return false;
+                        pseudo_seen = true;
+                    },
+                }
             } else {
                 // What follows a pseudo-element asks about its states,
                 // which are not known here.
                 if (pseudo_seen) return false;
-                if (!m.simple(one, e, place)) return false;
+                if (reached) |to| {
+                    const inner = m.inTree(to);
+                    if (!inner.simple(one, to.place.element(to.tree), to.place)) return false;
+                } else {
+                    if (featureless and !featurelessMay(one)) return false;
+                    if (!m.simple(one, e, place)) return false;
+                    if (one.* != .pseudo_class or one.pseudo_class.class != .has) named = true;
+                }
             }
         }
-        return !subject or pseudo_seen == (m.context.pseudo != null);
+        if (featureless and !named) return false;
+        if (!subject) return true;
+        if ((m.context.slotted != null or m.context.part != null) != (reached != null)) return false;
+        return pseudo_seen == (m.context.pseudo != null);
+    }
+
+    /// Whether `place` is the shadow host its tree's rules see (row 19):
+    /// the featureless top of the tree.
+    fn isFeatureless(m: *const Matcher, place: Place) bool {
+        return m.tree.featureless_host and place.depth == 0 and place.sibling == null;
+    }
+
+    /// A matcher of the same list for an element of another tree: what
+    /// `::slotted()`, `::part()` and `:host()` ask about, the element
+    /// itself.
+    fn inTree(m: *const Matcher, to: Target) Matcher {
+        var inner = m.*;
+        inner.tree = to.tree;
+        inner.context.scope = null;
+        inner.context.pseudo = null;
+        inner.context.slotted = null;
+        inner.context.part = null;
+        return inner;
+    }
+
+    /// `:host()`: its compound against the host in its own tree, where
+    /// that is known, else against the host alone.
+    fn hostMatches(m: *const Matcher, span: Span) bool {
+        if (m.tree.host) |host| if (host.tree) |own| {
+            const at_host = Place{ .depth = @intCast(own.open.len - 1) };
+            return m.inTree(.{ .tree = own, .place = at_host }).anyOf(span, at_host);
+        };
+        const before = [_][]const *const Element{&.{}};
+        const alone = Tree{ .open = m.tree.open[0..1], .before = &before, .quirks = m.tree.quirks, .document_lang = m.tree.document_lang };
+        return m.inTree(.{ .tree = &alone, .place = .{ .depth = 0 } }).anyOf(span, .{ .depth = 0 });
+    }
+
+    /// `:host-context()`: its compound against the host or one of the
+    /// elements above it in the flat tree, each seen with its ancestors
+    /// there.
+    fn hostContext(m: *const Matcher, span: Span) bool {
+        const host = m.tree.host orelse return m.hostMatches(span);
+        var k = host.flat.len;
+        while (k > 0) {
+            k -= 1;
+            const t = Tree{ .open = host.flat[0 .. k + 1], .before = host.none_before[0 .. k + 1], .quirks = m.tree.quirks, .document_lang = m.tree.document_lang };
+            const here = Place{ .depth = @intCast(k) };
+            if (m.inTree(.{ .tree = &t, .place = here }).anyOf(span, here)) return true;
+        }
+        return false;
     }
 
     fn simple(m: *const Matcher, s: *const Simple, e: *const Element, place: Place) bool {
@@ -368,7 +488,8 @@ const Matcher = struct {
             .stalled => state.stalled,
             .muted => state.muted,
             .volume_locked => state.volume_locked,
-            .host => state.host and (pc.list.count == 0 or m.anyOf(pc.list, place)),
+            .host => m.isFeatureless(place) and (pc.list.count == 0 or m.hostMatches(pc.list)),
+            .host_context => m.isFeatureless(place) and m.hostContext(pc.list),
             .state => state: {
                 var names = m.list.names(pc.names);
                 const wanted = (names.next() orelse break :state false).text;
@@ -385,12 +506,8 @@ const Matcher = struct {
         if (pe.element != want.element) return false;
         var names = m.list.names(pe.names);
         switch (pe.element) {
-            .part => {
-                while (names.next()) |one| {
-                    if (!hasWord(want.name, one.text)) return false;
-                }
-                return true;
-            },
+            // Matched in `compound`, against the element they reach.
+            .part, .slotted => return false,
             .highlight => return std.mem.eql(u8, (names.next() orelse return false).text, want.name),
             .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => {
                 const first = names.next() orelse return false;
@@ -398,10 +515,9 @@ const Matcher = struct {
                 if (names.next() != null) return false;
                 return first.kind == '*' or (first.kind == 'i' and std.mem.eql(u8, first.text, want.name));
             },
-            // `::cue()`'s selectors ask about a cue's own elements, and
-            // `::slotted()` about a slot's (row 19): neither is known here.
+            // `::cue()`'s selectors ask about a cue's own elements, which
+            // are not known here.
             .cue => return !pe.function,
-            .slotted => return false,
             else => return true,
         }
     }
@@ -410,6 +526,8 @@ const Matcher = struct {
     fn anyOf(m: *const Matcher, span: Span, place: Place) bool {
         var inner = m.*;
         inner.context.pseudo = null;
+        inner.context.slotted = null;
+        inner.context.part = null;
         for (m.list.listOf(span)) |*c| {
             if (inner.complex(c, place)) return true;
         }
@@ -420,6 +538,8 @@ const Matcher = struct {
         const parent = m.list.parent orelse return m.isScope(place);
         var context = m.context;
         context.pseudo = null;
+        context.slotted = null;
+        context.part = null;
         const outer = Matcher.of(parent, m.tree, context);
         for (parent.items()) |*c| {
             if (outer.complex(c, place)) return true;
@@ -454,7 +574,8 @@ const Matcher = struct {
         var language: ?[]const u8 = null;
         var at: ?Place = place;
         while (at) |p| : (at = p.parent()) {
-            if (p.element(m.tree).lang) |own| {
+            const e = p.element(m.tree);
+            if (e.lang orelse e.inherited_lang) |own| {
                 language = own;
                 break;
             }
@@ -527,12 +648,31 @@ fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0C;
 }
 
-fn hasWord(words: []const u8, word: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, words, " \t\n\r\x0C");
-    while (it.next()) |one| {
-        if (std.mem.eql(u8, one, word)) return true;
+/// Whether every name `::part()` gives is one of `names`.
+fn partNamed(list: *const SelectorList, pe: *const PseudoElementSelector, names: []const []const u8) bool {
+    var wanted = list.names(pe.names);
+    while (wanted.next()) |one| {
+        for (names) |name| {
+            if (std.mem.eql(u8, name, one.text)) break;
+        } else return false;
     }
-    return false;
+    return true;
+}
+
+/// What may be asked of a shadow host its tree's rules see, featureless
+/// (Selectors 4 §3.6.1, as Blink matches it): `:host` and its kin,
+/// `:scope` (`@scope`'s root at the top of a shadow tree), `:has()` of
+/// its shadow tree, `:is()` and `:where()` of those, and `&` of them.
+/// Not `:not()`: `:host:not(div)` matches nothing.
+fn featurelessMay(s: *const Simple) bool {
+    return switch (s.*) {
+        .pseudo_class => |pc| switch (pc.class) {
+            .host, .host_context, .scope, .has, .is, .where => true,
+            else => false,
+        },
+        .nesting => true,
+        else => false,
+    };
 }
 
 fn valueMatches(operator: selectors.Operator, value: []const u8, wanted: []const u8, insensitive: bool) bool {
@@ -635,6 +775,13 @@ pub const Registry = struct {
         /// `:has()`'s arguments are all descendant ones: an element
         /// marked has its ancestors marked.
         descendants: bool = false,
+        /// The tree whose elements it is asked of (row 19): its list's,
+        /// the shadow tree whose sheet it is in, 0 for the document's;
+        /// null for every tree - a list of the user agent's or the
+        /// user's sheets, or one on its own, and a question in what
+        /// `:host()`, `:host-context()` and `::slotted()` ask of an
+        /// element of another tree.
+        tree: ?u32 = null,
     };
 
     pub fn deinit(registry: *Registry, memory: Memory) void {
@@ -648,14 +795,21 @@ pub const Registry = struct {
 
     /// Numbers a list's questions after those numbered already; a list
     /// that asks none, or is in already, is passed over. An outer rule's
-    /// list goes in before those nested in it.
-    pub fn add(registry: *Registry, memory: Memory, list: *const SelectorList) error{OutOfMemory}!void {
+    /// list goes in before those nested in it. `tree` is the tree whose
+    /// elements its selectors are matched against (row 19): the shadow
+    /// tree whose sheet it is in, 0 for the document's; null for any.
+    pub fn add(registry: *Registry, memory: Memory, list: *const SelectorList, tree: ?u32) error{OutOfMemory}!void {
         if (list.questions == 0) return;
         const at = registry.find(list);
         if (at.found) return;
         const entry: u32 = @intCast(registry.entries.len);
         var copy = list.*;
         copy.block = &.{};
+        // The questions asked of an element of another tree.
+        const elsewhere = memory.alloc(bool, list.simples.len) orelse return error.OutOfMemory;
+        defer memory.free(bool, elsewhere);
+        @memset(elsewhere, false);
+        askedElsewhere(list, list.top, false, elsewhere, 0);
         if (!registry.entries.append(memory, .{ .list = copy, .base = registry.bits })) return error.OutOfMemory;
         if (!registry.sorted.append(memory, entry)) return error.OutOfMemory;
         const sorted = registry.sorted.items();
@@ -664,7 +818,7 @@ pub const Registry = struct {
         for (list.simples, 0..) |simple, i| {
             if (simple != .pseudo_class) continue;
             const pc = simple.pseudo_class;
-            var question = Question{ .entry = entry, .simple = @intCast(i), .bit = registry.bits + pc.question };
+            var question = Question{ .entry = entry, .simple = @intCast(i), .bit = registry.bits + pc.question, .tree = if (elsewhere[i]) null else tree };
             switch (pc.class) {
                 .has => {
                     question.descendants = true;
@@ -680,6 +834,32 @@ pub const Registry = struct {
             }
         }
         registry.bits += list.questions;
+    }
+
+    /// The simple selectors in what `:host()`, `:host-context()` and
+    /// `::slotted()` hold set in `out`: asked of an element of another
+    /// tree than the list's.
+    fn askedElsewhere(list: *const SelectorList, span: Span, inside: bool, out: []bool, depth: u32) void {
+        if (depth > selectors_parse_depth) return;
+        for (list.listOf(span)) |*c| {
+            if (c.invalid) continue;
+            for (list.compoundsOf(c)) |*k| {
+                for (list.simplesOf(k), 0..) |simple, j| switch (simple) {
+                    .pseudo_class => |pc| {
+                        if (inside) out[k.simples.first + j] = true;
+                        if (pc.list.count > 0) askedElsewhere(list, pc.list, inside or pc.class == .host or pc.class == .host_context, out, depth + 1);
+                    },
+                    .pseudo_element => |pe| if (pe.list.count > 0) askedElsewhere(list, pe.list, true, out, depth + 1),
+                    else => {},
+                };
+            }
+        }
+    }
+
+    /// Whether a question is asked of the elements of a tree.
+    fn askedIn(question: Question, tree: u32) bool {
+        const own = question.tree orelse return true;
+        return own == tree;
     }
 
     /// How many words of marks each element needs (`CascadeMarkWords`).
@@ -711,19 +891,23 @@ pub const Registry = struct {
         return .{ .found = false, .index = low };
     }
 
-    /// The first walk, on entering an element (the last of `tree.open`):
-    /// marks the elements whose `:has()` it makes true; OutOfMemory
-    /// without the memory for what it tries (`Tried`).
-    pub fn enter(registry: *Registry, memory: Memory, tree: *const Tree) error{OutOfMemory}!void {
+    /// The first walk, on entering an element (the last of `tree.open`)
+    /// of the tree `in` (row 19: a shadow tree's number, 0 for the
+    /// document's): marks the elements whose `:has()` it makes true;
+    /// OutOfMemory without the memory for what it tries (`Tried`). A
+    /// shadow host at the top of `tree` is marked only by the questions
+    /// of its shadow tree's own lists - `:host:has()`.
+    pub fn enter(registry: *Registry, memory: Memory, tree: *const Tree, in: u32) error{OutOfMemory}!void {
         if (tree.open.len == 0) return;
         const subject = Place{ .depth = @intCast(tree.open.len - 1) };
         for (registry.has.items()) |question| {
+            if (!askedIn(question, in)) continue;
             const list = &registry.entries.items()[question.entry].list;
             const m = Matcher.of(list, tree, .{ .registry = registry });
             const pc = &list.simples[question.simple].pseudo_class;
             for (list.listOf(pc.list)) |*c| {
                 if (c.invalid) continue;
-                const anchors = Anchors{ .tree = tree, .leading = c.leading, .bit = question.bit, .descendants = question.descendants };
+                const anchors = Anchors{ .tree = tree, .leading = c.leading, .bit = question.bit, .descendants = question.descendants, .host = question.tree != null };
                 m.each(c, c.compounds.count - 1, subject, &anchors, try registry.triedFor(memory, list, c, tree));
             }
         }
@@ -748,13 +932,14 @@ pub const Registry = struct {
 
     /// The first walk, once an element's children are all walked:
     /// `tree.before` holds one level more than `tree.open`, its children
-    /// (the root's level when `tree.open` is empty). Marks those that
-    /// are an `:nth-last-child(... of S)`.
-    pub fn close(registry: *const Registry, tree: *const Tree) void {
+    /// (the root's level when `tree.open` is empty), of the tree `in`.
+    /// Marks those that are an `:nth-last-child(... of S)`.
+    pub fn close(registry: *const Registry, tree: *const Tree, in: u32) void {
         const depth: u32 = @intCast(tree.open.len);
         if (tree.before.len <= depth) return;
         const children = tree.before[depth];
         for (registry.nth.items()) |question| {
+            if (!askedIn(question, in)) continue;
             const list = &registry.entries.items()[question.entry].list;
             const m = Matcher.of(list, tree, .{ .registry = registry });
             const pc = &list.simples[question.simple].pseudo_class;
@@ -796,6 +981,9 @@ const Anchors = struct {
     leading: Combinator,
     bit: u32,
     descendants: bool,
+    /// A shadow host at the top of the tree may be marked: the question
+    /// is of its shadow tree's own lists (row 19).
+    host: bool = false,
 
     fn mark(anchors: *const Anchors, leftmost: Place) void {
         const tree = anchors.tree;
@@ -803,12 +991,15 @@ const Anchors = struct {
             .descendant, .none => {
                 var at = leftmost.parent();
                 while (at) |p| : (at = p.parent()) {
+                    if (!anchors.may(p)) return;
                     const e = p.element(tree);
                     if (anchors.descendants and e.mark(anchors.bit)) return;
                     e.setMark(anchors.bit);
                 }
             },
-            .child => if (leftmost.parent()) |p| p.element(tree).setMark(anchors.bit),
+            .child => if (leftmost.parent()) |p| {
+                if (anchors.may(p)) p.element(tree).setMark(anchors.bit);
+            },
             .next_sibling => if (leftmost.previous(tree)) |p| p.element(tree).setMark(anchors.bit),
             .later_sibling => {
                 var at = leftmost.previous(tree);
@@ -816,7 +1007,15 @@ const Anchors = struct {
             },
         }
     }
+
+    /// Whether an element may be marked: not a featureless host but for
+    /// its own tree's questions.
+    fn may(anchors: *const Anchors, p: Place) bool {
+        return anchors.host or !(anchors.tree.featureless_host and p.depth == 0 and p.sibling == null);
+    }
 };
+
+const selectors_parse_depth = @import("selectors_parse.zig").max_depth + 1;
 
 // --- the Bloom filter --------------------------------------------------------------
 
@@ -1015,20 +1214,20 @@ const Walk = struct {
             while (depth > doc.depths[k]) {
                 depth -= 1;
                 walk.close(doc, stack[depth]);
-                registry.close(&walk.tree);
+                registry.close(&walk.tree, 0);
             }
             _ = walk.enter(doc, k);
-            if (every_way) enterEveryWay(registry, &walk.tree) else try registry.enter(test_memory, &walk.tree);
+            if (every_way) enterEveryWay(registry, &walk.tree) else try registry.enter(test_memory, &walk.tree, 0);
             stack[depth] = k;
             depth += 1;
         }
         while (depth > 0) {
             depth -= 1;
             walk.close(doc, stack[depth]);
-            registry.close(&walk.tree);
+            registry.close(&walk.tree, 0);
         }
         walk.close(doc, null);
-        registry.close(&walk.tree);
+        registry.close(&walk.tree, 0);
     }
 };
 
@@ -1091,8 +1290,8 @@ fn expectMatches(doc: *Doc, text: []const u8, options: Options, expected: []cons
 fn expectListMatches(doc: *Doc, list: *const SelectorList, text: []const u8, match: MatchContext, expected: []const usize) !void {
     var registry = Registry{};
     defer registry.deinit(test_memory);
-    if (list.parent) |parent| try registry.add(test_memory, parent);
-    try registry.add(test_memory, list);
+    if (list.parent) |parent| try registry.add(test_memory, parent, null);
+    try registry.add(test_memory, list, null);
     doc.clearMarks();
     var walk = Walk{};
     try walk.first(doc, &registry, false);
@@ -1279,7 +1478,7 @@ test "selectors: :has() tries each element once, and marks what every way throug
             defer list.deinit(test_memory);
             var registry = Registry{};
             defer registry.deinit(test_memory);
-            try registry.add(test_memory, &list);
+            try registry.add(test_memory, &list, null);
             var walk = Walk{};
             doc.clearMarks();
             try walk.first(&doc, &registry, true);
@@ -1460,10 +1659,122 @@ test "selectors: pseudo-elements" {
     try expectMatches(&doc, "p", .{ .match = .{ .pseudo = .{ .element = .before } } }, &.{});
     try expectMatches(&doc, "p::after", .{ .match = .{ .pseudo = .{ .element = .before } } }, &.{});
     try expectMatches(&doc, "p::before:hover", .{ .match = .{ .pseudo = .{ .element = .before } } }, &.{});
-    try expectMatches(&doc, "#main::part(x y)", .{ .match = .{ .pseudo = .{ .element = .part, .name = "y z x" } } }, &.{3});
-    try expectMatches(&doc, "#main::part(x w)", .{ .match = .{ .pseudo = .{ .element = .part, .name = "y z x" } } }, &.{});
+    // `::part()` and `::slotted()` ask the cascade for the element they
+    // reach: without, nothing.
+    try expectMatches(&doc, "#main::part(x)", .{}, &.{});
+    try expectMatches(&doc, "*::slotted(*)", .{}, &.{});
     try expectMatches(&doc, ":root::highlight(h)", .{ .match = .{ .pseudo = .{ .element = .highlight, .name = "h" } } }, &.{0});
     try expectMatches(&doc, ":root::view-transition-old(*), :root::view-transition-old(t.c)", .{ .match = .{ .pseudo = .{ .element = .view_transition_old, .name = "t" } } }, &.{0});
+}
+
+/// Whether a selector read from `text` matches `place` in `tree`.
+fn matchesText(text: []const u8, tree: *const Tree, place: Place, context: MatchContext) !bool {
+    var values = try syntax.read(test_memory, text, .{});
+    defer values.deinit(test_memory);
+    var list = (try selectors.parse(test_memory, &values, values.all(), .{})) orelse {
+        std.debug.print("\"{s}\": not read\n", .{text});
+        return error.TestUnexpectedResult;
+    };
+    defer list.deinit(test_memory);
+    return selectors.matches(&list, tree, place, context);
+}
+
+test "selectors: shadow trees (row 19) - the host featureless, :host(), :host-context(), ::slotted(), ::part()" {
+    const big = [_][]const u8{"big"};
+    const dark = [_][]const u8{"dark"};
+    const a = [_][]const u8{"a"};
+    // <div.dark> <x-host.big> [ <slot> <b> ] <p.a></x-host> </div>: the
+    // p assigned to the slot.
+    const outer = Element{ .name = "div", .classes = &dark, .root = true };
+    const host = Element{ .name = "x-host", .classes = &big };
+    const slot = Element{ .name = "slot" };
+    const b = Element{ .name = "b", .index = 2, .count = 2 };
+    const p = Element{ .name = "p", .classes = &a };
+    const none = [_]*const Element{};
+    // The host in its own tree, and the elements above it.
+    const host_open = [_]*const Element{ &outer, &host };
+    const host_before = [_][]const *const Element{ &none, &none };
+    const host_tree = Tree{ .open = &host_open, .before = &host_before };
+    const flat = [_]*const Element{ &outer, &host };
+    const flat_before = [_][]const *const Element{ &none, &none };
+    const about = element_zig.Host{ .tree = &host_tree, .flat = &flat, .none_before = &flat_before };
+    // The shadow tree, its host at the top.
+    const slot_first = [_]*const Element{&slot};
+    const shadow_open = [_]*const Element{ &host, &b };
+    const shadow_before = [_][]const *const Element{ &none, &slot_first };
+    const shadow = Tree{ .open = &shadow_open, .before = &shadow_before, .featureless_host = true, .host = &about };
+    const at_host = Place{ .depth = 0 };
+    const at_b = Place{ .depth = 1 };
+    // The host, featureless.
+    try testing.expect(try matchesText(":host", &shadow, at_host, .{}));
+    try testing.expect(try matchesText(":host(.big)", &shadow, at_host, .{}));
+    try testing.expect(try matchesText(":host(x-host)", &shadow, at_host, .{}));
+    try testing.expect(!try matchesText(":host(.dark)", &shadow, at_host, .{}));
+    try testing.expect(try matchesText(":host-context(.dark)", &shadow, at_host, .{}));
+    try testing.expect(try matchesText(":host-context(.big)", &shadow, at_host, .{}));
+    try testing.expect(!try matchesText(":host-context(.a)", &shadow, at_host, .{}));
+    try testing.expect(try matchesText(":is(:host)", &shadow, at_host, .{}));
+    try testing.expect(try matchesText(":where(:host(.big), .x)", &shadow, at_host, .{}));
+    for ([_][]const u8{ "*", "x-host", ".big", ":host.big", ":host[class]", ":host:is(.big)", ":not(:host)", ":host:not(.x)", "div :host", ":host :host" }) |text| {
+        testing.expect(!try matchesText(text, &shadow, at_host, .{})) catch |err| {
+            std.debug.print("\"{s}\" matched the host\n", .{text});
+            return err;
+        };
+    }
+    // The tree below it.
+    try testing.expect(try matchesText(":host > b", &shadow, at_b, .{}));
+    try testing.expect(try matchesText(":host(.big) b", &shadow, at_b, .{}));
+    try testing.expect(try matchesText(":host-context(div.dark) b", &shadow, at_b, .{}));
+    try testing.expect(try matchesText("slot + b", &shadow, at_b, .{}));
+    try testing.expect(!try matchesText("x-host b", &shadow, at_b, .{}));
+    try testing.expect(!try matchesText(".dark b", &shadow, at_b, .{}));
+    try testing.expect(!try matchesText(":host", &shadow, at_b, .{}));
+    // `:host` in a tree with no host above it matches nothing.
+    try testing.expect(!try matchesText(":host", &host_tree, .{ .depth = 1 }, .{}));
+
+    // The p as the slot's: in its own tree, the host's child.
+    const p_open = [_]*const Element{ &outer, &host, &p };
+    const p_before = [_][]const *const Element{ &none, &none, &none };
+    const p_tree = Tree{ .open = &p_open, .before = &p_before };
+    const to_p = Target{ .tree = &p_tree, .place = .{ .depth = 2 } };
+    const slot_open = [_]*const Element{ &host, &slot };
+    const slot_before = [_][]const *const Element{ &none, &none };
+    const slot_tree = Tree{ .open = &slot_open, .before = &slot_before, .featureless_host = true, .host = &about };
+    const at_slot = Place{ .depth = 1 };
+    const slotted = MatchContext{ .slotted = to_p };
+    try testing.expect(try matchesText("::slotted(p)", &slot_tree, at_slot, slotted));
+    try testing.expect(try matchesText("::slotted(.a)", &slot_tree, at_slot, slotted));
+    try testing.expect(try matchesText("slot::slotted(:first-child)", &slot_tree, at_slot, slotted));
+    try testing.expect(try matchesText(":host(.big) ::slotted(*)", &slot_tree, at_slot, slotted));
+    try testing.expect(try matchesText(":host > slot::slotted(p)", &slot_tree, at_slot, slotted));
+    try testing.expect(try matchesText("::slotted(:not(span))", &slot_tree, at_slot, slotted));
+    try testing.expect(!try matchesText("::slotted(span)", &slot_tree, at_slot, slotted));
+    try testing.expect(!try matchesText("b::slotted(p)", &slot_tree, at_slot, slotted));
+    try testing.expect(!try matchesText("slot", &slot_tree, at_slot, slotted));
+    try testing.expect(!try matchesText("::slotted(p)", &slot_tree, at_slot, .{}));
+    // As the slot's `::before`: the element styled must be named so.
+    var before = slotted;
+    before.pseudo = .{ .element = .before };
+    try testing.expect(try matchesText("::slotted(p)::before", &slot_tree, at_slot, before));
+    try testing.expect(!try matchesText("::slotted(p)", &slot_tree, at_slot, before));
+
+    // The b as a part of the host's tree, named `label` and `x`; seen
+    // from the host's tree, and from its own with `:host::part()`.
+    const names = [_][]const u8{ "label", "x" };
+    const part = MatchContext{ .part = .{ .target = .{ .tree = &shadow, .place = at_b }, .names = &names } };
+    const at_host_outside = Place{ .depth = 1 };
+    try testing.expect(try matchesText("::part(label)", &host_tree, at_host_outside, part));
+    try testing.expect(try matchesText("x-host.big::part(x label)", &host_tree, at_host_outside, part));
+    try testing.expect(try matchesText(".dark > x-host::part(label)", &host_tree, at_host_outside, part));
+    try testing.expect(try matchesText("::part(label):not(:hover)", &host_tree, at_host_outside, part));
+    try testing.expect(!try matchesText("::part(label):hover", &host_tree, at_host_outside, part));
+    try testing.expect(!try matchesText("::part(label y)", &host_tree, at_host_outside, part));
+    try testing.expect(!try matchesText("div::part(label)", &host_tree, at_host_outside, part));
+    try testing.expect(!try matchesText("x-host", &host_tree, at_host_outside, part));
+    try testing.expect(try matchesText(":host::part(label)", &shadow, at_host, part));
+    try testing.expect(try matchesText(":host(.big)::part(x)", &shadow, at_host, part));
+    try testing.expect(!try matchesText("::part(label)", &shadow, at_host, part));
+    try testing.expect(!try matchesText("::part(label)", &host_tree, at_host_outside, .{}));
 }
 
 test "selectors: :has() over two walks" {
@@ -1519,9 +1830,9 @@ test "selectors: questions of several lists" {
 
     var registry = Registry{};
     defer registry.deinit(test_memory);
-    try registry.add(test_memory, &one);
-    try registry.add(test_memory, &two);
-    try registry.add(test_memory, &one);
+    try registry.add(test_memory, &one, null);
+    try registry.add(test_memory, &two, null);
+    try registry.add(test_memory, &one, null);
     try testing.expectEqual(3, registry.bits);
     try testing.expectEqual(1, registry.words());
     try testing.expectEqual(0, registry.baseOf(&one).?);

@@ -43,6 +43,7 @@
 const std = @import("std");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
+const flat = @import("../flat.zig");
 const page_mod = @import("page.zig");
 const scrolling = @import("scrolling.zig");
 const seam = @import("seam.zig");
@@ -166,8 +167,8 @@ const Source = union(enum) { viewport, of: ?*const Node };
 /// the viewport.
 fn outerScroller(page: *Page, node: *const Node) ?*const Node {
     const root = page.root orelse return null;
-    var at = node.parent;
-    while (at) |a| : (at = a.parent) {
+    var at = flat.parentOf(node);
+    while (at) |a| : (at = flat.parentOf(a)) {
         if (a.kind != tree.ELEMENT) continue;
         if (page_mod.scrollerOf(root, a) != null) return a;
     }
@@ -242,7 +243,7 @@ const Declared = struct { node: *const Node, view: bool, k: usize };
 /// The timeline named `name` as `node` finds it.
 fn namedGeometry(page: *Page, node: *const Node, name: []const u8) ?Geometry {
     var at: ?*const Node = node;
-    while (at) |a| : (at = a.parent) {
+    while (at) |a| : (at = flat.parentOf(a)) {
         if (a.kind != tree.ELEMENT) continue;
         const rec = page.records.get(a) orelse continue;
         if (declaredBy(a, rec.style.animations, name)) |d| return geometryOf(page, d);

@@ -82,7 +82,9 @@ const _measures = @import("_measures.zig");
 const heap_mod = @import("heap");
 const _look = @import("_look.zig");
 
-/// The first revisions with what a page takes: css.library's
+/// The first revisions with what a page takes: css.library's shadow
+/// trees of a page's own (`CSSA_Tree`, `css.Element.shadow_tree` and
+/// `slotted`, 1.25), its
 /// `hyphenate-limit-chars` at the end of `css.Text` (1.24), its room for
 /// `0` set upright (`css.FontMetrics.zero_upright`, filled by the font
 /// hook, 1.22), its text of
@@ -100,7 +102,7 @@ const _look = @import("_look.zig");
 /// graphics.library's text read from right to left (0.61), with its
 /// pictures again and again (`TilePixelArray`, 0.60) and its fonts
 /// described by tags (0.59).
-pub const CSS_REVISION = 24;
+pub const CSS_REVISION = 25;
 /// The first css.library that runs animations and transitions: the
 /// cascade reads `css.Element`'s times, and starts transitions.
 pub const TRANSITIONS_REVISION = 17;
@@ -410,6 +412,8 @@ const styler_vtable = seam.Styler.VTable{
     .stylePseudo = stylePseudo,
     .styleOver = styleOver,
     .leave = leave,
+    .enterShadowTree = enterShadowTree,
+    .leaveShadowTree = leaveShadowTree,
     .reset = reset,
     .calc = calc,
     .systemColour = systemColour,
@@ -426,12 +430,16 @@ fn cssOf(context: *anyopaque) *CSSBase {
     return h.cb;
 }
 
-fn parseSheet(context: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+fn parseSheet(context: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, tree: u32) ?*css.Sheet {
     var media_z: [256:0]u8 = undefined;
-    var tags: [4]utility.TagItem = undefined;
+    var tags: [5]utility.TagItem = undefined;
     var n: usize = 0;
     tags[n] = .{ .tag = css.CSSA_Origin, .data = @intFromEnum(origin) };
     n += 1;
+    if (tree != 0) {
+        tags[n] = .{ .tag = css.CSSA_Tree, .data = tree };
+        n += 1;
+    }
     if (address) |a| {
         tags[n] = .{ .tag = css.CSSA_Address, .data = @intFromPtr(a) };
         n += 1;
@@ -509,6 +517,12 @@ fn styleOver(context: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32,
 }
 fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
+}
+fn enterShadowTree(context: *anyopaque, c: *css.Cascade) bool {
+    return cssOf(context).EnterShadowTree(c, null);
+}
+fn leaveShadowTree(context: *anyopaque, c: *css.Cascade) void {
+    cssOf(context).LeaveShadowTree(c);
 }
 fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
     var tags: [11]utility.TagItem = undefined;

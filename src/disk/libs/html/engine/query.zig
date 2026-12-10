@@ -95,7 +95,7 @@ pub fn query(memory: Memory, cascade: anytype, from: *const Node, found: *Found)
                 if (!cascade.mark(&element)) return error.OutOfMemory;
             },
             .leave => cascade.leave(),
-            .text => {},
+            .text, .enter_shadow, .leave_shadow => {},
         };
         cascade.reset();
     }
@@ -147,6 +147,6 @@ pub fn query(memory: Memory, cascade: anytype, from: *const Node, found: *Found)
             depth -= 1;
             if (node == from) return;
         },
-        .text => {},
+        .text, .enter_shadow, .leave_shadow => {},
     };
 }

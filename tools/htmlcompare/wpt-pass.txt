@@ -3580,6 +3580,9 @@ css/compositing/svg/mix-blend-mode-svg-rectangle.html
 css/css-animations/animate-font-size-with-margin-override.html
 css/css-animations/animation-delay-012.html
 css/css-animations/animation-duration-infinite.html
+css/css-animations/animation-name-in-shadow-part-inner-match.html
+css/css-animations/animation-name-in-shadow-part-outer-match.html
+css/css-animations/animation-name-in-shadow-part.html
 css/css-animations/inheritance-pseudo-element.html
 css/css-animations/parsing/animation-name-edge-cases.html
 css/css-animations/svg-transform-animation.html
@@ -8853,6 +8856,23 @@ css/css-scrollbars/scrollbar-color-007.html
 css/css-scrollbars/scrollbar-color-008.html
 css/css-scrollbars/scrollbar-color-012.html
 css/css-scrollbars/transparent-on-root.html
+css/css-shadow/has-slotted-002.html
+css/css-shadow/has-slotted-flattened-002.html
+css/css-shadow/has-slotted-flattened-004.html
+css/css-shadow/has-slotted-functional-002.tentative.html
+css/css-shadow/has-slotted-functional-003.tentative.html
+css/css-shadow/has-slotted-functional-005.tentative.html
+css/css-shadow/has-slotted-functional-flattened-002.tentative.html
+css/css-shadow/has-slotted-functional-flattened-003.tentative.html
+css/css-shadow/has-slotted-functional-flattened-005.tentative.html
+css/css-shadow/host-has-internal-001.html
+css/css-shadow/host-has-internal-002.html
+css/css-shadow/host-has-internal-003.html
+css/css-shadow/host-has-internal-004.html
+css/css-shadow/host-in-document-descendant.html
+css/css-shadow/host-is-006.html
+css/css-shadow/part/exportparts-layered.html
+css/css-shadow/same-rules-bug-2044746.html
 css/css-shapes/shape-functions/polygon-function-rounding-clamp.html
 css/css-shapes/shape-outside/assorted/float-should-push.html
 css/css-shapes/shape-outside/formatting-context/shape-outside-formatting-context.tentative.html
@@ -9799,9 +9819,6 @@ css/css-text/boundary-shaping/boundary-shaping-007.html
 css/css-text/boundary-shaping/boundary-shaping-008.html
 css/css-text/boundary-shaping/boundary-shaping-009.html
 css/css-text/boundary-shaping/boundary-shaping-010.html
-css/css-text/hanging-punctuation/hanging-punctuation-last-rtl.html
-css/css-text/hanging-punctuation/hanging-punctuation-last-whitespace.html
-css/css-text/hanging-punctuation/hanging-punctuation-last.html
 css/css-text/hanging-punctuation/hanging-punctuation-with-bidi.html
 css/css-text/hyphens/hyphenate-character-001.html
 css/css-text/hyphens/hyphenate-character-003.html
@@ -10055,6 +10072,7 @@ css/css-text/line-break/line-break-loose-012.xht
 css/css-text/line-break/line-break-loose-013.xht
 css/css-text/line-break/line-break-loose-014.xht
 css/css-text/line-break/line-break-loose-015.xht
+css/css-text/line-break/line-break-loose-hyphens-002.html
 css/css-text/line-break/line-break-loose-hyphens-003.html
 css/css-text/line-break/line-break-normal-011.xht
 css/css-text/line-break/line-break-normal-012.xht
@@ -10681,6 +10699,7 @@ css/css-text/white-space/white-space-pre-032.html
 css/css-text/white-space/white-space-pre-034.html
 css/css-text/white-space/white-space-pre-035.html
 css/css-text/white-space/white-space-pre-wrap-justify-001.html
+css/css-text/white-space/white-space-pre-wrap-justify-004.html
 css/css-text/white-space/white-space-pre-wrap-justify-005.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-003.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-004.html
@@ -10729,6 +10748,7 @@ css/css-text/word-break/word-break-break-all-019.html
 css/css-text/word-break/word-break-break-all-020.html
 css/css-text/word-break/word-break-break-all-021.html
 css/css-text/word-break/word-break-break-all-022.html
+css/css-text/word-break/word-break-break-all-023.html
 css/css-text/word-break/word-break-break-all-024.html
 css/css-text/word-break/word-break-break-all-025.html
 css/css-text/word-break/word-break-break-all-026.html

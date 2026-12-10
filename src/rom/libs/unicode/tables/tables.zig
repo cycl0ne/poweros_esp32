@@ -63,8 +63,9 @@
 //! font a cluster is drawn in, and the cells it takes in a console.
 //!
 //! Where a line may break is Unicode's line breaking algorithm (UAX #14),
-//! tailored as CSS asks: `lineBreaks` and `nextLineBreak` (`linebreak.zig`,
-//! its classes in `linebreak_table.zig`, the same tool's). Where a word
+//! tailored as CSS asks and as the browsers break lines: `lineBreaks`
+//! and `nextLineBreak` (`linebreak.zig`, its classes in
+//! `linebreak_table.zig`, the same tool's). Where a word
 //! begins and ends is Unicode's word boundaries (UAX #29): `wordBreaks`
 //! and `nextWordBreak` (`wordbreak.zig`, its properties in
 //! `wordbreak_table.zig`). Where either is in a text is
@@ -95,10 +96,15 @@ const wordbreak = @import("wordbreak.zig");
 pub const version = case_table.unicode_version;
 
 /// Where a line may break: `lineBreaks(text, tailoring)` starts a walk,
-/// `nextLineBreak` answers the places one after another (UAX #14,
-/// `linebreak.zig`).
+/// `nextLineBreak` answers the places one after another as the browsers
+/// break lines (UAX #14 as Chrome tailors it, `linebreak.zig`), and
+/// `nextLineBreakBy` by the rules asked for - `.unicode` UAX #14 as it
+/// stands.
 pub const lineBreaks = linebreak.lineBreaks;
 pub const nextLineBreak = linebreak.next;
+pub const nextLineBreakBy = linebreak.nextBy;
+/// Which rules `nextLineBreakBy` breaks by.
+pub const LineRules = linebreak.Rules;
 /// What a character is to the breaking of lines: its class, and whether
 /// it is East Asian.
 pub const lineProperties = linebreak.properties;

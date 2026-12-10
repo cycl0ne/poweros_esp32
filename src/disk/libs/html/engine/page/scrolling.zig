@@ -19,6 +19,7 @@
 const std = @import("std");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
+const flat = @import("../flat.zig");
 const memory_mod = @import("../memory.zig");
 const page_mod = @import("page.zig");
 const box_mod = @import("box.zig");
@@ -98,8 +99,8 @@ pub fn scrollerOf(page: *Page, node: ?*const Node) ?Scroller {
 /// the viewport.
 fn outerScroller(page: *Page, node: *const Node) ?*const Node {
     const root = page.root orelse return null;
-    var at = node.parent;
-    while (at) |a| : (at = a.parent) {
+    var at = flat.parentOf(node);
+    while (at) |a| : (at = flat.parentOf(a)) {
         if (a.kind != tree.ELEMENT) continue;
         if (page_mod.scrollerOf(root, a) != null) return a;
     }

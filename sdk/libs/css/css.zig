@@ -111,6 +111,13 @@ pub const CSSA_MonospaceSize = CSSA_Dummy + 15;
 /// CreateCascadeTagList, ResetCascade: the user prefers less motion
 /// (bool): `prefers-reduced-motion: reduce`. Since 1.17.
 pub const CSSA_ReducedMotion = CSSA_Dummy + 16;
+/// ParseSheetTagList: the shadow tree whose sheet it is (u32), as the
+/// caller numbers its trees from 1 (`Element.shadow_tree`); 0, the
+/// default, the document's. A tree's sheets style its own elements, its
+/// host (`:host`) and what is put in its slots (`::slotted()`), and the
+/// document's none of its elements but those `::part()` names. Since
+/// 1.25.
+pub const CSSA_Tree = CSSA_Dummy + 17;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
 /// page's (the author's).
@@ -223,6 +230,8 @@ pub const ElementState = packed struct(u64) {
     muted: bool = false,
     volume_locked: bool = false,
     defined: bool = true,
+    /// Not read: a shadow host is matched by `:host` as its tree's rules
+    /// see it, from `Element.shadow_tree` and `EnterShadowTree` (1.25).
     host: bool = false,
     _: u26 = 0,
 };
@@ -282,6 +291,13 @@ pub const Element = extern struct {
     /// The element's transitions, as `StartTransitions` leaves them: the
     /// cascade shows each between its two values at `time` (1.17).
     transitions: ?*Transitions = null,
+    /// The shadow tree the element hosts, numbered as its sheets'
+    /// `CSSA_Tree`; 0 for none. Its tree's `:host` rules style it, and
+    /// `EnterShadowTree` with no host style, after it, enters that tree:
+    /// its elements are styled by its sheets alone. 0 enters a tree
+    /// styled by the sheets of the element's own tree, as SVG's `use`
+    /// draws (1.25).
+    shadow_tree: u32 = 0,
 };
 
 /// The transitions an element runs: the values each goes between, and
@@ -307,7 +323,14 @@ pub const ElementFlags = packed struct(u32) {
     /// `@starting-style` rules hold, as they do when an element is first
     /// styled and its transitions are to start from them. Since 1.17.
     starting_style: bool = false,
-    _: u26 = 0,
+    /// A node assigned to a slot (CSS Scoping 1 §3.1): the open element
+    /// it is entered in, inside a shadow tree. The selectors of its
+    /// host's tree see it as the host's child there, `::slotted()` of
+    /// the slot's tree - and of the slots that slot is assigned to -
+    /// styles it too, and it inherits from the slot, the flat tree's
+    /// parent. Since 1.25.
+    slotted: bool = false,
+    _: u25 = 0,
 };
 
 /// The pseudo-elements `StylePseudo` styles: CSSPE_BEFORE and the rest

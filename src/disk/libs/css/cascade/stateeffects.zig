@@ -61,9 +61,17 @@ const CSSBase = _base.CSSBase;
 /// reaches where it is the list's subject, and in `:nth-child(... of S)`
 /// the later siblings too. A compound in `:has()`, in
 /// `:nth-last-child(... of S)`, in `@scope`'s roots and limits or in
-/// `::slotted()` and `::cue()` reaches any element - an element above
-/// the one it matches, or before it, may be styled by it -:
-/// `CSSSE_ANCESTORS` and the rest.
+/// `::cue()` reaches any element - an element above the one it matches,
+/// or before it, may be styled by it -: `CSSSE_ANCESTORS` and the rest.
+///
+/// The rules of every shadow tree are asked (1.25), the element taken to
+/// be in any of them. What stands before `::part()` and `::slotted()` is
+/// of the host or the slot - its states reach what that holds in the
+/// flat tree, `CSSSE_DESCENDANTS`, the parts and the elements put in the
+/// slot -; what follows `::part()` and the compound in `::slotted()` are
+/// of the element they reach, which a state of its own reaches as a
+/// subject's. `:host()`'s compound is of the host, `:host-context()`'s
+/// of the host or an element above it: what that holds too.
 ///
 /// The answer may name more than changes - a rule whose other
 /// conditions do not hold for the element -, never less, for the rules

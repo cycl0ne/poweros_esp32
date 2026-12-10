@@ -40,16 +40,16 @@ const Held = _page.Held;
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
-/// css.library 1.6, diskfont.library 1.17 or graphics.library 0.60.
+/// css.library 1.25, diskfont.library 1.19 or graphics.library 0.61.
 ///
 /// BEHAVIOR:
 /// The page's style sheets are read: the system's - the HTML
 /// standard's rendering rules, and those of quirks mode where the
 /// document is in it -, the user's, and the page's own in the order of
-/// its tree, each `<style>` and each `<link rel="stylesheet">` the hook
-/// fetches, its address read against the page's address and its
-/// `<base>` and kept with it: the pictures the sheet names are read
-/// against it. They are styled and laid out by `LayoutPage`, which may
+/// its tree - its shadow trees' in theirs, since 1.52 -, each `<style>`
+/// and each `<link rel="stylesheet">` the hook fetches, its address
+/// read against the page's address and its `<base>` and kept with it:
+/// the pictures the sheet names are read against it. They are styled and laid out by `LayoutPage`, which may
 /// be called again for another viewport.
 ///
 /// The pictures its `<img>` elements and its backgrounds name are
@@ -80,6 +80,26 @@ const Held = _page.Held;
 /// it was made: its CSS animations begin as their elements are first
 /// styled, its transitions as a style changes, and `AnimatePage` shows
 /// them as the time goes on. Without timer.device it stands still at 0.
+///
+/// Since 1.52 the shadow trees the page gives its elements (`<template
+/// shadowrootmode>`) are laid out, as Chrome lays them out: each in
+/// place of its host's children - the flat tree of CSS Scoping 1 -, a
+/// `<slot>` showing the host's children assigned to it - those whose
+/// `slot` names it, the first slot of a name taking them, white space
+/// too -, else its own, and a host's child assigned to no slot not at
+/// all. Each tree is styled by its own `<style>` and `<link
+/// rel="stylesheet">` sheets (css.library 1.25's `CSSA_Tree`): its
+/// elements by those alone, its host by their `:host` rules and what is
+/// in its slots by their `::slotted()` rules besides the host's tree's,
+/// its `part`s by the outer trees' `::part()` rules; what is in a tree
+/// inherits from where the flat tree puts it. Counters, quotes, the
+/// first line and letter, `:hover`, `:active` and `:focus-within`
+/// follow the flat tree; a host has the focus of an element in its tree
+/// (`:focus`, not `:focus-visible`), Tab goes through each tree in its
+/// host's place and through a slot's elements in the slot's, a host
+/// whose root delegates the focus gives it to its first field; a field
+/// in a tree belongs to a form of that tree alone, and an `id` in one is
+/// no target of the page's address.
 ///
 /// Since 1.51 text whose style asks for it (`hyphens: auto`) is
 /// hyphenated by its language - the `lang` of the nearest element over
