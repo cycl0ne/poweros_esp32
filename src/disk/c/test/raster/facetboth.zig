@@ -356,7 +356,16 @@
 //! terminator, at -O, which Mesa unrolls: one tested on && of a count of
 //! 8, one whose one break is on || of a count of 6, one whose one break
 //! is on a count of 5 alone, and one whose break on a count of 6 comes
-//! after its work (facet 1.299).
+//! after its work (facet 1.299). The merged loops case (since 1.146) is
+//! loops whose break nir_opt_loop merges into the loop's test, at -O: one
+//! whose break on the colour follows a count of 8, one whose first break
+//! is on a count of 5 and the second in an else arm, one of a float count
+//! whose break is on the colour, which the V3D keeps, and one whose break
+//! is on a value made past the test (facet 1.300). The three ways case
+//! (since 1.147) is loops of three and four ways out, two or more of
+//! which have no count, which the V3D keeps, at -O: a count of 8 and two
+//! breaks on the colour, and a count of 6 and three, the last on a sum
+//! (facet 1.301).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -371,7 +380,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.145 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.147 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -4774,6 +4783,99 @@ fn unrolledLoopsFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// What `shipped_merged_loops` computes, for the cores: its loops as
+/// written, each pixel to its own trips (since 1.146).
+fn mergedLoopsOf(c: [4]f32) [4]f32 {
+    var acc = [4]f32{ 0, 0, 0, 0 };
+    var i: i32 = 0;
+    while (i < 8) : (i += 1) {
+        if (acc[0] > c[0]) break;
+        acc[0] += 0.0625;
+    }
+    var j: i32 = 0;
+    while (true) : (j += 1) {
+        if (j >= 5) break;
+        if (!(acc[1] < c[1])) break;
+        acc[1] += 0.125;
+    }
+    var f: f32 = 0;
+    while (f < 1.0) : (f += 0.125) {
+        if (acc[2] > c[2]) break;
+        acc[2] += 0.0625;
+    }
+    var k: i32 = 0;
+    while (k < 4) : (k += 1) {
+        const t = c[3] * @as(f32, @floatFromInt(k + 1));
+        if (t > 0.75) break;
+        acc[3] += t * 0.125;
+    }
+    return acc;
+}
+
+/// `mergedLoopsOf` a pixel at a time, of the colour as it is interpolated
+/// (since 1.146).
+fn mergedLoopsFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var v: [4]shader.Pixels = undefined;
+        inline for (&v, 0..) |*each, c| each.* = planes[1 + c] * over;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |p| {
+            const result = mergedLoopsOf(.{ v[0][p], v[1][p], v[2][p], v[3][p] });
+            inline for (&made, 0..) |*each, c| each.*[p] = result[c];
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// What `shipped_three_ways` computes, for the cores: its loops as
+/// written, each pixel to its own trips (since 1.147).
+fn threeWaysOf(c: [4]f32) [4]f32 {
+    var acc = [4]f32{ 0, 0, 0, 0 };
+    var i: i32 = 0;
+    while (i < 8) : (i += 1) {
+        if (acc[0] > c[0]) break;
+        acc[0] += 0.0625;
+        if (acc[1] > c[1]) break;
+        acc[1] += 0.0625;
+    }
+    var j: i32 = 0;
+    while (j < 6) : (j += 1) {
+        if (acc[2] > c[2]) break;
+        acc[2] += 0.125;
+        if (acc[3] > c[3]) break;
+        acc[3] += 0.0625;
+        if (acc[2] + acc[3] > 1.25) break;
+    }
+    return acc;
+}
+
+/// `threeWaysOf` a pixel at a time, of the colour as it is interpolated
+/// (since 1.147).
+fn threeWaysFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var v: [4]shader.Pixels = undefined;
+        inline for (&v, 0..) |*each, c| each.* = planes[1 + c] * over;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |p| {
+            const result = threeWaysOf(.{ v[0][p], v[1][p], v[2][p], v[3][p] });
+            inline for (&made, 0..) |*each, c| each.*[p] = result[c];
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
 /// of the R32_UINT at set 0, binding 2, each invocation's own texel
 /// changed by eleven atomics in turn, what they hand back mixed into the
@@ -6527,6 +6629,10 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped logical loops", &logicalLoopsFragment, 4),
     // Loops of one terminator, unrolled (since 1.145).
     shader.fragment("shipped unrolled loops", &unrolledLoopsFragment, 4),
+    // Loops whose break is merged into the test (since 1.146).
+    shader.fragment("shipped merged loops", &mergedLoopsFragment, 4),
+    // Loops of three ways out and more, kept (since 1.147).
+    shader.fragment("shipped three ways", &threeWaysFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6908,7 +7014,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_invariant_sums_shared), shader.Spirv.of(&shipped_components_vertex), shader.Spirv.of(&shipped_components),          shader.Spirv.of(&shipped_kept_loops),
     shader.Spirv.of(&shipped_divergent_loops),       shader.Spirv.of(&shipped_nested_loops),      shader.Spirv.of(&shipped_loop_switches),       shader.Spirv.of(&shipped_loop_returns),
     shader.Spirv.of(&shipped_complex_loops),         shader.Spirv.of(&shipped_continues),         shader.Spirv.of(&shipped_kept_continues),      shader.Spirv.of(&shipped_logical_loops),
-    shader.Spirv.of(&shipped_unrolled_loops),
+    shader.Spirv.of(&shipped_unrolled_loops),        shader.Spirv.of(&shipped_merged_loops),      shader.Spirv.of(&shipped_three_ways),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -16251,6 +16357,269 @@ const shipped_unrolled_loops = [_]u32{
     0x0003003E, 0x00000075, 0x00000084, 0x000100FD, 0x000200F8, 0x00000070,
     0x000200F9, 0x00000064, 0x000200F8, 0x00000064, 0x00050080, 0x0000000C,
     0x00000073, 0x0000008F, 0x0000002D, 0x000200F9, 0x00000061, 0x00010038,
+};
+
+/// "shipped merged loops", whose cores' half is `mergedLoopsFragment`:
+/// loops whose break nir_opt_loop merges into the loop's test, as the V3D
+/// runs them since facet 1.300, at -O: complex_unroll_single_terminator's
+/// copies of the three of a count, the merged test kept in each; the one
+/// of a float count kept a loop, of one break (since 1.146).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.300, FacetBoth 1.146: loops whose break nir_opt_loop merges
+/// // into the loop's test: one whose break on the colour follows a count of
+/// // 8, unrolled; one whose first break is on a count of 5 and the second in
+/// // an else arm, unrolled; one of a float count whose break is on the
+/// // colour, kept; one whose break is on a value made past the test,
+/// // unrolled.
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int i = 0; i < 8; i++) {
+///         if (acc.x > c.x)
+///             break;
+///         acc.x += 0.0625;
+///     }
+///     for (int j = 0; ; j++) {
+///         if (j >= 5)
+///             break;
+///         if (acc.y < c.y) {
+///         } else {
+///             break;
+///         }
+///         acc.y += 0.125;
+///     }
+///     for (float f = 0.0; f < 1.0; f += 0.125) {
+///         if (acc.z > c.z)
+///             break;
+///         acc.z += 0.0625;
+///     }
+///     for (int k = 0; k < 4; k++) {
+///         float t = c.w * float(k + 1);
+///         if (t > 0.75)
+///             break;
+///         acc.w += t * 0.125;
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag merged_loops.frag -o merged_loops.spv   # 532 words
+/// spirv-val --target-env vulkan1.0 merged_loops.spv   # no output, and 0
+/// ```
+const shipped_merged_loops = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000009E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000001F, 0x00000083, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000001F, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000083, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000008, 0x00020014, 0x00000017, 0x00040015,
+    0x00000019, 0x00000020, 0x00000000, 0x0004002B, 0x00000019, 0x0000001A,
+    0x00000000, 0x00040020, 0x0000001E, 0x00000001, 0x00000007, 0x0004003B,
+    0x0000001E, 0x0000001F, 0x00000001, 0x00040020, 0x00000020, 0x00000001,
+    0x00000006, 0x0004002B, 0x00000006, 0x00000027, 0x3D800000, 0x0004002B,
+    0x0000000C, 0x0000002D, 0x00000001, 0x0004002B, 0x0000000C, 0x00000035,
+    0x00000005, 0x0004002B, 0x00000019, 0x0000003A, 0x00000001, 0x0004002B,
+    0x00000006, 0x00000044, 0x3E000000, 0x0004002B, 0x00000006, 0x00000052,
+    0x3F800000, 0x0004002B, 0x00000019, 0x00000054, 0x00000002, 0x0004002B,
+    0x0000000C, 0x0000006A, 0x00000004, 0x0004002B, 0x00000019, 0x0000006D,
+    0x00000003, 0x0004002B, 0x00000006, 0x00000075, 0x3F400000, 0x00040020,
+    0x00000082, 0x00000003, 0x00000007, 0x0004003B, 0x00000082, 0x00000083,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x000200F9, 0x00000010, 0x000200F8, 0x00000010,
+    0x000700F5, 0x00000007, 0x00000095, 0x0000000B, 0x00000005, 0x00000088,
+    0x00000013, 0x000700F5, 0x0000000C, 0x00000094, 0x0000000F, 0x00000005,
+    0x0000002E, 0x00000013, 0x000500B1, 0x00000017, 0x00000018, 0x00000094,
+    0x00000016, 0x000400F6, 0x00000012, 0x00000013, 0x00000000, 0x000400FA,
+    0x00000018, 0x00000011, 0x00000012, 0x000200F8, 0x00000011, 0x00050051,
+    0x00000006, 0x0000001D, 0x00000095, 0x00000000, 0x00050041, 0x00000020,
+    0x00000021, 0x0000001F, 0x0000001A, 0x0004003D, 0x00000006, 0x00000022,
+    0x00000021, 0x000500BA, 0x00000017, 0x00000023, 0x0000001D, 0x00000022,
+    0x000300F7, 0x00000025, 0x00000000, 0x000400FA, 0x00000023, 0x00000024,
+    0x00000025, 0x000200F8, 0x00000024, 0x000200F9, 0x00000012, 0x000200F8,
+    0x00000025, 0x00050081, 0x00000006, 0x0000002A, 0x0000001D, 0x00000027,
+    0x00060052, 0x00000007, 0x00000088, 0x0000002A, 0x00000095, 0x00000000,
+    0x000200F9, 0x00000013, 0x000200F8, 0x00000013, 0x00050080, 0x0000000C,
+    0x0000002E, 0x00000094, 0x0000002D, 0x000200F9, 0x00000010, 0x000200F8,
+    0x00000012, 0x000200F9, 0x00000030, 0x000200F8, 0x00000030, 0x000700F5,
+    0x00000007, 0x00000097, 0x00000095, 0x00000012, 0x0000008C, 0x00000033,
+    0x000700F5, 0x0000000C, 0x00000096, 0x0000000F, 0x00000012, 0x0000004A,
+    0x00000033, 0x000400F6, 0x00000032, 0x00000033, 0x00000000, 0x000200F9,
+    0x00000031, 0x000200F8, 0x00000031, 0x000500AF, 0x00000017, 0x00000036,
+    0x00000096, 0x00000035, 0x000300F7, 0x00000038, 0x00000000, 0x000400FA,
+    0x00000036, 0x00000037, 0x00000038, 0x000200F8, 0x00000037, 0x000200F9,
+    0x00000032, 0x000200F8, 0x00000038, 0x00050051, 0x00000006, 0x0000003C,
+    0x00000097, 0x00000001, 0x00050041, 0x00000020, 0x0000003D, 0x0000001F,
+    0x0000003A, 0x0004003D, 0x00000006, 0x0000003E, 0x0000003D, 0x000500B8,
+    0x00000017, 0x0000003F, 0x0000003C, 0x0000003E, 0x000300F7, 0x00000040,
+    0x00000000, 0x000400FA, 0x0000003F, 0x00000040, 0x00000042, 0x000200F8,
+    0x00000040, 0x00050081, 0x00000006, 0x00000047, 0x0000003C, 0x00000044,
+    0x00060052, 0x00000007, 0x0000008C, 0x00000047, 0x00000097, 0x00000001,
+    0x000200F9, 0x00000033, 0x000200F8, 0x00000042, 0x000200F9, 0x00000032,
+    0x000200F8, 0x00000033, 0x00050080, 0x0000000C, 0x0000004A, 0x00000096,
+    0x0000002D, 0x000200F9, 0x00000030, 0x000200F8, 0x00000032, 0x000200F9,
+    0x0000004C, 0x000200F8, 0x0000004C, 0x000700F5, 0x00000007, 0x0000009A,
+    0x00000097, 0x00000032, 0x00000090, 0x0000004F, 0x000700F5, 0x00000006,
+    0x00000099, 0x0000000A, 0x00000032, 0x00000062, 0x0000004F, 0x000500B8,
+    0x00000017, 0x00000053, 0x00000099, 0x00000052, 0x000400F6, 0x0000004E,
+    0x0000004F, 0x00000000, 0x000400FA, 0x00000053, 0x0000004D, 0x0000004E,
+    0x000200F8, 0x0000004D, 0x00050051, 0x00000006, 0x00000056, 0x0000009A,
+    0x00000002, 0x00050041, 0x00000020, 0x00000057, 0x0000001F, 0x00000054,
+    0x0004003D, 0x00000006, 0x00000058, 0x00000057, 0x000500BA, 0x00000017,
+    0x00000059, 0x00000056, 0x00000058, 0x000300F7, 0x0000005B, 0x00000000,
+    0x000400FA, 0x00000059, 0x0000005A, 0x0000005B, 0x000200F8, 0x0000005A,
+    0x000200F9, 0x0000004E, 0x000200F8, 0x0000005B, 0x00050081, 0x00000006,
+    0x0000005F, 0x00000056, 0x00000027, 0x00060052, 0x00000007, 0x00000090,
+    0x0000005F, 0x0000009A, 0x00000002, 0x000200F9, 0x0000004F, 0x000200F8,
+    0x0000004F, 0x00050081, 0x00000006, 0x00000062, 0x00000099, 0x00000044,
+    0x000200F9, 0x0000004C, 0x000200F8, 0x0000004E, 0x000200F9, 0x00000064,
+    0x000200F8, 0x00000064, 0x000700F5, 0x00000007, 0x0000009D, 0x0000009A,
+    0x0000004E, 0x00000093, 0x00000067, 0x000700F5, 0x0000000C, 0x0000009C,
+    0x0000000F, 0x0000004E, 0x00000071, 0x00000067, 0x000500B1, 0x00000017,
+    0x0000006B, 0x0000009C, 0x0000006A, 0x000400F6, 0x00000066, 0x00000067,
+    0x00000000, 0x000400FA, 0x0000006B, 0x00000065, 0x00000066, 0x000200F8,
+    0x00000065, 0x00050041, 0x00000020, 0x0000006E, 0x0000001F, 0x0000006D,
+    0x0004003D, 0x00000006, 0x0000006F, 0x0000006E, 0x00050080, 0x0000000C,
+    0x00000071, 0x0000009C, 0x0000002D, 0x0004006F, 0x00000006, 0x00000072,
+    0x00000071, 0x00050085, 0x00000006, 0x00000073, 0x0000006F, 0x00000072,
+    0x000500BA, 0x00000017, 0x00000076, 0x00000073, 0x00000075, 0x000300F7,
+    0x00000078, 0x00000000, 0x000400FA, 0x00000076, 0x00000077, 0x00000078,
+    0x000200F8, 0x00000077, 0x000200F9, 0x00000066, 0x000200F8, 0x00000078,
+    0x00050085, 0x00000006, 0x0000007B, 0x00000073, 0x00000044, 0x00050051,
+    0x00000006, 0x0000007D, 0x0000009D, 0x00000003, 0x00050081, 0x00000006,
+    0x0000007E, 0x0000007D, 0x0000007B, 0x00060052, 0x00000007, 0x00000093,
+    0x0000007E, 0x0000009D, 0x00000003, 0x000200F9, 0x00000067, 0x000200F8,
+    0x00000067, 0x000200F9, 0x00000064, 0x000200F8, 0x00000066, 0x0003003E,
+    0x00000083, 0x0000009D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped three ways", whose cores' half is `threeWaysFragment`: loops
+/// of three and four ways out, two or more of which find_trip_count finds
+/// no count of, which the V3D keeps since facet 1.301, at -O, each break
+/// one of the kept loop's (since 1.147).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.301, FacetBoth 1.147: loops of three ways out or more, two of
+/// // which have no count, which the V3D keeps: a count of 8 and two breaks
+/// // on the colour; a count of 6 and three breaks, the last on a sum.
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int i = 0; i < 8; i++) {
+///         if (acc.x > c.x)
+///             break;
+///         acc.x += 0.0625;
+///         if (acc.y > c.y)
+///             break;
+///         acc.y += 0.0625;
+///     }
+///     for (int j = 0; j < 6; j++) {
+///         if (acc.z > c.z)
+///             break;
+///         acc.z += 0.125;
+///         if (acc.w > c.w)
+///             break;
+///         acc.w += 0.0625;
+///         if (acc.z + acc.w > 1.25)
+///             break;
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag three_ways_loops.frag -o three_ways_loops.spv   # 459 words
+/// spirv-val --target-env vulkan1.0 three_ways_loops.spv   # no output, and 0
+/// ```
+const shipped_three_ways = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000090, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000001F, 0x0000006D, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000001F, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000006D, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0004002B,
+    0x0000000C, 0x00000016, 0x00000008, 0x00020014, 0x00000017, 0x00040015,
+    0x00000019, 0x00000020, 0x00000000, 0x0004002B, 0x00000019, 0x0000001A,
+    0x00000000, 0x00040020, 0x0000001E, 0x00000001, 0x00000007, 0x0004003B,
+    0x0000001E, 0x0000001F, 0x00000001, 0x00040020, 0x00000020, 0x00000001,
+    0x00000006, 0x0004002B, 0x00000006, 0x00000027, 0x3D800000, 0x0004002B,
+    0x00000019, 0x0000002C, 0x00000001, 0x0004002B, 0x0000000C, 0x0000003A,
+    0x00000001, 0x0004002B, 0x0000000C, 0x00000043, 0x00000006, 0x0004002B,
+    0x00000019, 0x00000045, 0x00000002, 0x0004002B, 0x00000006, 0x0000004E,
+    0x3E000000, 0x0004002B, 0x00000019, 0x00000053, 0x00000003, 0x0004002B,
+    0x00000006, 0x00000065, 0x3FA00000, 0x00040020, 0x0000006C, 0x00000003,
+    0x00000007, 0x0004003B, 0x0000006C, 0x0000006D, 0x00000003, 0x0004002B,
+    0x00000006, 0x0000008E, 0x3E400000, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x000200F9, 0x00000010,
+    0x000200F8, 0x00000010, 0x000700F5, 0x00000007, 0x00000082, 0x0000000B,
+    0x00000005, 0x00000076, 0x00000013, 0x000700F5, 0x0000000C, 0x00000081,
+    0x0000000F, 0x00000005, 0x0000003B, 0x00000013, 0x000500B1, 0x00000017,
+    0x00000018, 0x00000081, 0x00000016, 0x000400F6, 0x00000012, 0x00000013,
+    0x00000000, 0x000400FA, 0x00000018, 0x00000011, 0x00000012, 0x000200F8,
+    0x00000011, 0x00050051, 0x00000006, 0x0000001D, 0x00000082, 0x00000000,
+    0x00050041, 0x00000020, 0x00000021, 0x0000001F, 0x0000001A, 0x0004003D,
+    0x00000006, 0x00000022, 0x00000021, 0x000500BA, 0x00000017, 0x00000023,
+    0x0000001D, 0x00000022, 0x000300F7, 0x00000025, 0x00000000, 0x000400FA,
+    0x00000023, 0x00000024, 0x00000025, 0x000200F8, 0x00000024, 0x000200F9,
+    0x00000012, 0x000200F8, 0x00000025, 0x00050081, 0x00000006, 0x0000002A,
+    0x0000001D, 0x00000027, 0x00060052, 0x00000007, 0x00000072, 0x0000002A,
+    0x00000082, 0x00000000, 0x00050051, 0x00000006, 0x0000002E, 0x00000082,
+    0x00000001, 0x00050041, 0x00000020, 0x0000002F, 0x0000001F, 0x0000002C,
+    0x0004003D, 0x00000006, 0x00000030, 0x0000002F, 0x000500BA, 0x00000017,
+    0x00000031, 0x0000002E, 0x00000030, 0x000300F7, 0x00000033, 0x00000000,
+    0x000400FA, 0x00000031, 0x00000032, 0x00000033, 0x000200F8, 0x00000032,
+    0x000200F9, 0x00000012, 0x000200F8, 0x00000033, 0x00050081, 0x00000006,
+    0x00000037, 0x0000002E, 0x00000027, 0x00060052, 0x00000007, 0x00000076,
+    0x00000037, 0x00000072, 0x00000001, 0x000200F9, 0x00000013, 0x000200F8,
+    0x00000013, 0x00050080, 0x0000000C, 0x0000003B, 0x00000081, 0x0000003A,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000012, 0x000900F5, 0x00000007,
+    0x00000085, 0x00000082, 0x00000010, 0x00000082, 0x00000024, 0x00000072,
+    0x00000032, 0x000200F9, 0x0000003D, 0x000200F8, 0x0000003D, 0x000700F5,
+    0x00000007, 0x00000084, 0x00000085, 0x00000012, 0x0000007E, 0x00000040,
+    0x000700F5, 0x0000000C, 0x00000083, 0x0000000F, 0x00000012, 0x0000006B,
+    0x00000040, 0x000500B1, 0x00000017, 0x00000044, 0x00000083, 0x00000043,
+    0x000400F6, 0x0000003F, 0x00000040, 0x00000000, 0x000400FA, 0x00000044,
+    0x0000003E, 0x0000003F, 0x000200F8, 0x0000003E, 0x00050051, 0x00000006,
+    0x00000047, 0x00000084, 0x00000002, 0x00050041, 0x00000020, 0x00000048,
+    0x0000001F, 0x00000045, 0x0004003D, 0x00000006, 0x00000049, 0x00000048,
+    0x000500BA, 0x00000017, 0x0000004A, 0x00000047, 0x00000049, 0x000300F7,
+    0x0000004C, 0x00000000, 0x000400FA, 0x0000004A, 0x0000004B, 0x0000004C,
+    0x000200F8, 0x0000004B, 0x000200F9, 0x0000003F, 0x000200F8, 0x0000004C,
+    0x00050081, 0x00000006, 0x00000051, 0x00000047, 0x0000004E, 0x00060052,
+    0x00000007, 0x0000007A, 0x00000051, 0x00000084, 0x00000002, 0x00050051,
+    0x00000006, 0x00000055, 0x00000084, 0x00000003, 0x00050041, 0x00000020,
+    0x00000056, 0x0000001F, 0x00000053, 0x0004003D, 0x00000006, 0x00000057,
+    0x00000056, 0x000500BA, 0x00000017, 0x00000058, 0x00000055, 0x00000057,
+    0x000300F7, 0x0000005A, 0x00000000, 0x000400FA, 0x00000058, 0x00000059,
+    0x0000005A, 0x000200F8, 0x00000059, 0x000200F9, 0x0000003F, 0x000200F8,
+    0x0000005A, 0x00050081, 0x00000006, 0x0000005E, 0x00000055, 0x00000027,
+    0x00060052, 0x00000007, 0x0000007E, 0x0000005E, 0x0000007A, 0x00000003,
+    0x00050081, 0x00000006, 0x0000008F, 0x00000047, 0x00000055, 0x00050081,
+    0x00000006, 0x00000064, 0x0000008E, 0x0000008F, 0x000500BA, 0x00000017,
+    0x00000066, 0x00000064, 0x00000065, 0x000300F7, 0x00000068, 0x00000000,
+    0x000400FA, 0x00000066, 0x00000067, 0x00000068, 0x000200F8, 0x00000067,
+    0x000200F9, 0x0000003F, 0x000200F8, 0x00000068, 0x000200F9, 0x00000040,
+    0x000200F8, 0x00000040, 0x00050080, 0x0000000C, 0x0000006B, 0x00000083,
+    0x0000003A, 0x000200F9, 0x0000003D, 0x000200F8, 0x0000003F, 0x000B00F5,
+    0x00000007, 0x00000086, 0x00000084, 0x0000003D, 0x00000084, 0x0000004B,
+    0x0000007A, 0x00000059, 0x0000007E, 0x00000067, 0x0003003E, 0x0000006D,
+    0x00000086, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -30019,6 +30388,22 @@ const Cases = struct {
         side.draw(clockwise_at, 6);
         side.end();
     }
+    /// The shipped merged loops: both triangles, each pixel to its own
+    /// trips (since 1.146).
+    fn mergedLoops(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped merged loops" });
+        side.draw(clockwise_at, 6);
+        side.end();
+    }
+    /// The shipped three ways: both triangles, each pixel to its own trips
+    /// (since 1.147).
+    fn threeWays(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped three ways" });
+        side.draw(clockwise_at, 6);
+        side.end();
+    }
     /// The vertices' colour times a pushed float, plus a pushed colour.
     fn tinted(side: *Side) Failure!void {
         side.begin(.{});
@@ -31379,6 +31764,11 @@ const cases = [_]Case{
     // 1.145: loops of one terminator, which Mesa unrolls, since facet
     // 1.299.
     .{ .name = "shipped unrolled loops: one tested on && of a count of 8, one whose one break is on || of a count of 6, one whose one break is on a count of 5, and one whose break comes after its work", .run = &Cases.unrolledLoops },
+    // 1.146: loops whose break is merged into the test, since facet
+    // 1.300.
+    .{ .name = "shipped merged loops: a break on the colour past a count of 8, a break on a count of 5 and one in an else arm, a float count's break on the colour, and a break on a value made past the test", .run = &Cases.mergedLoops },
+    // 1.147: loops of three and four ways out, kept since facet 1.301.
+    .{ .name = "shipped three ways: a count of 8 and two breaks on the colour, and a count of 6 and three, the last on a sum", .run = &Cases.threeWays },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
