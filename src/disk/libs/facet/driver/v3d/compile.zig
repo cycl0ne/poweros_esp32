@@ -2942,6 +2942,9 @@ pub const Work = struct {
     complex: Complex = .{},
     unrolled: ComplexTrips = .{},
     complex_costly: u32 = 0,
+    /// A terminator of a loop `planLoop` found process_loops deletes,
+    /// which `readUnrolled` takes out of the words (since 1.302).
+    deleting: Deleting = .{},
 
     pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler, texel_pointer };
 
@@ -3129,6 +3132,9 @@ pub fn compileVir(work: *Work, words: []const u32, specialization: Specializatio
 /// read again without it unrolled (since 1.296), from the module's
 /// (since 1.297). Each loop is unrolled once, of
 /// `ComplexTrips.most_complex` at most.
+/// The most terminators `readUnrolled` deletes in a module (since 1.302).
+const most_deletions = 64;
+
 fn readUnrolled(work: *Work, inlined_words: []const u32, allocator: std.mem.Allocator, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) (Error || std.mem.Allocator.Error)!void {
     // nir_opt_loop's opt_loop_merge_terminators, which v3d_optimize_nir
     // runs before any loop is unrolled (`merge_terminators`; since 1.300).
@@ -3137,11 +3143,19 @@ fn readUnrolled(work: *Work, inlined_words: []const u32, allocator: std.mem.Allo
     var found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
     var unrolled: ComplexTrips = .{};
     var kept: CostlyLoops = .{};
+    // Each deletion takes a terminator out: as many as the module has at
+    // most (since 1.302).
+    var deletions: u32 = 0;
     while (true) {
         readStage(work, words, specialization, stage, key, tiles, robust, found, unrolled, kept) catch |err| {
             if (err != Error.Branches) return err;
             const complex = work.complex;
-            if (work.complex_costly != 0 and kept.add(work.complex_costly)) {
+            const deleting = work.deleting;
+            if (deleting.label != 0 and deletions < most_deletions) {
+                // A terminator process_loops deletes (since 1.302).
+                words = merge_terminators.deleted(words, allocator, deleting.header, deleting.merge, deleting.label) catch |failed| return if (failed == error.OutOfMemory) error.OutOfMemory else err;
+                deletions += 1;
+            } else if (work.complex_costly != 0 and kept.add(work.complex_costly)) {
                 // Kept: the words again, the module's, every unroll
                 // undone. The walk unrolls each loop again but that one;
                 // a loop it is in, which has a loop nested in it now,
@@ -5076,12 +5090,16 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     // unrolled (process_loops, nir_opt_loop_unroll.c:
                     // 1108-1157). Kept where `keptPlanOf` keeps it, else
                     // refused (since 1.297, found by review).
-                    if (loop.complex and !loop.in_words) {
+                    if ((loop.complex or loop.deletes != 0) and !loop.in_words) {
                         for (loops[1..loop_depth]) |outer| {
-                            if (outer.active and !outer.kept) loop.complex = false;
+                            if (outer.active and !outer.kept) {
+                                loop.complex = false;
+                                loop.deletes = 0;
+                            }
                         }
                     }
                     if (loop.complex) work.complex = .{ .header = label, .runs = loop.continues, .force = loop.force, .kind = loop.unroll_kind, .trips = loop.trips };
+                    if (loop.deletes != 0) work.deleting = .{ .header = label, .merge = loop.merge, .label = loop.deletes };
                     return err;
                 };
                 loop.active = true;
@@ -6694,6 +6712,11 @@ const Loop = struct {
     /// process_loops unrolls first (since 1.296).
     complex: bool = false,
     complex_waits: bool = false,
+    /// `planLoop` found it a loop of two terminators of a known trip
+    /// count, of which process_loops deletes the one that is not the
+    /// limiting one: the label of the block its branch is in, which
+    /// `readUnrolled` takes it out of the words at (since 1.302).
+    deletes: u32 = 0,
     /// Unrolled with its one terminator kept in each copy, the header's
     /// test or a break of a loop of no test (`unroll.Kind`; since 1.299).
     unroll_kind: unroll.Kind = .complex,
@@ -7683,7 +7706,7 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     const Phi = struct { id: u16, values: [2]u16, parents: [2]u32 };
     var phis: [most_settled]Phi = undefined;
     var phi_count: u32 = 0;
-    const Leaving = struct { condition: u16, yes: u32, no: u32, order: u16 };
+    const Leaving = struct { condition: u16, yes: u32, no: u32, order: u16, label: u32 };
     var leaving: ?Leaving = null;
     var back_edges: u32 = 0;
     var back_from: u32 = 0;
@@ -7707,6 +7730,16 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     var top_no: u32 = 0;
     var top_merge: u32 = 0;
     var second_invert: ?bool = null;
+    // The blocks the selection's branch is in, and the second's: where
+    // process_loops would delete it (since 1.302).
+    var top_label: u32 = 0;
+    var second_label: u32 = 0;
+    // The terminators past the second, each an if of a break at the top
+    // level: its condition, its block and its way (since 1.302; refused
+    // before, a loop of three ways out or more `keptPlanOf` keeps where
+    // `loopScan` does).
+    var more: [most_more]MoreWay = undefined;
+    var more_count: u32 = 0;
     var shorts: Shorts = .{};
     // The selections at the top level, and how many of them come ahead
     // of the loop's terminator: the peel asks for that to be its first
@@ -7808,6 +7841,7 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     if (operands.len < 3) return Error.Body;
                     if (open == 1) {
                         top_condition = try idOf(operands[0]);
+                        top_label = label;
                         top_yes = operands[1];
                         top_no = operands[2];
                         top_merge = merges[0];
@@ -7821,9 +7855,17 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     }
                     for (operands[1..3], 0..) |to, way| {
                         if (to == loop.merge) {
-                            if (open != 1 or second != null or in_inner) return Error.Branches;
+                            if (open != 1 or in_inner) return Error.Branches;
+                            const invert_way: ?bool = if (way == 0) false else if (operands[1] == top_merge) true else null;
+                            if (second != null) {
+                                if (more_count == most_more) return Error.Branches;
+                                more[more_count] = .{ .condition = top_condition, .label = top_label, .invert = invert_way };
+                                more_count += 1;
+                                continue;
+                            }
                             second = top_condition;
-                            second_invert = if (way == 0) false else if (operands[1] == top_merge) true else null;
+                            second_label = top_label;
+                            second_invert = invert_way;
                             ahead = top_selections -| 1;
                             continue;
                         }
@@ -7845,7 +7887,7 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                 const yes = operands[1];
                 const no = operands[2];
                 if (yes == no or (yes != loop.merge and no != loop.merge)) return Error.Branches;
-                leaving = .{ .condition = try idOf(operands[0]), .yes = yes, .no = no, .order = place };
+                leaving = .{ .condition = try idOf(operands[0]), .yes = yes, .no = no, .order = place, .label = label };
                 if ((if (yes == loop.merge) no else yes) == loop.header) {
                     back_edges += 1;
                     back_from = label;
@@ -7862,9 +7904,17 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                 } else if (to == loop.merge) {
                     // The end of an arm of a selection at the top level
                     // (since 1.296).
-                    if (open != 1 or second != null or in_inner) return Error.Branches;
+                    if (open != 1 or in_inner) return Error.Branches;
+                    const invert_way: ?bool = if (label == top_yes) false else if (label == top_no and top_yes == top_merge) true else null;
+                    if (second != null) {
+                        if (more_count == most_more) return Error.Branches;
+                        more[more_count] = .{ .condition = top_condition, .label = top_label, .invert = invert_way };
+                        more_count += 1;
+                        continue;
+                    }
                     second = top_condition;
-                    second_invert = if (label == top_yes) false else if (label == top_no and top_yes == top_merge) true else null;
+                    second_label = top_label;
+                    second_invert = invert_way;
                     ahead = top_selections -| 1;
                 } else if (to == continue_target and open != 0 and merges[open - 1] != continue_target) {
                     return Error.Branches;
@@ -8071,6 +8121,7 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // it. A test whose other way is back to the header is a do-while
     // loop's.
     if (leaving == null or logicalOf(defined, &shorts, at) != null) {
+        if (more_count > 0) return Error.Branches;
         const used = shortsOf(defined, &shorts, at, 16);
         // A short circuit of the condition nir_opt_peephole_select may
         // not flatten: the terminator's condition a phi, of no trip
@@ -8143,30 +8194,60 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     const test_of = Test{ .cmp = shape.cmp, .limit = limit, .limit_rhs = limit_rhs, .invert = invert, .on_def = true };
     // The second terminator's test: one of a phi is no trivial loop if,
     // and the loop complex (find_loop_terminators, nir_loop_analyze.c:
-    // 369-372); one of an induction variable and a constant has a trip
-    // count of its own, which find_trip_count counts (:1141-1366), the
-    // loop simple_unroll's with the if in each copy: refused. A
-    // variable's is a phi where the loop stores into it, as
-    // nir_lower_vars_to_ssa leaves it, and the value it came in with
-    // where it does not (since 1.296).
+    // 369-372): refused. A variable's is a phi where the loop stores into
+    // it, as nir_lower_vars_to_ssa leaves it, and the value it came in
+    // with where it does not (since 1.296). One of an induction variable
+    // and a constant has a trip count of its own, which find_trip_count
+    // counts as the test's (:1141-1366): `way_trips` (since 1.302;
+    // refused before).
+    var ways: [1 + most_more]MoreWay = undefined;
+    var way_trips: [1 + most_more]?u32 = @splat(null);
+    var way_count: u32 = 0;
+    var ways_in_words = true;
     if (second) |condition| {
-        var at_second = resolved(defined, condition);
-        if (at_second & local_bit == 0 and defined[at_second].op == .logical_not) at_second = resolved(defined, defined[at_second].a);
+        ways[0] = .{ .condition = condition, .label = second_label, .invert = second_invert };
+        @memcpy(ways[1 .. 1 + more_count], more[0..more_count]);
+        way_count = 1 + more_count;
+    }
+    for (ways[0..way_count], way_trips[0..way_count]) |way, *trips_of| {
+        var at_second = resolved(defined, way.condition);
+        var second_flip = false;
+        if (at_second & local_bit == 0 and defined[at_second].op == .logical_not) {
+            at_second = resolved(defined, defined[at_second].a);
+            second_flip = true;
+        }
         if (at_second & local_bit != 0) {
             const local = at_second & ~local_bit;
             if (stored[local] != 0 or in_arm[local] or inner_stored[local]) return Error.Branches;
         } else if (defined[at_second].op == .phi) {
             return Error.Branches;
-        } else if (comparedOf(defined[at_second].op) != null) {
+        } else if (comparedOf(defined[at_second].op)) |second_shape| {
             const both = [2]u16{ defined[at_second].a, defined[at_second].b };
-            for (both, 0..) |side, k| {
+            const counted = for (both, 0..) |side, k| {
                 if (side == 0 or both[1 - k] == 0) continue;
                 const value = resolved(defined, side);
                 const other = resolved(defined, both[1 - k]);
-                const counted = for (candidates[0..count]) |candidate| {
+                const induction_side = for (candidates[0..count]) |candidate| {
                     if (candidate.induction != null and (value == candidate.basis or value == candidate.back)) break true;
                 } else false;
-                if (counted and other & local_bit == 0 and defined[other].op == .nop and constantBits(work, other) != null) return Error.Branches;
+                if (induction_side and other & local_bit == 0 and defined[other].op == .nop and constantBits(work, other) != null) break true;
+            } else false;
+            if (counted) {
+                // Its count as the test's: the comparison read where the
+                // if is, of the way it breaks (continue_from_then,
+                // :1165), an inot unwrapped (:1193-1197), the left side
+                // first (get_induction_and_limit_vars, :1050-1077). Not
+                // of a loop in it, nor of a break in an else arm after
+                // a then arm of its own.
+                const comparison2 = defined[at_second];
+                if (!comparison2.top or loop.has_inner) return Error.Branches;
+                var invert2 = (way.invert orelse return Error.Branches) != second_flip;
+                if (second_shape.negate) invert2 = !invert2;
+                const picked = pickedOf(defined, candidates[0..count], comparison2, second_shape) orelse return Error.Branches;
+                const limit2 = constantLimit(work, defined, picked) orelse return Error.Branches;
+                const test2 = Test{ .cmp = picked.cmp, .limit = limit2, .limit_rhs = picked.limit_rhs, .invert = invert2, .on_def = picked.ind.on_def };
+                trips_of.* = tripCount(test2, candidates[picked.ind.candidate].induction.?) orelse return Error.Branches;
+                if (!isConstant(work, sideOf(defined, picked.limit)) or !candidates[picked.ind.candidate].init_in_words) ways_in_words = false;
             }
         }
     }
@@ -8184,6 +8265,45 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
         }
         loop.trips = tripCount(test_of, induction) orelse return Error.Branches;
         loop.continues = loop.trips + 1;
+        if (way_count > 0) {
+            // Terminators of a known trip count, the breaks in the order
+            // of the body and the test the peel has made the last: the
+            // limiting one is the one of fewest trips, of as many the
+            // first in the list (find_trip_count, nir_loop_analyze.c:
+            // 1352-1359). process_loops deletes each other one of a known
+            // count whose arm that goes on is empty (nir_opt_loop_unroll.c:
+            // 1026-1058). One another of a known count limits as much,
+            // ahead of it, is not the limiting one whatever the rest are,
+            // which of no count limit none, and of a count not exact only
+            // where a logical operation of comparisons is the condition
+            // (`MoreWay`). The words are read again without it, the first
+            // such, and so on; two terminators of a known count, one
+            // left, are simple_unroll's (:1119-1121), one and one of no
+            // count complex_unroll's (:1123-1149). Of three or more where
+            // none is deleted, the count is exact for one at most, and
+            // process_loops unrolls none of them (:1117-1157): one over
+            // the limits is kept as any loop over them is (`Loop.over`),
+            // and any other kept where `loopScan` keeps it, else refused
+            // where `readUnrolled` unrolls it, `unroll` taking one break
+            // in the body at most (since 1.302). Not where a count is one
+            // the walk worked out from a trip of a loop around it that it
+            // unrolls, as complex_unroll's is not.
+            way_trips[way_count] = loop.trips;
+            const list = way_trips[0 .. way_count + 1];
+            const beaten: ?usize = for (list, 0..) |maybe, t| {
+                const trips_t = maybe orelse continue;
+                for (list, 0..) |other, e| {
+                    const trips_e = other orelse continue;
+                    if (e != t and (trips_e < trips_t or (trips_e == trips_t and e < t))) break;
+                } else continue;
+                break t;
+            } else null;
+            if (beaten) |t| {
+                loop.in_words = loop.in_words and ways_in_words;
+                loop.deletes = if (t == way_count) test_branch.label else ways[t].label;
+                return Error.Branches;
+            }
+        }
     } else if (second != null) {
         // A do-while loop's or one of no peel: which terminator is the
         // second turns on what nir_opt_loop peels, not done here.
@@ -8290,7 +8410,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
         // one it would unroll, or whose count waits on a loop in it; one
         // of no count is kept whatever is in it (since 1.293).
         const counted = if (planLoop(work, words, &trial, plan.continue_target, entry)) |_| true else |err| if (err != Error.Branches) return null else false;
-        if (!counted and trial.peels) return null;
+        if (!counted and (trial.peels or trial.deletes != 0)) return null;
         uncounted_test = trial.uncounted_test;
         const waits = if (counted) trial.trips > 1 else trial.inner_steps or trial.complex_waits;
         if (trial.has_inner and !work.unroll_nested.has(header) and waits) {
@@ -9168,6 +9288,24 @@ const CostlyLoops = struct {
 /// unrolled, which check_unrolling_restrictions then lets past its cost
 /// (:901-902; since 1.296).
 const Complex = struct { header: u32 = 0, runs: u32 = 0, force: bool = false, kind: unroll.Kind = .complex, trips: u32 = 0 };
+
+/// A terminator of a loop past its test and its first break, which
+/// `planLoop` reads: its condition, the block its branch is in, and
+/// whether its condition is read inverted (null: a break in an else arm
+/// after a then arm of its own). One of a logical operation of
+/// comparisons, which find_trip_count gives a count not exact
+/// (nir_loop_analyze.c:1172-1186), is no comparison here: no terminator
+/// a count is found of, so one of a known count past it may be the
+/// limiting one where it is not, and is not deleted (*facet-wide*;
+/// since 1.302).
+const MoreWay = struct { condition: u16, label: u32, invert: ?bool };
+
+/// The most terminators past the second `planLoop` reads (since 1.302).
+const most_more = 6;
+
+/// `Work.deleting`: the loop's header and merge block, and the block the
+/// terminator's branch is in (since 1.302).
+const Deleting = struct { header: u32 = 0, merge: u32 = 0, label: u32 = 0 };
 
 /// The loops `unroll` unrolled on the words, each by its header, the
 /// labels a trip's cost is measured between (`unroll.Unrolled`), its trip
@@ -33457,7 +33595,7 @@ test "complex_unroll's loops over the cost, or asked not to be unrolled, are kep
     try expectRefusal(Error.Branches, throughMesa(&do_while, &reference.glslc_break_do_while));
 }
 
-test "a loop of three ways out or more, two of which find_trip_count finds no count of, is kept as process_loops keeps it: of a count, of a count of two, a do-while's, at -O and -O0; one whose third way is a break on the counter past the test's count, which process_loops deletes, and one asked to be unrolled are refused (since 1.301)" {
+test "a loop of three ways out or more, two of which find_trip_count finds no count of, is kept as process_loops keeps it: of a count, of a count of two, a do-while's, at -O and -O0; one asked to be unrolled is refused (since 1.301; one whose third way is a break on the counter past the test's count, which process_loops deletes, unrolled since 1.302)" {
     // The count not exact (nir_loop_analyze.c:1335-1340, :1362), and
     // three ways or more left once process_loops has deleted those of a
     // known count but the limiting one (nir_opt_loop_unroll.c:1026-1058):
@@ -33483,20 +33621,208 @@ test "a loop of three ways out or more, two of which find_trip_count finds no co
         try testing.expectEqual(loop.ways, stepsOf(&work, .loop_break));
         try testing.expectEqual(@as(u32, 0), work.unrolled.count);
     }
-    // A break on the counter past the test's count: process_loops deletes
-    // it, and complex_unroll's the two left (*facet-wide*). Asked to be
-    // unrolled: nir_opt_loop peels it while its test folds
+    // Asked to be unrolled: nir_opt_loop peels it while its test folds
     // (should_peel_initial_break, nir_opt_loop.c:361-364; *facet-wide*).
-    for ([_][]const u32{ &reference.glslc_three_counted, &reference.glslc_three_unroll }) |words| {
-        var work: Work = .{};
-        try expectRefusal(Error.Branches, throughMesa(&work, words));
-    }
+    // A break on the counter past the test's count, which process_loops
+    // deletes, and complex_unroll's the two left, was refused here until
+    // 1.302.
+    var unroll_asked: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&unroll_asked, &reference.glslc_three_unroll));
     // FacetBoth 1.147's "shipped three ways": two loops kept, of three
     // and four ways out.
     var shipped: Work = .{};
     _ = try throughMesa(&shipped, &reference.glslc_three_ways_loops);
     try testing.expectEqual(@as(usize, 2), stepsOf(&shipped, .begin_loop));
     try testing.expectEqual(@as(usize, 7), stepsOf(&shipped, .loop_break));
+}
+
+test "a loop's terminators of a known trip count but the limiting one are deleted as process_loops deletes them, and the loop read again: of two, the break the limiting one, the test, or the break of as many trips, at -O and -O0; of four, two of them breaks on the counter past the test's count; of three; and FacetBoth 1.148's three loops (since 1.302)" {
+    // find_trip_count (nir_loop_analyze.c:1352-1359): the fewest trips
+    // limit, of as many the first in the list, a break ahead of the test
+    // the peel has made the last. process_loops deletes the others of a
+    // known count whose arm that goes on is empty (nir_opt_loop_unroll.c:
+    // 1026-1058), then simple_unroll's a loop whose counts are all exact
+    // (:1119-1121), and complex_unroll's one of two terminators left
+    // (:1123-1149). Each unrolled, to the values of its loop.
+    const valued = [_]struct { words: []const u32, of: *const fn ([4]f32) [4]f32 }{
+        .{ .words = &reference.glslc_break_limits, .of = &breakLimitsOf },
+        .{ .words = &reference.glslc_break_limits_o0, .of = &breakLimitsOf },
+        .{ .words = &reference.glslc_test_limits, .of = &testLimitsOf },
+        .{ .words = &reference.glslc_test_limits_o0, .of = &testLimitsOf },
+        // A count of 3 each: the break, ahead, limits.
+        .{ .words = &reference.glslc_counted_tie, .of = &breakLimitsOf },
+        .{ .words = &reference.glslc_counted_tie_o0, .of = &breakLimitsOf },
+        // A count of 4 the break's, 3 the test's once peeled: the test.
+        .{ .words = &reference.glslc_counted_past, .of = &countedPastOf },
+        // A float counter, the break's an unordered comparison at -O, the
+        // inot of an ordered one at -O0 (vtn_alu.c:953-985).
+        .{ .words = &reference.glslc_float_break, .of = &floatBreakOf },
+        .{ .words = &reference.glslc_float_break_o0, .of = &floatBreakOf },
+        .{ .words = &reference.glslc_float_past, .of = &floatPastOf },
+        .{ .words = &reference.glslc_float_past_o0, .of = &floatPastOf },
+        .{ .words = &reference.glslc_four_counted, .of = &fourCountedOf },
+        .{ .words = &reference.glslc_four_counted_o0, .of = &fourCountedOf },
+        .{ .words = &reference.glslc_deleted_loops, .of = &deletedLoopsOf },
+        // Three ways out never entered: no loop once nir_opt_dead_cf has
+        // taken the peeled branch.
+        .{ .words = &reference.glslc_never_three_o0, .of = &neverThreeOf },
+    };
+    for (valued) |loop| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, loop.words);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        for (0..8) |column| for (0..8) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 8.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 8.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 + y * 0.25 };
+            const expected = loop.of(color);
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-5);
+        };
+    }
+    // Each the program of the loop as process_loops leaves it, written so
+    // (glslc -O0): the test, or the breaks on the counter, taken out.
+    const twins = [_][2][]const u32{
+        .{ &reference.glslc_break_limits_o0, &reference.glslc_break_limits_twin_o0 },
+        .{ &reference.glslc_counted_tie_o0, &reference.glslc_break_limits_twin_o0 },
+        .{ &reference.glslc_test_limits_o0, &reference.glslc_test_limits_twin_o0 },
+        .{ &reference.glslc_four_counted_o0, &reference.glslc_four_counted_twin_o0 },
+        .{ &reference.glslc_three_counted_o0, &reference.glslc_three_counted_twin_o0 },
+        .{ &reference.glslc_three_counted, &reference.glslc_three_counted_twin_o0 },
+    };
+    for (twins) |pair| {
+        var deleted: Work = .{};
+        var written: Work = .{};
+        try expectSameCode(try throughMesa(&written, pair[1]), try throughMesa(&deleted, pair[0]));
+    }
+    // Two breaks of no count, and one on the counter past the test's
+    // count: that one deleted, the loop kept with the other three, a
+    // break each (:1026-1058, :1112-1157).
+    // No test, two breaks of no count and one on the counter, the
+    // limiting one: none deleted, the loop kept as since 1.301. Two
+    // breaks, one on a logical operation of the counter past the count
+    // and a varying, of a count not exact (nir_loop_analyze.c:1172-1186),
+    // one of no count: none deleted, over the limits (since 1.302;
+    // refused before). Two breaks of no count and a loop in it.
+    for ([_][]const u32{ &reference.glslc_kept_deleted, &reference.glslc_kept_deleted_o0, &reference.glslc_no_test_three_o0, &reference.glslc_kept_any, &reference.glslc_kept_inner }) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 3), stepsOf(&work, .loop_break));
+    }
+    // A break's limit the walk worked out on the trip of a loop around
+    // it, which Mesa finds no constant of: refused, as complex_unroll's
+    // is (*facet-wide*).
+    var nested: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&nested, &reference.glslc_deleted_nested));
+    // A loop in it, which process_loops unrolls first, the deletion in
+    // a later pass (:1023-1026): refused as before (*facet-wide*).
+    var inner_loop: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&inner_loop, &reference.glslc_deleted_inner));
+    // No test, three breaks on the counter of a count of 40 and of 3 and
+    // one of no count: process_loops deletes the first and
+    // complex_unroll's the loop; not read here (*facet-wide*), refused,
+    // not kept over the limits for the first's count.
+    var no_test: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&no_test, &reference.glslc_no_test_counted_o0));
+}
+
+/// What glslc_counted_past leaves at the colour `c`: four trips.
+fn countedPastOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    var i: i32 = 0;
+    while (i < 4) : (i += 1) {
+        for (&total, c) |*each, x| each.* += x * @as(f32, @floatFromInt(i + 1));
+        for (&total, c) |*each, x| each.* += x;
+    }
+    return total;
+}
+
+/// What glslc_float_break leaves at the colour `c`: the work ahead of
+/// the break three times, past it twice.
+fn floatBreakOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    var f: f32 = 0;
+    while (f < 4) : (f += 1) {
+        for (&total, c) |*each, x| each.* += x * (f + 1);
+        if (!(f < 2)) break;
+        for (&total, c) |*each, x| each.* += x;
+    }
+    return total;
+}
+
+/// What glslc_float_past leaves at the colour `c`: three trips.
+fn floatPastOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    var f: f32 = 0;
+    while (f < 3) : (f += 1) {
+        for (&total, c) |*each, x| each.* += x * (f + 1);
+        for (&total, c) |*each, x| each.* += x;
+    }
+    return total;
+}
+
+/// What glslc_never_three_o0 leaves at the colour `c`: the colour.
+fn neverThreeOf(c: [4]f32) [4]f32 {
+    return c;
+}
+
+/// What glslc_break_limits leaves at the colour `c`: the work ahead of
+/// the break four times, past it three.
+fn breakLimitsOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    var i: i32 = 0;
+    while (true) : (i += 1) {
+        for (&total, c) |*each, x| each.* += x * @as(f32, @floatFromInt(i + 1));
+        if (i >= 3) break;
+        for (&total, c) |*each, x| each.* += x;
+    }
+    return total;
+}
+
+/// What glslc_test_limits leaves at the colour `c`: three trips.
+fn testLimitsOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    var i: i32 = 0;
+    while (i < 3) : (i += 1) {
+        for (&total, c) |*each, x| each.* += x * @as(f32, @floatFromInt(i + 1));
+        for (&total, c) |*each, x| each.* += x;
+    }
+    return total;
+}
+
+/// What glslc_four_counted leaves at the colour `c`.
+fn fourCountedOf(c: [4]f32) [4]f32 {
+    var total: [4]f32 = @splat(0);
+    var i: i32 = 0;
+    while (i < 4) : (i += 1) {
+        if (c[0] < @as(f32, @floatFromInt(i)) * 0.25) break;
+        for (&total, c) |*each, x| each.* += x;
+        for (&total, c) |*each, x| each.* += x * 0.5;
+    }
+    return total;
+}
+
+/// What glslc_deleted_loops, FacetBoth 1.148's "shipped deleted breaks",
+/// leaves at the colour `c`.
+fn deletedLoopsOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    var i: i32 = 0;
+    while (i < 8) : (i += 1) {
+        acc[0] += c[0] * 0.125;
+        if (i >= 3) break;
+        acc[0] += 0.0625;
+    }
+    for (0..3) |_| {
+        acc[1] += c[1] * 0.25;
+        acc[1] += 0.03125;
+    }
+    for (0..4) |_| {
+        if (acc[2] > c[2]) break;
+        acc[2] += 0.125;
+        acc[3] += c[3] * 0.125;
+    }
+    return acc;
 }
 
 test "a loop's test and the if of a break alone straight after it are one terminator, the ior or the iand of the two, as nir_opt_loop merges them, and the loop counted as one of one terminator (since 1.300)" {

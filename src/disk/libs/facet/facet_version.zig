@@ -10103,4 +10103,54 @@ pub const LIBRARY_VERSION = 1;
 ///   have it, as since 291 (*facet-wide*).
 /// - As since 300, the rest of its list (*facet-wide*); the hand-made
 ///   path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 301;
+/// 302: **Terminators of a known trip count deleted.** process_loops
+/// deletes each terminator of a known trip count but the limiting one,
+/// where its arm that goes on is empty (nir_opt_loop_unroll.c:1026-1058);
+/// the words are read again without it.
+/// - Why (*facet-wide*): a loop's break on its counter beside the test,
+///   refused since 296 where both had a count, is a loop of one
+///   terminator once the other is deleted, simple_unroll's
+///   (:1119-1121); of three ways out or more, one of no count, it is one
+///   of two, complex_unroll's (:1123-1149).
+/// - Which limits: the fewest trips, of as many the first in the list
+///   (find_trip_count, nir_loop_analyze.c:1352-1359), a break ahead of
+///   the test the peel has made the last. `planLoop` counts each break on
+///   a comparison of an induction variable and a constant as the test,
+///   and asks for the first beaten by another of a known count to be
+///   deleted (`Loop.deletes`); `readUnrolled` takes it out of the words
+///   (`merge_terminators.deleted`): the test's branch made one to the
+///   body, or an if's OpSelectionMerge, branch and break block taken
+///   out, and the pair of the way that went out of each phi past the
+///   loop (nir_control_flow.c:453, :477-479).
+/// - Mesa goes on to unroll in the same call
+///   (nir_opt_loop_unroll.c:1059-1149), with no peel between; the walk reads the words again as a later pass would, to
+///   the same program, each -O0 loop with a terminator deleted its
+///   twin's code.
+/// - A loop of three ways out or more where none is deleted, over the
+///   limits, is kept, as any loop over them (since 291); refused before
+///   where `loopScan` did not keep it.
+/// - **Correction** to 301: glslc_three_counted is unrolled, its break
+///   on the counter past the test's count deleted.
+/// - 28 references, 2 new host tests (V3D: 697), 17 mutants each failing
+///   a test. FacetBoth 1.148: "shipped deleted breaks".
+/// Left out:
+/// - A count the walk worked out on a trip of a loop around it, which
+///   Mesa finds no constant of: no deletion, refused, as complex_unroll's
+///   (glslc_deleted_nested; *facet-wide*).
+/// - A loop in the loop, which process_loops unrolls first and deletes
+///   in a later pass (:1023-1026): refused (glslc_deleted_inner;
+///   *facet-wide*).
+/// - A loop of no test and three ways out or more, or of a do-while's
+///   test, or not peeled: no deletion, kept or refused as before
+///   (glslc_no_test_counted_o0; *facet-wide*).
+/// - A break whose arm holds code, or whose arm that goes on is no
+///   empty one: not deleted (*facet-wide*).
+/// - A logical operation of comparisons, whose count is not exact
+///   (nir_loop_analyze.c:1172-1186), taken for none: one of a known count
+///   it limits is not deleted where Mesa deletes it (*facet-wide*).
+/// - A lone break on the counter past its step, which the walk does not
+///   peel as Mesa does: refused, a loop whose test such a break limits
+///   too (*facet-wide*).
+/// - As since 301, the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 302;
