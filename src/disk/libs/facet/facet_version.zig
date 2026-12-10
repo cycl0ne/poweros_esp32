@@ -10221,4 +10221,46 @@ pub const LIBRARY_VERSION = 1;
 ///   glslc_nested_var_init, _o0; *facet-wide*).
 /// - As since 303, the rest of its list but this (*facet-wide*); the
 ///   hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 304;
+/// 305: **Wrapper loops taken out.** A loop that never comes back,
+/// `do { ... } while (false)` or one whose body ends in a break, is
+/// taken out as nir_opt_loop_unroll's wrapper_unroll takes it.
+/// - Why (*facet-wide*): process_loops unrolls such a loop, of no
+///   limiting terminator and none complex, whatever its cost or the loops
+///   in it, but not one marked DontUnroll (nir_opt_loop_unroll.c:1024,
+///   :1061-1076); of more than three terminators it keeps it (:565-566).
+///   The walk refused one of no break or of one, and kept one of two or
+///   three as a loop.
+/// - `wrapper.unwrapped`, on the words before the walk reads them, past
+///   `merge_terminators` as nir_opt_loop runs first: each terminator's
+///   if a selection whose merge block is a new one past the loop's
+///   blocks, the first the loop's merge block; the break a branch to it,
+///   the code past the if in the arm that goes on (:571-590), the end of
+///   the body a branch to the innermost. What the loop leaves is a phi in
+///   each of those blocks. The if's old merge block and the continue
+///   target's code are joined to the block before, as NIR's blocks are
+///   one there (nir_cf_reinsert, nir_control_flow.c:815;
+///   stitch_blocks, :567-600).
+/// - Its terminators as find_loop_terminators finds them (nir_loop_
+///   analyze.c:335-392): an if at the top level of the body whose arm
+///   ends in a break or which breaks itself, the loop's header test too.
+///   A break deeper makes the loop complex: kept. A condition of an && or
+///   ||, a phi in the words, is unrolled, a bcsel by then where
+///   nir_opt_peephole_select flattens it (nir_to_vir.c:2268-2279).
+/// - **Correction** to 273: glslc_do_while_false is taken out, not
+///   refused.
+/// - 32 references, 5 new host tests (V3D: 704), 16 mutants each failing
+///   a test. FacetBoth 1.151: "shipped wrapper loops".
+/// Left out:
+/// - One of more than three terminators, which Mesa keeps: refused, a
+///   loop of five ways out (glslc_wrapper_four; *facet-wide*).
+/// - A discard in one, which vtn makes a demote and a break of the loop
+///   with v3dv's discard_is_demote (vtn_structured_cfg.c:1262-1273,
+///   v3dv_pipeline.c:219), a terminator whose break's arm holds code:
+///   refused (glslc_wrapper_discard; *facet-wide*).
+/// - One holding a switch or a return: left to the walk (*facet-wide*).
+/// - The condition of an && or || past what nir_opt_peephole_select
+///   flattens, which Mesa leaves a phi and so keeps the loop: unrolled
+///   here, of the same values (*facet-wide*).
+/// - As since 304, the rest of its list but this (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 305;
