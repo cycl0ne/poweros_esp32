@@ -66,6 +66,7 @@ test {
     _ = @import("decoder/_session.zig");
     _ = @import("decoder/_mmal.zig");
     _ = @import("decoder/_bcm2711.zig");
+    _ = @import("encoder/_mmal.zig");
 }
 
 fn setUp() !*VideoDecBase {
