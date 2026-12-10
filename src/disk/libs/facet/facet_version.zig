@@ -10153,4 +10153,42 @@ pub const LIBRARY_VERSION = 1;
 ///   too (*facet-wide*).
 /// - As since 301, the rest of its list (*facet-wide*); the hand-made
 ///   path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 302;
+/// 303: **Do-while loops with breaks unrolled.** A do-while loop with a
+/// break ahead of its test, refused since 296, is unrolled as
+/// process_loops unrolls it.
+/// - Why (*facet-wide*): vtn marks it do_while, its test in the continue
+///   construct a way back (vtn_structured_cfg.c:1226-1236), so
+///   nir_opt_loop peels none but one asked to be unrolled
+///   (nir_opt_loop.c:361-368), and its breaks come in the list in the
+///   order of the body and its test last, as a for loop's once peeled.
+///   `planLoop` counts them as it counts a for loop's (since 302): those
+///   of a known count but the limiting one deleted, the test too; then
+///   simple_unroll's, or complex_unroll's of two terminators, the test
+///   the limiting one and second.
+/// - complex_unroll's copies: its count and one more of the whole body
+///   (limiting_term_second, nir_opt_loop_unroll.c:355-386), the test's if
+///   left empty in each, the last copy's way out what the test would have
+///   left with (`unroll.Kind.do_while`).
+/// - A do-while loop's test deleted (`merge_terminators.deleted`) is the
+///   branch back to the header; refused at 302. `deleted` takes no
+///   header any more.
+/// - Over max_unroll_iterations or the cost, it is kept, a break each.
+/// - **Correction** to 296: glslc_break_do_while is unrolled.
+/// - 28 references, 1 new host test (V3D: 698), 14 mutants each failing
+///   a test. FacetBoth 1.149: "shipped do-while breaks".
+/// Left out:
+/// - A do-while loop asked to be unrolled with a break, which
+///   should_peel_initial_break may peel on that break (nir_opt_loop.c:
+///   361-364): refused (glslc_do_while_unroll; *facet-wide*).
+/// - A test of no count with a break of one, complex_unroll's with the
+///   limiting one first (nir_opt_loop_unroll.c:387-451): refused, as of a
+///   for loop (glslc_do_while_uncounted_test; *facet-wide*).
+/// - At -O0, a loop with a break in a loop that stores its counter, whose
+///   value the walk does not take for one in the words: refused, as of a
+///   for loop (glslc_do_while_nested_o0; *facet-wide*).
+/// - `do ... while (false)` with a break, wrapper_unroll's
+///   (nir_opt_loop_unroll.c:1061-1078), and a branch on a constant true at
+///   -O0: refused as before (glslc_do_while_false; *facet-wide*).
+/// - As since 302, the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 303;

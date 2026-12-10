@@ -1132,8 +1132,8 @@ pub fn merged(module: []const u32, allocator: std.mem.Allocator, most_ids: u32) 
 }
 
 /// The module's words with the terminator whose branch is in the block
-/// labelled `label` taken out of the loop whose header and merge block
-/// are labelled `header` and `merge`, as process_loops deletes each of a known trip count but the
+/// labelled `label` taken out of the loop whose merge block is labelled
+/// `merge`, as process_loops deletes each of a known trip count but the
 /// limiting one, where its arm that goes on is empty
 /// (nir_opt_loop_unroll.c:1026-1058; since 1.302): the if goes, its
 /// condition left unused (nir_cf_node_remove, :1051). Of the test, a
@@ -1141,9 +1141,11 @@ pub fn merged(module: []const u32, allocator: std.mem.Allocator, most_ids: u32) 
 /// on; of an if, its OpSelectionMerge goes too, and its break where that
 /// is a block of its own. The pair of each phi in the merge block of the
 /// way that went is taken out (nir_control_flow.c:453, :477-479). An if
-/// whose break arm holds code, whose way on is no empty arm, or a branch
-/// whose other way is back to the header: `Error.Branches`.
-pub fn deleted(module: []const u32, allocator: std.mem.Allocator, header: u32, merge: u32, label: u32) Error![]const u32 {
+/// whose break arm holds code, or whose way on is no empty arm:
+/// `Error.Branches`. A do-while loop's test, whose other way is back to
+/// the header, becomes the branch back (since 1.303; refused before,
+/// which took the loop's header as well).
+pub fn deleted(module: []const u32, allocator: std.mem.Allocator, merge: u32, label: u32) Error![]const u32 {
     const words = module;
     var scan = scanned(allocator, words) catch |err| switch (err) {
         error.Unread => return Error.Branches,
@@ -1174,7 +1176,6 @@ pub fn deleted(module: []const u32, allocator: std.mem.Allocator, header: u32, m
         // The test: one way the merge block, the other no way back.
         const k: usize = if (ways[0] == merge) 0 else if (ways[1] == merge) 1 else return Error.Branches;
         on = ways[1 - k];
-        if (on == header) return Error.Branches;
     }
     const jump = try allocator.alloc(u32, 2);
     jump[0] = (@as(u32, 2) << 16) | @as(u32, @intFromEnum(spirv.Op.branch));
@@ -1242,7 +1243,7 @@ const reference = @import("glslc_reference.zig");
 
 const test_most_ids = 4096;
 
-test "process_loops' deletion of a terminator on the words: the header's test, its pair taken out of the phi past the loop; an if of a break alone, its block too; not a do-while's test, whose other way is back to the header (since 1.302)" {
+test "process_loops' deletion of a terminator on the words: the header's test, its pair taken out of the phi past the loop; an if of a break alone, its block too; a do-while's test, whose other way is back to the header, made the branch back (since 1.302; the do-while's refused until 1.303)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -1250,22 +1251,26 @@ test "process_loops' deletion of a terminator on the words: the header's test, i
     // %18 and its phi of the test's way and the break's, the break's if
     // in %17, its break the block %38.
     const words = &reference.glslc_break_limits;
-    const no_test = try deleted(words, allocator, 16, 18, 16);
+    const no_test = try deleted(words, allocator, 18, 16);
     try testing.expectEqual(@as(usize, 1), try countOf(no_test, .branch_conditional));
     try testing.expectEqual(@as(usize, 1), try countOf(no_test, .loop_merge));
     // The branch two words shorter, the phi's pair two.
     try testing.expectEqual(words.len - 4, no_test.len);
-    const no_break = try deleted(words, allocator, 16, 18, 17);
+    const no_break = try deleted(words, allocator, 18, 17);
     try testing.expectEqual(@as(usize, 1), try countOf(no_break, .branch_conditional));
     try testing.expectEqual(@as(usize, 0), try countOf(no_break, .selection_merge));
     // The OpSelectionMerge and the branch five words shorter, the break's
     // block four, the phi's pair two.
     try testing.expectEqual(words.len - 11, no_break.len);
     // glslc_three_do_while: its test in its continue target %19, its
-    // other way the header %16.
-    if (deleted(&reference.glslc_three_do_while, allocator, 16, 18, 19)) |_| {
-        return error.TestUnexpectedResult;
-    } else |err| try testing.expectEqual(Error.Branches, err);
+    // other way the header %16, the merge block's one phi of three
+    // pairs: the branch back two words shorter, the phi's pair two.
+    const three = &reference.glslc_three_do_while;
+    const no_while = try deleted(three, allocator, 18, 19);
+    try testing.expectEqual(try countOf(three, .branch_conditional) - 1, try countOf(no_while, .branch_conditional));
+    try testing.expectEqual(@as(usize, 1), try countOf(no_while, .loop_merge));
+    try testing.expectEqual(three.len - 4, no_while.len);
+    try testing.expect(try madeOnce(allocator, no_while));
 }
 
 /// How many instructions of `op` the module `words` holds.
