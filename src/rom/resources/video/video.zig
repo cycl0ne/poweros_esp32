@@ -26,10 +26,12 @@
 //! video_init.zig, the base video_base.zig.
 //!
 //! An encoder is a session of the chip's encoder backend
-//! (`encoder/_encoder.zig` chooses it and checks its shape); each
-//! encoding call is a file of its own under `encoder/`, which takes the
-//! resource's semaphore and hands the encoder to its backend. A chip
-//! without an encoder has none: no codecs, every open refused.
+//! (`encoder/_encoder.zig` chooses it and checks its shape): an AMD
+//! graphics device's (`encoder/_vcn.zig`, its indirect buffers written
+//! by `codec/_vcnenc.zig`). Each encoding call is a file of its own
+//! under `encoder/`, which takes the resource's semaphore and hands the
+//! encoder to its backend. A chip without an encoder has none: no
+//! codecs, every open refused.
 //!
 //! This file holds the names the rest of the kernel reaches the resource
 //! by, and the tests of it working as a whole - on the host, without the
@@ -80,6 +82,8 @@ test {
     _ = @import("decoder/_bcm2711.zig");
     _ = @import("encoder/_encoder.zig");
     _ = @import("encoder/_mmal.zig");
+    _ = @import("encoder/_vcn.zig");
+    _ = @import("codec/_vcnenc.zig");
 }
 
 fn setUp() !*VideoBase {

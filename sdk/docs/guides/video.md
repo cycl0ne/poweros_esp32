@@ -777,6 +777,35 @@ lent until `ReleaseVideoPacket`. `ReceiveVideoPacket` answers
 feeding and receiving in turn keeps the chip busy; after
 `FlushVideoEncoder` it waits for every picture instead.
 
+### What encodes what
+
+An AMD graphics device's video block encodes H.264 (1.15), on the queue
+its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8
+transforms), levels up to 5.2, from 128 x 128 to 4096 x 2304 in whole
+macroblocks. It takes NV12, I420 - interleaved on the way in - and
+32-bit RGB (`VEFMT_BGRA32`, `VEFMT_RGBA32`), which its converter turns
+into BT.709 4:2:0, video range unless `VEF_FULL_RANGE` is set. It codes
+one slice a picture, I and P pictures - a P picture refers to the last
+picture that is a reference, an IDR picture starts over - and no B
+pictures. Without a level asked for, the lowest one that holds the
+size, the frame rate and the rate is chosen; an average rate keeps to a
+peak twice it unless `peak_rate` says otherwise, both with a second's
+worth of buffer unless `buffer_bits` does. Two pictures are on the
+chip at a time: the next is copied in while the last is coded.
+
+It writes no headers. `GetVideoEncoderInfo` says what they must hold:
+the profile and level, one reference frame, `pic_init_qp_minus26` 0,
+no chroma offset, deblocking on with no offsets, `cabac_init_idc` 0,
+`num_ref_idx_l0_default_active_minus1` 0; the SPS crops the coded size
+back to the pictures'. The slice header is the caller's but for the two
+fields the chip fills in: the unit's header and `slice_type` say what
+the picture is - IDR, I or P, a reference or not - which `VEPIC_KEY` and
+`VEPIC_NOT_KEY` must agree with (`VDERR_CORRUPT` otherwise), and the
+frame number and order count go in as the SPS has them. Its firmware's
+encoder must speak interface 1.1 or later: with older firmware
+`OpenVideoEncoder` answers `VDERR_NO_ENGINE`, and `VideoEncCodecs` 0
+once the video block has been started.
+
 ## From the shell
 
 `C:test/Film FILE` decodes a film as fast as it goes, shows nothing and

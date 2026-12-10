@@ -303,11 +303,13 @@ fn startHevc(vb: *VideoBase) void {
     exec.kprintf(sys, "%s: the H.265 block runs at %u MHz\n", .{ types.VIDEONAME, rate / 1_000_000 });
 }
 
-/// The AMD graphics device's decoder started: STATE_RUNNING, or
-/// STATE_DEAD when the security processor, the firmware or the decoder
-/// failed - or STATE_ASLEEP still when it may not be started yet: the
-/// caller a Task, a file missing.
-fn startVcn(vb: *VideoBase) void {
+/// The AMD graphics device's video block started, for its decoder or its
+/// encoder: STATE_RUNNING, or STATE_DEAD when the security processor,
+/// the firmware or the decoder failed - or STATE_ASLEEP still when it
+/// may not be started yet: the caller a Task, a file missing. The
+/// firmware's version is noted from its file, which says what its
+/// encoder speaks.
+pub fn startVcn(vb: *VideoBase) void {
     if (comptime engine != .vcn) return;
     const sys = vb.sys_base;
     const gpu = vb.vcn.gpu orelse return;
@@ -325,6 +327,11 @@ fn startVcn(vb: *VideoBase) void {
     defer sys.FreeVec(toc.ptr);
     const firmware = readFile(sys, dl, firmware_name) orelse return;
     defer sys.FreeVec(firmware.ptr);
+    // The common header's ucode_version, its fifth word.
+    if (firmware.len >= 20) {
+        const version = firmware[16..20];
+        vb.vcn.ucode = @as(u32, version[0]) | @as(u32, version[1]) << 8 | @as(u32, version[2]) << 16 | @as(u32, version[3]) << 24;
+    }
 
     var address: u64 = 0;
     if (!gpu.StartGPUSecurity(toc.ptr, @intCast(toc.len)) or

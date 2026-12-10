@@ -39,7 +39,7 @@ const bcm2711 = @import("codec/_bcm2711.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = types.VIDEONAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 14;
+pub const RESOURCE_REVISION = 15;
 const BUILD_DATE = "10.12.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++

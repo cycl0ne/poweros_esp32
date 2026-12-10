@@ -30,6 +30,12 @@
 //! register, counted in words; the doorbell the device can also be
 //! told through is left as the firmware set it.
 //!
+//! The encoder's indirect buffers (`codec/_vcnenc.zig`) go on the same
+//! ring from memory of their own (`submitAt`), each with a fence after
+//! it whose number says when the firmware is done with it (`passed`):
+//! the ring runs its commands in order, and the fence's number only
+//! grows.
+//!
 //! **A message** is a page the decoder reads: a header that says what it
 //! is - a stream made, a picture decoded, a stream ended - and an index
 //! of the parts after it. It is handed over by an indirect buffer that
@@ -200,6 +206,9 @@ pub const State = extern struct {
     wptr: u32 = 0,
     sequence: u32 = 0,
     streams: u32 = 0,
+    /// The firmware's version as its file says it (`ucode_version`),
+    /// which says the interface its encoder speaks; 0 until it is read.
+    ucode: u32 = 0,
 };
 
 fn word(state: *const State, offset: u32) *volatile u32 {
@@ -294,7 +303,7 @@ fn pause(sys: *ExecBase, us: u32) void {
 /// The decoder's registers and what it last did, said - where a step
 /// went wrong.
 pub fn report(sys: *ExecBase, state: *const State, why: [*:0]const u8) void {
-    exec.kprintf(sys, "%s: the AMD video decoder %s: island %x, power %x, status %x, ring read %x written %x, fence %x of %x\n", .{
+    exec.kprintf(sys, "%s: the AMD video block %s: island %x, power %x, status %x, ring read %x written %x, fence %x of %x\n", .{
         owner,
         why,
         word(state, PGFSM_STATUS).*,
@@ -522,7 +531,13 @@ fn commit(state: *State) void {
 /// The indirect buffer of `words` in the ring's piece run, and a fence
 /// written after it; its number is the state's last.
 fn submit(state: *State, words: u32) void {
-    const ib = state.ring.device + ib_at;
+    _ = submitAt(state, state.ring.device + ib_at, words);
+}
+
+/// The indirect buffer of `words` at device address `ib` run, and a
+/// fence written after it: its number returned, the state's last. The
+/// caller holds the resource's lock.
+pub fn submitAt(state: *State, ib: u64, words: u32) u32 {
     const fence_device = state.ring.device + fence_at;
     state.sequence +%= 1;
     put(state, COMMAND_IB);
@@ -537,6 +552,14 @@ fn submit(state: *State, words: u32) void {
     put(state, COMMAND_TRAP);
     put(state, COMMAND_END);
     commit(state);
+    return state.sequence;
+}
+
+/// Whether the fence numbered `number` was written: the fence's number
+/// at it or past it.
+pub fn passed(state: *const State, number: u32) bool {
+    const written = at(state.ring.cpu, fence_at).*;
+    return @as(i32, @bitCast(written -% number)) >= 0;
 }
 
 /// Waits up to `most_us` for the last fence's number to be written.

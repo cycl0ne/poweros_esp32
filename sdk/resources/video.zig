@@ -64,6 +64,18 @@
 //! parameter sets it was given, then its slice - with its time and
 //! whether it is a key picture.
 //!
+//! **The AMD device's encoder** (from 1.15 on) codes H.264 - baseline
+//! (CAVLC), main and high (CABAC, without 8x8 transforms), levels up to
+//! 5.2 - from 128 x 128 to 4096 x 2304, in whole macroblocks, from NV12,
+//! I420 or 32-bit RGB, which its converter turns into BT.709 4:2:0. It
+//! codes one slice a picture, I and P pictures, a P picture referring to
+//! the last picture that is a reference; no B pictures. Its firmware's
+//! encoder must speak interface 1.1 or later (VDERR_NO_ENGINE before).
+//! It writes no headers: the caller writes the SPS and PPS as
+//! GetVideoEncoderInfo says - pic_init_qp 26, one reference picture
+//! active - and a slice header for each picture, whose first_mb_in_slice
+//! and slice_qp_delta it fills in.
+//!
 //! Get its base with OpenResource(VIDEONAME); its functions are in
 //! sdk/interface/video.zig.
 
@@ -230,6 +242,9 @@ pub const VEINFO_OWN_HEADERS: u32 = 1 << 0;
 /// The pictures are coded with CABAC: H.264's PPS says
 /// entropy_coding_mode_flag 1; without it, CAVLC.
 pub const VEINFO_CABAC: u32 = 1 << 1;
+/// The pictures may use 8x8 transforms: H.264's PPS says
+/// transform_8x8_mode_flag 1; without it, 0. SINCE 1.15.
+pub const VEINFO_TRANSFORM_8X8: u32 = 1 << 2;
 
 /// An encoder, as OpenVideoEncoder gives it: the resource's.
 pub const VideoEncoder = opaque {};

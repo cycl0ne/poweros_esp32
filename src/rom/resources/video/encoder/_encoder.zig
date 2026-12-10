@@ -39,8 +39,10 @@ pub fn code(why: Error) u32 {
     };
 }
 
-/// The encoder the chip has.
+/// The encoder the chip has: an AMD graphics device's (`_vcn.zig`), or
+/// none.
 pub const Backend = switch (engine) {
+    .vcn => @import("_vcn.zig").Vcn,
     else => None,
 };
 
