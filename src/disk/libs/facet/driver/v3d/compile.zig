@@ -99,6 +99,7 @@ pub const functions = @import("functions.zig");
 pub const invariance = @import("invariance.zig");
 pub const unroll = @import("unroll.zig");
 pub const merge_terminators = @import("merge.zig");
+pub const wrapper = @import("wrapper.zig");
 
 /// The most ids a module may use. A back end carries its own bound
 /// because its tables are one word an id and it holds them on the heap,
@@ -3138,7 +3139,11 @@ const most_deletions = 64;
 fn readUnrolled(work: *Work, inlined_words: []const u32, allocator: std.mem.Allocator, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) (Error || std.mem.Allocator.Error)!void {
     // nir_opt_loop's opt_loop_merge_terminators, which v3d_optimize_nir
     // runs before any loop is unrolled (`merge_terminators`; since 1.300).
-    const inlined = try merge_terminators.merged(inlined_words, allocator, most_ids);
+    const terminators_merged = try merge_terminators.merged(inlined_words, allocator, most_ids);
+    // nir_opt_loop_unroll's wrapper_unroll, of each do { } while (false)
+    // (`wrapper`; since 1.305): process_loops unrolls one whatever its
+    // cost or count, after nir_opt_loop has merged its terminators.
+    const inlined = try wrapper.unwrapped(terminators_merged, allocator, most_ids);
     var words = inlined;
     var found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
     var unrolled: ComplexTrips = .{};
@@ -23356,8 +23361,14 @@ test "a selection on a bool known at compile time is the arm taken, as nir_opt_d
     var known_kept_bare: Work = .{};
     try testing.expectEqualSlices(u64, try programOf(&known_kept_bare, &comptime patched(&reference.assembled_known_plain, .selection_merge, 0, 1, 2)), try programOf(&known_kept, &comptime patched(&reference.assembled_known, .selection_merge, 5, 1, 2)));
     try testing.expectEqual(@as(usize, 1), stepsOf(&known_kept, .begin_if));
-    // A loop whose test is a bool constant, do { } while (false): refused.
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_do_while_false));
+    // A loop whose test is a bool constant, do { } while (false): refused
+    // until 1.305; since, wrapper_unroll's (`wrapper`), the loop taken
+    // out and its body run once.
+    var false_unwrapped: Work = .{};
+    _ = try throughMesa(&false_unwrapped, &reference.glslc_do_while_false);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&false_unwrapped, .begin_loop));
+    const false_found = evaluatedOf(&false_unwrapped, false_unwrapped.stored[0], .{ 0.3, 0.7, 0, 0 }, 0);
+    for ([4]f32{ 0.15, 0.7, 0.5, 1.0 }, false_found) |expected, found| try testing.expectApproxEqAbs(expected, found, 1e-6);
 }
 
 test "a selection on a known bool whose arm taken holds a selection kept is that arm, the selection kept in the block the known one was in, as nir_opt_dead_cf leaves it (since 1.300)" {
@@ -34122,6 +34133,189 @@ fn doWhileLoopsOf(c: [4]f32) [4]f32 {
         f += 1.0;
         if (!(f < 2.5)) break;
     }
+    return acc;
+}
+
+test "a wrapper loop, do { } while (false) or a body ending in a break, of three terminators at most, is unrolled as wrapper_unroll unrolls it, whatever its loops; one of four, one whose break is deeper, one marked DontUnroll kept or refused; and FacetBoth 1.151's loops (since 1.305)" {
+    // The loop taken out by `wrapper` before the walk reads the words:
+    // each break's if a selection, the code past it in its arm that goes
+    // on (nir_opt_loop_unroll.c:540-608, :1061-1076).
+    const valued = [_]struct { words: []const u32, of: *const fn ([4]f32) [4]f32 }{
+        .{ .words = &reference.glslc_wrapper_plain, .of = &wrapperPlainOf },
+        .{ .words = &reference.glslc_wrapper_plain_o0, .of = &wrapperPlainOf },
+        .{ .words = &reference.glslc_wrapper_break, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_break_o0, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_else, .of = &wrapperElseOf },
+        .{ .words = &reference.glslc_wrapper_else_o0, .of = &wrapperElseOf },
+        .{ .words = &reference.glslc_wrapper_two, .of = &wrapperTwoOf },
+        .{ .words = &reference.glslc_wrapper_two_o0, .of = &wrapperTwoOf },
+        .{ .words = &reference.glslc_wrapper_three, .of = &wrapperThreeOf },
+        .{ .words = &reference.glslc_wrapper_three_o0, .of = &wrapperThreeOf },
+        .{ .words = &reference.glslc_wrapper_value, .of = &wrapperValueOf },
+        .{ .words = &reference.glslc_wrapper_value_o0, .of = &wrapperValueOf },
+        .{ .words = &reference.glslc_wrapper_true, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_true_o0, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_header_test, .of = &wrapperHeaderTestOf },
+        .{ .words = &reference.glslc_wrapper_header_test_o0, .of = &wrapperHeaderTestOf },
+        .{ .words = &reference.glslc_wrapper_merged, .of = &wrapperMergedOf },
+        .{ .words = &reference.glslc_wrapper_merged_o0, .of = &wrapperMergedOf },
+        .{ .words = &reference.glslc_wrapper_or, .of = &wrapperMergedOf },
+        .{ .words = &reference.glslc_wrapper_or_o0, .of = &wrapperMergedOf },
+        .{ .words = &reference.glslc_wrapper_in_loop, .of = &wrapperInLoopOf },
+        .{ .words = &reference.glslc_wrapper_in_loop_o0, .of = &wrapperInLoopOf },
+        .{ .words = &reference.glslc_wrapper_unroll, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_loop_in, .of = &wrapperLoopInOf },
+        .{ .words = &reference.glslc_wrapper_continue, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_continue_o0, .of = &wrapperBreakOf },
+        .{ .words = &reference.glslc_wrapper_loops, .of = &wrapperLoopsOf },
+    };
+    for (valued) |loop| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, loop.words);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        for (0..8) |column| for (0..8) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 8.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 8.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 + y * 0.25 };
+            const expected = loop.of(color);
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-5);
+        };
+    }
+    // A break in an if in an if, which makes the loop complex
+    // (nir_is_trivial_loop_if, nir_loop_analyze.h:72-92), and one marked
+    // DontUnroll (nir_opt_loop_unroll.c:1024): kept, a break each for the
+    // break and the end.
+    for ([_][]const u32{ &reference.glslc_wrapper_deep, &reference.glslc_wrapper_dont }) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 2), stepsOf(&work, .loop_break));
+    }
+    // Four breaks, which Mesa keeps (:565-566), a loop of five ways out;
+    // and a discard, a demote and a break of the loop in v3dv
+    // (vtn_structured_cfg.c:1262-1273): refused.
+    for ([_][]const u32{ &reference.glslc_wrapper_four, &reference.glslc_wrapper_discard }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+fn wrapperAdd(acc: *[4]f32, c: [4]f32, scale: f32) void {
+    for (acc, c) |*each, x| each.* += x * scale;
+}
+
+/// What glslc_wrapper_plain leaves at the colour `c`: half of it.
+fn wrapperPlainOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    wrapperAdd(&acc, c, 0.5);
+    return acc;
+}
+
+/// What glslc_wrapper_break leaves: the colour, and twice more where x is
+/// not under a half.
+fn wrapperBreakOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    wrapperAdd(&acc, c, 1);
+    if (c[0] < 0.5) return acc;
+    wrapperAdd(&acc, c, 2);
+    return acc;
+}
+
+/// What glslc_wrapper_else leaves: the colour; where x is under a half,
+/// y a quarter more and the colour twice more.
+fn wrapperElseOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    wrapperAdd(&acc, c, 1);
+    if (c[0] < 0.5) acc[1] += 0.25 else return acc;
+    wrapperAdd(&acc, c, 2);
+    return acc;
+}
+
+/// What glslc_wrapper_two leaves.
+fn wrapperTwoOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    wrapperAdd(&acc, c, 1);
+    if (c[0] < 0.5) return acc;
+    acc[1] += c[2];
+    if (c[1] < 0.5) return acc;
+    wrapperAdd(&acc, c, 2);
+    return acc;
+}
+
+/// What glslc_wrapper_three leaves.
+fn wrapperThreeOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    wrapperAdd(&acc, c, 1);
+    if (c[0] < 0.5) return acc;
+    acc[1] += c[2];
+    if (c[1] < 0.5) return acc;
+    acc[2] += c[3];
+    if (c[2] < 0.5) return acc;
+    wrapperAdd(&acc, c, 2);
+    return acc;
+}
+
+/// What glslc_wrapper_value leaves: its value as the loop leaves it.
+fn wrapperValueOf(c: [4]f32) [4]f32 {
+    const v = if (c[1] < 0.5) c[0] * 3.0 else c[2] * 5.0;
+    return .{ v, c[1], 0, 1 };
+}
+
+/// What glslc_wrapper_header_test leaves.
+fn wrapperHeaderTestOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    if (!(c[0] > 0.25)) return acc;
+    wrapperAdd(&acc, c, 1);
+    if (c[1] < 0.5) return acc;
+    acc[2] += 1.0;
+    return acc;
+}
+
+/// What glslc_wrapper_merged leaves, and glslc_wrapper_or.
+fn wrapperMergedOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    wrapperAdd(&acc, c, 1);
+    if (c[0] < 0.5 or c[1] < 0.5) return acc;
+    wrapperAdd(&acc, c, 2);
+    return acc;
+}
+
+/// What glslc_wrapper_in_loop leaves: two trips of the wrapper, its break
+/// where x is under a quarter of the trip's number.
+fn wrapperInLoopOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    for (0..2) |j| {
+        wrapperAdd(&acc, c, 1);
+        if (c[0] < 0.25 * @as(f32, @floatFromInt(j + 1))) continue;
+        acc[1] += c[2];
+    }
+    return acc;
+}
+
+/// What glslc_wrapper_loop_in leaves: six times the colour, halved where
+/// x is not under a half.
+fn wrapperLoopInOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    for (0..3) |i| wrapperAdd(&acc, c, @floatFromInt(i + 1));
+    if (c[0] < 0.5) return acc;
+    for (&acc) |*each| each.* *= 0.5;
+    return acc;
+}
+
+/// What glslc_wrapper_loops computes, `wrapperLoopsOf` in FacetBoth 1.151.
+fn wrapperLoopsOf(c: [4]f32) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    first: {
+        wrapperAdd(&acc, c, 0.5);
+        if (c[0] < 0.5) break :first;
+        acc[1] += c[2] * 0.5;
+        if (c[1] < 0.5) break :first;
+        wrapperAdd(&acc, c, 0.25);
+    }
+    acc[2] += c[3] * 0.5;
+    if (!(c[2] > 0.6)) acc[3] += 0.25;
+    acc[0] += 0.125;
     return acc;
 }
 
