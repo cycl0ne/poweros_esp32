@@ -10072,4 +10072,35 @@ pub const LIBRARY_VERSION = 1;
 ///   inot (*facet-wide*).
 /// - As since 299, the rest of its list but the merge (*facet-wide*);
 ///   the hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 300;
+/// 301: **Loops of three ways out or more kept.** A loop of three ways
+/// out or more, refused since 296, is kept where two of them are breaks
+/// find_trip_count finds no count of.
+/// - Why (*facet-wide*): of two of no count the loop's count is not exact
+///   (nir_loop_analyze.c:1335-1340, :1362), so no simple_unroll;
+///   process_loops deletes the terminators of a known count but the
+///   limiting one (nir_opt_loop_unroll.c:1026-1058), which leaves three
+///   at least, and unrolls a loop of two or one alone (:1123-1155): it
+///   keeps it. `loopScan` keeps such a loop where two of its ways out
+///   pass `uncountedTest` or `inductionFree`; not of LoopControl's
+///   Unroll, which nir_opt_loop peels while its test folds
+///   (nir_opt_loop.c:361-364).
+/// - **Correction** to 296 and 300: glslc_three_ways is kept;
+///   glslc_merge_nested_read_o0 is refused for its inner loop's breaks on
+///   the outer loop's counter and on a variable the outer loop carries,
+///   not for its three ways out.
+/// - 9 references, 1 new host test (V3D: 695), 6 mutants each failing a
+///   test. FacetBoth 1.147: "shipped three ways".
+/// Left out:
+/// - Three ways out, one or none of no count, which process_loops trims
+///   to two or one and unrolls: refused (glslc_three_counted;
+///   *facet-wide*).
+/// - An Unroll loop of three ways out: refused (glslc_three_unroll;
+///   *facet-wide*).
+/// - An inner loop's break on the outer loop's counter, which
+///   try_find_limit may bound (nir_loop_analyze.c:558-601), or on a
+///   variable the outer loop carries: refused (*facet-wide*).
+/// - nir_opt_loop's peel of a kept loop's first trip: read as the words
+///   have it, as since 291 (*facet-wide*).
+/// - As since 300, the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 301;

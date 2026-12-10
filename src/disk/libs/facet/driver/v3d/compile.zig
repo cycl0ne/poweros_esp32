@@ -8299,7 +8299,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
             any = true;
         } else if (counted) return null else any = trial.over or trial.uncounted;
     }
-    if (!loopScan(work, words, header, header_at, &plan, any, uncounted_test)) return null;
+    if (!loopScan(work, words, header, header_at, &plan, any, uncounted_test, control & loop_unroll == 0)) return null;
     return plan;
 }
 
@@ -8308,7 +8308,18 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
 /// discard or switch in it, no array indexed but a buffer's, and no
 /// variable of its own but a scalar's or a vector's stored; and that
 /// each break is on a test `uncountedTest` or `inductionFree` passes,
-/// where `any` does not say every shape is kept.
+/// where `any` does not say every shape is kept; or, where `many`, that
+/// two of three or more are (since 1.301).
+///
+/// Of three ways out or more, two of which find_trip_count finds no
+/// count of, the count is not exact (nir_loop_analyze.c:1335-1340,
+/// :1362), so no simple_unroll; process_loops deletes the terminators
+/// of a known count but the limiting one (nir_opt_loop_unroll.c:
+/// 1026-1058), which leaves those two and the limiting one at least, and
+/// unrolls a loop of two (complex_unroll, :1123-1149) or one (:1151-
+/// 1155) alone: it keeps it, whatever the other ways out are. Not of
+/// LoopControl's Unroll, which nir_opt_loop peels while its test folds
+/// (should_peel_initial_break, nir_opt_loop.c:361-364): `many` false.
 ///
 /// A break in a selection in an arm of the loop's own makes the loop
 /// complex: find_loop_terminators finds a jump in a top-level if besides
@@ -8316,7 +8327,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
 /// nir_loop_analyze.h:80-94) and gives none, so no terminator limits the
 /// loop and process_loops keeps it (nir_loop_analyze.c:357-363;
 /// nir_opt_loop_unroll.c:1069-1112; since 1.292).
-fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: *KeptPlan, any: bool, uncounted_test: u16) bool {
+fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: *KeptPlan, any: bool, uncounted_test: u16, many: bool) bool {
     const defined = &work.loop_defined;
     @memset(defined, .{});
     var stores: Stores = .{};
@@ -8478,10 +8489,13 @@ fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: 
     // (`logicalCount`; since 1.298).
     if (uncounted_test != 0 and !inductionFree(work, defined, &stores, uncounted_test)) return false;
     if (any or complex) return true;
+    var uncounted: u32 = 0;
     for (tests[0..test_count]) |condition| {
-        if (!uncountedTest(work, defined, condition) and !inductionFree(work, defined, &stores, condition)) return false;
+        if (uncountedTest(work, defined, condition) or inductionFree(work, defined, &stores, condition)) uncounted += 1;
     }
-    return test_count > 0;
+    // Two of no count are three ways out or more but where they are all.
+    if (many and uncounted >= 2) return true;
+    return test_count > 0 and uncounted == test_count;
 }
 
 /// What `loopScan` finds of each variable of the function's own a kept
@@ -33386,7 +33400,7 @@ test "FacetBoth 1.144's logical loops: four loops kept (since 1.298)" {
     try testing.expectEqual(@as(usize, 4), stepsOf(&work, .loop_break));
 }
 
-test "complex_unroll's loops over the cost, or asked not to be unrolled, are kept; asked to be, unrolled whatever the cost; three ways out and a do-while's are refused (since 1.296; a break on the counter and one on a bool the loop stores are merged into the test and unrolled since 1.300)" {
+test "complex_unroll's loops over the cost, or asked not to be unrolled, are kept; asked to be, unrolled whatever the cost; a do-while's is refused (since 1.296; a break on the counter and one on a bool the loop stores are merged into the test and unrolled since 1.300; three ways out kept since 1.301)" {
     // check_unrolling_restrictions (nir_opt_loop_unroll.c:898-931): 7
     // trips of 65 over 16 * 26, the first copy's cost measured, and the
     // words read again without it unrolled.
@@ -33437,11 +33451,52 @@ test "complex_unroll's loops over the cost, or asked not to be unrolled, are kep
     // do-while's, whose second terminator turns on what nir_opt_loop
     // peels; a phi's, no trivial loop if (nir_loop_analyze.c:369-372).
     // The break on the counter and the phi's are merged into the test
-    // since 1.300, and unrolled (`merge_terminators`).
-    for ([_][]const u32{ &reference.glslc_three_ways, &reference.glslc_break_do_while }) |words| {
+    // since 1.300, and unrolled (`merge_terminators`); the three ways out
+    // kept since 1.301, two of them of no count.
+    var do_while: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&do_while, &reference.glslc_break_do_while));
+}
+
+test "a loop of three ways out or more, two of which find_trip_count finds no count of, is kept as process_loops keeps it: of a count, of a count of two, a do-while's, at -O and -O0; one whose third way is a break on the counter past the test's count, which process_loops deletes, and one asked to be unrolled are refused (since 1.301)" {
+    // The count not exact (nir_loop_analyze.c:1335-1340, :1362), and
+    // three ways or more left once process_loops has deleted those of a
+    // known count but the limiting one (nir_opt_loop_unroll.c:1026-1058):
+    // neither simple_unroll nor complex_unroll (:1117-1157). Each a break
+    // of the kept loop, the test one too; no merge of them, the sum read
+    // past the loop a phi there (nir_opt_loop.c:654-658).
+    const kept = [_]struct { words: []const u32, ways: usize }{
+        .{ .words = &reference.glslc_three_ways, .ways = 3 },
+        .{ .words = &reference.glslc_three_ways_o0, .ways = 3 },
+        .{ .words = &reference.glslc_four_ways, .ways = 4 },
+        .{ .words = &reference.glslc_four_ways_o0, .ways = 4 },
+        // Of a count of two, which complex_unroll would unroll of two
+        // ways out.
+        .{ .words = &reference.glslc_three_short, .ways = 3 },
+        // A do-while's, its test at the end of the body.
+        .{ .words = &reference.glslc_three_do_while, .ways = 3 },
+        .{ .words = &reference.glslc_three_do_while_o0, .ways = 3 },
+    };
+    for (kept) |loop| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, loop.words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(loop.ways, stepsOf(&work, .loop_break));
+        try testing.expectEqual(@as(u32, 0), work.unrolled.count);
+    }
+    // A break on the counter past the test's count: process_loops deletes
+    // it, and complex_unroll's the two left (*facet-wide*). Asked to be
+    // unrolled: nir_opt_loop peels it while its test folds
+    // (should_peel_initial_break, nir_opt_loop.c:361-364; *facet-wide*).
+    for ([_][]const u32{ &reference.glslc_three_counted, &reference.glslc_three_unroll }) |words| {
         var work: Work = .{};
         try expectRefusal(Error.Branches, throughMesa(&work, words));
     }
+    // FacetBoth 1.147's "shipped three ways": two loops kept, of three
+    // and four ways out.
+    var shipped: Work = .{};
+    _ = try throughMesa(&shipped, &reference.glslc_three_ways_loops);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&shipped, .begin_loop));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&shipped, .loop_break));
 }
 
 test "a loop's test and the if of a break alone straight after it are one terminator, the ior or the iand of the two, as nir_opt_loop merges them, and the loop counted as one of one terminator (since 1.300)" {
@@ -33602,7 +33657,10 @@ test "a loop's test and the if of a break alone straight after it are one termin
     try expectFailure(Error.Branches, throughMesa(&read_after, &reference.glslc_merge_read_after_o0));
     // A variable stored between two breaks of a loop in a loop and read in
     // it on the outer loop's next trip: not merged, a phi past the inner
-    // loop (nir_phi_builder.c:219-245), its three terminators refused.
+    // loop (nir_phi_builder.c:219-245). Its three terminators were refused
+    // until 1.301; since then, two of no count, the inner loop would be
+    // kept, but its breaks on the outer loop's counter and on a variable
+    // the outer loop carries are not judged here: refused (*facet-wide*).
     var nested: Work = .{};
     try expectFailure(Error.Branches, throughMesa(&nested, &reference.glslc_merge_nested_read_o0));
 }
