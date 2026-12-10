@@ -865,6 +865,29 @@ once the video block has been started.
 
 ## From the shell
 
+`C:Convert FROM TO` writes a film again - any film videocodec.library
+opens - its pictures as H.264 and its sound as AAC beside them, into an
+MP4, or a Matroska file with `KIND MKV` or a TO whose name ends in
+`.mkv`. How fine: `RATE` an average bit rate in kbit/s, `QUALITY` from
+1 to 100, or `QP` a quantiser (0 to 51) - the first of these given; QP
+23 without any. `CODEC H265` or `AV1` asks for another codec, as far as
+a module on the disk encodes it. `SOUNDRATE` is the sound's bit rate in
+kbit/s - 64 a channel without - and `NOSOUND` leaves it out; the sound
+keeps its rate and two of its channels, the first two of a film that
+has more. `SIZE 640x360` makes the pictures that big, a side given as 0
+worked out from the other: each picture is scaled smooth by
+graphics.library (`ScaleYUVPixelArray`) into a picture of red, green and
+blue, which the writer converts back - the way a picture of more than 8
+bits goes too. `FRAMES` stops after so many pictures, the sound with
+them. While it works it says, twice a second, the pictures written, how
+far into the film they reach, the pictures a second and the time left,
+and at the end what it wrote; `QUIET` says nothing but what goes wrong.
+Ctrl-C stops it with a film that plays to where it got.
+
+```
+1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 RATE=2000 SIZE=1280x0
+```
+
 `C:test/Film FILE` decodes a film as fast as it goes, shows nothing and
 plays nothing, and says how fast: `FRAME n TO file` writes a frame's
 planes to compare with ffmpeg's, `SEEK s` moves to a second at the end
