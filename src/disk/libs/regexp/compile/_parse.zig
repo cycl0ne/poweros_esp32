@@ -230,6 +230,7 @@ pub const Parser = struct {
                 // The jumps to the end are chained through their operands
                 // until it is known.
                 last_match = parser.emitOpU32(.goto, if (last_match) |at| @intCast(at) else 0xFFFF_FFFF);
+                if (parser.code.failed) return parser.noMemory();
                 parser.code.putU32At(split, @intCast(parser.code.size - (split + 4)));
             }
         }
@@ -238,6 +239,7 @@ pub const Parser = struct {
             var split: usize = 0;
             if (!is_last) split = parser.emitOpU32(.split_next_first, 0);
             try parser.emitRanges(&class.ranges);
+            if (parser.code.failed) return parser.noMemory();
             if (!is_last) parser.code.putU32At(split, @intCast(parser.code.size - (split + 4)));
         }
         if (parser.code.failed) return parser.noMemory();
@@ -704,6 +706,7 @@ pub const Parser = struct {
             const jump = parser.emitOpU32(.goto, 0);
             parser.name_scope += 1;
             try parser.parseAlternative(backward);
+            if (parser.code.failed) return parser.noMemory();
             parser.code.putU32At(jump, @intCast(parser.code.size - (jump + 4)));
         }
     }

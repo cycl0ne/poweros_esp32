@@ -441,8 +441,9 @@ from another core's when it has none worth running, so tasks do run at
 once; [Several cores](programs.md#several-cores) has what that changes.
 
 **Starting one.** `CreateTask(name, pri, code, stack_size)` allocates the
-task, its name and its stack in one block (8 KiB of stack for 0), starts
-it, and frees the block when it ends. It takes no argument, and the new
+task, its name and its stack in one block (for 0, 16 KiB of stack on the
+32-bit chips and 32 KiB on the 64-bit ones), starts it, and frees the
+block when it ends. It takes no argument, and the new
 task may be running on another core before the call returns. A task
 that needs something handed to it is laid out by the caller, in a
 structure of its own, and started with `AddTask`; its code finds the
@@ -463,7 +464,7 @@ fn workerCode(sys: *ExecBase) callconv(.c) void {
 // In the program:
 const ended_port = sys.CreateMsgPort() orelse return sdk.dos.RETURN_FAIL;
 defer sys.DeleteMsgPort(ended_port);
-const stack_size = 8192;
+const stack_size = 4096 * @sizeOf(usize);
 const stack = sys.AllocVec(stack_size, exec.MEMF_ANY) orelse return sdk.dos.RETURN_FAIL;
 defer sys.FreeVec(stack);
 

@@ -787,6 +787,16 @@ own code takes runs over only when an interrupt comes at the task's
 deepest moment, now and then, so a task needs that much room above the
 deepest its code goes.
 
+So every task the system makes has a stack of `4096 * @sizeOf(usize)`
+bytes - 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones, as
+`CLI_DEFAULT_STACK` - unless its code needs more, and a program's tasks
+take the same: it is what `CreateTask` gives for a size of 0, what
+`CreateNewProc` gives without `NP_StackSize`, and what a handler is
+started with when its mount entry names no `StackSize`. A stack that has
+to be in internal memory on an ESP32 - the flash's task, the Wi-Fi's, a
+core's idle task - has 8 KiB there, as internal memory is too small for
+more each.
+
 ### Memory written where it should not be
 
 `MemDebug ON` in a shell switches memory debugging on, and `MemDebug OFF`

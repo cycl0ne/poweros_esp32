@@ -113,8 +113,10 @@ pub const SFF_TQE: u16 = 1 << 14;
 /// The time slice, in ticks: how long a task keeps the processor before
 /// one of equal priority gets a turn.
 pub const default_quantum = 4;
-/// The stack `CreateTask` gives a task that asks for none.
-pub const default_stack_size = 8192;
+/// The stack `CreateTask` gives a task that asks for none: 16 KiB on the
+/// 32-bit chips, 32 KiB on the 64-bit ones, room for its calls and the
+/// interrupts served on it.
+pub const default_stack_size = 4096 * @sizeOf(usize);
 /// The smallest stack a task or `NewStackRun` is given.
 pub const min_stack_size = 1024;
 
@@ -188,7 +190,10 @@ fn checkStack(task: *const Task, context: *anyopaque) void {
 pub fn stackOverrun(where: usize) void {
     _interrupt.alertAt(sdk.exec.AT_DeadEnd | sdk.exec.AN_StackProbe, where, "a task's stack ran past its end");
 }
-const idle_stack_size = 4096;
+/// The idle task's stack, as every task's: 16 KiB on the 32-bit chips,
+/// 32 KiB on the 64-bit ones. It waits for interrupts, which are served on
+/// it.
+const idle_stack_size = 4096 * @sizeOf(usize);
 
 /// What exec needs from the CPU to run tasks.
 pub const TaskHardware = struct {

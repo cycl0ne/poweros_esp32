@@ -108,7 +108,9 @@ const DosList = dos.DosList;
 const DevProc = dos.DevProc;
 const MsgPort = exec.MsgPort;
 const TagItem = sdk.utility.TagItem;
-const default_stack_size = 8192;
+/// The stack a handler is started with when its node gives none, as every
+/// task's: 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const default_stack_size = 4096 * @sizeOf(usize);
 const max_bind_depth = 4;
 const DosListType = dos.DosListType;
 const FileLock = dos.FileLock;

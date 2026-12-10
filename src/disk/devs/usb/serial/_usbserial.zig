@@ -39,8 +39,9 @@ const UsbBase = sdk.interface.usb.UsbBase;
 /// The lines there can be.
 pub const max_units = 4;
 /// The task that keeps the reads: beside dos's processes, as a serial
-/// line's reader is waited on by a program.
-const task_stack = 4096;
+/// line's reader is waited on by a program. Its stack as every task's,
+/// 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const task_stack = 4096 * @sizeOf(usize);
 const task_pri = 5;
 
 /// The endpoints an adapter is driven through, as the kind found them.

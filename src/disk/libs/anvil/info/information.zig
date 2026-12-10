@@ -212,7 +212,7 @@ pub fn Information(base: *AnvilBase, lock: ?*dos.FileLock, name: [*:0]const u8, 
     const tags = [_]TagItem{
         .{ .tag = dos.NP_Entry, .data = @intFromPtr(&infoMain) },
         .{ .tag = dos.NP_Name, .data = @intFromPtr("Information") },
-        .{ .tag = dos.NP_StackSize, .data = 24576 },
+        .{ .tag = dos.NP_StackSize, .data = @max(24 * 1024, 4096 * @sizeOf(usize)) },
         .{ .tag = dos.NP_UserData, .data = @intFromPtr(info) },
         .{ .tag = dos.NP_HoldLibrary, .data = @intFromPtr(&base.lib) },
         .{},

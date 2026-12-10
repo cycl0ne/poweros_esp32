@@ -29,8 +29,9 @@ pub const DEVICE_NAME = clipboard.CLIPBOARDNAME;
 /// Where a clip's file goes. The startup-sequence assigns it.
 pub const clips_prefix = "CLIPS:";
 
-/// The server's stack: dos calls run on it.
-pub const stack_bytes = 8192;
+/// The server's stack: dos calls run on it. As every task's, 16 KiB on the
+/// 32-bit chips, 32 KiB on the 64-bit ones.
+pub const stack_bytes = 4096 * @sizeOf(usize);
 /// Above the programs it serves, as the other devices' tasks are.
 pub const server_pri = 5;
 

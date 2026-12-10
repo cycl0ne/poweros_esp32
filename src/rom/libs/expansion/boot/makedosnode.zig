@@ -14,9 +14,9 @@ const Made = extern struct {
     environ: dos.DosEnvec,
 };
 
-/// A file system's handler does more than RAM:'s, and answers the programs
-/// it serves from above them.
-const handler_stack = 16 * 1024;
+/// A file system's handler's stack, as every task's: 16 KiB on the 32-bit
+/// chips, 32 KiB on the 64-bit ones.
+const handler_stack = 4096 * @sizeOf(usize);
 const handler_pri = 5;
 
 /// Makes a device node for a disk's partition, with what its handler is

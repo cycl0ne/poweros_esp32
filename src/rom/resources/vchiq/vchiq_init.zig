@@ -17,8 +17,8 @@ const VchiqBase = base.VchiqBase;
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = sdk.resources.vchiq.VCHIQNAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 0;
-const BUILD_DATE = "17.11.2026";
+pub const RESOURCE_REVISION = 1;
+const BUILD_DATE = "10.12.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++

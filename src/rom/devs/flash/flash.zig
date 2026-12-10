@@ -66,8 +66,8 @@ const mount = @import("mount.zig");
 
 pub const DEVICE_NAME = td.FLASHNAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 4;
-const BUILD_DATE = "18.10.2026";
+const DEVICE_REVISION = 5;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -75,8 +75,10 @@ const DEVICE_VERSION_STRING =
 
 /// The task's stack, in internal SRAM (MEMF_INTERNAL): a flash command runs
 /// with the data cache suspended, so a stack in PSRAM would fault on the
-/// first register-window spill.
-const stack_size = 4096;
+/// first register-window spill. 8 KiB on the 32-bit chips, whose internal
+/// memory is small - room for the task's calls and the interrupts served on
+/// it -, 32 KiB on the 64-bit ones, as every task's.
+const stack_size = if (@sizeOf(usize) == 8) 4096 * @sizeOf(usize) else 8 * 1024;
 /// Above dos's processes, below the kernel's tick users: a flash command
 /// holds the CPU anyway, and the file system waits for it.
 const task_pri = 5;

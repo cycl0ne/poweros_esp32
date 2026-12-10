@@ -310,7 +310,7 @@ fn onOwnStack(arg: ?*anyopaque) callconv(.c) i32 {
 fn checkNewStackRun(sys: *ExecBase) void {
     var value: u32 = 21;
     const before = cpu.stackPointer();
-    const answer = sys.NewStackRun(&onOwnStack, &value, 4096);
+    const answer = sys.NewStackRun(&onOwnStack, &value, 4096 * @sizeOf(usize));
     note("NewStackRun: answer %d, ran at sp 0x%08x (the caller's 0x%08x)", .{ answer, new_stack_sp, before });
 }
 
@@ -341,7 +341,7 @@ const ping = 3;
 const count_a = 4;
 const count_b = 5;
 
-const task_stack = 4096;
+const task_stack = 4096 * @sizeOf(usize);
 
 fn startTasks(sys: *ExecBase) void {
     const codes = [_]sdk.exec.TaskFn{ &fpuThree, &fpuSeven, &pongCode, &pingCode, &countA, &countB };

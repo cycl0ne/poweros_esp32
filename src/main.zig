@@ -62,10 +62,11 @@ export fn kernel_early() linksection(".iram.text") callconv(.c) void {
     flashmap.map();
 }
 
-/// Core 1's stack, which its idle task goes on running on: internal
-/// memory, as an exception's frame is written to it with the caches
-/// possibly frozen.
-const cpu1_stack_size = 4096;
+/// Core 1's stack, which its idle task goes on running on: internal memory,
+/// as an exception's frame is written to it with the caches possibly
+/// frozen. 8 KiB, as internal memory is small: the idle loop and the
+/// interrupts served on it.
+const cpu1_stack_size = 8 * 1024;
 
 fn startCpu1(sys: *sdk.interface.exec.ExecBase) void {
     const stack = sys.AllocMem(cpu1_stack_size, exec.MEMF_INTERNAL) orelse {

@@ -52,8 +52,8 @@ const Work = _emac.Work;
 
 pub const DEVICE_NAME = _emac.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 11;
-const BUILD_DATE = "30.10.2026";
+const DEVICE_REVISION = 12;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -61,9 +61,10 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-/// Enough for a request and the openers' copy calls; nothing here
-/// recurses. Twice that on a 64-bit machine, whose frames are wider.
-const stack_size = if (@sizeOf(usize) == 8) 8192 else 4096;
+/// The task's stack: a request and the openers' copy calls, nothing
+/// recursive, and the interrupts served on it; as every task's, 16 KiB on
+/// the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Where the block the engine and the interrupt reach comes from:
 /// internal memory, and on a machine whose memory runs past 4 GiB the
 /// part below (MEMF_DMA).

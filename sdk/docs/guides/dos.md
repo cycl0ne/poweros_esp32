@@ -677,7 +677,7 @@ waiting at its prompt runs none.
 |---|---|
 | `NP_Entry` | the function; required |
 | `NP_Name`, `NP_Priority` | its name, copied (default `New Process`); its priority (default the caller's) |
-| `NP_StackSize` | its stack in bytes (default 8192, at least 1024) |
+| `NP_StackSize` | its stack in bytes (default 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones; at least 1024) |
 | `NP_UserData` | a pointer it finds as `FindTask(null).?.user_data` |
 | `NP_Input`, `NP_Output`, `NP_Error` | its streams (default none), the first two closed at its end unless `NP_CloseInput`, `NP_CloseOutput` say false |
 | `NP_CurrentDir`, `NP_HomeDir` | locks it takes over (default copies of the caller's) |

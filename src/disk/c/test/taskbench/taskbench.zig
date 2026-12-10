@@ -43,7 +43,7 @@ const Task = exec.Task;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "TaskBench";
-const VERSION_STRING = "\x00$VER: TaskBench 1.5 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: TaskBench 1.6 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "ROUNDS/N,HELD/S";
@@ -281,7 +281,7 @@ fn heldPasses(run: *Run, port: *exec.MsgPort, rounds: u32) i32 {
             held.until = 0;
             var tasks: [parts_max]?*Task = @splat(null);
             while (made < holders and made + 1 < parts_max) : (made += 1) {
-                const task = sys.CreateTask("TaskBench holder", @intCast(pri), &holderCode, 8192) orelse break;
+                const task = sys.CreateTask("TaskBench holder", @intCast(pri), &holderCode, 4096 * @sizeOf(usize)) orelse break;
                 _ = sys.SetTaskAffinity(task, made + 1);
                 ends[made] = .{ .reply_port = port };
                 sys.SetTaskEndMsg(task, &ends[made]);
@@ -292,7 +292,7 @@ fn heldPasses(run: *Run, port: *exec.MsgPort, rounds: u32) i32 {
             if (beside) {
                 held.parts = parts;
                 held.beside = .{ .sys = sys };
-                if (sys.CreateTask("TaskBench beside", @intCast(pri), &besideCode, 8192)) |task| {
+                if (sys.CreateTask("TaskBench beside", @intCast(pri), &besideCode, 4096 * @sizeOf(usize))) |task| {
                     _ = sys.SetTaskAffinity(task, cores - 1);
                     ends[waited_for] = .{ .reply_port = port };
                     sys.SetTaskEndMsg(task, &ends[waited_for]);
@@ -459,7 +459,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         }
         bench.stop = false;
         _ = sys.SetSignal(0, bench.back);
-        const task = sys.CreateTask("TaskBench partner", 0, &partnerCode, 8192) orelse break;
+        const task = sys.CreateTask("TaskBench partner", 0, &partnerCode, 4096 * @sizeOf(usize)) orelse break;
         _ = sys.SetTaskAffinity(task, core);
         _ = sys.Wait(bench.back);
         const go = @atomicLoad(u32, &bench.go, .acquire);

@@ -34,8 +34,8 @@ const _usbserial = @import("_usbserial.zig");
 
 pub const DEVICE_NAME = "acm.device";
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 0;
-const BUILD_DATE = "12.10.2026";
+const DEVICE_REVISION = 1;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++

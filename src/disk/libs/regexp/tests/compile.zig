@@ -240,17 +240,24 @@ test "Fault says each error in words" {
 
 test "compiling with too little memory fails cleanly wherever it runs out" {
     var rig = try Rig.init();
-    {
-        const sys = rig.sys;
-        const pattern = "(?<a>[\\p{L}\\d]+|x{2,5}?)(?<=\\k<a>)\\s*(?i:[a-z\\q{ab|cd}])";
-        // Memory taken until only `left` bytes are free, then the pattern
-        // compiled: either it compiles or it is out of memory.
-        var left: usize = 0;
+    const sys = rig.sys;
+    // The jumps a class's strings, its ranges, an alternative and a
+    // lookahead fill in once what they jump over is written: long enough
+    // for the program to grow while each is written.
+    const patterns = [_][]const u8{
+        "(?<a>[\\p{L}\\d]+|x{2,5}?)(?<=\\k<a>)\\s*(?i:[a-z\\q{ab|cd}])",
+        "[\\q{abcdefghijklmnop|qrstuvwxyz|0123456789|ABCDEFGHIJ|KLMNOPQRSTUV}x-z0-9]+",
+        "abcdefghij|klmnopqrst|uvwxyz0123|456789ABCD|EFGHIJKLMN|OPQRSTUVWX",
+        "x(?=abcdefghij|klmnopqrst|uvwxyz0123)(?!456789ABCD|EFGHIJKLMN)y",
+    };
+    for (patterns) |pattern| {
+        // Memory taken until only a hole of `left` bytes is free, then the
+        // pattern compiled: either it compiles or it is out of memory.
+        var left: usize = 16;
         var compiled = false;
-        while (left < 64 * 1024 and !compiled) : (left += 64) {
-            const largest = sys.AvailMem(exec.MEMF_LARGEST);
-            const filler = if (largest > left + 64) sys.AllocVec(largest - left, exec.MEMF_ANY) else null;
-            defer sys.FreeVec(filler);
+        while (left < 64 * 1024 and !compiled) : (left += 16) {
+            const fillers = squeeze(sys, left);
+            defer release(sys, fillers);
             var report = regexp.Error{};
             if (rig.compile(pattern, flagsOf("v"), &report)) |re| {
                 rig.rb.FreeRegExp(re);
@@ -262,6 +269,32 @@ test "compiling with too little memory fails cleanly wherever it runs out" {
         try testing.expect(compiled);
     }
     try rig.deinit();
+}
+
+/// Every free byte taken but a hole of `left`: the hole is allocated
+/// first, everything else after it, and the hole given back. The blocks
+/// taken are chained through their first word, for `release`.
+fn squeeze(sys: *ExecBase, left: usize) ?*anyopaque {
+    const hole = sys.AllocVec(left, exec.MEMF_ANY);
+    var chain: ?*anyopaque = null;
+    while (true) {
+        const largest = sys.AvailMem(exec.MEMF_LARGEST);
+        if (largest < 64) break;
+        const block = sys.AllocVec(largest - 32, exec.MEMF_ANY) orelse break;
+        @as(*?*anyopaque, @ptrCast(@alignCast(block))).* = chain;
+        chain = block;
+    }
+    sys.FreeVec(hole);
+    return chain;
+}
+
+/// What `squeeze` took, given back.
+fn release(sys: *ExecBase, fillers: ?*anyopaque) void {
+    var chain = fillers;
+    while (chain) |block| {
+        chain = @as(*?*anyopaque, @ptrCast(@alignCast(block))).*;
+        sys.FreeVec(block);
+    }
 }
 
 /// The program after the header, as text.

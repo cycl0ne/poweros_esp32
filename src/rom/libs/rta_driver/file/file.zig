@@ -42,8 +42,8 @@ const err = rta.errors;
 const MODULE_NAME = "rta-file";
 const DRIVER_NAME = filesink.FILE_DRIVER_NAME;
 const VERSION = 1;
-const REVISION = 0;
-const BUILD_DATE = "20.10.2026";
+const REVISION = 1;
+const BUILD_DATE = "10.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ VERSION, REVISION }) ++
@@ -61,7 +61,9 @@ const queued_buffers: u32 = 128;
 
 /// The writer: above the shells, so the file keeps up.
 const writer_pri = 1;
-const writer_stack = 4096;
+/// Its stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on the
+/// 64-bit ones.
+const writer_stack = 4096 * @sizeOf(usize);
 
 /// A WAV header: RIFF, the format chunk, the data chunk's head.
 const header_bytes = 44;

@@ -1006,8 +1006,10 @@ them instead.
 **NOTES**
 
 The stack has to be big enough for the register windows the ABI spills
-into it, which is why `CreateTask` gives 8 KiB when it is asked for no
-size, and never less than 1 KiB, rather than something nominal.
+into it and for the interrupts served on it, which is why `CreateTask`
+gives 16 KiB on the 32-bit chips and 32 KiB on the 64-bit ones when it
+is asked for no size, and never less than 1 KiB, rather than something
+nominal.
 
 **BUGS**
 
@@ -3257,8 +3259,9 @@ fn CreateTask(base: *ExecBase, name: [*:0]const u8, pri: i8,
   memory, so the caller's string need not outlive the call.
 - `pri` - its priority.
 - `init_pc` - where it starts, handed the SDK's `ExecBase`.
-- `stack_size` - bytes of stack, or 0 for the default 8 KiB. Rounded up
-  to at least a task's smallest.
+- `stack_size` - bytes of stack, or 0 for the default: 16 KiB on the
+  32-bit chips, 32 KiB on the 64-bit ones. Rounded up to at least a
+  task's smallest.
 
 **RESULT**
 

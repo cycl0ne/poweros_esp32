@@ -24,9 +24,10 @@ const RealnetBase = _realnet.RealnetBase;
 const Card = _realnet.Card;
 const mac = @import("mac.zig");
 
-/// Enough for a request and the openers' copy calls; nothing here
-/// recurses.
-pub const stack_size = 8192;
+/// The task's stack: a request and the openers' copy calls, nothing
+/// recursive, and the interrupts served on it; as every task's, 16 KiB on
+/// the 32-bit chips, 32 KiB on the 64-bit ones.
+pub const stack_size = 4096 * @sizeOf(usize);
 /// Above dos's processes, as the other devices' tasks are: a stack waits
 /// on this, and frames should not wait in a ring for a shell.
 pub const task_pri = 5;

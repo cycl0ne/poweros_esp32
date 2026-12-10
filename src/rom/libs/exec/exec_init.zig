@@ -147,8 +147,8 @@ pub const LIBRARY_VERSION = 1;
 /// when a task was moving between cores meanwhile: a caller switched out
 /// while it held a core's lists left them held for good, and every core
 /// then waited for them.
-pub const LIBRARY_REVISION = 52;
-const BUILD_DATE = "06.12.2026";
+pub const LIBRARY_REVISION = 53;
+const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -278,7 +278,7 @@ pub fn startSystem(base: *ExecBase, boot: *const exec.BootInfo) error{OutOfMemor
 
 /// Above the boot task: the exec task runs as soon as multitasking starts.
 const exec_task_pri = 5;
-const exec_task_stack = 16 * 1024;
+const exec_task_stack = 4096 * @sizeOf(usize);
 
 /// The exec task. It makes the workers ShareWork hands parts to, a task
 /// on each core. The RTF_COLDSTART residents need multitasking and a
