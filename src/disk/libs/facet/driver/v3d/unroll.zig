@@ -24,6 +24,16 @@
 //! its header code read past it, is a phi in the merge block of each
 //! copy's if, as the phis loop_prepare_for_unroll makes registers of at
 //! the loop's exit come back to once into SSA has run (:48-74).
+//!
+//! A loop of one terminator is unrolled the same way (since 1.299), as
+//! complex_unroll_single_terminator unrolls one of no exact count
+//! (nir_opt_loop_unroll.c:465-538): each copy keeps the terminator's if,
+//! the rest of the copy and the copies after it in its other arm, the
+//! copies the trip count and one more (:488). The terminator is the
+//! header's test, or a break at the top level of a loop of no test. The
+//! same words serve simple_unroll's loops of an exact count (:104-209):
+//! the walk knows each copy's bool there, and takes the if out as
+//! nir_opt_dead_cf does.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -31,6 +41,15 @@ const spirv = sdk.facet.spirv;
 const functions = @import("functions.zig");
 
 pub const Error = error{ Branches, OutOfMemory };
+
+/// Which loop `unrolled` unrolls: complex_unroll's, its count's test
+/// taken out of each copy and the second terminator's if kept; one whose
+/// header's test is its one terminator, kept in each copy; or one of no
+/// test, whose one terminator is a break at the top level of its body,
+/// the code ahead of that break's if its header's
+/// (complex_unroll_single_terminator's lp_header, nir_opt_loop_unroll.c:
+/// 475-478; since 1.299).
+pub const Kind = enum { complex, kept_test, no_test };
 
 const none: u32 = 0xFFFF_FFFF;
 
@@ -115,11 +134,13 @@ const Unroller = struct {
 };
 
 /// The words with the loop whose header is labelled `header` unrolled as
-/// complex_unroll unrolls it, its body copied `runs` times; or
-/// `Error.Branches` where the loop is of no shape that is (the shapes
-/// `planLoop` gives here), or more ids than `most_ids` would be wanted.
-pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, runs: u32, most_ids: u32) Error!Unrolled {
-    if (words.len < spirv.header_words or runs == 0) return Error.Branches;
+/// complex_unroll unrolls it, or as `kind` says, its body copied `runs`
+/// times; or `Error.Branches` where the loop is of no shape that is (the
+/// shapes `planLoop` gives here), or more ids than `most_ids` would be
+/// wanted.
+pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, runs: u32, most_ids: u32, kind: Kind) Error!Unrolled {
+    if (module.len < spirv.header_words or runs == 0) return Error.Branches;
+    const words = try mergeLast(allocator, module, header);
     const bound = words[3];
     if (bound > most_ids or header == 0 or header >= bound) return Error.Branches;
 
@@ -128,6 +149,8 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
     @memset(global, false);
     var reader = spirv.Reader.of(words);
     var functions_at: u32 = none;
+    // The bool type, for the inot of a kept test.
+    var bool_type: u32 = none;
     while (reader.next() catch return Error.Branches) |instruction| {
         if (instruction.op == .function) {
             functions_at = reader.at - @as(u32, @intCast(instruction.words.len));
@@ -137,6 +160,7 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
             const operands = instruction.operands();
             if (k >= operands.len or operands[k] >= bound) return Error.Branches;
             global[operands[k]] = true;
+            if (instruction.op == .type_bool) bool_type = operands[k];
         }
     }
     if (functions_at == none) return Error.Branches;
@@ -237,21 +261,39 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
     for (blocks.items) |b| labels[b.label] = true;
 
     // The header's code: its block, and the blocks it branches on to,
-    // up to the test, a conditional branch of no selection.
+    // up to the test, a conditional branch of no selection; in a loop of
+    // no test, up to the first block of a selection or a loop.
     var test_at: usize = 0;
     var body: u32 = none;
     while (true) : (test_at += 1) {
         if (test_at == blocks.items.len) return Error.Branches;
         const b = blocks.items[test_at];
-        if (b.selection_at != none or b.loop_at != none) return Error.Branches;
+        if (b.loop_at != none) return Error.Branches;
         const terminator = instructionAt(words, b.terminator_at);
         const operands = terminator.operands();
+        if (b.selection_at != none) {
+            // A short circuit ahead of the header's test, which
+            // nir_opt_peephole_select flattens: its arm and its merge
+            // block among the blocks past it, up to the test (since
+            // 1.299).
+            if (kind != .kept_test or terminator.op != .branch_conditional or operands.len < 3) return Error.Branches;
+            for (operands[1..3]) |target| {
+                if (!laterIn(blocks.items, test_at, target, continue_target)) return Error.Branches;
+            }
+            continue;
+        }
         if (terminator.op == .branch_conditional) {
-            if (operands.len < 3) return Error.Branches;
+            if (kind == .no_test or operands.len < 3) return Error.Branches;
             body = if (operands[2] == merge) operands[1] else if (operands[1] == merge) operands[2] else return Error.Branches;
             break;
         }
-        if (test_at + 1 == blocks.items.len or operands[0] != blocks.items[test_at + 1].label) return Error.Branches;
+        if (test_at + 1 == blocks.items.len) return Error.Branches;
+        if (operands[0] != blocks.items[test_at + 1].label and !(kind == .kept_test and laterIn(blocks.items, test_at, operands[0], continue_target))) return Error.Branches;
+        const next = blocks.items[test_at + 1];
+        if (kind == .no_test and next.selection_at != none) {
+            body = next.label;
+            break;
+        }
     }
     if (test_at + 1 == blocks.items.len or blocks.items[test_at + 1].label != body) return Error.Branches;
 
@@ -356,11 +398,18 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
                 label = operands[0];
             }
         }
-        if (broken_from == none or back_from == none) return Error.Branches;
+        // The header's test the one terminator: no break in the body.
+        if ((broken_from == none) != (kind == .kept_test) or back_from == none) return Error.Branches;
         for (visited[test_at + 1 ..]) |each| if (!each) return Error.Branches;
     }
-    // The if's way on: its branch that is not to the break's arm.
-    const way_on: u32 = way: {
+    if (kind == .kept_test) {
+        broken_from = test_at;
+        selection = test_at;
+        broken_arm = merge;
+    }
+    // The if's way on: its branch that is not to the break's arm; the
+    // body, the header's test's.
+    const way_on: u32 = if (kind == .kept_test) body else way: {
         const operands = instructionAt(words, blocks.items[selection].terminator_at).operands();
         if (operands[1] == operands[2]) return Error.Branches;
         if (operands[1] == broken_arm) break :way operands[2];
@@ -385,9 +434,9 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
     }
 
     // What the loop leaves: its merge block's phis, each of a value from
-    // the test's block and one from the break's; and each id of the
-    // header's code read past the loop. The loop's other ids are read
-    // nowhere past it.
+    // the test's block and one from the break's, or, of one terminator,
+    // of the one value it brings; and each id of the header's code read
+    // past the loop. The loop's other ids are read nowhere past it.
     const test_label = blocks.items[test_at].label;
     const broken_label = blocks.items[broken_from].label;
     var leaving: std.ArrayList(Leaving) = .empty;
@@ -397,12 +446,24 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
     while (reader.next() catch return Error.Branches) |instruction| {
         if (instruction.op != .phi) break;
         const operands = instruction.operands();
+        if (kind != .complex) {
+            if (operands.len != 4 or operands[3] != broken_label) return Error.Branches;
+            try leaving.append(allocator, .{ .type_id = operands[0], .broken = operands[2], .last = operands[2], .result = operands[1], .renamed = false });
+            past_phis = reader.at;
+            continue;
+        }
         if (operands.len != 6) return Error.Branches;
         const last_at: usize = if (operands[3] == test_label and operands[5] == broken_label) 2 else if (operands[5] == test_label and operands[3] == broken_label) 4 else return Error.Branches;
         try leaving.append(allocator, .{ .type_id = operands[0], .broken = operands[6 - last_at], .last = operands[last_at], .result = operands[1], .renamed = false });
         past_phis = reader.at;
     }
-    const header_code_end = blocks.items[test_at].end;
+    // The header's code, which each copy starts with and which is put
+    // once more past the last: of a loop of no test, up to the break's
+    // if, the code ahead of it.
+    const header_len: usize = if (kind != .no_test) test_at + 1 else for (order.items, 0..) |index, position| {
+        if (index == selection) break position + 1;
+    } else return Error.Branches;
+    const end_label = blocks.items[order.items[header_len - 1]].label;
     const read_past = try allocator.alloc(bool, own_count);
     @memset(read_past, false);
     var function_end: u32 = none;
@@ -428,28 +489,42 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
         }
     }
     if (function_end == none) return Error.Branches;
-    reader.at = blocks.items[0].at;
-    while (reader.at < header_code_end) {
-        const instruction = (reader.next() catch return Error.Branches) orelse return Error.Branches;
-        const operands = instruction.operands();
-        if (instruction.op == .label or noResult(instruction.op) or operands.len < 2 or operands[1] >= bound) continue;
-        const place = u.own[operands[1]];
-        if (place == none or !read_past[place]) continue;
-        read_past[place] = false;
-        try leaving.append(allocator, .{ .type_id = operands[0], .broken = operands[1], .last = operands[1], .result = try u.made(), .renamed = true });
+    const in_header = try allocator.alloc(bool, own_count);
+    @memset(in_header, false);
+    for (order.items[0..header_len]) |index| {
+        reader.at = blocks.items[index].at;
+        while (reader.at < blocks.items[index].end) {
+            const instruction = (reader.next() catch return Error.Branches) orelse return Error.Branches;
+            const operands = instruction.operands();
+            if (instruction.op == .label or noResult(instruction.op) or operands.len < 2 or operands[1] >= bound) continue;
+            const place = u.own[operands[1]];
+            if (place == none) continue;
+            in_header[place] = true;
+            if (!read_past[place]) continue;
+            read_past[place] = false;
+            try leaving.append(allocator, .{ .type_id = operands[0], .broken = operands[1], .last = operands[1], .result = try u.made(), .renamed = true });
+        }
     }
     for (read_past) |each| if (each) return Error.Branches;
+    // Past the last copy, what a loop of no test leaves is the header's
+    // code's once more: a value of the break's arm is refused.
+    if (kind == .no_test) for (leaving.items) |value| {
+        if (value.last >= bound or u.own[value.last] == none) continue;
+        if (!in_header[u.own[value.last]]) return Error.Branches;
+    };
 
     // The merge blocks of the copies' ifs: the loop's own for the first.
     const merges = try allocator.alloc(u32, runs);
     merges[0] = merge;
     for (merges[1..]) |*each| each.* = try u.made();
 
-    // The copies: `runs` of the body, then the header's code once more.
+    // The copies: `runs` of the body, then the header's code once more,
+    // its last block's way on the last copy's merge block.
     for (0..runs + 1) |copy_index| {
         const k: u32 = @intCast(copy_index);
-        for (order.items) |index| {
-            if (k == runs and index > test_at) break;
+        for (order.items, 0..) |index, position| {
+            if (k == runs and position == header_len) break;
+            const ends = k == runs and position + 1 == header_len;
             const b = blocks.items[index];
             reader.at = b.at;
             while (reader.at < b.end) {
@@ -459,13 +534,19 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
                     .phi => if (index == 0) continue,
                     .loop_merge => if (index == 0) continue,
                     .selection_merge => if (index == selection) {
+                        if (ends) continue;
                         var made = try allocator.dupe(u32, operands);
                         made[0] = merges[k];
                         try u.put(.selection_merge, made);
                         continue;
                     },
                     .branch => {
+                        if (ends) {
+                            try u.put(.branch, &.{merges[runs - 1]});
+                            continue;
+                        }
                         if (operands[0] == merge) {
+                            if (k == runs) return Error.Branches;
                             try u.put(.branch, &.{merges[k]});
                             continue;
                         }
@@ -475,13 +556,41 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
                         }
                     },
                     .branch_conditional => {
-                        if (index == test_at) {
-                            try u.put(.branch, &.{if (k == runs) merges[runs - 1] else try u.map(k, body)});
+                        if (ends) {
+                            try u.put(.branch, &.{merges[runs - 1]});
+                            continue;
+                        }
+                        if (index == test_at and kind == .complex) {
+                            try u.put(.branch, &.{try u.map(k, body)});
+                            continue;
+                        }
+                        // The header's test kept: a selection now, of the
+                        // copy's merge block, its break the true way, as
+                        // opt_if_simplification has made the terminator
+                        // by then (nir_opt_if.c:741-782), and the rest of
+                        // the copy and the copies after it the false way
+                        // (complex_unroll_loop_body's continue_from_then
+                        // false, nir_opt_loop_unroll.c:222-234, :261-289):
+                        // an inot of the test where the body was its true
+                        // way.
+                        if (index == test_at and kind == .kept_test) {
+                            if (operands.len < 3 or bool_type == none) return Error.Branches;
+                            var condition = try u.map(k, operands[0]);
+                            if (operands[1] != merge) {
+                                const inverted = try u.made();
+                                try u.put(.logical_not, &.{ bool_type, inverted, condition });
+                                condition = inverted;
+                            }
+                            try u.put(.selection_merge, &.{ merges[k], 0 });
+                            try u.put(.branch_conditional, &.{ condition, merges[k], try u.map(k, body) });
                             continue;
                         }
                         var made = try allocator.dupe(u32, operands);
                         made[0] = try u.map(k, operands[0]);
-                        for (made[1..3]) |*target| target.* = if (target.* == merge) merges[k] else try u.map(k, target.*);
+                        for (made[1..3]) |*target| {
+                            if (target.* == merge and k == runs) return Error.Branches;
+                            target.* = if (target.* == merge) merges[k] else try u.map(k, target.*);
+                        }
                         try u.put(.branch_conditional, made);
                         continue;
                     },
@@ -511,7 +620,7 @@ pub fn unrolled(words: []const u32, allocator: std.mem.Allocator, header: u32, r
         var phis: std.ArrayList(u32) = .empty;
         for (leaving.items, made, 0..) |value, result, j| {
             const went_on = if (k == runs - 1) try u.map(runs, value.last) else inner_results[j];
-            const went_on_from = if (k == runs - 1) try u.map(runs, test_label) else merges[k + 1];
+            const went_on_from = if (k == runs - 1) try u.map(runs, end_label) else merges[k + 1];
             try phis.appendSlice(allocator, &.{ (7 << 16) | @as(u32, @intFromEnum(spirv.Op.phi)), value.type_id, result, try u.map(k, value.broken), try u.map(k, broken_label), went_on, went_on_from });
         }
         if (k == 0) {
@@ -608,6 +717,104 @@ fn renamedInto(into: *std.ArrayList(u32), allocator: std.mem.Allocator, words: [
             try into.append(allocator, made);
         }
     }
+}
+
+/// Whether `label` is a block of the loop's past `blocks[at]`, not its
+/// continue target.
+fn laterIn(blocks: []const Block, at: usize, label: u32, continue_target: u32) bool {
+    const index = indexOf(blocks, label);
+    return index != none and index > at and label != continue_target;
+}
+
+/// The module with the merge block of the loop whose header is labelled
+/// `header`, and the blocks past the loop it is ahead of, put past the
+/// loop's last block, where glslc -O has put it ahead of some of the
+/// loop's (since 1.299): of a break at the top level of a loop of no
+/// test, it is where the break's arm was. The loop's blocks are those
+/// its header reaches short of its merge block; the module as it is
+/// where they all come ahead of it.
+fn mergeLast(allocator: std.mem.Allocator, words: []const u32, header: u32) Error![]const u32 {
+    const Span = struct { label: u32, at: u32, end: u32, first_target: u32, targets: u32 };
+    var spans: std.ArrayList(Span) = .empty;
+    var targets: std.ArrayList(u32) = .empty;
+    var reader = spirv.Reader.of(words);
+    var in_function = false;
+    var found = false;
+    var merge: u32 = none;
+    while (reader.next() catch return Error.Branches) |instruction| {
+        const start = reader.at - @as(u32, @intCast(instruction.words.len));
+        const operands = instruction.operands();
+        switch (instruction.op) {
+            .function => {
+                if (found) break;
+                in_function = true;
+                spans.clearRetainingCapacity();
+                targets.clearRetainingCapacity();
+            },
+            .label => if (in_function and operands.len == 1) {
+                if (spans.items.len != 0) spans.items[spans.items.len - 1].end = start;
+                if (operands[0] == header) found = true;
+                try spans.append(allocator, .{ .label = operands[0], .at = start, .end = start, .first_target = @intCast(targets.items.len), .targets = 0 });
+            },
+            .loop_merge => if (spans.items.len != 0 and spans.items[spans.items.len - 1].label == header and operands.len >= 1) {
+                merge = operands[0];
+            },
+            .branch, .branch_conditional, .switch_on => if (spans.items.len != 0) {
+                const last = &spans.items[spans.items.len - 1];
+                const labels: []const u32 = switch (instruction.op) {
+                    .branch => operands[0..@min(1, operands.len)],
+                    .branch_conditional => if (operands.len >= 3) operands[1..3] else return Error.Branches,
+                    else => operands[@min(1, operands.len)..],
+                };
+                for (labels, 0..) |label, k| {
+                    // A switch's literals are every other word past its
+                    // default.
+                    if (instruction.op == .switch_on and k % 2 == 1) continue;
+                    try targets.append(allocator, label);
+                    last.targets += 1;
+                }
+            },
+            .function_end => if (in_function) {
+                if (spans.items.len != 0) spans.items[spans.items.len - 1].end = start;
+                in_function = false;
+                if (found) break;
+            },
+            else => {},
+        }
+    }
+    if (!found or merge == none) return words;
+    const loop = try allocator.alloc(bool, spans.items.len);
+    @memset(loop, false);
+    var stack: std.ArrayList(usize) = .empty;
+    for (spans.items, 0..) |span, k| if (span.label == header) {
+        loop[k] = true;
+        try stack.append(allocator, k);
+    };
+    while (stack.pop()) |k| {
+        const span = spans.items[k];
+        for (targets.items[span.first_target..][0..span.targets]) |label| {
+            if (label == merge) continue;
+            for (spans.items, 0..) |other, j| if (other.label == label and !loop[j]) {
+                loop[j] = true;
+                try stack.append(allocator, j);
+            };
+        }
+    }
+    var merge_index: usize = none;
+    var last_loop: usize = 0;
+    for (spans.items, 0..) |span, k| {
+        if (span.label == merge) merge_index = k;
+        if (loop[k]) last_loop = k;
+    }
+    if (merge_index == none or merge_index > last_loop) return words;
+    // The loop's blocks past the merge block first, then the merge block
+    // and the others among them, each in its order.
+    var out: std.ArrayList(u32) = .empty;
+    try out.appendSlice(allocator, words[0..spans.items[merge_index].at]);
+    for (spans.items[merge_index .. last_loop + 1], merge_index..) |span, k| if (loop[k]) try out.appendSlice(allocator, words[span.at..span.end]);
+    for (spans.items[merge_index .. last_loop + 1], merge_index..) |span, k| if (!loop[k]) try out.appendSlice(allocator, words[span.at..span.end]);
+    try out.appendSlice(allocator, words[spans.items[last_loop].end..]);
+    return out.items;
 }
 
 /// The place of the block labelled `label` among `blocks`, or none.
@@ -743,7 +950,7 @@ test "a loop unrolled on the words: no loop left, each copy's ids its own, each 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const words: []const u32 = &reference.glslc_break_precise;
-    const made = try unrolled(words, arena.allocator(), try headerOf(words), 3, test_most_ids);
+    const made = try unrolled(words, arena.allocator(), try headerOf(words), 3, test_most_ids, .complex);
     try testing.expect(made.words[3] > words[3]);
     try testing.expect(made.from != none and made.to != none and made.from != made.to);
     const defined = try arena.allocator().alloc(bool, made.words[3]);
@@ -781,7 +988,7 @@ test "a loop unrolled on the words keeps them in the order of their blocks: each
         .{ .words = &reference.assembled_broken_own_branch, .runs = 4 },
     };
     for (loops) |each| {
-        const made = try unrolled(each.words, arena.allocator(), try headerOf(each.words), each.runs, test_most_ids);
+        const made = try unrolled(each.words, arena.allocator(), try headerOf(each.words), each.runs, test_most_ids, .complex);
         const place = try arena.allocator().alloc(u32, made.words[3]);
         @memset(place, none);
         const headers = try arena.allocator().alloc(bool, made.words[3]);
@@ -822,13 +1029,168 @@ test "a loop is unrolled on the words only of complex_unroll's shape: two breaks
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const nested: []const u32 = &reference.glslc_break_nested_if;
-    try testing.expectError(Error.Branches, unrolled(nested, arena.allocator(), try headerOf(nested), 4, test_most_ids));
+    try testing.expectError(Error.Branches, unrolled(nested, arena.allocator(), try headerOf(nested), 4, test_most_ids, .complex));
     const three: []const u32 = &reference.glslc_three_ways;
-    try testing.expectError(Error.Branches, unrolled(three, arena.allocator(), try headerOf(three), 4, test_most_ids));
+    try testing.expectError(Error.Branches, unrolled(three, arena.allocator(), try headerOf(three), 4, test_most_ids, .complex));
     const continued: []const u32 = &reference.glslc_kept_continue;
-    try testing.expectError(Error.Branches, unrolled(continued, arena.allocator(), try headerOf(continued), 4, test_most_ids));
+    try testing.expectError(Error.Branches, unrolled(continued, arena.allocator(), try headerOf(continued), 4, test_most_ids, .complex));
     // No copy, or more ids than may be.
     const broken: []const u32 = &reference.glslc_broken;
-    try testing.expectError(Error.Branches, unrolled(broken, arena.allocator(), try headerOf(broken), 0, test_most_ids));
-    try testing.expectError(Error.Branches, unrolled(broken, arena.allocator(), try headerOf(broken), 4, broken[3] + 8));
+    try testing.expectError(Error.Branches, unrolled(broken, arena.allocator(), try headerOf(broken), 0, test_most_ids, .complex));
+    try testing.expectError(Error.Branches, unrolled(broken, arena.allocator(), try headerOf(broken), 4, broken[3] + 8, .complex));
+}
+
+/// Whether each id the module `words` makes is made once, within its
+/// bound, and each branch but a way back to a loop's header goes to a
+/// block past its own.
+fn wellMade(allocator: std.mem.Allocator, words: []const u32) !bool {
+    const bound = words[3];
+    const defined = try allocator.alloc(bool, bound);
+    @memset(defined, false);
+    const place = try allocator.alloc(u32, bound);
+    @memset(place, none);
+    const headers = try allocator.alloc(bool, bound);
+    @memset(headers, false);
+    var count: u32 = 0;
+    var label: u32 = 0;
+    var in_functions = false;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| {
+        const operands = instruction.operands();
+        if (instruction.op == .function) in_functions = true;
+        if (in_functions) for (operands, 0..) |word, k| {
+            if (!functions.literalAt(instruction.op, k) and word >= bound) return false;
+        };
+        switch (instruction.op) {
+            .label => {
+                label = operands[0];
+                place[label] = count;
+                count += 1;
+            },
+            .loop_merge => headers[label] = true,
+            else => {},
+        }
+        const result: ?u32 = if (instruction.op == .label) operands[0] else if (functions.declarationResult(instruction.op)) |k| operands[k] else if (!noResult(instruction.op) and operands.len >= 2 and instruction.op != .decorate and instruction.op != .member_decorate and instruction.op != .name and instruction.op != .member_name and instruction.op != .entry_point and instruction.op != .execution_mode and instruction.op != .capability and instruction.op != .memory_model and instruction.op != .source and instruction.op != .source_extension and instruction.op != .extension) operands[1] else null;
+        if (result) |id| {
+            if (id >= bound or defined[id]) return false;
+            defined[id] = true;
+        }
+    }
+    reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| {
+        const operands = instruction.operands();
+        const targets: []const u32 = switch (instruction.op) {
+            .label => {
+                label = operands[0];
+                continue;
+            },
+            .branch => operands[0..1],
+            .branch_conditional => operands[1..3],
+            else => continue,
+        };
+        for (targets) |target| {
+            if (place[target] == none) return false;
+            if (place[target] <= place[label] and !headers[target]) return false;
+        }
+    }
+    return true;
+}
+
+/// How many selections of the module `words` go to their merge block the
+/// true way.
+fn trueToMerge(words: []const u32) !usize {
+    var count: usize = 0;
+    var merge: u32 = none;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| switch (instruction.op) {
+        .selection_merge => merge = instruction.words[1],
+        .branch_conditional => {
+            if (instruction.words[2] == merge) count += 1;
+            merge = none;
+        },
+        else => merge = none,
+    };
+    return count;
+}
+
+/// The places among the module's blocks of the merge block and of the
+/// continue target of the loop whose header is labelled `header`.
+fn loopPlaces(words: []const u32, header: u32) ![2]u32 {
+    var targets = [2]u32{ none, none };
+    var label: u32 = 0;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| switch (instruction.op) {
+        .label => label = instruction.words[1],
+        .loop_merge => if (label == header) {
+            targets = .{ instruction.words[1], instruction.words[2] };
+        },
+        else => {},
+    };
+    var places = [2]u32{ none, none };
+    var count: u32 = 0;
+    reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| if (instruction.op == .label) {
+        for (targets, 0..) |target, k| if (instruction.words[1] == target) {
+            places[k] = count;
+        };
+        count += 1;
+    };
+    return places;
+}
+
+test "a loop of one terminator is unrolled on the words: a test kept is a selection in each copy but the last, which leaves the copies its true way; no loop left, each id made once, the blocks in order (since 1.299)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const loops = [_]struct { words: []const u32, kind: Kind }{
+        .{ .words = &reference.glslc_logical_swapped8_o0, .kind = .kept_test },
+        .{ .words = &reference.assembled_logical_arm_load, .kind = .kept_test },
+        .{ .words = &reference.glslc_unrolled_loops, .kind = .kept_test },
+        .{ .words = &reference.glslc_lone_break4, .kind = .no_test },
+        .{ .words = &reference.glslc_logical_or_break, .kind = .no_test },
+        .{ .words = &reference.glslc_lone4_o0, .kind = .no_test },
+    };
+    for (loops) |loop| {
+        try testing.expectEqual(@as(usize, 0), try trueToMerge(loop.words));
+        const made = try unrolled(loop.words, arena.allocator(), try headerOf(loop.words), 3, test_most_ids, loop.kind);
+        try testing.expect(try wellMade(arena.allocator(), made.words));
+        var reader = spirv.Reader.of(made.words);
+        var loop_merges: usize = 0;
+        while (try reader.next()) |instruction| {
+            if (instruction.op == .loop_merge) loop_merges += 1;
+        }
+        var original = spirv.Reader.of(loop.words);
+        var originals: usize = 0;
+        while (try original.next()) |instruction| {
+            if (instruction.op == .loop_merge) originals += 1;
+        }
+        try testing.expectEqual(originals - 1, loop_merges);
+        if (loop.kind == .kept_test) try testing.expectEqual(@as(usize, 3), try trueToMerge(made.words));
+    }
+    // A lone break's arm a block of its own, whose value the loop's merge
+    // block reads through a phi: the last copy, the header's code alone,
+    // has none. A branch to the continue target ahead of a kept test.
+    const split: []const u32 = &reference.assembled_lone_arm_split;
+    try testing.expectError(Error.Branches, unrolled(split, arena.allocator(), try headerOf(split), 3, test_most_ids, .no_test));
+    const continued: []const u32 = &reference.assembled_test_continue;
+    try testing.expectError(Error.Branches, unrolled(continued, arena.allocator(), try headerOf(continued), 3, test_most_ids, .kept_test));
+}
+
+test "a loop's merge block that glslc -O puts ahead of the loop's last blocks is put past them, the words the same; where it comes past them, the module is left as it is (since 1.299)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u32{ &reference.glslc_lone_break4, &reference.glslc_logical_or_break }) |words| {
+        const header = try headerOf(words);
+        const before = try loopPlaces(words, header);
+        try testing.expect(before[0] < before[1]);
+        const moved = try mergeLast(arena.allocator(), words, header);
+        const after = try loopPlaces(moved, header);
+        try testing.expect(after[0] > after[1]);
+        try testing.expect(try wellMade(arena.allocator(), moved));
+        try testing.expectEqual(words.len, moved.len);
+        const sorted = [2][]u32{ try arena.allocator().dupe(u32, words), try arena.allocator().dupe(u32, moved) };
+        for (sorted) |each| std.mem.sort(u32, each, {}, std.sort.asc(u32));
+        try testing.expectEqualSlices(u32, sorted[0], sorted[1]);
+    }
+    const kept: []const u32 = &reference.glslc_lone4_o0;
+    try testing.expectEqual(kept.ptr, (try mergeLast(arena.allocator(), kept, try headerOf(kept))).ptr);
 }
