@@ -1225,7 +1225,8 @@ pub fn list4(d: *const Dec, m: *const Mb, p: usize) usize {
     const plane = if (d.sps.separate_colour_plane) d.hdr.colour_plane else p;
     return plane + (if (m.isIntra()) @as(usize, 0) else 3);
 }
-fn list8(d: *const Dec, m: *const Mb, p: usize) usize {
+/// Which 8x8 scaling list plane `p` of `m` takes.
+pub fn list8(d: *const Dec, m: *const Mb, p: usize) usize {
     const plane = if (d.sps.separate_colour_plane) d.hdr.colour_plane else p;
     return 2 * @as(usize, plane) + (if (m.isIntra()) @as(usize, 0) else 1);
 }

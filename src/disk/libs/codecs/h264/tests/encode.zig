@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! The H.264 encoder's host tests on whole pictures: gradients, noise,
 //! edges and pictures of `rows.h264` coded as IDR pictures at QP 22, 28
-//! and 34, with CAVLC and with CABAC, into an Annex B stream - its
-//! headers by the stand-in writer
-//! (headers.zig) - which videoparse.library reads and the module's
-//! decoder decodes. Each picture decoded is the encoder's reconstruction
-//! byte for byte; at QP 22 its PSNR is 40 dB or more, but for two kinds
-//! of picture whose bound is set by the standard's own tools (the cases
-//! say which). What the other tests of the encoder share is here too:
-//! pictures made up, a stream coded and decoded, the PSNR.
+//! and 34, in Baseline (CAVLC), Main (CABAC) and High (CABAC, Intra_8x8
+//! and 8x8 transforms), into an Annex B stream - its headers by the
+//! stand-in writer (headers.zig) - which videoparse.library reads and
+//! the module's decoder decodes. Each picture decoded is the encoder's
+//! reconstruction byte for byte; at QP 22 its PSNR is 40 dB or more, but
+//! for two kinds of picture whose bound is set by the standard's own
+//! tools (the cases say which). What the other tests of the encoder
+//! share is here too: pictures made up, a stream coded and decoded, the
+//! PSNR.
 //!
 //! With `-Dh264-dump=<dir>` each stream is written there as
 //! `<picture>-qp<NN>.h264`, its reconstruction, cut to the picture's
@@ -386,7 +387,7 @@ test "I pictures coded, read by videoparse.library and decoded as the encoder re
     };
     var table: std.ArrayList(u8) = .empty;
     defer table.deinit(allocator);
-    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+    for ([_]h264.EncoderProfile{ .baseline, .main, .high }) |profile| {
         for (&cases) |*case| try check(vpb, case, profile, &table);
     }
     if (test_options.h264_dump.len > 0) try dumpTable("table.txt", table.items);

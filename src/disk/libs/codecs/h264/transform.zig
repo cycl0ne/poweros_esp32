@@ -29,7 +29,9 @@ fn norm4At(m: usize, r: usize) u32 {
     return norm4[m][2];
 }
 
-fn norm8At(m: usize, r: usize) u32 {
+/// normAdjust8x8 (8-318) of QP % 6 `m` at raster place `r`: the
+/// encoder's quantiser takes it too.
+pub fn norm8At(m: usize, r: usize) u32 {
     const j = r & 7;
     const i = r >> 3;
     if (i % 4 == 0 and j % 4 == 0) return norm8[m][0];

@@ -21,7 +21,10 @@
 //! intra macroblock's is against its own, with the inter quantiser and
 //! the levels not worth their bits dropped (quant.zig's `score`): an 8x8
 //! block's when its four blocks score less than `keep_8x8`, all of luma
-//! when the macroblock's score less than `keep_luma`. A macroblock left
+//! when the macroblock's score less than `keep_luma`. Where the picture
+//! has 8x8 transforms, luma takes them when the SA8D of its residual is
+//! less than the SATD, each 8x8 block's levels weighed whole. A
+//! macroblock left
 //! without levels at P_Skip's vector is P_Skip; `skip` makes one P_Skip
 //! whatever its residual, for a picture that must take next to no bits.
 
@@ -269,6 +272,10 @@ pub fn code(coding: *const Coding, choice: *const Choice, out: *mvpred.Out) void
     const stride = mb_coding.source.stride[0];
     const source = mb_coding.source.planes[0] + @as(usize, d.mb_y) * 16 * stride + @as(usize, d.mb_x) * 16;
     const quantiser = quant.Quant.inter(mb_coding.qp);
+    if (d.pps.transform_8x8 and cost.sa8dBlocks(source, stride, dst, place.row, 16, 16) < cost.satd(source, stride, dst, place.row, 16, 16)) {
+        luma8x8(coding, &quantiser, source, stride, dst, place.row);
+        return;
+    }
     const levels = &mb_coding.levels.luma;
     var worth: [16]u32 = @splat(0);
     for (0..16) |raster| {
@@ -306,6 +313,46 @@ pub fn code(coding: *const Coding, choice: *const Choice, out: *mvpred.Out) void
         for (0..16) |at| scaled[zigzag4[at]] = levels[raster][at];
         transform.scale4(&scaled, scale, mb_coding.qp, false);
         transform.idct4Add(u8, dst + (raster >> 2) * 4 * place.row + (raster & 3) * 4, place.row, &scaled, 255);
+    }
+    if (m.cbp == 0) {
+        m.qp = d.qp;
+        m.qp_delta = 0;
+    }
+}
+
+/// The rest of `code` with 8x8 transforms: each 8x8 block of luma's
+/// residual against the prediction at `dst` quantised and weighed whole,
+/// chroma's coded, the blocks kept reconstructed. A macroblock whose
+/// luma keeps no levels has no transform_size_8x8_flag, and is taken as
+/// one of 4x4 transforms, as the decoder takes it.
+fn luma8x8(coding: *const Coding, quantiser: *const quant.Quant, source: [*]const u8, stride: usize, dst: [*]u8, row: usize) void {
+    const mb_coding = coding.shared;
+    const d = mb_coding.dec;
+    const m = mb_coding.mb;
+    m.t8x8 = true;
+    const levels = &mb_coding.levels.luma8;
+    var counts: [4]u32 = undefined;
+    var worth: [4]u32 = @splat(0);
+    var total: u32 = 0;
+    for (0..4) |b8| {
+        const offset = (b8 >> 1) * 8 * stride + (b8 & 1) * 8;
+        const pred_offset = (b8 >> 1) * 8 * row + (b8 & 1) * 8;
+        counts[b8] = intra.quantise8x8(quantiser, source + offset, stride, dst + pred_offset, row, &levels[b8]);
+        if (counts[b8] != 0) worth[b8] = quant.score(&levels[b8]);
+        if (worth[b8] >= quant.keep_8x8) total += worth[b8];
+    }
+    var cbp: u8 = 0;
+    for (0..4) |b8| {
+        if (worth[b8] < quant.keep_8x8 or total < quant.keep_luma) counts[b8] = 0;
+        intra.spread8x8(mb_coding, b8, counts[b8]);
+        if (counts[b8] != 0) cbp |= @as(u8, 1) << @intCast(b8);
+    }
+    m.cbp = cbp | intra.chromaResidual(mb_coding) << 4;
+    if (cbp == 0) m.t8x8 = false;
+    const scale = &mb_coding.scales.s8[mbm.list8(d, m, 0)][@intCast(@mod(mb_coding.qp, 6))];
+    for (0..4) |b8| {
+        if (counts[b8] == 0) continue;
+        intra.reconstruct8x8(&levels[b8], scale, mb_coding.qp, dst + (b8 >> 1) * 8 * row + (b8 & 1) * 8, row);
     }
     if (m.cbp == 0) {
         m.qp = d.qp;

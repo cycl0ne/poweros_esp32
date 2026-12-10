@@ -6,11 +6,11 @@
 //!
 //! **What the stream says** is in `sps`, `pps` and `slice`, the
 //! parameter sets and the slice header as videoparse.library reads them:
-//! Constrained Baseline with CAVLC or Main with CABAC (`Options.profile`),
-//! 4:2:0 at 8 bits, frames, one reference frame, picture order counts of
-//! type 2 (output in decoding order), no 8x8 transform, flat scaling
-//! lists, the deblocking filter on, one slice a picture, cabac_init_idc
-//! 0. Writing them is the header writer's: `begin` takes a
+//! Constrained Baseline with CAVLC, Main with CABAC or High with CABAC
+//! and 8x8 transforms (`Options.profile`), 4:2:0 at 8 bits, frames, one
+//! reference frame, picture order counts of type 2 (output in decoding
+//! order), flat scaling lists, the deblocking filter on, one slice a
+//! picture, cabac_init_idc 0. Writing them is the header writer's: `begin` takes a
 //! picture and decides how it is coded - its kind, its QP, its frame_num
 //! - and says it in `slice`; the header writer writes the slice header
 //! (and, before an IDR picture, the parameter sets) from them; `encode`
@@ -97,6 +97,8 @@ pub const Profile = enum {
     baseline,
     /// Main: CABAC.
     main,
+    /// High: CABAC and 8x8 transforms, Intra_8x8 among the intra modes.
+    high,
 };
 
 /// What an encoder is made for.
@@ -129,6 +131,9 @@ pub const Options = struct {
     /// anyway.
     row_qp: bool = false,
     profile: Profile = .baseline,
+    /// Main and High written with CAVLC rather than CABAC: a little less
+    /// work for some tenth more bits.
+    cavlc: bool = false,
 };
 
 /// The kind of a coded picture.
@@ -302,6 +307,7 @@ pub const Encoder = struct {
                 sps.constraint_flags = 0xC0;
             },
             .main => sps.profile_idc = 77,
+            .high => sps.profile_idc = 100,
         }
         const mbs = enc.width_mbs * enc.height_mbs;
         const per_second = (@as(u64, mbs) * options.rate_num + options.rate_den - 1) / options.rate_den;
@@ -323,7 +329,8 @@ pub const Encoder = struct {
         const pps = &enc.pps;
         pps.valid = true;
         pps.num_ref_idx_default = .{ 1, 1 };
-        pps.cabac = options.profile != .baseline;
+        pps.cabac = options.profile != .baseline and !options.cavlc;
+        pps.transform_8x8 = options.profile == .high;
     }
 
     /// A level (table A-1) and its vertical vector range, in samples.
@@ -832,7 +839,7 @@ pub const Encoder = struct {
         info.* = .{
             .slice = enc.slice_id,
             .kind = m.kind,
-            .flags = common.F_DONE | (if (is_intra) common.F_INTRA else 0) | (if (pcm) common.F_PCM else 0) | (if (m.skip) common.F_SKIP else 0),
+            .flags = common.F_DONE | (if (is_intra) common.F_INTRA else 0) | (if (pcm) common.F_PCM else 0) | (if (m.skip) common.F_SKIP else 0) | (if (m.t8x8) common.F_T8X8 else 0),
             .qp = @intCast(qp),
             .qpc = .{
                 @intCast(mbm.chromaQp(qp, enc.pps.chroma_qp_offset[0], 0)),
@@ -843,6 +850,7 @@ pub const Encoder = struct {
             .cbf_dc = m.cbf_dc,
             .i_modes = m.i_modes,
             .nnz = m.nnz,
+            .nz8 = m.nz8,
             .filter = enc.slice.disable_deblocking,
             .alpha_off = enc.slice.alpha_offset,
             .beta_off = enc.slice.beta_offset,
@@ -968,7 +976,7 @@ fn decodeAndCompare(enc: *Encoder, dec: *Decoder, slice_data: []const u8, uid: u
     while (dec.giveBack()) |_| {}
 }
 
-test "slices of gradients, noise and edges decoded by the decoder as they were reconstructed, NV12 and I420, CAVLC and CABAC, I_PCM among them" {
+test "slices of gradients, noise and edges decoded by the decoder as they were reconstructed, NV12 and I420, CAVLC and CABAC, 4x4 and 8x8 transforms, I_PCM among them" {
     var ctx: u8 = 0;
     const env: Env = .{ .ctx = &ctx, .alloc = TestMemory.alloc, .free = TestMemory.free };
     const width = 72;
@@ -982,8 +990,10 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
     const dec = Decoder.create(env) orelse return error.OutOfMemory;
     defer dec.destroy();
     var uid: u32 = 1;
-    for ([_]Profile{ .baseline, .main }) |profile| for ([_]u8{ 0, 10, 22, 34, 51 }) |qp| {
-        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1, .profile = profile });
+    var eights: u32 = 0;
+    const Way = struct { profile: Profile, cavlc: bool = false };
+    for ([_]Way{ .{ .profile = .baseline }, .{ .profile = .main }, .{ .profile = .high }, .{ .profile = .high, .cavlc = true } }) |way| for ([_]u8{ 0, 10, 22, 34, 51 }) |qp| {
+        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1, .profile = way.profile, .cavlc = way.cavlc });
         defer enc.destroy();
         const out = try testing.allocator.alloc(u8, enc.mostBytes());
         defer testing.allocator.free(out);
@@ -1025,7 +1035,14 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
                 // gradient at any QP far fewer.
                 if (kind == 1 and qp == 0) try testing.expect(pcm > 0);
                 if (kind == 0) try testing.expectEqual(@as(u32, 0), pcm);
+                for (enc.infos) |info| eights += @intFromBool(info.kind == .i8x8);
             }
+        }
+        // High takes Intra_8x8 somewhere, the others never.
+        if (way.profile != .high) try testing.expectEqual(@as(u32, 0), eights);
+        if (way.profile == .high and qp == 51) {
+            try testing.expect(eights > 0);
+            eights = 0;
         }
     };
 }

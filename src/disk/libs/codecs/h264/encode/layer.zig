@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The macroblock layer written with CAVLC (7.3.5): an intra
-//! macroblock's mb_type and prediction modes, or a P macroblock's
-//! partitions, reference indices and motion vector differences; then the
-//! coded block pattern, mb_qp_delta and the residual blocks. A P slice
+//! macroblock's mb_type, transform_size_8x8_flag and prediction modes,
+//! or a P macroblock's partitions, reference indices and motion vector
+//! differences; then the coded block pattern, a P macroblock's
+//! transform_size_8x8_flag, mb_qp_delta and the residual blocks. A P slice
 //! numbers the intra types five on (table 7-13), and its skipped
 //! macroblocks are counted in mb_skip_run, which the slice's loop writes.
 //!
@@ -73,8 +74,11 @@ pub fn write(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *cons
         writer.ue(first_intra + 1 + @as(u32, m.i16_mode) + 4 * @as(u32, chroma_pattern) + (if (luma_pattern != 0) @as(u32, 12) else 0));
     } else {
         writer.ue(first_intra);
-        for (0..16) |block| {
-            const raster = common.blk_raster[block];
+        if (d.pps.transform_8x8) writer.flag(m.t8x8);
+        const blocks: usize = if (m.t8x8) 4 else 16;
+        for (0..blocks) |block| {
+            // An 8x8 block's mode is kept on its first 4x4 block.
+            const raster: u32 = if (m.t8x8) @intCast((block >> 1) * 8 + (block & 1) * 2) else common.blk_raster[block];
             const predicted = mbm.predMode(d, m, raster & 3, raster >> 2);
             const mode = m.i_modes[raster];
             if (mode == predicted) {
@@ -120,14 +124,17 @@ pub fn writeInter(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: 
         writer.se(mvd[1]);
     }
     writer.ue(inter_code[m.cbp]);
+    // P_8x8 is coded with 8x8 sub-macroblocks alone here.
+    if (m.cbp & 15 != 0 and d.pps.transform_8x8) writer.flag(m.t8x8);
     if (m.cbp == 0) return;
     writer.se(m.qp_delta);
     residual(writer, d, m, levels);
 }
 
 /// The residual blocks of `m` (7.3.5.3) as its coded block pattern says:
-/// Intra_16x16's DCs and AC, or each 8x8 block's four 4x4 blocks whole;
-/// then chroma's DCs and AC.
+/// Intra_16x16's DCs and AC, or each 8x8 block's four 4x4 blocks whole -
+/// with 8x8 transforms the four its levels are spread over; then
+/// chroma's DCs and AC.
 fn residual(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *const Levels) void {
     const luma_pattern = m.cbp & 15;
     const chroma_pattern = m.cbp >> 4;

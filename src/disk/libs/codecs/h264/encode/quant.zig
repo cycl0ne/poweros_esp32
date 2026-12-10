@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! The forward transforms and the quantiser: a 4x4 block's coefficients
-//! (the core transform, ../recon.zig's `forward4`), Intra_16x16's sixteen
-//! DCs through a 4x4 Hadamard transform, 4:2:0 chroma's four DCs through
-//! the 2x2 one (../recon.zig's `hadamard2`), each quantised to the levels
-//! the stream carries, in scan order.
+//! (the core transform, ../recon.zig's `forward4`), an 8x8 block's
+//! (`forward8`), Intra_16x16's sixteen DCs through a 4x4 Hadamard
+//! transform, 4:2:0 chroma's four DCs through the 2x2 one
+//! (../recon.zig's `hadamard2`), each quantised to the levels the stream
+//! carries, in scan order.
 //!
 //! A level is the coefficient times the quantiser's scale for its place
-//! (LevelScale2, ../recon.zig's `level2`), shifted down by 15 + QP / 6 -
-//! a DC transform's by one more - with a dead zone: a coefficient is
+//! (LevelScale2, ../recon.zig's `level2`; for an 8x8 block `level8`),
+//! shifted down by 15 + QP / 6 - a DC transform's by one more, an 8x8
+//! block's by seven more - with a dead zone: a coefficient is
 //! rounded up only past two thirds of a step, which leaves the many
 //! small ones of a picture's detail at 0 for the bits they would cost.
 //! Taking the levels back to coefficients is the decoder's scaling
@@ -20,13 +22,17 @@
 //! encoder drops them a block, an 8x8 block or a macroblock at a time.
 
 const recon = @import("../recon.zig");
+const transform = @import("../transform.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
+const zigzag8 = @import("../params.zig").zigzag8;
 const most_level = @import("cavlc.zig").most_level;
 
 /// A quantiser: QP's scales and shift, and the dead zone's offset.
 pub const Quant = struct {
     /// LevelScale2 of QP % 6 by the kind of place (`recon.kindOf`).
     scale: *const [3]i32,
+    /// An 8x8 block's scale of QP % 6 by place (raster).
+    scale8: *const [64]i32,
     shift: u6,
     /// What is added before the shift: a third of a step.
     offset: u64,
@@ -36,6 +42,7 @@ pub const Quant = struct {
         const shift: u6 = @intCast(15 + @divTrunc(qp, 6));
         return .{
             .scale = &recon.level2[@intCast(@mod(qp, 6))],
+            .scale8 = &level8[@intCast(@mod(qp, 6))],
             .shift = shift,
             .offset = (@as(u64, 1) << shift) / 3,
         };
@@ -48,6 +55,7 @@ pub const Quant = struct {
         const shift: u6 = @intCast(15 + @divTrunc(qp, 6));
         return .{
             .scale = &recon.level2[@intCast(@mod(qp, 6))],
+            .scale8 = &level8[@intCast(@mod(qp, 6))],
             .shift = shift,
             .offset = (@as(u64, 1) << shift) / 6,
         };
@@ -59,7 +67,8 @@ pub const Quant = struct {
 pub const keep_score: u32 = 9;
 
 /// A level of 1's worth by the run of zeros before it in scan order: the
-/// longer the run, the more bits it takes for what it brings back.
+/// longer the run, the more bits it takes for what it brings back; past
+/// the table, nothing.
 const run_score = [16]u8{ 3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 /// What a block's levels (scan order) are worth keeping: `keep_score`
@@ -74,7 +83,7 @@ pub fn score(levels: []const i32) u32 {
             continue;
         }
         if (@abs(value) > 1) return keep_score;
-        total += run_score[run];
+        total += run_score[@min(run, run_score.len - 1)];
         run = 0;
         if (total >= keep_score) return keep_score;
     }
@@ -104,6 +113,85 @@ pub fn block4(quantiser: *const Quant, coefs: *const [16]i32, first: usize, leve
         const place = zigzag4[at];
         const value = level(coefs[place], quantiser.scale[recon.kindOf(place)], quantiser.offset, quantiser.shift);
         levels[slot] = value;
+        count += @intFromBool(value != 0);
+    }
+    return count;
+}
+
+/// The squared length of the forward 8x8 transform's row `row`: 512 for
+/// rows 0 and 4, 578 for the odd ones, 320 for rows 2 and 6. The rows are
+/// orthogonal; these are what the quantiser divides out.
+fn rowLength8(row: usize) u64 {
+    if (row % 4 == 0) return 512;
+    if (row % 2 == 1) return 578;
+    return 320;
+}
+
+/// The quantiser's scale of an 8x8 block's place (raster) by QP % 6:
+/// 2^36 over the squared lengths of the place's row and column and
+/// normAdjust8x8 - what takes `forward8`'s coefficient, shifted down by
+/// 22 + QP / 6, to the level the decoder's scaling (LevelScale8x8 of a
+/// flat matrix) and inverse transform take back to the residual.
+pub const level8: [6][64]i32 = blk: {
+    @setEvalBranchQuota(20000);
+    var table: [6][64]i32 = undefined;
+    for (0..6) |rem| {
+        for (0..64) |place| {
+            const divisor = rowLength8(place >> 3) * rowLength8(place & 7) * transform.norm8At(rem, place);
+            table[rem][place] = @intCast(((@as(u64, 1) << 36) + divisor / 2) / divisor);
+        }
+    }
+    break :blk table;
+};
+
+/// One line of the forward 8x8 transform: the integer transform whose
+/// inverse is 8.5.13's, eight times its rows, so that nothing is rounded.
+inline fn line8(values: [8]i32) [8]i32 {
+    const sum07 = values[0] + values[7];
+    const sum16 = values[1] + values[6];
+    const sum25 = values[2] + values[5];
+    const sum34 = values[3] + values[4];
+    const diff07 = values[0] - values[7];
+    const diff16 = values[1] - values[6];
+    const diff25 = values[2] - values[5];
+    const diff34 = values[3] - values[4];
+    const outer_sum = sum07 + sum34;
+    const inner_sum = sum16 + sum25;
+    const outer_diff = sum07 - sum34;
+    const inner_diff = sum16 - sum25;
+    return .{
+        8 * (outer_sum + inner_sum),
+        12 * diff07 + 10 * diff16 + 6 * diff25 + 3 * diff34,
+        8 * outer_diff + 4 * inner_diff,
+        10 * diff07 - 3 * diff16 - 12 * diff25 - 6 * diff34,
+        8 * (outer_sum - inner_sum),
+        6 * diff07 - 12 * diff16 + 3 * diff25 + 10 * diff34,
+        4 * outer_diff - 8 * inner_diff,
+        3 * diff07 - 6 * diff16 + 10 * diff25 - 12 * diff34,
+    };
+}
+
+/// The forward 8x8 transform of a residual (raster, eight wide), rows
+/// then columns, into `out` (raster).
+pub fn forward8(residual: *const [64]i32, out: *[64]i32) void {
+    var rows: [64]i32 = undefined;
+    for (0..8) |row| rows[row * 8 ..][0..8].* = line8(residual[row * 8 ..][0..8].*);
+    for (0..8) |column| {
+        var values: [8]i32 = undefined;
+        for (0..8) |row| values[row] = rows[row * 8 + column];
+        const transformed = line8(values);
+        for (0..8) |row| out[row * 8 + column] = transformed[row];
+    }
+}
+
+/// An 8x8 block's coefficients (raster, `forward8`'s) as levels in scan
+/// order into `levels`; how many are not 0.
+pub fn block8(quantiser: *const Quant, coefs: *const [64]i32, levels: *[64]i32) u32 {
+    var count: u32 = 0;
+    for (0..64) |at| {
+        const place = zigzag8[at];
+        const value = level(coefs[place], quantiser.scale8[place], quantiser.offset << 7, quantiser.shift + 7);
+        levels[at] = value;
         count += @intFromBool(value != 0);
     }
     return count;
@@ -161,7 +249,6 @@ pub fn chromaDc(quantiser: *const Quant, dcs: [4]i32, levels: *[4]i32) u32 {
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = @import("std").testing;
-const transform = @import("../transform.zig");
 
 test "a flat residual through the transform, the quantiser and the decoder's scaling comes back" {
     // A block of 20s at QP 10: its DC alone, and after the decoder's
@@ -198,6 +285,44 @@ test "an inter block's dead zone is wider than an intra block's; a block's worth
     try testing.expectEqual(@as(u32, 3 + 2), score(&[_]i32{ -1, 0, 1, 0, 0 }));
     try testing.expectEqual(keep_score, score(&[_]i32{ 0, 2 }));
     try testing.expectEqual(keep_score, score(&[_]i32{ 1, 1, 1, 1 }));
+}
+
+test "an 8x8 residual through the forward transform, the quantiser, the decoder's scaling and inverse transform comes back" {
+    var scales: transform.Scales = undefined;
+    const flat: [6][16]u8 = @splat(@splat(16));
+    const flat8: [6][64]u8 = @splat(@splat(16));
+    scales.init(&flat, &flat8);
+    var seed: u32 = 0x2545F491;
+    for (0..40) |_| {
+        var residual: [64]i32 = undefined;
+        for (&residual) |*value| {
+            seed = seed *% 1664525 +% 1013904223;
+            value.* = @as(i32, @intCast(seed >> 24)) - 128;
+        }
+        var coefs: [64]i32 = undefined;
+        forward8(&residual, &coefs);
+        for ([_]i32{ 0, 4, 18 }) |qp| {
+            // Rounded to the nearest level, no dead zone.
+            var quantiser = Quant.intra(qp);
+            quantiser.offset = @as(u64, 1) << (quantiser.shift - 1);
+            var levels: [64]i32 = undefined;
+            _ = block8(&quantiser, &coefs, &levels);
+            var back: [64]i32 = @splat(0);
+            for (0..64) |at| back[zigzag8[at]] = levels[at];
+            transform.scale8(&back, &scales.s8[0][@intCast(@mod(qp, 6))], qp);
+            var samples: [64]u8 = @splat(128);
+            transform.idct8Add(u8, &samples, 8, &back, 255);
+            // The step at QP 18 is 5; at 0 and 4 under 1.
+            const most_error: u32 = if (qp == 18) 8 else 1;
+            for (samples, residual) |sample, value| try testing.expect(@abs(@as(i32, sample) - (128 + value)) <= most_error);
+        }
+    }
+    // A flat block: its DC alone.
+    const level_residual: [64]i32 = @splat(20);
+    var coefs: [64]i32 = undefined;
+    forward8(&level_residual, &coefs);
+    var levels: [64]i32 = undefined;
+    try testing.expectEqual(@as(u32, 1), block8(&Quant.intra(10), &coefs, &levels));
 }
 
 test "the DC transforms: sixteen equal DCs leave one level, four equal chroma DCs one" {

@@ -3,15 +3,19 @@
 //! transformed and quantised, and its samples reconstructed as the
 //! decoder will reconstruct them.
 //!
-//! **The choice.** Intra_16x16's four modes are weighed whole; then
-//! Intra_4x4's nine for each block in turn, each block reconstructed
-//! before the next is predicted from it, as a decoder does - until the
-//! blocks so far cost more than the best 16x16 mode, when the 16x16 one
-//! is taken instead and written over the trial. Chroma's four modes are
-//! weighed over Cb and Cr together. A mode the samples around the block
-//! do not allow is not weighed. The cost of each is the SATD of its
-//! residual plus lambda times the bits the mode itself takes
-//! (cost.zig).
+//! **The choice.** Intra_16x16's four modes are weighed whole; then,
+//! where the picture has 8x8 transforms, Intra_8x8's nine for each 8x8
+//! block in turn, over the samples around it filtered as the decoder
+//! filters them; then Intra_4x4's nine for each 4x4 block. Each block is
+//! reconstructed before the next is predicted from it, as a decoder does,
+//! and a trial stops once its blocks so far cost more than the best kind
+//! before it. Intra_8x8's reconstruction is put aside while Intra_4x4 is
+//! tried and put back when it stays the best; when Intra_16x16 does, it is
+//! written over the trials. Chroma's four modes are weighed over Cb and Cr
+//! together. A mode the samples around the block do not allow is not
+//! weighed. The cost of each is the SATD of its residual (an 8x8 block's
+//! SA8D) plus lambda times the bits the mode itself takes (cost.zig,
+//! rates.zig).
 //!
 //! **The reconstruction** is the decoder's own: the samples around a
 //! block gathered by ../recon.zig (`Avail`, `gather`, `chromaEdge`),
@@ -23,9 +27,11 @@
 //!
 //! What comes out - the macroblock's kind, modes, coded block pattern and
 //! TotalCoeff of each block in the decoder's `Mb`, its levels in
-//! `Levels` - is what the macroblock layer writes (layer.zig); and the
-//! cost of its luma as chosen, which a P picture weighs against the
-//! macroblock's inter prediction.
+//! `Levels` - is what the macroblock layer writes (layer.zig,
+//! cabac_layer.zig); and the cost of its luma as chosen, which a P
+//! picture weighs against the macroblock's inter prediction. An 8x8
+//! block's levels are kept whole for CABAC and spread over its four 4x4
+//! blocks for CAVLC, which sends them so (`spread8x8`).
 //!
 //! Chroma's residual is coded against whatever prediction is at its
 //! place in the picture (`chromaResidual`): the intra prediction chosen
@@ -42,6 +48,7 @@ const recon = @import("../recon.zig");
 const prediction = @import("../intra.zig");
 const transform = @import("../transform.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
+const zigzag8 = @import("../params.zig").zigzag8;
 const quant = @import("quant.zig");
 const cost = @import("cost.zig");
 const Rates = @import("rates.zig").Rates;
@@ -70,6 +77,9 @@ pub const Levels = struct {
 pub const Work = struct {
     pred16: [4][16 * 16]u8 = undefined,
     pred4: [9][4 * 4]u8 = undefined,
+    pred8x8: [9][8 * 8]u8 = undefined,
+    /// Intra_8x8's reconstruction, put aside while Intra_4x4 is tried.
+    aside: [16 * 16]u8 = undefined,
     /// By intra_chroma_pred_mode, then Cb and Cr.
     pred8: [4][2][8 * 8]u8 = undefined,
 };
@@ -135,8 +145,36 @@ pub fn code(coding: *const Coding) u32 {
             mode16 = mode;
         }
     }
-    const cost4 = try4x4(coding, &avail, &place, source, lambda, cost16);
-    if (cost4 >= cost16) code16(coding, &place, source, mode16);
+    var best = cost16;
+    var taken: common.Kind = .i16x16;
+    var modes8: [4]u8 = undefined;
+    var counts8: [4]u32 = undefined;
+    if (d.pps.transform_8x8) {
+        const cost8 = try8x8(coding, &avail, &place, source, lambda, best, &modes8, &counts8);
+        if (cost8 < best) {
+            best = cost8;
+            taken = .i8x8;
+            copyBlock(Samples.ptr(coding.store.planes[0], &place, 0, 0), place.row, &coding.work.aside, 16, 16, 16);
+        }
+    }
+    const cost4 = try4x4(coding, &avail, &place, source, lambda, best);
+    if (cost4 < best) {
+        best = cost4;
+        taken = .i4x4;
+    }
+    switch (taken) {
+        .i4x4 => {},
+        .i8x8 => {
+            m.kind = .i8x8;
+            m.t8x8 = true;
+            copyBlock(&coding.work.aside, 16, Samples.ptr(coding.store.planes[0], &place, 0, 0), place.row, 16, 16);
+            for (0..4) |b8| {
+                setModes8(m, b8, modes8[b8]);
+                spread8x8(coding, b8, counts8[b8]);
+            }
+        },
+        else => code16(coding, &place, source, mode16),
+    }
     var cbp: u8 = 0;
     if (m.kind == .i16x16) {
         for (m.nnz[0..16]) |count| {
@@ -150,7 +188,7 @@ pub fn code(coding: *const Coding) u32 {
         }
     }
     m.cbp = cbp | chroma(coding, lambda) << 4;
-    return @min(cost4, cost16);
+    return best;
 }
 
 /// The cost of the best Intra_16x16 prediction of the macroblock at
@@ -220,11 +258,11 @@ fn allowed16(mode: u8, edge: *const prediction.Edge(u8, 16)) bool {
     };
 }
 
-/// Whether Intra_4x4's `mode` may be used with the samples `edge` has
-/// (8.3.1.2): the ones above for vertical and the diagonals down left
-/// and vertical left, the ones left for horizontal and horizontal up,
-/// all three for the rest but DC.
-fn allowed4(mode: u8, edge: *const prediction.Edge(u8, 4)) bool {
+/// Whether Intra_4x4's or Intra_8x8's `mode` may be used with the samples
+/// `edge` has (8.3.1.2, 8.3.2.2): the ones above for vertical and the
+/// diagonals down left and vertical left, the ones left for horizontal
+/// and horizontal up, all three for the rest but DC.
+fn allowedNxN(mode: u8, edge: anytype) bool {
     return switch (mode) {
         0, 3, 7 => edge.has_top,
         1, 8 => edge.has_left,
@@ -245,8 +283,127 @@ pub fn forward(source: [*]const u8, source_stride: usize, pred: [*]const u8, pre
     recon.forward4(i32, &residual, 4, coefs);
 }
 
+/// An 8x8 block of the residual of `source` against `pred`, through the
+/// 8x8 transform and quantised into `levels` (scan order); how many are
+/// not 0.
+pub fn quantise8x8(quantiser: *const quant.Quant, source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, levels: *[64]i32) u32 {
+    var residual: [64]i32 = undefined;
+    for (0..8) |row| {
+        for (0..8) |column| {
+            residual[row * 8 + column] = @as(i32, source[row * source_stride + column]) - pred[row * pred_stride + column];
+        }
+    }
+    var coefs: [64]i32 = undefined;
+    quant.forward8(&residual, &coefs);
+    return quant.block8(quantiser, &coefs, levels);
+}
+
+/// An 8x8 block's `levels` (scan order) scaled and inverse transformed
+/// onto the prediction at `dst`, as the decoder does it.
+pub fn reconstruct8x8(levels: *const [64]i32, scale: *const [64]u32, qp: i32, dst: [*]u8, row: usize) void {
+    var scaled: [64]i32 = @splat(0);
+    for (0..64) |at| scaled[zigzag8[at]] = levels[at];
+    transform.scale8(&scaled, scale, qp);
+    transform.idct8Add(u8, dst, row, &scaled, 255);
+}
+
+/// 8x8 block `b8`'s levels (`count` of them not 0, none when 0) as the
+/// syntax after it counts them: under CABAC each of its 4x4 blocks
+/// counts them all; under CAVLC the block is sent as four 4x4 blocks,
+/// the k-th of them every fourth level from k on, and each counts its
+/// own. Its bit of the decoder's `nz8` with them.
+pub fn spread8x8(coding: *const Coding, b8: usize, count: u32) void {
+    const m = coding.mb;
+    const bit = @as(u16, 1) << @intCast(b8);
+    if (count != 0) m.nz8 |= bit else m.nz8 &= ~bit;
+    const levels = coding.levels;
+    for (0..4) |part| {
+        const raster = common.blk_raster[b8 * 4 + part];
+        if (count == 0) {
+            m.nnz[raster] = 0;
+        } else if (coding.dec.pps.cabac) {
+            m.nnz[raster] = @intCast(count);
+        } else {
+            var part_count: u8 = 0;
+            for (0..16) |at| {
+                const value = levels.luma8[b8][4 * at + part];
+                levels.luma[raster][at] = value;
+                part_count += @intFromBool(value != 0);
+            }
+            m.nnz[raster] = part_count;
+        }
+    }
+}
+
+/// 8x8 block `b8`'s Intra_8x8 mode, on its four 4x4 blocks as the
+/// decoder keeps it.
+fn setModes8(m: *mbm.Mb, b8: usize, mode: u8) void {
+    const first = (b8 >> 1) * 8 + (b8 & 1) * 2;
+    for ([4]usize{ 0, 1, 4, 5 }) |offset| m.i_modes[first + offset] = mode;
+}
+
 fn copyBlock(from: [*]const u8, from_stride: usize, to: [*]u8, to_stride: usize, width: usize, height: usize) void {
     for (0..height) |row| @memcpy(to[row * to_stride ..][0..width], from[row * from_stride ..][0..width]);
+}
+
+/// Intra_8x8 tried: each 8x8 block's mode chosen, the samples around it
+/// filtered (8.3.2.2.1), and the block reconstructed in place, until the
+/// cost so far reaches `limit`; the cost. Each block's mode in `modes`,
+/// its count of levels in `counts`.
+fn try8x8(coding: *const Coding, avail: *const recon.Avail, place: *const recon.Place, source: [*]const u8, lambda: u32, limit: u32, modes: *[4]u8, counts: *[4]u32) u32 {
+    const d = coding.dec;
+    const m = coding.mb;
+    m.kind = .i8x8;
+    m.t8x8 = true;
+    m.nz8 = 0;
+    const stride = coding.source.stride[0];
+    const base = coding.store.planes[0];
+    const quantiser = quant.Quant.intra(coding.qp);
+    const scale = &coding.scales.s8[mbm.list8(d, m, 0)][@intCast(@mod(coding.qp, 6))];
+    // mb_type, and a guess at coded_block_pattern.
+    var total: u32 = weigh(lambda, coding.rates.nxn_type);
+    for (0..4) |b8| {
+        const bx: u32 = @intCast((b8 & 1) * 8);
+        const by: u32 = @intCast((b8 >> 1) * 8);
+        var edge: prediction.Edge(u8, 8) = .{};
+        // The samples above right: the macroblock above's for the first
+        // block, the one above right's for the second, the second
+        // block's for the third; the fourth's are not decoded yet.
+        const topright = switch (b8) {
+            0 => avail.top,
+            1 => avail.topright,
+            2 => true,
+            else => false,
+        };
+        Samples.gather(8, base, place, avail, bx, by, topright, &edge);
+        prediction.filter8x8(u8, &edge);
+        const predicted = mbm.predMode(d, m, bx / 4, by / 4);
+        const block_source = source + by * stride + bx;
+        var best: u8 = 2;
+        var best_cost: u32 = not_weighed;
+        for (0..9) |mode_index| {
+            const mode: u8 = @intCast(mode_index);
+            if (!allowedNxN(mode, &edge)) continue;
+            const pred = &coding.work.pred8x8[mode];
+            prediction.predictNxN(u8, 8, pred, 8, mode, &edge, 8);
+            const value = cost.sa8d(block_source, stride, pred, 8) * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
+            if (value < best_cost) {
+                best_cost = value;
+                best = mode;
+            }
+        }
+        total += best_cost;
+        if (total >= limit) return total;
+        modes[b8] = best;
+        setModes8(m, b8, best);
+        const dst = Samples.ptr(base, place, bx, by);
+        copyBlock(&coding.work.pred8x8[best], 8, dst, place.row, 8, 8);
+        const levels = &coding.levels.luma8[b8];
+        counts[b8] = quantise8x8(&quantiser, block_source, stride, &coding.work.pred8x8[best], 8, levels);
+        spread8x8(coding, b8, counts[b8]);
+        if (counts[b8] != 0) reconstruct8x8(levels, scale, coding.qp, dst, place.row);
+    }
+    return total;
 }
 
 /// Intra_4x4 tried: each block's mode chosen and the block reconstructed
@@ -254,6 +411,9 @@ fn copyBlock(from: [*]const u8, from_stride: usize, to: [*]u8, to_stride: usize,
 fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.Place, source: [*]const u8, lambda: u32, limit: u32) u32 {
     const d = coding.dec;
     const m = coding.mb;
+    m.kind = .i4x4;
+    m.t8x8 = false;
+    m.nz8 = 0;
     const stride = coding.source.stride[0];
     const base = coding.store.planes[0];
     const quantiser = quant.Quant.intra(coding.qp);
@@ -272,7 +432,7 @@ fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
         var best_cost: u32 = not_weighed;
         for (0..9) |mode_index| {
             const mode: u8 = @intCast(mode_index);
-            if (!allowed4(mode, &edge)) continue;
+            if (!allowedNxN(mode, &edge)) continue;
             const pred = &coding.work.pred4[mode];
             prediction.predictNxN(u8, 4, pred, 4, mode, &edge, 8);
             const value = cost.satd4(block_source, stride, pred, 4) * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
@@ -309,6 +469,8 @@ fn code16(coding: *const Coding, place: *const recon.Place, source: [*]const u8,
     const stride = coding.source.stride[0];
     const pred = &coding.work.pred16[mode];
     m.kind = .i16x16;
+    m.t8x8 = false;
+    m.nz8 = 0;
     m.i16_mode = mode;
     m.i_modes = @splat(2);
     m.nnz = @splat(0);

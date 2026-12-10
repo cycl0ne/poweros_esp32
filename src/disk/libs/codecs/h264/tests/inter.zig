@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The H.264 encoder's host tests of P pictures, with CAVLC and with
-//! CABAC, each stream read by videoparse.library and decoded by the
-//! module's decoder as the encoder reconstructed it: a smooth picture
-//! moved by whole, half and quarter
+//! The H.264 encoder's host tests of P pictures, in Baseline (CAVLC),
+//! Main (CABAC) and High (CABAC, 8x8 transforms), each stream read by
+//! videoparse.library and decoded by the module's decoder as the encoder
+//! reconstructed it: a smooth picture moved by whole, half and quarter
 //! samples, whose macroblocks' vectors must be the motion; a still
 //! picture, whose P pictures come down to P_Skip alone; a cut to another
 //! picture, coded intra in a P slice, and noise at QP 0, coded I_PCM in
@@ -104,7 +104,7 @@ test "a picture moved by whole, half and quarter samples: its macroblocks' vecto
     // at a coarser QP a vector a quarter sample off can predict the
     // reference's errors better, and be chosen.
     const shifts = [_][2]i32{ .{ 8, -12 }, .{ 6, 2 }, .{ -5, 7 }, .{ 1, -3 }, .{ 36, -20 }, .{ -30, -22 } };
-    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| for (shifts) |shift| {
+    for ([_]h264.EncoderProfile{ .baseline, .main, .high }) |profile| for (shifts) |shift| {
         const still = try waves(width, height, .{ 0, 0 });
         defer still.free();
         const moved = try waves(width, height, shift);
@@ -142,7 +142,7 @@ test "a still picture: its P pictures come down to P_Skip alone" {
     const still = try waves(width, height, .{ 0, 0 });
     defer still.free();
     const mbs = (width / 16) * (height / 16);
-    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+    for ([_]h264.EncoderProfile{ .baseline, .main, .high }) |profile| {
         try stillPictures(rig.vpb, &still, profile, mbs, testEnv(&ctx));
     }
 }
@@ -195,7 +195,7 @@ test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in o
         defer before.free();
         const after = try encode.madeUp(.edges, width, height, 2);
         defer after.free();
-        for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+        for ([_]h264.EncoderProfile{ .baseline, .main, .high }) |profile| {
             var run = try Run.start(.{ .width = width, .height = height, .qp = 28, .profile = profile }, 2, testEnv(&ctx));
             defer run.stop();
             _ = try run.add(&before);
@@ -212,7 +212,7 @@ test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in o
         defer first.free();
         const second = try encode.madeUp(.noise, width, height, 4);
         defer second.free();
-        for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+        for ([_]h264.EncoderProfile{ .baseline, .main, .high }) |profile| {
             var run = try Run.start(.{ .width = width, .height = height, .qp = 0, .profile = profile }, 2, testEnv(&ctx));
             defer run.stop();
             _ = try run.add(&first);
