@@ -2438,8 +2438,10 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
     if (a == column) {
         const jc = g.st.layout.justify_content;
         safe = jc.overflow == .safe;
+        // `flow-start` and `flow-end` (css.library 1.27) as `flex-start`
+        // and `flex-end`, which are `start` and `end` here.
         kind = switch (jc.kind) {
-            .end, .flex_end => .end,
+            .end, .flex_end, .flow_end => .end,
             .center => .center,
             .left => if (g.rtl) .end else .start,
             .right => if (g.rtl) .start else .end,
@@ -2451,7 +2453,7 @@ fn alignTracks(g: *Grid, a: usize, size: i32) void {
     } else {
         safe = g.st.layout.align_content_overflow == .safe;
         kind = switch (g.st.box.align_content) {
-            .end, .flex_end, .last_baseline => .end,
+            .end, .flex_end, .flow_end, .last_baseline => .end,
             .center => .center,
             .space_between => .between,
             .space_around => .around,
@@ -2526,8 +2528,8 @@ fn alignOf(g: *const Grid, item: *const Box, a: usize) Alignment {
     const p: Place = switch (al.kind) {
         .normal => if (ratio) .start else .stretch,
         .stretch => .stretch,
-        .start, .flex_start => .start,
-        .end, .flex_end => .end,
+        .start, .flex_start, .flow_start => .start,
+        .end, .flex_end, .flow_end => .end,
         .self_start => if (self_turned) .end else .start,
         .self_end => if (self_turned) .start else .end,
         .left => if (a == column and g.rtl) .end else .start,

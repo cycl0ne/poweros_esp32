@@ -469,7 +469,18 @@ fn Writer(comptime Sink: type) type {
             }
             w.row("aspect-ratio");
             w.numberRow("zoom", b.zoom, "");
-            w.keywordRow("align-content", b.align_content);
+            // As getComputedStyle writes it (Chrome 158): `first
+            // baseline` as `baseline`, `flex-start` and `flex-end` as
+            // `flow-start` and `flow-end` (its `safe` or `unsafe` is in
+            // `css.Layout`, not written).
+            switch (b.align_content) {
+                .first_baseline => w.t.add("baseline"),
+                .last_baseline => w.t.add("last baseline"),
+                .flex_start, .flow_start => w.t.add("flow-start"),
+                .flex_end, .flow_end => w.t.add("flow-end"),
+                else => |v| w.t.keyword(v),
+            }
+            w.row("align-content");
             if (b.vertical_align.kind == .length) w.lengthPercentage(b.vertical_align.value) else w.t.keyword(b.vertical_align.kind);
             w.row("vertical-align");
             w.keywordRow("overflow-x", b.overflow_x);
@@ -724,12 +735,18 @@ fn Writer(comptime Sink: type) type {
                 .{ "justify-self", l.justify_self },
             };
             for (alignments) |one| {
+                // As getComputedStyle writes them (Chrome 158).
+                if (one[1].legacy) w.t.add("legacy ");
                 if (one[1].overflow != .none) {
                     w.t.keyword(one[1].overflow);
                     w.t.add(" ");
                 }
-                if (one[1].legacy) w.t.add("legacy ");
-                w.t.keyword(one[1].kind);
+                switch (one[1].kind) {
+                    .last_baseline => w.t.add("last baseline"),
+                    .flex_start, .flow_start => w.t.add("flow-start"),
+                    .flex_end, .flow_end => w.t.add("flow-end"),
+                    else => |k| w.t.keyword(k),
+                }
                 w.row(one[0]);
             }
             const gaps = [_]struct { []const u8, css.Gap }{ .{ "row-gap", l.row_gap }, .{ "column-gap", l.column_gap } };
@@ -813,7 +830,7 @@ test "a style written out" {
         .shape = &.{},
         .generated = &.{},
         .custom = &.{ .count = 1, .properties = &[_]css.CustomProperty{.{ .name = "--gap", .value = "12px" }} },
-        .layout = &.{ .float = .left, .flex_grow = 2 },
+        .layout = &.{ .float = .left, .flex_grow = 2, .justify_content = .{ .kind = .flex_start, .overflow = .safe }, .align_items = .{ .kind = .flow_end }, .align_self = .{ .kind = .last_baseline } },
     };
     var sink = TestSink{};
     defer sink.rows.deinit(std.testing.allocator);
@@ -838,6 +855,9 @@ test "a style written out" {
         "font-style: normal\n",
         "float: left\n",
         "flex: 2 1 auto\n",
+        "justify-content: safe flow-start\n",
+        "align-items: flow-end\n",
+        "align-self: last baseline\n",
     };
     for (want) |line| {
         if (std.mem.indexOf(u8, all, line) == null) {

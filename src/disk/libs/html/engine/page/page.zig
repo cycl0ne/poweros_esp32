@@ -1593,7 +1593,7 @@ pub const Page = struct {
             if (shifts.take(item)) continue;
             if (item.box != box) continue;
             if (item.kind != .clip and item.kind != .thumb) continue;
-            const r = Rect{ .x = item.x + shifts.x, .y = item.y + shifts.y, .width = item.width, .height = item.height };
+            const r = Rect{ .x = item.x +| shifts.x, .y = item.y +| shifts.y, .width = item.width, .height = item.height };
             area = if (area) |a| join(a, r) else r;
         }
         return area;
@@ -2208,7 +2208,12 @@ const Revealer = struct {
         }
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) try r.visit(c, x +| c.x -| dx, y +| c.y -| dy, inner);
+            if (c.kind != .block) continue;
+            // A fieldset's rendered legend apart from its content
+            // (`paint.apart`): not scrolled with it.
+            if (paint.apart(c)) {
+                try r.visit(c, x +| c.x, y +| c.y, area);
+            } else try r.visit(c, x +| c.x -| dx, y +| c.y -| dy, inner);
         }
     }
 
@@ -2317,6 +2322,15 @@ const Finder = struct {
             return;
         }
         if (box.kind == .block and splits(box, f.node)) f.add(.{ .x = x, .y = y, .width = box.width, .height = box.height });
+        // A fieldset's rendered legend apart from its content: where it
+        // is laid out, in its border, in no piece of its columns
+        // (`paint.apart`, since 1.54).
+        if (flow.legendOf(box)) |lg| {
+            if (paint.apart(lg)) {
+                f.visit(lg, x +| lg.x, y +| lg.y);
+                if (f.done) return;
+            }
+        }
         if (box.multicol) |m| {
             // In a multi-column container: found in its flow, shown
             // where the piece it begins in is.
@@ -2339,7 +2353,7 @@ const Finder = struct {
     /// blocks.
     fn inside(f: *Finder, box: *const Box, x: i32, y: i32) void {
         if (box.lines) |ls| {
-            const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
+            const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
             const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
             for (ls.lines) |ln| {
                 for (ls.fragments[ln.first..][0..ln.count]) |frag| {
@@ -2359,6 +2373,7 @@ const Finder = struct {
         }
         var child = box.first;
         while (child) |c| : (child = c.next) {
+            if (paint.apart(c)) continue;
             if (c.kind == .block) f.visit(c, x +| c.x, y +| c.y);
             if (f.done) return;
         }
@@ -2471,6 +2486,12 @@ const Hitter = struct {
         }
         // Its contents skipped (`content-visibility`): none found.
         if (box.flags.skipped) return;
+        // A fieldset's rendered legend apart from its content: where it
+        // is laid out, not cut off, scrolled nor moved with a piece of
+        // its columns (`paint.apart`, since 1.54).
+        if (flow.legendOf(box)) |lg| {
+            if (paint.apart(lg)) h.block(lg, x +| lg.x, y +| lg.y);
+        }
         const kept = [2]i32{ h.x, h.y };
         defer {
             h.x = kept[0];
@@ -2501,7 +2522,7 @@ const Hitter = struct {
         }
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) h.block(c, x +| c.x, y +| c.y);
+            if (c.kind == .block and !paint.apart(c)) h.block(c, x +| c.x, y +| c.y);
         }
     }
 
@@ -2547,8 +2568,8 @@ const Hitter = struct {
         // Those a `line-clamp` shows.
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
         if (shown.len == 0) return;
-        const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
-        const cy = y + box.border[box_mod.top] + box.padding[box_mod.top];
+        const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
+        const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
         // The line the point is at, or the nearest.
         var ln = shown[0];
         for (shown) |l| {
@@ -2635,8 +2656,8 @@ const Hitter = struct {
     fn columnLines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) void {
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
         if (shown.len == 0) return;
-        const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
-        const cy = y + box.border[box_mod.top] + box.padding[box_mod.top];
+        const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
+        const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
         const high = box.contentHeight();
         const up = ls.frame == .lr_up;
         var ln = shown[0];
@@ -2836,7 +2857,7 @@ fn splits(block: *const Box, node: *const Node) bool {
 fn join(a: Rect, b: Rect) Rect {
     const x0 = @min(a.x, b.x);
     const y0 = @min(a.y, b.y);
-    const x1 = @max(a.x + a.width, b.x + b.width);
-    const y1 = @max(a.y + a.height, b.y + b.height);
+    const x1 = @max(a.x +| a.width, b.x +| b.width);
+    const y1 = @max(a.y +| a.height, b.y +| b.height);
     return .{ .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0 };
 }

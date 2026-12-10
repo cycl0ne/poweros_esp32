@@ -181,6 +181,17 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
             }
         },
         .p, .div => if (tree.attributeValue(node, "align")) |v| alignBlocks(h, v, false),
+        // A legend's `align`: its `text-align` and `justify-self`, as
+        // Chrome 158 maps it - which side of its fieldset's border a
+        // rendered legend is at (`flow.layOutLegend`; since 1.54).
+        .legend => if (tree.attributeValue(node, "align")) |v| {
+            for ([_][]const u8{ "left", "right", "center" }) |side| {
+                if (ascii.eqlIgnoreCase(v, side)) {
+                    h.add("text-align", "{s}", .{side});
+                    h.add("justify-self", "{s}", .{side});
+                }
+            }
+        },
         .caption => {
             // Its `text-align: -webkit-center` is the sheet's (`look.zig`);
             // its `align` says only which side of the table it is on.

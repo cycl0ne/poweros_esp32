@@ -1542,13 +1542,25 @@ fn hasFunction(matches: []const Match) bool {
     return false;
 }
 
+/// The box alignment properties that take a `<baseline-position>`.
+fn isBoxAlignment(name: []const u8) bool {
+    for ([_][]const u8{ "align-content", "align-items", "align-self", "justify-items", "justify-self" }) |known| {
+        if (std.mem.eql(u8, name, known)) return true;
+    }
+    return false;
+}
+
 /// A keyword a value is written without where it says nothing: a basic
-/// shape's `border-box`, the box it is on anyway; and (1.21) emphasis
+/// shape's `border-box`, the box it is on anyway; (1.21) emphasis
 /// marks' `right`, the side they are on unless `left` is given, and
-/// `filled` beside a shape, which is filled unless it is `open`.
+/// `filled` beside a shape, which is filled unless it is `open`; and
+/// (1.27) a box alignment's `first`, `first baseline` being `baseline`.
 fn droppedWord(name: []const u8, matches: []const Match) ?[]const u8 {
     if ((std.mem.eql(u8, name, "clip-path") or std.mem.eql(u8, name, "offset-path")) and hasFunction(matches)) return "border-box";
     if (std.mem.eql(u8, name, "text-emphasis-position")) return "right";
+    // `first baseline` is `baseline` (since 1.27, as Chrome 158 writes
+    // it).
+    if (isBoxAlignment(name)) return "first";
     if (std.mem.eql(u8, name, "text-emphasis-style")) {
         var list: [8][]const u8 = undefined;
         if (keywords(matches, &list) == 2) return "filled";
@@ -1942,4 +1954,71 @@ test "specified values written back" {
     try expectSpecified("font-size", "MATH", "math");
     try expectSpecified("display", "math inline", "math");
     try expectSpecified("display", "math block", "block math");
+}
+
+/// A value read as `name` written back as its longhands' specified
+/// values, `longhand=value` one after the other; null where it is not
+/// read.
+fn expectLonghands(name: []const u8, text: []const u8, expected: ?[]const u8) !void {
+    var values = try syntax.read(test_memory, text, .{});
+    defer values.deinit(test_memory);
+    var store: grammar.Store = .{};
+    defer store.deinit(test_memory);
+    var out: memory_module.List(properties.Declaration) = .{};
+    defer out.deinit(test_memory);
+    const read = try properties.parse(test_memory, &values, &store, properties.lookup(name).?, values.all(), false, &out);
+    const want = expected orelse {
+        testing.expect(!read) catch |err| {
+            std.debug.print("{s}: {s} read\n", .{ name, text });
+            return err;
+        };
+        return;
+    };
+    try testing.expect(read);
+    var buffer: [512]u8 = undefined;
+    var writer = Writer.fixed(&buffer);
+    for (out.items(), 0..) |declaration, i| {
+        if (i > 0) try writer.writeByte(' ');
+        try writer.print("{s}=", .{properties.get(declaration.property).name});
+        try specified(&writer, test_memory, &values, &store, declaration.property, declaration.value);
+    }
+    testing.expectEqualStrings(want, writer.buffered()) catch |err| {
+        std.debug.print("{s}: {s}\n", .{ name, text });
+        return err;
+    };
+}
+
+test "box alignment written back as Chrome 158 writes it (1.27): flow-start and flow-end as they are, flex-start too, first baseline as baseline, no last baseline in align-content, place-content's baseline alone with start" {
+    try expectLonghands("justify-content", "flex-start", "justify-content=flex-start");
+    try expectLonghands("justify-content", "flow-start", "justify-content=flow-start");
+    try expectLonghands("justify-content", "FLOW-END", "justify-content=flow-end");
+    try expectLonghands("justify-content", "safe flow-end", "justify-content=safe flow-end");
+    try expectLonghands("justify-content", "flow-start safe", null);
+    try expectLonghands("align-content", "unsafe flow-start", "align-content=unsafe flow-start");
+    try expectLonghands("align-content", "first baseline", "align-content=baseline");
+    try expectLonghands("align-content", "last baseline", null);
+    try expectLonghands("align-items", "Flow-End", "align-items=flow-end");
+    try expectLonghands("align-items", "first baseline", "align-items=baseline");
+    try expectLonghands("align-items", "last baseline", "align-items=last baseline");
+    try expectLonghands("align-self", "safe flex-end", "align-self=safe flex-end");
+    try expectLonghands("justify-items", "flow-start", "justify-items=flow-start");
+    try expectLonghands("justify-items", "legacy flow-start", null);
+    try expectLonghands("justify-items", "flow-start legacy", null);
+    try expectLonghands("justify-items", "left legacy", "justify-items=legacy left");
+    try expectLonghands("justify-self", "first baseline", "justify-self=baseline");
+    try expectLonghands("justify-self", "unsafe flow-end", "justify-self=unsafe flow-end");
+    try expectLonghands("place-content", "flex-start", "align-content=flex-start justify-content=flex-start");
+    try expectLonghands("place-content", "flow-start flex-end", "align-content=flow-start justify-content=flex-end");
+    try expectLonghands("place-content", "safe flow-start unsafe flow-end", "align-content=safe flow-start justify-content=unsafe flow-end");
+    try expectLonghands("place-content", "baseline", "align-content=baseline justify-content=start");
+    try expectLonghands("place-content", "first baseline", "align-content=baseline justify-content=start");
+    try expectLonghands("place-content", "baseline flow-start", "align-content=baseline justify-content=flow-start");
+    try expectLonghands("place-content", "last baseline flow-end", null);
+    try expectLonghands("place-content", "flow-start baseline", null);
+    try expectLonghands("place-items", "flow-start legacy", "align-items=flow-start justify-items=legacy");
+    try expectLonghands("place-items", "first baseline", "align-items=baseline justify-items=baseline");
+    try expectLonghands("place-items", "last baseline flow-end", "align-items=last baseline justify-items=flow-end");
+    try expectLonghands("place-self", "flow-end", "align-self=flow-end justify-self=flow-end");
+    try expectLonghands("place-self", "last baseline first baseline", "align-self=last baseline justify-self=baseline");
+    try expectLonghands("place-self", "flow-start left", "align-self=flow-start justify-self=left");
 }

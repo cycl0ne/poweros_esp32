@@ -1486,10 +1486,7 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         }
         try layOutCell(g, s, content_width, s.set);
         s.height = @max(s.natural, s.set orelse 0);
-        if (!cell.flags.anonymous) {
-            const va = cell.style.box.vertical_align.kind;
-            s.on_baseline = !(va == .top or va == .middle or va == .bottom);
-        }
+        if (!cell.flags.anonymous) s.on_baseline = cellAlignment(cell) == .baseline;
     }
 
     // The rows' heights: their own, their cells' that span them alone,
@@ -1681,11 +1678,11 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         cell.width = spanWidthOf(g, s);
         var shift: i32 = 0;
         if (!cell.flags.anonymous) {
-            switch (cell.style.box.vertical_align.kind) {
+            switch (cellAlignment(cell)) {
                 .top => {},
                 .middle => shift = @divTrunc(h -| s.natural, 2),
                 .bottom => shift = h -| s.natural,
-                else => if (s.lined) {
+                .baseline => if (s.lined) {
                     shift = first_row.baseline.? -| s.baseline;
                 },
             }
@@ -1797,6 +1794,30 @@ fn layOutCell(g: *Grid, s: *Slot, content_width: i32, height: ?i32) Error!void {
     _ = try flow.layoutBlock(g.l, cell, inner);
     s.natural = cell.height;
     s.baseline = cell.first_baseline orelse (cell.height -| cell.border[bottom] -| cell.padding[bottom]);
+}
+
+/// Where a cell's content goes down it: its `align-content` where that
+/// is not `normal` - `start`, `space-between` and `stretch` at the top,
+/// `center`, `space-around` and `space-evenly` in the middle, `end`,
+/// `flex-end` and `flow-end` at the bottom, a baseline on the row's -,
+/// else its `vertical-align`: `top`, `middle`, `bottom`, the rest on the
+/// baseline (Blink's `ComputeContentAlignmentForTableCell`, Chrome 158;
+/// html.library 1.54).
+const CellAlignment = enum { top, middle, bottom, baseline };
+
+fn cellAlignment(cell: *const Box) CellAlignment {
+    return switch (cell.style.box.align_content) {
+        .normal => switch (cell.style.box.vertical_align.kind) {
+            .top => .top,
+            .middle => .middle,
+            .bottom => .bottom,
+            else => .baseline,
+        },
+        .center, .space_around, .space_evenly => .middle,
+        .end, .flex_end, .flow_end, .last_baseline => .bottom,
+        .baseline, .first_baseline => .baseline,
+        .start, .flex_start, .flow_start, .space_between, .stretch => .top,
+    };
 }
 
 /// Whether a cell holds a box - an empty one, a float, one positioned

@@ -744,6 +744,9 @@ fn alignContent(out: *Writer, style: *const css.Style) Error!Written {
     switch (style.box.align_content) {
         .first_baseline => try out.writeAll("baseline"),
         .last_baseline => try out.writeAll("last baseline"),
+        // `flex-start` and `flex-end` by Chrome 158's names for them.
+        .flex_start, .flow_start => try out.writeAll("flow-start"),
+        .flex_end, .flow_end => try out.writeAll("flow-end"),
         else => |v| try keyword(out, v),
     }
     return .written;
@@ -1043,7 +1046,13 @@ fn alignmentText(out: *Writer, a: css.Alignment) Error!void {
         try keyword(out, a.overflow);
         try out.writeByte(' ');
     }
-    if (a.kind == .last_baseline) try out.writeAll("last baseline") else try keyword(out, a.kind);
+    switch (a.kind) {
+        .last_baseline => try out.writeAll("last baseline"),
+        // `flex-start` and `flex-end` by Chrome 158's names for them.
+        .flex_start, .flow_start => try out.writeAll("flow-start"),
+        .flex_end, .flow_end => try out.writeAll("flow-end"),
+        else => try keyword(out, a.kind),
+    }
 }
 
 fn alignmentOf(comptime field: []const u8) Fn {

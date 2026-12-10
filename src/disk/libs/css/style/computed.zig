@@ -2953,6 +2953,8 @@ fn zoom(b: *Builder, s: Source) Error!void {
     b.box.zoom = @floatCast(if (n == 0) 1 else n);
 }
 
+/// `align-content`: `flow-start` and `flow-end` kept as they are, as
+/// `alignmentInto` keeps them (since 1.27).
 fn alignContent(b: *Builder, s: Source) Error!void {
     var value = css.AlignContent.normal;
     var overflow = css.OverflowPosition.none;
@@ -2968,8 +2970,6 @@ fn alignContent(b: *Builder, s: Source) Error!void {
             overflow = .safe;
         } else if (std.ascii.eqlIgnoreCase(word, "unsafe")) {
             overflow = .unsafe;
-        } else if (flowPosition(word)) |k| {
-            value = if (k == .flex_start) .flex_start else .flex_end;
         } else if (enumOf(css.AlignContent, word)) |v| value = v;
     }
     b.box.align_content = value;
@@ -3378,15 +3378,10 @@ fn flexBasis(b: *Builder, s: Source) Error!void {
 }
 
 /// A box alignment value: its position, `safe` or `unsafe`, `legacy`,
-/// `last baseline`.
-/// `flow-start` and `flow-end`, Chrome 158's names of `flex-start` and
-/// `flex-end` (since 1.26).
-fn flowPosition(word: []const u8) ?css.AlignKind {
-    if (std.ascii.eqlIgnoreCase(word, "flow-start")) return .flex_start;
-    if (std.ascii.eqlIgnoreCase(word, "flow-end")) return .flex_end;
-    return null;
-}
-
+/// `last baseline`. `flow-start` and `flow-end`, Chrome 158's names of
+/// `flex-start` and `flex-end`, kept as their own values (since 1.27;
+/// 1.26 read them as `flex-start` and `flex-end`), as Chrome keeps them
+/// - a transition runs from one to the other.
 fn alignmentInto(comptime name: []const u8) Handler {
     return struct {
         fn f(b: *Builder, s: Source) Error!void {
@@ -3409,8 +3404,6 @@ fn alignmentInto(comptime name: []const u8) Handler {
                     legacy = true;
                 } else if (std.ascii.eqlIgnoreCase(word, "baseline")) {
                     position = if (last) .last_baseline else .baseline;
-                } else if (flowPosition(word)) |k| {
-                    position = k;
                 } else if (enumOf(css.AlignKind, word)) |k| position = k;
             }
             // `safe anchor-center` is `anchor-center` (Chrome 158).

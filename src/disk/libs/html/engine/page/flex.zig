@@ -603,8 +603,10 @@ fn alignOf(f: *const Flex, item: *const Box) Alignment {
     const self_turned = if (axes.horizontal) turned else turned != ((item.style.text.direction == .rtl) != axes.rtl);
     const p: Place = switch (a.kind) {
         .normal, .stretch => .stretch,
-        .flex_start => .start,
-        .flex_end => .end,
+        // `flow-start` and `flow-end` (css.library 1.27) as `flex-start`
+        // and `flex-end`, as Chrome 158 lays them out.
+        .flex_start, .flow_start => .start,
+        .flex_end, .flow_end => .end,
         .start, .left, .right => if (turned) .end else .start,
         .end => if (turned) .start else .end,
         .self_start => if (self_turned) .end else .start,
@@ -883,7 +885,8 @@ fn stretchItems(f: *Flex) Error!void {
 fn packOf(f: *const Flex, kind: css.AlignKind) Share {
     const axes = f.axes;
     return switch (kind) {
-        .flex_end => .end,
+        .flex_start, .flow_start => .start,
+        .flex_end, .flow_end => .end,
         .center, .space_around, .space_evenly => .center,
         // The container's own start and end, which a reversed direction
         // turns from the line's.
@@ -1003,7 +1006,7 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
         const safe = f.box.style.layout.align_content_overflow == .safe;
         const ac: css.AlignContent = if (free < 0 and safe) .start else f.box.style.box.align_content;
         switch (ac) {
-            .flex_end => offset = free,
+            .flex_end, .flow_end => offset = free,
             .end => offset = if (turned) 0 else free,
             .start => offset = if (turned) free else 0,
             .center => offset = @divTrunc(free, 2),

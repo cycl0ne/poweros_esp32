@@ -78,6 +78,9 @@ test {
     _ = @import("tests/linebreak_cjk.zig");
     _ = @import("tests/textalign_webkit.zig");
     _ = @import("tests/justify_block.zig");
+    _ = @import("tests/flow_start.zig");
+    _ = @import("tests/align_content_block.zig");
+    _ = @import("tests/align_insets.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/page.zig");
 }

@@ -228,7 +228,9 @@ pub const table = [_]Property{
     long("max-height", false, "none", max_size_grammar),
     long("aspect-ratio", false, "auto", "auto || <ratio>"),
     long("zoom", false, "1", "normal | <number [0,∞]> | <percentage [0,∞]>"),
-    long("align-content", false, "normal", "normal | <baseline-position> | <content-distribution> | <overflow-position>? <content-position>"),
+    // `last baseline` not read, as Chrome 158 does not read it here
+    // (since 1.27).
+    long("align-content", false, "normal", "normal | [ first ]? baseline | <content-distribution> | <overflow-position>? <content-position>"),
     long("vertical-align", false, "baseline", "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <length-percentage>"),
     long("overflow-x", false, "visible", "visible | hidden | clip | scroll | auto"),
     long("overflow-y", false, "visible", "visible | hidden | clip | scroll | auto"),
@@ -663,6 +665,8 @@ pub const table = [_]Property{
     short("flex-flow", "<'flex-direction'> || <'flex-wrap'>", &.{ "flex-direction", "flex-wrap" }, .parts),
     short("flex", "none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]", &.{ "flex-grow", "flex-shrink", "flex-basis" }, .special),
     short("gap", "<'row-gap'> <'column-gap'>?", &.{ "row-gap", "column-gap" }, .pair),
+    // `place-content`'s one value a baseline: `justify-content` is
+    // `start` (since 1.27, as Chrome 158 has it).
     short("place-content", "<'align-content'> <'justify-content'>?", &.{ "align-content", "justify-content" }, .pair),
     short("place-items", "<'align-items'> <'justify-items'>?", &.{ "align-items", "justify-items" }, .pair),
     short("place-self", "<'align-self'> <'justify-self'>?", &.{ "align-self", "justify-self" }, .pair),
@@ -877,7 +881,8 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "content-distribution", compile("space-between | space-around | space-evenly | stretch") },
     .{ "overflow-position", compile("unsafe | safe") },
     // `flow-start` and `flow-end`: Chrome 158's names of `flex-start`
-    // and `flex-end`, read as them.
+    // and `flex-end`, kept as their own values since 1.27 (1.26 read
+    // them as `flex-start` and `flex-end`).
     .{ "content-position", compile("center | start | end | flex-start | flex-end | flow-start | flow-end") },
     .{ "self-position", compile("center | start | end | self-start | self-end | flex-start | flex-end | flow-start | flow-end") },
     // CSS Grid 2's tracks, lines and areas (E44).
@@ -1334,6 +1339,11 @@ fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar
             if (p.expand == .pair) {
                 given[0] = parts[0];
                 given[1] = if (n > 1) parts[1] else parts[0];
+                // `place-content: baseline` is `baseline start`: a
+                // baseline is no `justify-content`.
+                if (n == 1 and std.mem.eql(u8, p.name, "place-content")) {
+                    if (baselineIn(matches)) |from| given[1] = try impliedValue(memory, store, from, &grammar.implied.start);
+                }
             } else {
                 given[0] = parts[0];
                 given[1] = if (n > 1) parts[1] else parts[0];
@@ -2295,6 +2305,14 @@ fn keywordValue(memory: Memory, store: *grammar.Store, from: grammar.Match, long
     const at: u32 = @intCast(store.matches.len);
     if (!store.matches.append(memory, .{ .node = node, .role = .leaf, .start = from.start, .end = from.end })) return error.OutOfMemory;
     return .{ .matches = .{ .start = at, .count = 1 } };
+}
+
+/// The `baseline` keyword among a value's matches, if there is one.
+fn baselineIn(matches: []const grammar.Match) ?grammar.Match {
+    for (matches) |m| {
+        if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, "baseline")) return m;
+    }
+    return null;
 }
 
 /// A value a shorthand implies for a longhand (`grammar.implied`).

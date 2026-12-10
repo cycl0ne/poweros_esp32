@@ -955,7 +955,11 @@ pub const MathShift = enum(u8) { normal, compact };
 pub const BoxSizing = enum(u8) { content_box, border_box };
 pub const Overflow = enum(u8) { visible, hidden, clip, scroll, auto };
 pub const UnicodeBidi = enum(u8) { normal, embed, isolate, bidi_override, isolate_override, plaintext };
-pub const AlignContent = enum(u8) { normal, start, end, center, flex_start, flex_end, baseline, first_baseline, last_baseline, space_between, space_around, space_evenly, stretch };
+/// `align-content`. Since 1.27 `flow-start` and `flow-end` as
+/// `AlignKind` has them; and `last baseline` is not read there, as
+/// Chrome 158 does not read it (`last_baseline` is no longer a
+/// computed value).
+pub const AlignContent = enum(u8) { normal, start, end, center, flex_start, flex_end, baseline, first_baseline, last_baseline, space_between, space_around, space_evenly, stretch, flow_start, flow_end };
 pub const BlendMode = enum(u8) { normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light, difference, exclusion, hue, saturation, color, luminosity, plus_darker, plus_lighter };
 pub const Isolation = enum(u8) { auto, isolate };
 
@@ -1336,7 +1340,14 @@ pub const FlexWrap = enum(u8) { nowrap, wrap, wrap_reverse };
 
 /// A value of `justify-content`, `align-items`, `align-self`,
 /// `justify-items` or `justify-self` (CSS Box Alignment 3). Since 1.7.
-pub const AlignKind = enum(u8) { auto, normal, stretch, baseline, last_baseline, space_between, space_around, space_evenly, center, start, end, self_start, self_end, flex_start, flex_end, left, right, anchor_center, legacy };
+/// Since 1.27 `flow-start` and `flow-end` keep their names as they
+/// compute, as Chrome keeps them: laid out as `flex-start` and
+/// `flex-end`. Chrome 158's getComputedStyle writes both `flex-start`
+/// and `flow-start` as `flow-start` (`flex-end` and `flow-end` as
+/// `flow-end`); they are different values all the same - a transition
+/// runs from one to the other. Before 1.27 `flow-start` and
+/// `flow-end` were read as `flex_start` and `flex_end`.
+pub const AlignKind = enum(u8) { auto, normal, stretch, baseline, last_baseline, space_between, space_around, space_evenly, center, start, end, self_start, self_end, flex_start, flex_end, left, right, anchor_center, legacy, flow_start, flow_end };
 pub const OverflowPosition = enum(u8) { none, safe, unsafe };
 pub const Alignment = extern struct {
     kind: AlignKind = .normal,

@@ -5083,6 +5083,9 @@ css/css-flexbox/align-self-015.html
 css/css-flexbox/align-self-baseline-with-flex-wrap.html
 css/css-flexbox/alignment/flex-align-baseline-005.html
 css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
+css/css-flexbox/alignment/flex-align-baseline-fieldset-001.html
+css/css-flexbox/alignment/flex-align-baseline-fieldset-002.html
+css/css-flexbox/alignment/flex-align-baseline-fieldset-003.html
 css/css-flexbox/alignment/flex-align-baseline-flex-001.html
 css/css-flexbox/alignment/flex-align-baseline-flex-002.html
 css/css-flexbox/alignment/flex-align-baseline-flex-003.html
@@ -5134,6 +5137,7 @@ css/css-flexbox/css-flexbox-test1.html
 css/css-flexbox/display-flex-001.htm
 css/css-flexbox/empty-flex-box-and-margin-collapsing.html
 css/css-flexbox/fieldset-as-item-overflow.html
+css/css-flexbox/fieldset-baseline-alignment.html
 css/css-flexbox/fit-content-item-001.html
 css/css-flexbox/fit-content-item-002.html
 css/css-flexbox/fit-content-item-003.html
@@ -6382,6 +6386,9 @@ css/css-grid/abspos/positioned-grid-items-sizing-001.html
 css/css-grid/alignment/grid-align-baseline-003.html
 css/css-grid/alignment/grid-align-baseline-004.html
 css/css-grid/alignment/grid-align-baseline-explicit-placement.html
+css/css-grid/alignment/grid-align-baseline-fieldset-001.html
+css/css-grid/alignment/grid-align-baseline-fieldset-002.html
+css/css-grid/alignment/grid-align-baseline-fieldset-003.html
 css/css-grid/alignment/grid-align-baseline-flex-001.html
 css/css-grid/alignment/grid-align-baseline-flex-002.html
 css/css-grid/alignment/grid-align-baseline-flex-003.html
@@ -6938,7 +6945,6 @@ css/css-grid/grid-lanes/abspos/column-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/abspos/column-grid-lanes-out-of-flow-004.html
 css/css-grid/grid-lanes/abspos/row-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
-css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-003.tentative.html
 css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-002.tentative.html
@@ -6946,7 +6952,6 @@ css/css-grid/grid-lanes/alignment/grid-lanes-content-distribution-001.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-align-properties.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
 css/css-grid/grid-lanes/alignment/row-fill-reverse-justify-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/row-track-reverse-align-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-items-001.tentative.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-001.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-002.html
@@ -7831,10 +7836,12 @@ css/css-lists/outside-marker-after-empty-writing-mode-root.html
 css/css-lists/outside-marker-alignment-with-block-content.html
 css/css-lists/outside-marker-covered-by-relpos-block-link.html
 css/css-lists/outside-marker-in-multicol-relpos-content.html
+css/css-lists/outside-marker-nested-align-content.html
 css/css-lists/outside-marker-nested-line-root-padding.html
 css/css-lists/outside-marker-on-line-in-other-direction.html
 css/css-lists/outside-marker-position-with-cached-line-content.html
 css/css-lists/outside-marker-rtl.html
+css/css-lists/outside-marker-with-align-content.html
 css/css-lists/outside-marker-with-block-in-nested-inline.html
 css/css-lists/outside-marker-with-hr-content.html
 css/css-lists/outside-marker-with-relpos-block-content.html
@@ -8380,6 +8387,8 @@ css/css-overflow/line-clamp/line-clamp-form-button-004.tentative.html
 css/css-overflow/line-clamp/line-clamp-form-button-007.html
 css/css-overflow/line-clamp/line-clamp-form-button-008.html
 css/css-overflow/line-clamp/line-clamp-form-fieldset-001.tentative.html
+css/css-overflow/line-clamp/line-clamp-form-fieldset-002.tentative.html
+css/css-overflow/line-clamp/line-clamp-form-fieldset-003.tentative.html
 css/css-overflow/line-clamp/line-clamp-form-fieldset-004.tentative.html
 css/css-overflow/line-clamp/line-clamp-form-input-001.tentative.html
 css/css-overflow/line-clamp/line-clamp-form-input-002.tentative.html
@@ -8467,6 +8476,7 @@ css/css-overflow/line-clamp/webkit-line-clamp-014.html
 css/css-overflow/line-clamp/webkit-line-clamp-015.html
 css/css-overflow/line-clamp/webkit-line-clamp-016.html
 css/css-overflow/line-clamp/webkit-line-clamp-025.html
+css/css-overflow/line-clamp/webkit-line-clamp-027.html
 css/css-overflow/line-clamp/webkit-line-clamp-029.html
 css/css-overflow/line-clamp/webkit-line-clamp-030.html
 css/css-overflow/line-clamp/webkit-line-clamp-031.html
@@ -12977,6 +12987,9 @@ html/rendering/non-replaced-elements/the-br-element/br-clear-presentational-hint
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/absolute-fixed-in-legend.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/empty-scrollable.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-baseline.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-border-gap-negative-margin.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-border-gap-position-relative.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-border-radius-with-alpha.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-containing-block.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-content-box-column-rule.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-content-box-gap.html
@@ -12986,15 +12999,20 @@ html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-c
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-content-box-rule-visibility-items.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-content-box-rule.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-content-rtl.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-overflow-hidden.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-resize.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-transform-translatez.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-vertical.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-with-overhanging-legend-on-a-line.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/grid-template-propagation.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-auto-margins.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-display-none-rendering.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-float.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-list-item-numbering.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-list-item.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-painting-order.html
 html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-position-relative-2.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-position-relative.html
 html/rendering/non-replaced-elements/the-frameset-and-frame-elements/different-writing-modes.html
 html/rendering/non-replaced-elements/the-frameset-and-frame-elements/frameset-visibility-hidden.html
 html/rendering/non-replaced-elements/the-hr-element-0/color.html

@@ -409,6 +409,8 @@ pub const implied = struct {
     pub const one = Node{ .kind = .keyword, .text = "1" };
     pub const zero_percent = Node{ .kind = .keyword, .text = "0%" };
     pub const auto = Node{ .kind = .keyword, .text = "auto" };
+    /// `place-content: baseline`'s `justify-content` (since 1.27).
+    pub const start = Node{ .kind = .keyword, .text = "start" };
 };
 
 /// Everything a sheet's specified values hold beyond its component

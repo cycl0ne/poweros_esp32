@@ -237,7 +237,11 @@ pub const Flags = packed struct(u32) {
     /// column right of its base, on the line as the base is (since
     /// 1.39).
     ruby_inter: bool = false,
-    _: u2 = 0,
+    /// A fieldset's rendered legend (HTML's rendering, 15.3.13): laid out
+    /// by its fieldset in its block-start border, not in its flow
+    /// (`flow.layOutLegend`, since 1.54).
+    legend: bool = false,
+    _: u1 = 0,
 };
 
 /// Whether a box and what it holds lay out the same whatever height

@@ -568,6 +568,22 @@ pub const Builder = struct {
             // makes it), since 1.39.
             if (box.kind == .@"inline" and display.internal == .none and display.inside == .flow and parent != null and
                 parent.?.into.style.text.writing_mode != style.text.writing_mode) box.kind = .inline_block;
+            // A fieldset's rendered legend: block-level, a flow root,
+            // laid out in its fieldset's block-start border (HTML's
+            // rendering, 15.3.13; since 1.54).
+            // Its fieldset then a formatting context of its own, as
+            // Chrome has every fieldset (HTML's rendering, 15.3.13): its
+            // content below the legend, its floats its own. (One with no
+            // legend is not yet: a flow root in a multi-column flow is
+            // painted whole in the column it begins in.)
+            if (parent != null and display.internal == .none and display.inside != .table and display.inside != .ruby and display.inside != .math and
+                rendersLegend(node, style, parent.?.into))
+            {
+                if (box.kind == .@"inline" or box.kind == .inline_block) box.kind = .block;
+                box.flags.legend = true;
+                box.flags.flow_root = true;
+                parent.?.into.flags.flow_root = true;
+            }
             if (box.kind == .inline_block) box.flags.flow_root = true;
             if (box.kind == .block and establishesFlowRoot(style, parent == null, !to_viewport)) box.flags.flow_root = true;
             box.part = partOf(display);
@@ -687,11 +703,9 @@ pub const Builder = struct {
                 } else try b.attach(p.into, box);
                 // `column-span: all` on a block in the flow of a
                 // multi-column container: across its columns, a flow
-                // root (CSS Multi-column Layout 1's 6.1).
-                // A fieldset's legend is above its content, which is in
-                // the columns (HTML's rendering, 15.3.13).
-                const legend = tag == .legend and node.space == tree.NS_HTML and node.parent != null and tree.isHtml(node.parent.?, .fieldset);
-                if ((style.columns.span_all or legend) and box.kind == .block and box.out == .none and (box.part == .none or box.part == .wrapper)) {
+                // root (CSS Multi-column Layout 1's 6.1). A fieldset's
+                // rendered legend is above its columns, in no flow.
+                if (style.columns.span_all and !box.flags.legend and box.kind == .block and box.out == .none and (box.part == .none or box.part == .wrapper)) {
                     // Through the blocks in its flow that begin no
                     // formatting context of their own, and hold no box
                     // positioned `fixed` (as Blink has it).
@@ -702,7 +716,6 @@ pub const Builder = struct {
                             box.flags.flow_root = true;
                             break;
                         }
-                        if (legend and !style.columns.span_all) break;
                         if (pb.kind != .block or pb.out != .none or pb.flags.flow_root or pb.part != .none or pb.flags.replaced) break;
                         if (position_mod.holdsFixed(pb) or box_mod.containOf(pb) != 0) break;
                     }
@@ -1920,6 +1933,9 @@ pub const Builder = struct {
         const kind = kindOf(display);
         const content = try b.newBox(if (kind == .@"inline" or kind == .text) .block else kind, node, st);
         content.pseudo = .details_content;
+        // Its `align-content` moves what it holds as a whole, in a
+        // formatting context of its own (`establishesFlowRoot`).
+        if (content.kind == .block and st.box.align_content != .normal) content.flags.flow_root = true;
         content.flags.hidden = st.text.visibility != .visible;
         opened.content = content;
         opened.summary = firstSummary(node);
@@ -2036,6 +2052,10 @@ pub const Builder = struct {
         box.pseudo = which;
         box.line = line;
         if (box.kind == .inline_block) box.flags.flow_root = true;
+        // One whose `align-content` is not `normal` a formatting context
+        // of its own, as an element's is (`establishesFlowRoot`): its
+        // content moved as a whole (`flow.alignsContent`), beside floats.
+        if (box.kind == .block and display.box != .contents and style.box.align_content != .normal) box.flags.flow_root = true;
         if (display.box != .contents) box.part = partOf(display);
         if (box.part != .none) box.flags.flow_root = true;
         const outer = if (box.part == .table) try b.wrapperOf(box, box.kind) else box;
@@ -2362,15 +2382,43 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
     box.flags.scrolls = box_mod.scrollsAlong(o[0]) or box_mod.scrollsAlong(o[1]);
 }
 
+/// Whether an element's box is its fieldset's rendered legend (HTML's
+/// rendering, 15.3.13): a `<legend>` that is a child of a `<fieldset>`
+/// whose box holds it - a block or an inline block of its own flow, not
+/// a flex box, a grid, a table or a field; through elements that make
+/// no box (`display: contents`) -, the first such legend
+/// neither floated nor positioned absolutely, `into` holding the boxes
+/// made before it (one that is a table, a ruby or MathML is none, as
+/// its builder has it). Laid out in its fieldset's block-start border,
+/// not in its flow (`flow.layOutLegend`); since 1.54.
+fn rendersLegend(node: *const Node, style: *const css.Style, into: *const Box) bool {
+    if (!tree.isHtml(node, .legend)) return false;
+    const up = into.node orelse return false;
+    if (!tree.isHtml(up, .fieldset)) return false;
+    if (into.flags.anonymous or into.flags.replaced or into.part != .none or into.field != .none) return false;
+    if (into.kind != .block and into.kind != .inline_block) return false;
+    const d = into.style.box.display;
+    if ((d.inside != .flow and d.inside != .flow_root) or d.internal != .none) return false;
+    if (style.layout.float != .none or style.layout.position == .absolute or style.layout.position == .fixed) return false;
+    var c = into.first;
+    while (c) |x| : (c = x.next) {
+        if (x.flags.legend) return false;
+    }
+    return true;
+}
+
 /// A block that begins a block formatting context: the root, a flow
-/// root, a table, a flex box, a grid, one whose
-/// overflow scrolls - `clip` makes none (CSS Overflow 3's 3.1) -, where
-/// it is its own (`overflows`).
+/// root, a table, a flex box, a grid, one whose `align-content` is not
+/// `normal` (CSS Box Alignment 3's 5.1, as Chrome 158 has it: its
+/// children's margins kept in, its floats its own, beside those outside
+/// it; since 1.54), one whose overflow scrolls - `clip` makes none (CSS
+/// Overflow 3's 3.1) -, where it is its own (`overflows`).
 fn establishesFlowRoot(style: *const css.Style, root: bool, overflows: bool) bool {
     if (root) return true;
     const d = style.box.display;
     if (d.inside != .flow) return true;
     if (d.internal != .none) return true;
+    if (style.box.align_content != .normal) return true;
     if (!overflows) return false;
     return box_mod.scrollsAlong(style.box.overflow_x) or box_mod.scrollsAlong(style.box.overflow_y);
 }

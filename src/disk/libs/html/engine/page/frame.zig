@@ -126,13 +126,14 @@ pub fn physical(comptime T: type, v: [4]T, f: Frame) [4]T {
 pub const Rect = struct { x: i32, y: i32, width: i32, height: i32 };
 
 /// A rectangle of frame `f`, in a box that is `width` by `height`
-/// physically, put onto the physical frame.
+/// physically, put onto the physical frame. Saturating, as the
+/// layout's sizes are.
 pub fn back(f: Frame, r: Rect, width: i32, height: i32) Rect {
     return switch (f) {
         .horizontal => r,
-        .rl => .{ .x = width - r.y - r.height, .y = r.x, .width = r.height, .height = r.width },
+        .rl => .{ .x = width -| r.y -| r.height, .y = r.x, .width = r.height, .height = r.width },
         .lr => .{ .x = r.y, .y = r.x, .width = r.height, .height = r.width },
-        .lr_up => .{ .x = r.y, .y = height - r.x - r.width, .width = r.height, .height = r.width },
+        .lr_up => .{ .x = r.y, .y = height -| r.x -| r.width, .width = r.height, .height = r.width },
     };
 }
 
@@ -141,9 +142,9 @@ pub fn back(f: Frame, r: Rect, width: i32, height: i32) Rect {
 pub fn into(f: Frame, r: Rect, width: i32, height: i32) Rect {
     return switch (f) {
         .horizontal => r,
-        .rl => .{ .x = r.y, .y = width - r.x - r.width, .width = r.height, .height = r.width },
+        .rl => .{ .x = r.y, .y = width -| r.x -| r.width, .width = r.height, .height = r.width },
         .lr => .{ .x = r.y, .y = r.x, .width = r.height, .height = r.width },
-        .lr_up => .{ .x = height - r.y - r.height, .y = r.x, .width = r.height, .height = r.width },
+        .lr_up => .{ .x = height -| r.y -| r.height, .y = r.x, .width = r.height, .height = r.width },
     };
 }
 
@@ -550,8 +551,9 @@ fn putInto(b: *Box, outer: Frame) void {
 fn layoutCrossing(l: *Layout, b: *Box, cb: flow.Containing) Error!void {
     const basis = cb.percent_basis orelse cb.width;
     flow.resolveEdges(l, b, basis);
-    const bp_across = b.border[left] + b.border[right] + b.padding[left] + b.padding[right];
-    const bp_down = b.border[top] + b.border[bottom] + b.padding[top] + b.padding[bottom];
+    // Saturating, as the layout's sizes are.
+    const bp_across = b.border[left] +| b.border[right] +| b.padding[left] +| b.padding[right];
+    const bp_down = b.border[top] +| b.border[bottom] +| b.padding[top] +| b.padding[bottom];
     const room = roomAlong(l, b, cb.height);
     var in = flow.Containing{
         .width = room.width,
@@ -565,23 +567,23 @@ fn layoutCrossing(l: *Layout, b: *Box, cb: flow.Containing) Error!void {
     defer l.crossing = kept;
     l.crossing = if (room.known) .{ .box = b, .room = room.width } else .{};
     if (cb.forced_height) |h| {
-        in.width = h + bp_across;
+        in.width = h +| bp_across;
         in.exact = true;
         in.shrink = false;
         in.item = cb.item;
     } else if (cb.exact and b.style.box.width.kind == .auto and flow.ratioOf(b) != null) {
         // Its height given, an `auto` width its ratio makes of it.
-        in.width = flow.ratioOf(b).?.widthOf(@max(0, cb.width - bp_down), bp_across, bp_down) + bp_across;
+        in.width = flow.ratioOf(b).?.widthOf(@max(0, cb.width -| bp_down), bp_across, bp_down) +| bp_across;
         in.exact = true;
         in.shrink = false;
     } else if (cb.unsized and b.part != .wrapper) {
         const s = try flow.intrinsic(l, b);
-        const free = in.width - b.margin[left] - b.margin[right] - bp_across;
-        in.width = @min(s.max, @max(s.min, free)) + bp_across;
+        const free = in.width -| b.margin[left] -| b.margin[right] -| bp_across;
+        in.width = @min(s.max, @max(s.min, free)) +| bp_across;
         in.exact = true;
         in.shrink = false;
     }
-    if (cb.exact) in.forced_height = @max(0, cb.width - bp_down);
+    if (cb.exact) in.forced_height = @max(0, cb.width -| bp_down);
     _ = try flow.layoutFresh(l, b, in);
 }
 
@@ -595,8 +597,8 @@ fn acrossOuter(b: *Box, cb: flow.Containing) void {
         return;
     }
     const margins = b.style.edges.margin;
-    const bp = b.border[left] + b.border[right] + b.padding[left] + b.padding[right];
-    const used = flow.solve(b, cb, b.width - bp, margins[left].kind == .auto, margins[right].kind == .auto, bp);
+    const bp = b.border[left] +| b.border[right] +| b.padding[left] +| b.padding[right];
+    const used = flow.solve(b, cb, b.width -| bp, margins[left].kind == .auto, margins[right].kind == .auto, bp);
     if (cb.room) |room| _ = flow.avoid(b, cb, room, used, false, bp);
 }
 
@@ -645,7 +647,7 @@ pub fn crossingSizes(l: *Layout, b: *Box) Error!flow.Sizes {
         .shrink = true,
         .rtl = b.style.text.direction == .rtl,
     });
-    const h = b.height - b.border[top] - b.border[bottom] - b.padding[top] - b.padding[bottom];
+    const h = b.height -| b.border[top] -| b.border[bottom] -| b.padding[top] -| b.padding[bottom];
     return .{ .min = h, .max = h };
 }
 
@@ -831,17 +833,17 @@ fn scrollBack(b: *Box, s: *box_mod.Scroll, f: Frame) void {
 pub fn moveContent(container: *Box, parent: *Box, dx: i32) void {
     if (parent == container) {
         if (container.lines) |ls| {
-            for (ls.lines) |*ln| ln.x += dx;
-            for (ls.fragments) |*g| g.x += dx;
+            for (ls.lines) |*ln| ln.x +|= dx;
+            for (ls.fragments) |*g| g.x +|= dx;
         }
         if (container.multicol) |m| {
             for (m.pieces) |*p| {
                 if (m.across) {
-                    p.top += dx;
-                    p.bottom += dx;
-                } else p.left += dx;
+                    p.top +|= dx;
+                    p.bottom +|= dx;
+                } else p.left +|= dx;
             }
-            for (m.rules) |*r| r.x += dx;
+            for (m.rules) |*r| r.x +|= dx;
         }
     }
     var at = parent.first;
@@ -851,7 +853,7 @@ pub fn moveContent(container: *Box, parent: *Box, dx: i32) void {
             .text, .line_break => {},
             .block, .inline_block => {
                 if (c.out.absolutely() and !holdsWithin(container, c)) continue;
-                c.x += dx;
+                c.x +|= dx;
             },
         }
     }

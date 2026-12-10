@@ -114,8 +114,12 @@ pub fn sizesOf(l: *Layout, st: *const css.Style, s: flow.Sizes) flow.Sizes {
 }
 
 /// What laying out a container's columns makes: its content's height,
-/// and whether it holds nothing.
-pub const Made = struct { height: i32 = 0, empty: bool = true };
+/// and whether it holds nothing; and as high as what its columns hold
+/// is, for its `align-content` (html.library 1.54): where its last
+/// columns are filled to the height it is given (`column-fill: auto`),
+/// the content of the highest of them, as Chrome 158 has it, else its
+/// content's height.
+pub const Made = struct { height: i32 = 0, empty: bool = true, held: i32 = 0 };
 
 /// A place the flow may break: where the column before it ends and where
 /// the one after begins, down the container's border box as the flow
@@ -213,6 +217,10 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
     // Column set by column set, a spanner between two.
     var from = y0;
     var shown = y0;
+    // Where the last set begins, and whether it is filled to the height
+    // given.
+    var last_shown = shown;
+    var last_given = false;
     var next: usize = 0;
     while (true) {
         const spanner: ?*Box = if (next < spanners.len) spanners.items()[next] else null;
@@ -226,6 +234,8 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
         // The last row reaches to the content box's end where its height
         // is given: its rules do (Multi-column Layout 1's 4.2).
         const stretch = spanner == null and known != null;
+        last_shown = shown;
+        last_given = fill == .given;
         shown +|= try set.lay(from, @max(from, to), shown, left_room, fill, stretch);
         const sp = spanner orelse break;
         // Where the set's struts have pushed it.
@@ -250,7 +260,8 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
     box.multicol = kept;
     // Its last line's baseline where it is shown.
     if (box.last_baseline) |b| box.last_baseline = b +| box_mod.shiftOf(kept, 0, b)[1];
-    return .{ .height = shown -| y0, .empty = false };
+    const held = if (last_given) last_shown +| set.used -| y0 else shown -| y0;
+    return .{ .height = shown -| y0, .empty = false, .held = held };
 }
 
 fn endsBefore(_: void, a: Break, b: Break) bool {
@@ -356,12 +367,16 @@ const Set = struct {
     /// How far what follows the sets laid out so far has been pushed
     /// down by their struts.
     shift: i32 = 0,
+    /// How high the content of the highest column of the set laid out
+    /// last is.
+    used: i32 = 0,
 
     /// The set of the flow from `from` to `to`, as it is now, shown from
     /// `shown` down the container's border box, in `left_room` at most
     /// where that is known - all of it where it is filled (`fill`): its
     /// columns' pieces and rules kept, its height the answer.
     fn lay(s: *Set, from: i32, to: i32, shown: i32, left_room: ?i32, fill: Fill, stretch: bool) Error!i32 {
+        s.used = 0;
         if (to <= from) return 0;
         const l = s.l;
         // As the flow was laid out first.
@@ -400,6 +415,7 @@ const Set = struct {
         }
         try s.column(k_col, t, oe +| s.shift, shown);
         used = @max(used, @min(h, oe +| s.shift -| t));
+        s.used = used;
         if (fill == .most) h = @max(1, used);
         // The rules between two columns.
         const st = s.box.style.columns;

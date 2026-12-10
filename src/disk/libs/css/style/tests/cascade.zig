@@ -1606,7 +1606,7 @@ test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Ch
     try testing.expectEqual(css.TextAlign.webkit_center, (try styleAlone(c, &e)).text.text_align);
 }
 
-test "justify-self and justify-items (1.26) as getComputedStyle answers them in Chrome 158: flow-start and flow-end read as flex-start and flex-end, anchor-center a box's own alone and safe before it dropped, legacy with a position inherited, legacy alone the parent's legacy or normal" {
+test "justify-self and justify-items (1.26) as getComputedStyle answers them in Chrome 158: flow-start and flow-end as they are (1.27), anchor-center a box's own alone and safe before it dropped, legacy with a position inherited, legacy alone the parent's legacy or normal" {
     const computed_text = @import("computed_text.zig");
     const properties = @import("../properties.zig");
     const sheets = [_]Sheet{.{ .text =
@@ -1639,13 +1639,13 @@ test "justify-self and justify-items (1.26) as getComputedStyle answers them in 
     try page.walk(&tree);
     const Case = struct { label: []const u8, property: []const u8, text: []const u8 };
     const cases = [_]Case{
-        .{ .label = "fs", .property = "justify-self", .text = "flex-start" },
-        .{ .label = "fs", .property = "justify-items", .text = "flex-end" },
-        .{ .label = "fs", .property = "align-self", .text = "flex-end" },
-        .{ .label = "fs", .property = "align-items", .text = "flex-start" },
-        .{ .label = "fs", .property = "justify-content", .text = "flex-end" },
-        .{ .label = "fs", .property = "align-content", .text = "flex-start" },
-        .{ .label = "sfs", .property = "justify-self", .text = "safe flex-start" },
+        .{ .label = "fs", .property = "justify-self", .text = "flow-start" },
+        .{ .label = "fs", .property = "justify-items", .text = "flow-end" },
+        .{ .label = "fs", .property = "align-self", .text = "flow-end" },
+        .{ .label = "fs", .property = "align-items", .text = "flow-start" },
+        .{ .label = "fs", .property = "justify-content", .text = "flow-end" },
+        .{ .label = "fs", .property = "align-content", .text = "flow-start" },
+        .{ .label = "sfs", .property = "justify-self", .text = "safe flow-start" },
         .{ .label = "ac", .property = "justify-self", .text = "anchor-center" },
         .{ .label = "ac", .property = "align-self", .text = "anchor-center" },
         .{ .label = "ac", .property = "justify-items", .text = "normal" },
@@ -1668,4 +1668,123 @@ test "justify-self and justify-items (1.26) as getComputedStyle answers them in 
             return err;
         };
     }
+}
+
+test "flow-start and flow-end (1.27) as Chrome 158 has them: kept apart from flex-start and flex-end, both written flow-start and flow-end by getComputedStyle, a transition from one to the other, flipped half way" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.flex { justify-content: flex-start; align-content: flex-end; align-items: safe flex-start; align-self: flex-end; justify-items: flex-start; justify-self: unsafe flex-end }
+        \\.flow { justify-content: flow-start; align-content: FLOW-END; align-items: safe flow-start; align-self: Flow-End; justify-items: flow-start; justify-self: unsafe flow-end }
+        \\.pc { place-content: flex-start flow-end }
+        \\.pi { place-items: flow-end legacy }
+        \\.ps { place-self: flow-start }
+        \\.inherit { justify-content: inherit; align-content: inherit }
+        \\.bad { justify-content: flow-start safe; justify-items: legacy flow-start; align-content: last baseline }
+        \\.flip { animation: flip 1s linear }
+        \\@keyframes flip { from { justify-content: start } to { justify-content: flow-end } }
+        \\.t { transition: justify-content 1s linear allow-discrete; justify-content: flex-start }
+        \\.t.flow { justify-content: flow-start }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "flex", .classes = &.{"flex"} },
+        .{ .label = "flow", .classes = &.{"flow"}, .children = &.{
+            .{ .label = "flow inherit", .classes = &.{"inherit"} },
+        } },
+        .{ .label = "pc", .classes = &.{"pc"} },
+        .{ .label = "pi", .classes = &.{"pi"} },
+        .{ .label = "ps", .classes = &.{"ps"} },
+        .{ .label = "bad", .classes = &.{"bad"} },
+    };
+    try page.walk(&tree);
+
+    // Kept as written.
+    const flex = page.style("flex").layout;
+    try testing.expectEqual(css.AlignKind.flex_start, flex.justify_content.kind);
+    try testing.expectEqual(css.AlignContent.flex_end, page.style("flex").box.align_content);
+    const flow = page.style("flow").layout;
+    try testing.expectEqual(css.AlignKind.flow_start, flow.justify_content.kind);
+    try testing.expectEqual(css.AlignContent.flow_end, page.style("flow").box.align_content);
+    try testing.expectEqual(css.Alignment{ .kind = .flow_start, .overflow = .safe }, flow.align_items);
+    try testing.expectEqual(css.AlignKind.flow_end, flow.align_self.kind);
+    try testing.expectEqual(css.Alignment{ .kind = .flow_end, .overflow = .unsafe }, flow.justify_self);
+    try testing.expectEqual(css.AlignKind.flow_start, page.style("flow inherit").layout.justify_content.kind);
+    try testing.expectEqual(css.AlignContent.flow_end, page.style("flow inherit").box.align_content);
+    // `place-items: flow-end legacy` is `align-items: flow-end;
+    // justify-items: legacy`, which is `normal` without a parent's.
+    try testing.expectEqual(css.AlignKind.flow_end, page.style("pi").layout.align_items.kind);
+
+    const Case = struct { label: []const u8, property: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "flex", .property = "justify-content", .text = "flow-start" },
+        .{ .label = "flex", .property = "align-content", .text = "flow-end" },
+        .{ .label = "flex", .property = "align-items", .text = "safe flow-start" },
+        .{ .label = "flex", .property = "align-self", .text = "flow-end" },
+        .{ .label = "flex", .property = "justify-items", .text = "flow-start" },
+        .{ .label = "flex", .property = "justify-self", .text = "unsafe flow-end" },
+        .{ .label = "flow", .property = "justify-content", .text = "flow-start" },
+        .{ .label = "flow", .property = "align-content", .text = "flow-end" },
+        .{ .label = "flow", .property = "align-items", .text = "safe flow-start" },
+        .{ .label = "flow", .property = "align-self", .text = "flow-end" },
+        .{ .label = "flow", .property = "justify-items", .text = "flow-start" },
+        .{ .label = "flow", .property = "justify-self", .text = "unsafe flow-end" },
+        .{ .label = "flow inherit", .property = "justify-content", .text = "flow-start" },
+        .{ .label = "pc", .property = "align-content", .text = "flow-start" },
+        .{ .label = "pc", .property = "justify-content", .text = "flow-end" },
+        .{ .label = "pi", .property = "align-items", .text = "flow-end" },
+        .{ .label = "pi", .property = "justify-items", .text = "normal" },
+        .{ .label = "ps", .property = "align-self", .text = "flow-start" },
+        .{ .label = "ps", .property = "justify-self", .text = "flow-start" },
+        // Not read: the declarations are dropped.
+        .{ .label = "bad", .property = "justify-content", .text = "normal" },
+        .{ .label = "bad", .property = "justify-items", .text = "normal" },
+        .{ .label = "bad", .property = "align-content", .text = "normal" },
+    };
+    for (cases) |case| {
+        var buffer: [64]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup(case.property).?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s} {s}\n", .{ case.label, case.property });
+            return err;
+        };
+    }
+
+    // Discrete: the first value until half way, the second from there.
+    const c = page.cascade;
+    c.restart();
+    const flip_classes = [_][*:0]const u8{"flip"};
+    var times = [_]f64{0.49};
+    const e = css.Element{ .name = "div", .classes = &flip_classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    try testing.expectEqual(css.AlignKind.start, (try styleAlone(c, &e)).layout.justify_content.kind);
+    c.restart();
+    times = .{0.5};
+    try testing.expectEqual(css.AlignKind.flow_end, (try styleAlone(c, &e)).layout.justify_content.kind);
+
+    // `flex-start` to `flow-start` is a change: with `allow-discrete` a
+    // transition runs, as in Chrome 158; to the same value, none.
+    c.restart();
+    const t_classes = [_][*:0]const u8{"t"};
+    var t = css.Element{ .name = "p", .classes = &t_classes, .class_count = 1, .flags = .{ .root = true } };
+    const before = try styleAlone(c, &t);
+    try testing.expectEqual(css.AlignKind.flex_start, before.layout.justify_content.kind);
+    c.restart();
+    const same = try styleAlone(c, &t);
+    try testing.expect(!try c.startTransitions(&t, before, same));
+    c.restart();
+    const to_classes = [_][*:0]const u8{ "t", "flow" };
+    t.classes = &to_classes;
+    t.class_count = 2;
+    const after = try styleAlone(c, &t);
+    try testing.expectEqual(css.AlignKind.flow_start, after.layout.justify_content.kind);
+    try testing.expect(try c.startTransitions(&t, before, after));
+    c.restart();
+    t.time = 0.25;
+    try testing.expectEqual(css.AlignKind.flex_start, (try styleAlone(c, &t)).layout.justify_content.kind);
+    c.restart();
+    t.time = 0.75;
+    try testing.expectEqual(css.AlignKind.flow_start, (try styleAlone(c, &t)).layout.justify_content.kind);
+    c.freeTransitions(t.transitions);
 }

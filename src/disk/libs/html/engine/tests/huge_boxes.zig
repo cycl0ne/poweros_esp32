@@ -188,3 +188,22 @@ test "flex, grid, multicol and table boxes of huge sizes nested in each other - 
         ,
     });
 }
+
+test "fieldsets with rendered legends, blocks of align-content and boxes positioned absolutely between insets by align-self and justify-self, of huge sizes - scrolled, in columns, positioned relatively, right to left and down vertical lines, beside floats, table cells - laid out and painted without overflowing" {
+    try each(.{
+        \\<fieldset id=probe style="overflow: hidden; border: {0s} solid; padding: {0s}"><legend style="width: {0s}; padding: {0s}; margin: {0s}; border: {0s} solid">x</legend>y</fieldset><fieldset style="overflow: auto; height: 50px"><legend style="height: {0s}; margin-bottom: {0s}">x</legend><div style="height: {0s}">y</div></fieldset>
+        ,
+        \\<fieldset style="writing-mode: vertical-rl; overflow: hidden; border: {0s} solid"><legend id=probe style="width: {0s}; height: {0s}; margin: {0s} auto; position: relative; left: {0s}; top: {0s}">x</legend>y</fieldset><fieldset dir=rtl style="columns: 2; column-gap: {0s}; height: {0s}"><legend style="margin-left: auto; width: {0s}">x</legend><p style="margin: {0s}">y</p></fieldset>
+        ,
+        \\<div id=probe style="height: {0s}; align-content: center; padding: {0s}"><div style="height: {0s}; margin: {0s}">x</div></div><div style="height: 10px; overflow: auto; align-content: unsafe end"><div style="height: {0s}">y</div></div><div style="columns: 2; height: {0s}; align-content: end; column-fill: auto">z<div style="height: {0s}"></div></div>
+        ,
+        \\<div style="height: 100px; align-content: space-evenly; position: relative">a<div id=probe style="float: left; height: {0s}; margin-top: {0s}">x</div><span style="position: absolute; top: {0s}">y</span></div><table><tr><td style="align-content: end; height: {0s}; padding: {0s}">z</td><td style="align-content: baseline; vertical-align: {0s}">w</td></tr></table>
+        ,
+        \\<div style="position: relative; width: {0s}; height: {0s}"><div id=probe style="position: absolute; top: {0s}; bottom: {0s}; left: {0s}; right: {0s}; align-self: center; justify-self: end; margin: {0s}; padding: {0s}">x</div><div style="position: absolute; inset: 0; align-self: unsafe end; justify-self: safe center; height: {0s}; width: {0s}">y</div></div>
+        ,
+        \\<div style="position: relative; overflow: auto; height: 100px; display: flex; flex-flow: row-reverse wrap-reverse"><div id=probe style="position: absolute; inset: {0s} 0 0 {0s}; align-self: end; justify-self: start; height: {0s}; width: {0s}; margin: {0s}">x</div><img style="position: absolute; inset: 0; align-self: stretch; justify-self: stretch; aspect-ratio: 1; min-height: {0s}; max-width: {0s}"></div>
+        ,
+        \\<div dir=rtl style="writing-mode: vertical-lr; position: relative; overflow: scroll; height: {0s}"><div id=probe style="position: absolute; inset: {0s}; align-self: self-end; justify-self: self-start; padding: {0s}; writing-mode: horizontal-tb">x</div><table style="position: absolute; inset: 0 {0s}; align-self: stretch; border: {0s} solid"><caption>c</caption><tr><td>t</td></tr></table></div>
+        ,
+    });
+}

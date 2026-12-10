@@ -1580,7 +1580,7 @@ fn bandOf(box: *const Box, m: *const box_mod.Multicol, i: usize, x: i32, y: i32)
     const from = if (if (m.back) last else first) -far else o +| piece.top;
     const to = if (if (m.back) first else last) far else o +| piece.bottom;
     if (to <= from) return null;
-    const area: Area = if (m.across) .{ .x = from, .y = -far, .width = to - from, .height = 2 * far } else .{ .x = -far, .y = from, .width = 2 * far, .height = to - from };
+    const area: Area = if (m.across) .{ .x = from, .y = -far, .width = to -| from, .height = 2 * far } else .{ .x = -far, .y = from, .width = 2 * far, .height = to -| from };
     return .{ .box = box, .kind = .clip, .area = area };
 }
 
@@ -1600,6 +1600,17 @@ fn spanned(b: *const Box) bool {
 fn inMathFlow(b: *const Box) bool {
     const parent = b.parent orelse return false;
     return parent.math.holdsMath() and b.part == .none and !b.flags.clips and !b.flags.multicol and !box_mod.holdsItems(b) and b.field == .none;
+}
+
+/// Whether a box is a fieldset's rendered legend (`Flags.legend`)
+/// painted, hit and found apart from the fieldset's content, where it is
+/// laid out, in the fieldset's border: where the fieldset has columns -
+/// it is in none of them - or cuts its content off - it is not cut off,
+/// nor scrolled -, as Chrome 158 has it (since 1.54).
+pub fn apart(c: *const Box) bool {
+    if (!c.flags.legend) return false;
+    const f = c.parent orelse return false;
+    return f.multicol != null or f.flags.clips;
 }
 
 /// A block that begins a formatting context, painted whole where it
@@ -1632,7 +1643,7 @@ fn attachmentOf(bg: *const css.Background, i: u32) css.Attachment {
 fn scrolledArea(box: *const Box, x: i32, y: i32) Area {
     const port = box.scrollport();
     const s = box.scroll.?;
-    return .{ .x = x + port[0], .y = y + port[1], .width = @max(port[2], s.width), .height = @max(port[3], s.height) };
+    return .{ .x = x +| port[0], .y = y +| port[1], .width = @max(port[2], s.width), .height = @max(port[3], s.height) };
 }
 
 pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
@@ -1646,25 +1657,26 @@ pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
         };
     }
     const port = box.scrollport();
-    var a = Area{ .x = x + port[0], .y = y + port[1], .width = port[2], .height = port[3] };
+    // Saturating, as the layout's sizes are.
+    var a = Area{ .x = x +| port[0], .y = y +| port[1], .width = port[2], .height = port[3] };
     if (o[0] == .clip or o[1] == .clip) {
         const lay = st.layout;
-        var from = Area{ .x = x + box.border[left], .y = y + box.border[top], .width = box.width - box.border[left] - box.border[right], .height = box.height - box.border[top] - box.border[bottom] };
+        var from = Area{ .x = x +| box.border[left], .y = y +| box.border[top], .width = box.width -| box.border[left] -| box.border[right], .height = box.height -| box.border[top] -| box.border[bottom] };
         switch (lay.overflow_clip_margin_box) {
             .border_box => from = .{ .x = x, .y = y, .width = box.width, .height = box.height },
             .content_box => {
-                from.x += box.padding[left];
-                from.y += box.padding[top];
-                from.width -= box.padding[left] + box.padding[right];
-                from.height -= box.padding[top] + box.padding[bottom];
+                from.x +|= box.padding[left];
+                from.y +|= box.padding[top];
+                from.width -|= box.padding[left] +| box.padding[right];
+                from.height -|= box.padding[top] +| box.padding[bottom];
             },
             else => {},
         }
         const grow = seam.fromPx(lay.overflow_clip_margin);
-        from.x -= grow;
-        from.y -= grow;
-        from.width += 2 * grow;
-        from.height += 2 * grow;
+        from.x -|= grow;
+        from.y -|= grow;
+        from.width +|= 2 *| grow;
+        from.height +|= 2 *| grow;
         if (o[0] == .clip) {
             a.x = from.x;
             a.width = from.width;
@@ -1683,7 +1695,44 @@ pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
         a.y = -far;
         a.height = 2 * far;
     }
+    // A fieldset's content cut off below its rendered legend, in the
+    // anonymous box Chrome 158 puts it in; the legend painted apart, not
+    // cut off (`apart`, since 1.54). Saturating, as the layout's sizes
+    // are.
+    if (flow.legendOf(box)) |lg| {
+        const deep = legendDepth(box, lg);
+        switch (st.text.writing_mode) {
+            .horizontal_tb => if (o[1] != .visible) {
+                const cut = @max(a.y, y +| box.border[top] +| deep);
+                a.height = @max(0, a.y +| a.height -| cut);
+                a.y = cut;
+            },
+            .vertical_rl, .sideways_rl => if (o[0] != .visible) {
+                const end = @min(a.x +| a.width, x +| box.width -| box.border[right] -| deep);
+                a.width = @max(0, end -| a.x);
+            },
+            .vertical_lr, .sideways_lr => if (o[0] != .visible) {
+                const cut = @max(a.x, x +| box.border[left] +| deep);
+                a.width = @max(0, a.x +| a.width -| cut);
+                a.x = cut;
+            },
+        }
+    }
     return a;
+}
+
+/// How far a fieldset's rendered legend `lg` reaches past the
+/// fieldset's block-start border where it stands, its margin after it
+/// with it: `flow.legendPush`, on the physical sides the layout is
+/// settled on.
+fn legendDepth(box: *const Box, lg: *const Box) i32 {
+    const b: i32, const size: i32, const margin: i32 = switch (box.style.text.writing_mode) {
+        .horizontal_tb => .{ box.border[top], lg.height, lg.margin[bottom] },
+        .vertical_rl, .sideways_rl => .{ box.border[right], lg.width, lg.margin[left] },
+        .vertical_lr, .sideways_lr => .{ box.border[left], lg.width, lg.margin[right] },
+    };
+    const at: i32 = if (b > size) @divTrunc(b -| size, 2) else 0;
+    return @max(0, at +| size +| margin -| b);
 }
 
 pub const List_ = List(Item);
@@ -1833,6 +1882,61 @@ pub fn hasDepth(st: *const css.Style) bool {
 /// of: no length and no percentage, not worked out.
 fn isNothing(v: css.LengthPercentage) bool {
     return v.kind != .expression and v.px == 0 and v.percent == 0;
+}
+
+/// Where a fieldset's ground and border are drawn under its rendered
+/// legend (`flow.legendOf`), its border box `own` (Blink's
+/// `FieldsetPaintInfo`, Chrome 158; since 1.54): its border box less
+/// half of what the legend's border box is deeper than the border at its
+/// block-start side - the top, the right in `vertical-rl` and
+/// `sideways-rl`, the left in `vertical-lr` and `sideways-lr` -; and the
+/// part of that side its border is not drawn in, as long as the legend's
+/// border box along it and as deep as the deeper of the two from the
+/// border box's edge - where the legend stands, not moved where it is
+/// positioned relatively, as Blink keeps it. Its border box alone, and
+/// no part left out, for any other box. Saturating, as the layout's
+/// sizes are.
+const LegendCut = struct { area: Area, hole: ?Area = null };
+
+fn legendCut(l: *flow.Layout, box: *const Box, own: Area) LegendCut {
+    var out = LegendCut{ .area = own };
+    const n = box.node orelse return out;
+    if (!tree.isHtml(n, .fieldset)) return out;
+    const lg = flow.legendOf(box) orelse return out;
+    var lx = own.x +| lg.x;
+    var ly = own.y +| lg.y;
+    // Where it stands: its relative offset, in the fieldset's content
+    // box, taken back.
+    if (lg.flags.positioned and lg.style.layout.position == .relative) {
+        const cw = @max(0, box.width -| box.border[left] -| box.border[right] -| box.padding[left] -| box.padding[right]);
+        const ch = @max(0, box.height -| box.border[top] -| box.border[bottom] -| box.padding[top] -| box.padding[bottom]);
+        const d = position.relative(l, lg, cw, ch, box.style.text.direction == .rtl);
+        lx -|= d[0];
+        ly -|= d[1];
+    }
+    switch (box.style.text.writing_mode) {
+        .horizontal_tb => {
+            const b = box.border[top];
+            const half = @divTrunc(@max(0, lg.height -| b), 2);
+            out.area.y +|= half;
+            out.area.height -|= half;
+            out.hole = .{ .x = lx, .y = own.y, .width = lg.width, .height = @max(lg.height, b) };
+        },
+        .vertical_rl, .sideways_rl => {
+            const b = box.border[right];
+            const deep = @max(lg.width, b);
+            out.area.width -|= @divTrunc(@max(0, lg.width -| b), 2);
+            out.hole = .{ .x = own.x +| own.width -| deep, .y = ly, .width = deep, .height = lg.height };
+        },
+        .vertical_lr, .sideways_lr => {
+            const b = box.border[left];
+            const half = @divTrunc(@max(0, lg.width -| b), 2);
+            out.area.x +|= half;
+            out.area.width -|= half;
+            out.hole = .{ .x = own.x, .y = ly, .width = @max(lg.width, b), .height = lg.height };
+        },
+    }
+    return out;
 }
 
 /// How a border, an outline or a rule of `style` is drawn: in dashes,
@@ -2349,8 +2453,8 @@ pub const Painter = struct {
         const plain = st.ui.appearance == .none;
         if (plain and box.field != .progress and box.field != .range) return;
         const node = box.node orelse return;
-        const cx = x + box.border[left] + box.padding[left];
-        const cy = y + box.border[top] + box.padding[top];
+        const cx = x +| box.border[left] +| box.padding[left];
+        const cy = y +| box.border[top] +| box.padding[top];
         const accent = if (st.ui.accent_color_auto) p.accent else colourOf(st, st.ui.accent_color);
         var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent), .plain = plain };
         switch (box.field) {
@@ -2434,10 +2538,13 @@ pub const Painter = struct {
         // A table's wrapper draws nothing of the table's style; its parts
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
-        const own = Area{ .x = x, .y = y, .width = w, .height = h };
+        const border_box = Area{ .x = x, .y = y, .width = w, .height = h };
         if (st.effects.outline_style == .auto or (st.effects.outline_style != .none and st.effects.outline_width > 0)) {
-            try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = own });
+            try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = border_box });
         }
+        // A fieldset's under its rendered legend (`legendCut`).
+        const cut = legendCut(p.layout, box, border_box);
+        const own = cut.area;
         // Its shadows: those outside under all, those inset over its
         // background (CSS Backgrounds 3 §7.1).
         const shadows = p.fx != null and st.effects.box_shadow_count > 0;
@@ -2447,6 +2554,31 @@ pub const Painter = struct {
         if (box.field != .none and p.fx != null and nativeLook(box, st)) return p.fieldFrame(box, st, own);
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
         if (shadows) try p.boxShadows(box, st, own, sides, true);
+        const hole = cut.hole orelse return p.borderLines(box, st, own, sides, whole);
+        // Around the legend: the border drawn in each part of its box
+        // the legend's leaves.
+        const hole_end = [2]i32{ hole.x +| hole.width, hole.y +| hole.height };
+        const parts = [4]Area{
+            .{ .x = own.x, .y = own.y, .width = own.width, .height = hole.y -| own.y },
+            .{ .x = own.x, .y = hole_end[1], .width = own.width, .height = (own.y +| own.height) -| hole_end[1] },
+            .{ .x = own.x, .y = hole.y, .width = hole.x -| own.x, .height = hole.height },
+            .{ .x = hole_end[0], .y = hole.y, .width = (own.x +| own.width) -| hole_end[0], .height = hole.height },
+        };
+        for (parts) |part| {
+            if (part.width <= 0 or part.height <= 0) continue;
+            try p.pushClip(box, part);
+            try p.borderLines(box, st, own, sides, whole);
+            try p.popClip(box);
+        }
+    }
+
+    /// A box's border lines in its border box `own`: its border image,
+    /// else its borders, square or round.
+    fn borderLines(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, whole: ?Area) Error!void {
+        const x = own.x;
+        const y = own.y;
+        const w = own.width;
+        const h = own.height;
         if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
         // No border on any side: none to draw, square or round.
         const b = box.border;
@@ -2464,7 +2596,7 @@ pub const Painter = struct {
         // where a fragment of a column has no top or bottom (since 1.29).
         const over = if (sides[top]) b[top] else 0;
         const under = if (sides[bottom]) b[bottom] else 0;
-        if (sides[left]) try p.rect(box, x, y + over, b[left], h - over - under, colourOf(st, e.border_color[left]));
+        if (sides[left]) try p.rect(box, x, y +| over, b[left], h -| over -| under, colourOf(st, e.border_color[left]));
         if (sides[right]) try p.rect(box, x +| w -| b[right], y +| over, b[right], h -| over -| under, colourOf(st, e.border_color[right]));
     }
 
@@ -3585,6 +3717,11 @@ pub const Painter = struct {
     fn content(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         // Its contents skipped (`content-visibility`): none drawn.
         if (box.flags.skipped) return;
+        // A fieldset's rendered legend apart from its content, first, as
+        // it comes first in the flow (`apart`).
+        if (flow.legendOf(box)) |lg| {
+            if (apart(lg)) try p.inlineChild(lg, x, y);
+        }
         const opened = try p.openLinksOf(box, x, y);
         const outlined = p.outlines.len;
         if (box.multicol) |m| {
@@ -3788,8 +3925,8 @@ pub const Painter = struct {
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or isLayer(c) or c.flags.clamped) continue;
             const inline_ = c.kind == .@"inline";
-            const cx = if (inline_) ox else ox + c.x;
-            const cy = if (inline_) oy else oy + c.y;
+            const cx = if (inline_) ox else ox +| c.x;
+            const cy = if (inline_) oy else oy +| c.y;
             if (c.out.floats()) {
                 const start = p.links.len;
                 try p.links.appendSlice(p.memory, p.walk.items());
@@ -3855,7 +3992,10 @@ pub const Painter = struct {
         if (box.flags.lines) return p.lines(box, x, y, null);
         if (box_mod.holdsItems(box) and ordered(box)) return p.itemsInOrder(box, x, y);
         var child = box.first;
-        while (child) |c| : (child = c.next) try p.inlineChild(c, x, y);
+        while (child) |c| : (child = c.next) {
+            if (apart(c)) continue;
+            try p.inlineChild(c, x, y);
+        }
     }
 
     fn inlineChild(p: *Painter, c: *const Box, x: i32, y: i32) Error!void {
@@ -3924,7 +4064,26 @@ pub const Painter = struct {
             const depth = p.multicol_depth;
             defer p.multicol_depth = depth;
             if (depth > 0 and c.out.absolutely()) p.multicol_depth = p.multicolsAround(position.containingBlockOf(c));
+            // A fieldset's rendered legend, and what it holds, through
+            // those around the fieldset alone (`apart`).
+            if (entered and apart(c)) p.multicol_depth = depth - 1;
             const at = if (p.multicol_depth > 0) p.shownAt(cx, cy) else [2]i32{ cx, cy };
+            // A fieldset's rendered legend outside what cuts its content
+            // off and scrolls it (`apart`): without the fieldset's
+            // links, put back after.
+            const walk_len = p.walk.len;
+            var hidden: [3]Link = undefined;
+            var hid: usize = 0;
+            if (box.flags.clips and apart(c)) {
+                while (hid < hidden.len and p.walk.len > 0 and p.walk.items()[p.walk.len - 1].box == box) : (hid += 1) {
+                    hidden[hid] = p.walk.items()[p.walk.len - 1];
+                    p.walk.len -= 1;
+                }
+            }
+            defer if (hid > 0) {
+                p.walk.len = walk_len;
+                for (hidden[0..hid], 1..) |link, k| p.walk.items()[walk_len - k] = link;
+            };
             const base = p.walk.len;
             defer p.walk.len = base;
             if (isLayer(c)) {
@@ -3984,13 +4143,18 @@ pub const Painter = struct {
                 });
                 if (c.flags.stacking) continue;
                 // What is positioned inside one that makes no stacking
-                // context: within its chain, and its clip.
+                // context: within its chain, and its clip - the walk
+                // kept, and put back for what follows it, which its chain
+                // would else stand in for where it escapes a clip.
+                const walked = try p.keepWalk();
                 p.walk.len = 0;
                 try p.walk.appendSlice(p.memory, p.links.items()[chain[0]..][0..chain[1]]);
                 const first = out.len;
                 if (!inline_) try p.pushLinksOf(c, at[0], at[1]);
                 try p.collect(out, c, if (inline_) container else c, cx, cy);
                 if (!inline_ and overlaid(c)) try p.overlayAfter(out.items()[first..], c, at[0], at[1], chain);
+                p.walk.len = 0;
+                try p.walk.appendSlice(p.memory, p.links.items()[walked[0]..][0..walked[1]]);
                 continue;
             }
             const first = out.len;
@@ -4182,8 +4346,8 @@ pub const Painter = struct {
         const thumb = colours.thumb;
         const places = barPlaces(box);
         if (places.v) |v| {
-            try p.rect(box, x + v.x, y + v.y, v.width, v.height, track);
-            try p.add(.{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });
+            try p.rect(box, x +| v.x, y +| v.y, v.width, v.height, track);
+            try p.add(.{ .kind = .thumb, .box = box, .x = x +| v.x, .y = y +| v.y, .width = v.width, .height = v.height, .colour = thumb, .vertical = true });
         }
         if (places.h) |h| {
             try p.rect(box, x +| h.x, y +| h.y, h.width, h.height, track);
@@ -4288,7 +4452,7 @@ pub const Painter = struct {
                     // One positioned paints what is in it as a layer of
                     // its own.
                     if (cb.cell.gone or isLayer(cb)) continue;
-                    const cx = x + gb.x + rb.x + cb.x;
+                    const cx = x +| gb.x +| rb.x +| cb.x;
                     const cy = y +| gb.y +| rb.y +| cb.y;
                     if (cb.cell.clipped) try p.pushClip(cb, .{ .x = cx, .y = cy, .width = cb.width, .height = cb.height });
                     // Within its clip, scrolled where it scrolls.
@@ -4356,7 +4520,7 @@ pub const Painter = struct {
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y +| h -| b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
-        if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
+        if (sides[left]) try p.rect(box, x, y +| b[top], b[left], h -| b[top] -| b[bottom], colourOf(st, e.border_color[left]));
         if (sides[right]) try p.rect(box, x +| w -| b[right], y +| b[top], b[right], h -| b[top] -| b[bottom], colourOf(st, e.border_color[right]));
     }
 
@@ -4569,8 +4733,8 @@ pub const Painter = struct {
         const w = box.contentWidth();
         const h = box.contentHeight();
         if (w <= 0 or h <= 0) return;
-        const cx = x + box.border[left] + box.padding[left];
-        const cy = y + box.border[top] + box.padding[top];
+        const cx = x +| box.border[left] +| box.padding[left];
+        const cy = y +| box.border[top] +| box.padding[top];
         const st = box.style;
         const e = st.effects;
         var size = [2]i32{ w, h };
@@ -4786,8 +4950,8 @@ pub const Painter = struct {
     /// the end of the column; a `::first-line`'s background, a summary's
     /// triangle, a field's caret and what is marked in it (since 1.32).
     fn columnLines(p: *Painter, block: *const Box, ls: *const box_mod.Lines, x: i32, y: i32, only: ?u32) Error!void {
-        const cx = x + block.border[left] + block.padding[left];
-        const cy = y + block.border[top] + block.padding[top];
+        const cx = x +| block.border[left] +| block.padding[left];
+        const cy = y +| block.border[top] +| block.padding[top];
         const was_block = p.line_block;
         p.line_block = .{ .box = block, .x = x, .y = y };
         defer p.line_block = was_block;
@@ -4807,7 +4971,7 @@ pub const Painter = struct {
         const overflow_mark = textOverflowOf(block);
         for (ls.lines[0..shown], 0..) |ln, line_index| {
             // In the piece of the columns it begins in (since 1.38).
-            if (p.outsideSlice(cx + ln.x, cy, ln.width)) continue;
+            if (p.outsideSlice(cx +| ln.x, cy, ln.width)) continue;
             const frags = ls.fragments[ln.first..][0..ln.count];
             const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
             const mark_column = line.orientationIn(block.style.text.writing_mode, line_style);
@@ -4832,9 +4996,9 @@ pub const Painter = struct {
                 var start = g.start;
                 var end = g.end;
                 if (cut) |c| if (g.kind != .out) {
-                    if (if (c.rtl) at + length <= c.at else at >= c.at) continue;
-                    if (if (c.rtl) at < c.at else at + length > c.at) {
-                        const room = if (c.rtl) at + length - c.at else c.at - at;
+                    if (if (c.rtl) at +| length <= c.at else at >= c.at) continue;
+                    if (if (c.rtl) at < c.at else at +| length > c.at) {
+                        const room = if (c.rtl) at +| length -| c.at else c.at -| at;
                         switch (g.kind) {
                             .atomic => continue,
                             .box => length = room,
@@ -4846,20 +5010,20 @@ pub const Painter = struct {
                             },
                             .out => {},
                         }
-                        if (c.rtl) at = from + g.height - length;
+                        if (c.rtl) at = from +| g.height -| length;
                     }
                 };
-                const gy = cy + (if (up) high - at - length else at);
+                const gy = cy +| (if (up) high -| at -| length else at);
                 switch (g.kind) {
                     .box => {
                         // Its line-left side at the column's top, at its
                         // bottom read up; the sides along it whole.
                         const first = g.left_edge and at == from;
-                        const last = g.right_edge and at + length == from + g.height;
+                        const last = g.right_edge and at +| length == from +| g.height;
                         const sides = if (up) [4]bool{ last, true, first, true } else [4]bool{ first, true, last, true };
-                        try p.decorate(b, fragmentStyle(b, g), cx + g.x, gy, g.width, length, sides, wholeDownOf(ls, index, cx + g.x, cy + (if (up) high - from - g.height else from)));
+                        try p.decorate(b, fragmentStyle(b, g), cx +| g.x, gy, g.width, length, sides, wholeDownOf(ls, index, cx +| g.x, cy +| (if (up) high -| from -| g.height else from)));
                     },
-                    .atomic => if (!isLayer(b) or p.coverage != null) try p.atomically(b, x + b.x, y + b.y),
+                    .atomic => if (!isLayer(b) or p.coverage != null) try p.atomically(b, x +| b.x, y +| b.y),
                     .out => {},
                     .text => try p.columnText(ls, g, @intCast(index), cx, gy, length, ls.text[start..end]),
                 }
@@ -4868,7 +5032,7 @@ pub const Painter = struct {
             if (want != no_owner) continue;
             if (cut) |c| {
                 if (block.flags.hidden or textHidden(line_style)) continue;
-                try p.columnMark(c, block, line_style, mark_column, cx + ln.baseline, cy + (if (up) high - c.x - c.width else c.x), up);
+                try p.columnMark(c, block, line_style, mark_column, cx +| ln.baseline, cy +| (if (up) high -| c.x -| c.width else c.x), up);
             }
         }
     }
@@ -4887,9 +5051,9 @@ pub const Painter = struct {
         var spacing = p.spacingIn(st);
         spacing.word += g.word_spacing;
         const sides = o.sides(&face.metrics);
-        const strip = cx + g.x;
+        const strip = cx +| g.x;
         const right_over = ls.frame != .lr_up;
-        const point = strip + (if (right_over) sides[1] else sides[0]);
+        const point = strip +| (if (right_over) sides[1] else sides[0]);
         const was = p.column_run;
         p.column_run = .{ .point = point, .y = y, .length = length, .over = sides[0], .under = sides[1], .right = right_over, .orientation = o };
         defer p.column_run = was;

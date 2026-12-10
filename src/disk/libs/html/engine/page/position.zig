@@ -20,10 +20,18 @@
 //! down from 10.6.4 and 10.6.5: what its insets, width and margins
 //! leave, an `auto` width as wide as its content asks within the room
 //! (shrink to fit), an `auto` height as high as its content, a side
-//! neither inset gives at its static position; between two insets, its
-//! own `justify-self` puts it across, as Chrome 158 has it. It begins a
-//! formatting context of its own. Its place is kept, as every box's, in
-//! the border box of the box it is in in the tree.
+//! neither inset gives at its static position. Between two insets its
+//! own `justify-self` puts it across and its own `align-self` down (CSS
+//! Align 3's 6.1, CSS Position 3's 4.4), along its containing block's
+//! lines and blocks, as Chrome 158 has them (since html.library 1.54
+//! down): `normal` - `auto` - as CSS 2 has it, any other value but
+//! `stretch` makes an `auto` size as its content asks, and puts it in
+//! the room its insets leave; where it does not fit there, it is moved
+//! back into that room and its containing block - but past the sides
+//! one that scrolls lets what it holds run past (`openSides`) - unless
+//! `unsafe`, put at that block's start where `safe` (`between`). It
+//! begins a formatting context of its own. Its place is kept, as every
+//! box's, in the border box of the box it is in in the tree.
 //!
 //! **Sticky**, a box is laid out as one that is not positioned; how far
 //! it is moved is a matter of how far its scroll container is scrolled
@@ -35,6 +43,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const frame_mod = @import("frame.zig");
 const memory_mod = @import("../memory.zig");
+const table_mod = @import("table.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -234,7 +243,7 @@ fn blockSide(al: css.Alignment, box: *const Box, container: *const Box) Share {
     const turned = lie.flipped != (lie.axis == 0 and box.style.text.direction == .rtl);
     return switch (al.kind) {
         .center, .anchor_center => .center,
-        .end, .flex_end, .last_baseline => .end,
+        .end, .flex_end, .flow_end, .last_baseline => .end,
         .self_start => if (turned) .end else .start,
         .self_end => if (turned) .start else .end,
         else => .start,
@@ -252,7 +261,7 @@ fn staticSide(al: css.Alignment, box: *const Box, rtl: bool) Share {
     const turned = (box.style.text.direction == .rtl) != rtl;
     return switch (al.kind) {
         .center, .anchor_center => .center,
-        .end, .flex_end, .right, .last_baseline => .end,
+        .end, .flex_end, .flow_end, .right, .last_baseline => .end,
         .self_start => if (turned) .end else .start,
         .self_end => if (turned) .start else .end,
         else => .start,
@@ -385,7 +394,7 @@ const Frame = struct {
     rtl: bool,
 };
 
-fn frameOf(l: *Layout, cb: ?*Box) Frame {
+fn frameOf(l: *Layout, cb: ?*Box, box: *const Box) Frame {
     const c = cb orelse return .{ .anchor = null, .x = 0, .y = 0, .width = l.viewport_width, .height = l.viewport_height, .rtl = if (l.root) |r| r.style.text.direction == .rtl else false };
     const rtl = c.style.text.direction == .rtl;
     if (c.kind == .@"inline") {
@@ -415,14 +424,30 @@ fn frameOf(l: *Layout, cb: ?*Box) Frame {
         if (x0 > x1) return .{ .anchor = block, .x = cx, .y = cy, .width = 0, .height = 0, .rtl = rtl };
         return .{ .anchor = block, .x = x0, .y = y0, .width = x1 -| x0, .height = y1 -| y0, .rtl = rtl };
     }
+    // A fieldset's padding box below its rendered legend, where that
+    // reaches below its block-start border: that of the anonymous box
+    // its content is in, as Chrome 158 has it (HTML's rendering,
+    // 15.3.13; since 1.54) - the fieldset's own for what is in the
+    // legend.
+    const below = if (inLegend(c, box)) 0 else flow.legendPush(c);
     return .{
         .anchor = c,
         .x = c.border[left],
-        .y = c.border[top],
+        .y = c.border[top] +| below,
         .width = @max(0, c.width -| c.border[left] -| c.border[right]),
-        .height = @max(0, c.height -| c.border[top] -| c.border[bottom]),
+        .height = @max(0, c.height -| c.border[top] -| c.border[bottom] -| below),
         .rtl = rtl,
     };
+}
+
+/// Whether `box` is in the rendered legend (`Box.Flags.legend`) of its
+/// containing block `cb`.
+fn inLegend(cb: *const Box, box: *const Box) bool {
+    var at = box;
+    while (at.parent) |p| : (at = p) {
+        if (p == cb) return at.flags.legend;
+    }
+    return false;
 }
 
 /// An inset - `top`, `right`, `bottom` or `left` - of `basis`; null for
@@ -455,7 +480,7 @@ pub fn relative(l: *Layout, box: *const Box, width: i32, height: ?i32, rtl: bool
 /// placed in its container.
 fn layOut(l: *Layout, w: Waiting) Error!void {
     const box = w.box;
-    var frame = frameOf(l, w.cb);
+    var frame = frameOf(l, w.cb, box);
     if (w.grid_frame) |gf| frame = gf.within(frame);
     const st = box.style;
     const inset = st.position.inset;
@@ -520,11 +545,16 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     if (frame_mod.crossing(l, box)) l.crossing = .{ .box = box, .room = @max(0, H -| (t_in orelse 0) -| (b_in orelse 0)) };
 
     // --- across (10.3.7, 10.3.8) ---
-    // Its `justify-self` between two insets (`justifyOf`).
-    const justify: ?css.Alignment = if (l_in != null and r_in != null and !box.flags.placed_across) justifyOf(box) else null;
+    // Its `justify-self` between two insets, its `align-self` between
+    // two down (`alignOf`): `stretch` sizes it, `normal` leaves it to
+    // CSS 2, any other makes an `auto` size as its content asks.
+    const justify: ?css.Alignment = if (l_in != null and r_in != null) alignOf(box.style.layout.justify_self) else null;
     const stretches = if (justify) |j| j.kind == .stretch else false;
+    const al: ?css.Alignment = if (t_in != null and b_in != null) alignOf(box.style.layout.align_self) else null;
+    const stretches_down = if (al) |a| a.kind == .stretch else false;
+    const fits_down = al != null and !stretches_down;
     var replaced_size: ?[2]i32 = null;
-    // A picture stretched so: laid out that high.
+    // A picture stretched so, across or down: laid out that high.
     var stretched_picture = false;
     if (box.flags.replaced) {
         replaced_size = flow.replacedSize(l, box, W, H, bp_x, bp_y);
@@ -533,6 +563,10 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
             const ml: i32 = if (ml_auto) 0 else box.margin[left];
             const mr: i32 = if (mr_auto) 0 else box.margin[right];
             replaced_size = flow.stretchedSize(l, box, W -| l_in.? -| r_in.? -| ml -| mr -| bp_x, W, H, replaced_size.?, bp_x, bp_y);
+        }
+        if (stretches_down and st.box.height.kind == .auto) {
+            replaced_size = stretchedDown(l, box, H -| t_in.? -| b_in.?, W, H, replaced_size.?, !stretched_picture, bp_x, bp_y);
+            stretched_picture = true;
         }
     }
     var given_w: ?i32 = if (replaced_size) |s| s[0] else flow.specifiedSize(l, box, st.box.width, W, bp_x);
@@ -550,19 +584,21 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
         }
     }
     // A ratio's width of its height: a height given, or one its insets
-    // stretch it to where its width is not stretched between its own
-    // (CSS Position 3's 4.4, CSS Sizing 4's 5.1) - no narrower than its
+    // stretch it to - by `normal` or `stretch` down - where its width is
+    // not stretched between its own: by `normal` across where its
+    // height is stretched by `stretch` (CSS Position 3's 4.4, CSS Sizing
+    // 4's 5.1, Blink's `kStretchImplicit`) - no narrower than its
     // content where its least width is `auto`.
     const ratio = if (replaced_size == null) flow.ratioOf(box) else null;
-    var stretched_h: ?i32 = null;
     if (ratio) |ra| {
         if (given_w == null and st.box.width.kind == .auto) {
             var from = flow.specifiedSize(l, box, st.box.height, H, bp_y);
-            if (from == null and st.box.height.kind == .auto and t_in != null and b_in != null and (l_in == null or r_in == null)) {
+            if (from == null and st.box.height.kind == .auto and t_in != null and b_in != null and !fits_down and !stretches and
+                (l_in == null or r_in == null or justify != null or stretches_down))
+            {
                 const mt: i32 = if (mt_auto) 0 else box.margin[top];
                 const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
                 from = @max(0, H -| t_in.? -| b_in.? -| mt -| mb -| bp_y);
-                stretched_h = from;
             }
             if (from) |h| {
                 const least_h = flow.specifiedSize(l, box, st.box.min_height, H, bp_y) orelse 0;
@@ -605,8 +641,13 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
 
     // Put between its insets by its `justify-self`, where no `auto`
     // margin takes what is left.
+    const outer_frame = frame_mod.outerOf(l, box);
+    const open = openSides(w, frame);
     if (justify) |j| {
-        if (!ml_auto and !mr_auto) across.x = justified(j, box, frame, l_in.?, r_in.?, across.margin_left +| across.width +| bp_x +| across.margin_right);
+        if (!ml_auto and !mr_auto) {
+            const start: Share = if (frame.rtl) .end else .start;
+            across.x = between(sideOf(j, box, outer_frame, 0, frame.rtl), j.overflow, start, open[0], W, l_in.?, r_in.?, across.margin_left +| across.width +| bp_x +| across.margin_right);
+        }
     }
 
     // Put in its area where no inset puts it.
@@ -620,13 +661,21 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     // --- its content, at that width; down (10.6.4, 10.6.5) ---
     var forced: ?i32 = null;
     const given_h: ?i32 = if (replaced_size) |s| s[1] else flow.specifiedSize(l, box, st.box.height, H, bp_y);
-    // A height of what it holds is not stretched between its insets; a
-    // ratio's only where its width was made of that: else its ratio makes
-    // it of its width.
-    if (given_h == null and t_in != null and b_in != null and replaced_size == null and !flow.needsSizes(st.box.height)) {
+    // An `auto` height stretched between its insets by `normal` or
+    // `stretch` down - a ratio's by `stretch` alone, else its ratio makes
+    // it of its width; a table's by `stretch` alone, as Chrome 158 has
+    // them (Blink's `kStretchImplicit`) -, not by what else puts it
+    // there; `height: stretch` whatever puts it there; not a height of
+    // what it holds.
+    const table = box.part == .wrapper;
+    const stretched = st.box.height.kind == .stretch or (!fits_down and (stretches_down or (ratio == null and !table)));
+    if (given_h == null and t_in != null and b_in != null and replaced_size == null and !flow.needsSizes(st.box.height) and stretched) {
         const mt: i32 = if (mt_auto) 0 else box.margin[top];
         const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
-        if (ratio == null) forced = @max(0, H -| t_in.? -| b_in.? -| mt -| mb -| bp_y) else forced = stretched_h;
+        forced = @max(0, H -| t_in.? -| b_in.? -| mt -| mb -| bp_y);
+        // A table's less its table box's borders and paddings, which its
+        // wrapper's hold (`.item` below).
+        if (table) forced = @max(0, forced.? -| (try table_mod.edgesOf(l, box, W))[1]);
     }
     if (stretched_picture) forced = given_h;
     const saved_margin = box.margin;
@@ -645,6 +694,8 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
         .height = H,
         .forced_height = forced,
         .rtl = st.text.direction == .rtl,
+        // A table stretched down: as high as that, as a flex item's is.
+        .item = table and forced != null,
     });
     box.margin = saved_margin;
     box.margin[left] = across.margin_left;
@@ -661,7 +712,9 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     } else {
         y = t_in.?;
         if (b_in != null and (mt_auto or mb_auto)) {
-            const left_over = H -| t_in.? -| b_in.? -| h;
+            // Shared in the room its insets leave, none where they leave
+            // less (`between`).
+            const left_over = @max(0, H -| t_in.? -| b_in.?) -| h;
             if (mt_auto and mb_auto) {
                 mt = @divTrunc(left_over, 2);
                 mb = left_over -| mt;
@@ -670,6 +723,10 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
             } else {
                 mb = left_over -| mt;
             }
+        } else if (al) |a| {
+            // Put between its insets by its `align-self`, where no `auto`
+            // margin takes what is left.
+            y = between(sideOf(a, box, outer_frame, 1, false), a.overflow, .start, open[1], H, t_in.?, b_in.?, mt +| h +| mb);
         }
     }
     box.margin[top] = mt;
@@ -689,40 +746,158 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     box.y = frame.y -| container_in_anchor[1] +| y +| mt;
 }
 
-/// A box positioned absolutely's `justify-self` between two insets, as
-/// Chrome 158 has it (CSS Align 3's 6.1, CSS Position 3's 4.4): its own
-/// - `auto` is `normal` here, whatever its parent's `justify-items` -,
-/// `last baseline` its end; null for `normal`, which leaves it where
-/// CSS 2 puts it.
-fn justifyOf(box: *const Box) ?css.Alignment {
-    var al = box.style.layout.justify_self;
-    switch (al.kind) {
-        .auto, .normal, .legacy => return null,
-        .last_baseline => al.kind = .end,
-        else => {},
-    }
-    return al;
+/// A box positioned absolutely's `justify-self` or `align-self` `al`
+/// between two insets, as Chrome 158 has it (CSS Align 3's 6.1, CSS
+/// Position 3's 4.4): its own - `auto` is `normal` here, whatever its
+/// parent's `justify-items` or `align-items`, in a flex container and a
+/// grid too -; null for `normal`, which leaves it where CSS 2 puts it.
+fn alignOf(al: css.Alignment) ?css.Alignment {
+    return switch (al.kind) {
+        .auto, .normal, .legacy => null,
+        else => al,
+    };
 }
 
-/// Where its `justify-self` `j` puts a box positioned absolutely whose
-/// margin box is `outer` across, between its insets `l_in` and `r_in`
-/// in its frame - the inset-modified containing block -: its margin
-/// box's left edge. Where it is the wider, it sticks out at the side it
-/// is put at where `unsafe`, starts at the block's start where `safe`;
-/// else is moved in to stay in its containing block and that block
-/// together - at their start where it is wider than both (Blink's
-/// default overflow alignment).
-fn justified(j: css.Alignment, box: *const Box, frame: Frame, l_in: i32, r_in: i32, outer: i32) i32 {
-    const W = frame.width;
-    const free = W -| l_in -| r_in -| outer;
-    const offset = flow.justifyOffset(j, box, frame.rtl, free);
-    var x = if (frame.rtl) l_in +| free -| offset else l_in +| offset;
-    if (j.overflow == .none and free < 0) {
-        const lo = @min(0, l_in);
-        const hi = @max(W, W -| r_in);
-        x = if (outer > hi -| lo) (if (frame.rtl) hi -| outer else lo) else std.math.clamp(x, lo, @max(lo, hi -| outer));
+/// The side along axis `axis` of the frame `outer` it is laid out in -
+/// x across (0), y down (1) - that alignment `al` puts a box at, `start`
+/// the low one: its containing block's start - the right of x where
+/// `rtl` -, for `start`, `flex-start`, `flow-start`, `stretch` and a
+/// first baseline; its end for `end`, `flex-end`, `flow-end` and a last
+/// baseline; the middle for `center` and `anchor-center` (no anchor);
+/// `left` and `right` of the line, whichever way it runs; `self-start`
+/// and `self-end` by the box's own sides along it (`selfTurned`).
+fn sideOf(al: css.Alignment, box: *const Box, outer: box_mod.Frame, axis: usize, rtl: bool) Share {
+    const start: Share = if (axis == 0 and rtl) .end else .start;
+    return switch (al.kind) {
+        .center, .anchor_center => .center,
+        .end, .flex_end, .flow_end, .last_baseline => flipShare(start),
+        .left => .start,
+        .right => .end,
+        .self_start => if (selfTurned(box, outer, axis)) .end else .start,
+        .self_end => if (selfTurned(box, outer, axis)) .start else .end,
+        else => start,
+    };
+}
+
+/// Whether a box's own start side along axis `axis` of the frame `outer`
+/// it is laid out in is at that axis's high end: its block's start
+/// where its blocks run along it - the right in `vertical-rl` -, its
+/// lines' start by its direction where they do - an orthogonal box's.
+fn selfTurned(box: *const Box, outer: box_mod.Frame, axis: usize) bool {
+    const own = box_mod.Frame.of(box.style.text.writing_mode);
+    const lie = frame_mod.axisFrom(own, outer, axis);
+    return lie.flipped != (lie.axis == 0 and box.style.text.direction == .rtl);
+}
+
+/// The sides of its frame - across, then down; each its low side, then
+/// its high one - past which a box between two insets may stick out,
+/// its default overflow alignment moving it back past none (`between`),
+/// as Chrome 158 has them (Blink's scroll directions): those its
+/// containing block's scrollable overflow runs past where it scrolls -
+/// its end sides by its writing mode and direction, but a flex
+/// container's start side along its main axis where that is reversed,
+/// and across it where its lines wrap in reverse (Blink's
+/// `GetOverflowConverter`) -; the initial containing block's end sides;
+/// none of the viewport's, nor of a block that does not scroll - one
+/// that clips alone.
+fn openSides(w: Waiting, frame: Frame) [2][2]bool {
+    var inline_start = false;
+    var inline_end = true;
+    var block_start = false;
+    var block_end = true;
+    if (w.cb) |c| {
+        if (c.kind == .@"inline" or !c.flags.scrolls) return .{ .{ false, false }, .{ false, false } };
+        if (box_mod.isFlexContainer(c)) {
+            // Its axes as `flex.zig` takes them, `-webkit-box`'s too.
+            const lay = c.style.layout;
+            var dir = lay.flex_direction;
+            if (lay.webkit_box) dir = if (lay.webkit_box_orient_vertical) .column else .row;
+            const reversed = dir == .row_reverse or dir == .column_reverse;
+            const wrap_reverse = lay.flex_wrap == .wrap_reverse and !lay.webkit_box;
+            const column = dir == .column or dir == .column_reverse;
+            if (if (column) reversed else wrap_reverse) {
+                block_start = true;
+                block_end = false;
+            }
+            if (if (column) wrap_reverse else reversed) {
+                inline_start = true;
+                inline_end = false;
+            }
+        }
+    } else if (w.box.out == .fixed) return .{ .{ false, false }, .{ false, false } };
+    const across: [2]bool = if (frame.rtl) .{ inline_end, inline_start } else .{ inline_start, inline_end };
+    return .{ across, .{ block_start, block_end } };
+}
+
+/// Where alignment puts a box positioned absolutely between two insets
+/// along one side of its frame, `length` long: its margin box, `outer`
+/// long, at the side `side` - `start` the low one - of the room its
+/// insets `lo_in_given` and `hi_in_given` leave it (the inset-modified
+/// containing block) - none where they leave less, the inset at its
+/// containing block's end side giving way -; its margin box's low edge.
+/// Where it is the longer: it sticks out at the side it is put at where
+/// `unsafe`; goes at its containing block's start side `start` where
+/// `safe`; else - the default - is moved in to stay in that room and
+/// its containing block together, at the block's start where it is
+/// longer than both, but for the sides `open` (`openSides`, low then
+/// high), which hold it in nowhere (Blink's `ComputeInsets`).
+fn between(side: Share, overflow: css.OverflowPosition, start: Share, open: [2]bool, length: i32, lo_in_given: i32, hi_in_given: i32, outer: i32) i32 {
+    // A room of less than none: none, its end side's inset giving way.
+    var lo_in = lo_in_given;
+    var hi_in = hi_in_given;
+    if (length -| lo_in -| hi_in < 0) {
+        if (start == .end) lo_in = length -| hi_in else hi_in = length -| lo_in;
     }
-    return x;
+    const free = length -| lo_in -| hi_in -| outer;
+    if (free < 0 and overflow == .safe) return if (start == .end) lo_in +| free else lo_in;
+    var at = switch (side) {
+        .start => lo_in,
+        .center => lo_in +| @divTrunc(free, 2),
+        .end => lo_in +| free,
+    };
+    if (free < 0 and overflow == .none) {
+        const lo: ?i32 = if (open[0]) null else @min(0, lo_in);
+        const hi: ?i32 = if (open[1]) null else @max(length, length -| hi_in);
+        // The block's start side last, which keeps it then.
+        if (start == .end) {
+            if (lo) |v| at = @max(at, v);
+            if (hi) |v| at = @min(at, v -| outer);
+        } else {
+            if (hi) |v| at = @min(at, v -| outer);
+            if (lo) |v| at = @max(at, v);
+        }
+    }
+    return at;
+}
+
+/// A picture of the size `size` stretched down between its insets by
+/// its `align-self`, as Chrome 158 stretches it: its content height the
+/// room `room` they leave less its margins - an `auto` one none -,
+/// borders and paddings, held in by its least and greatest heights (of
+/// `H`); where `through` - its width `auto` and not stretched across -
+/// as wide as its ratio makes that, held in by its least and greatest
+/// widths (of `W`) alone.
+fn stretchedDown(l: *Layout, box: *Box, room: i32, W: i32, H: i32, size: [2]i32, through: bool, bp_x: i32, bp_y: i32) [2]i32 {
+    const st = box.style;
+    const margins = st.edges.margin;
+    const mt: i32 = if (margins[top].kind == .auto) 0 else box.margin[top];
+    const mb: i32 = if (margins[bottom].kind == .auto) 0 else box.margin[bottom];
+    var h: i32 = @max(0, room -| mt -| mb -| bp_y);
+    if (st.box.max_height.kind != .none) {
+        if (flow.specifiedSize(l, box, st.box.max_height, H, bp_y)) |m| h = @min(h, m);
+    }
+    if (flow.specifiedSize(l, box, st.box.min_height, H, bp_y)) |m| h = @max(h, m);
+    var w = size[0];
+    if (through and st.box.width.kind == .auto) {
+        if (flow.throughRatio(box, h, true)) |wide| {
+            w = wide;
+            if (st.box.max_width.kind != .none) {
+                if (flow.specifiedSize(l, box, st.box.max_width, W, bp_x)) |m| w = @min(w, m);
+            }
+            if (flow.specifiedSize(l, box, st.box.min_width, W, bp_x)) |m| w = @max(w, m);
+        }
+    }
+    return .{ w, h };
 }
 
 /// The static position of a box placed across frames (`frame.zig`) in

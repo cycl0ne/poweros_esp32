@@ -683,22 +683,13 @@ pub fn stretchedSize(l: *Layout, box: *Box, room: i32, basis: ?i32, height: ?i32
 /// whose `justify-items` is `normal`: its `auto` is that.
 pub fn justifyOf(box: *const Box, cb: Containing) ?css.Alignment {
     const items = cb.justify_items orelse return null;
-    if (box.flags.anonymous or cb.exact or cb.shrink or cb.item or renderedLegend(box)) return null;
+    if (box.flags.anonymous or cb.exact or cb.shrink or cb.item or box.flags.legend) return null;
     var al = box.style.layout.justify_self;
     if (al.kind == .auto) al = if (box.split_from != null) css.Alignment{} else items;
     return switch (al.kind) {
         .auto, .normal, .legacy => null,
         else => al,
     };
-}
-
-/// Whether a box is its fieldset's legend, which Chrome puts by its
-/// own rules, not by its `justify-self`.
-fn renderedLegend(box: *const Box) bool {
-    const n = box.node orelse return false;
-    const up = n.parent orelse return false;
-    const p = box.parent orelse return false;
-    return tree.isHtml(n, .legend) and tree.isHtml(up, .fieldset) and p.node == up;
 }
 
 /// Whether a box's `justify-self` stretches it (`justifyOf`): an `auto`
@@ -720,7 +711,8 @@ pub fn justifyOffset(al: css.Alignment, box: *const Box, rtl: bool, free_in: i32
     const free = if (al.overflow == .safe) @max(0, free_in) else free_in;
     const turned = (box.style.text.direction == .rtl) != rtl;
     return switch (al.kind) {
-        .end, .flex_end => free,
+        // `flow-end` (css.library 1.27) as `flex-end`: `end`.
+        .end, .flex_end, .flow_end => free,
         .center, .anchor_center => @divTrunc(free, 2),
         .left => if (rtl) free else 0,
         .right => if (rtl) 0 else free,
@@ -1625,13 +1617,17 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         out = Outcome{};
         out.top.add(box.margin[top]);
         var content: i32 = 0;
+        // As high as what it holds is for its `align-content`, where
+        // that is not its content's height: a multi-column container's
+        // columns filled to the height given (`columns.Made.held`).
+        var held: ?i32 = null;
         // A grid's tracks' reach, across and down.
         var tracks_reach: ?[2]i32 = null;
         var empty = true;
         var inner_bottom = Strut{};
         box.first_baseline = null;
         box.last_baseline = null;
-        const inner = Containing{
+        var inner = Containing{
             .width = content_width,
             .height = if (cell) (if (cb.cell_height) |h| @max(0, h -| bp_given -| bars.h) else null) else if (height != null and definite) @max(0, height.? -| bars.h) else null,
             .rtl = rtl,
@@ -1648,6 +1644,22 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             .span_width = if (flow_root) null else cb.span_width,
             .span_x = cb.span_x,
         };
+        // A fieldset's rendered legend laid out first, out of its
+        // children while its content is: what it reaches below the
+        // border pushes that down, in less room where its height is
+        // given (`layOutLegend`, since 1.54).
+        var legend: ?*Box = null;
+        var legend_before: ?*Box = null;
+        var pushed: i32 = 0;
+        if (!replaced and !box.flags.skipped) {
+            if (legendOf(box)) |lg| {
+                pushed = try layOutLegend(l, box, lg, inner);
+                if (inner.height) |h| inner.height = @max(0, h -| pushed);
+                legend_before = takeOut(box, lg);
+                legend = lg;
+            }
+        }
+        errdefer if (legend) |lg| putBack(box, lg, legend_before);
         // What a MathML box draws laid out with it again.
         if (box.math != .none) box.marks = &.{};
         if (replaced) {
@@ -1685,9 +1697,10 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         } else if (box.flags.multicol) {
             // Its content in columns (`columns.zig`): balanced, or as
             // high as it is given.
-            const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, height.? -| bars.h) else null;
-            const made = try columns.layout(l, box, inner, known, if (most) |m| @max(0, m -| bars.h) else null);
+            const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, height.? -| bars.h -| pushed) else null;
+            const made = try columns.layout(l, box, inner, known, if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             content = made.height;
+            if (!made.empty) held = made.held;
             empty = made.empty;
         } else if (box.flags.lines) {
             const r = try line.layout(l, box, content_width, inner);
@@ -1722,6 +1735,12 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (box.field != .none and !replaced) {
             if (try fieldHeight(l, box)) |h| content = h;
         }
+        // A fieldset's content below its legend.
+        if (pushed > 0) {
+            moveContent(l, box, pushed, waiting_mark);
+            content +|= pushed;
+            if (held) |h| held = h +| pushed;
+        }
         // Size containment: as high as `contain-intrinsic-height` makes
         // it, whatever it holds (CSS Contain 2's 3.3) - a grid as high as
         // its rows sized as if it had no items where it gives nothing.
@@ -1734,7 +1753,21 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (ratio_grows) used = @max(used, content +| bars.h);
         if (most) |m| used = @min(used, m);
         used = @max(used, least);
+        // A fieldset as high as its legend pushes its content at least,
+        // whatever height it is given (as Chrome 158 has it) - but where
+        // its size is contained.
+        if (!box_mod.heightContained(box)) used = @max(used, pushed +| bars.h);
         box.height = used +| bp_given;
+        // Its content down its block axis as its `align-content` puts it
+        // (since 1.54, `contentOffset`): in the room its content box
+        // leaves it, what it holds moved as a whole.
+        var moved: i32 = 0;
+        if (alignsContent(box)) {
+            moved = contentOffset(st, used -| bars.h -| (held orelse flow_height));
+            if (moved != 0) moveContent(l, box, moved, waiting_mark);
+        }
+        if (legend) |lg| putBack(box, lg, legend_before);
+        legend = null;
         // Its content in the middle of a field higher than it, as the
         // browsers have a line of text, a select and a button (`safe
         // center`).
@@ -1762,7 +1795,7 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         // What it holds reaches past its scrollport: bars where it may
         // have them, and laid out again with them.
-        var reach = overflowOf(box, flow_height);
+        var reach = overflowOf(box, if (moved != 0) (held orelse flow_height) +| moved else flow_height);
         // A grid's tracks with its end paddings.
         if (tracks_reach) |r| {
             if (!rtl) reach[0] = @max(reach[0], box.padding[left] +| r[0] +| box.padding[right]);
@@ -2965,6 +2998,176 @@ fn marginsOf(st: *const css.Style) i32 {
         if (margin.kind == .length_percentage and margin.value.kind == .length) m +|= seam.fromPx(margin.value.px);
     }
     return m;
+}
+
+/// A fieldset's rendered legend (`Box.Flags.legend`): one of its
+/// children; null for a box that has none. Only a fieldset's children
+/// looked through: a box of another element has none.
+pub fn legendOf(box: *const Box) ?*Box {
+    const n = box.node orelse return null;
+    if (!tree.isHtml(n, .fieldset)) return null;
+    var c = box.first;
+    while (c) |x| : (c = x.next) {
+        if (x.flags.legend) return x;
+    }
+    return null;
+}
+
+/// A fieldset's rendered legend laid out (HTML's rendering, 15.3.13, as
+/// Chrome 158 lays it out; html.library 1.54), `inner` the fieldset's
+/// content box: as wide as its content asks, a formatting context of
+/// its own. Across, from the fieldset's border and padding at the left:
+/// in the middle where both its inline margins are `auto`, at the
+/// fieldset's end where its start margin alone is, at its start where
+/// its end margin alone is - none past the start -, else where its
+/// `text-align` puts it - `left`, `right`, `center`, an `align`
+/// attribute's (`hints.zig`) -, at the fieldset's start for any other.
+/// Down, at the top of the fieldset's border box, its own top margin not
+/// counted - in the middle of a top border higher than it. Moved where
+/// it is positioned relatively. The answer is how far it reaches below
+/// that border, its bottom margin with it: as far down as the
+/// fieldset's content is pushed.
+fn layOutLegend(l: *Layout, box: *Box, lg: *Box, inner: Containing) Error!i32 {
+    var cb = inner;
+    cb.strut = .{};
+    cb.adjoining = null;
+    cb.span_width = null;
+    cb.room = null;
+    cb.bfc_x = 0;
+    cb.bfc_y = 0;
+    try layoutAtomic(l, lg, cb);
+    const st = lg.style;
+    const free = inner.width -| lg.margin[left] -| lg.width -| lg.margin[right];
+    const start_auto = st.edges.margin[if (inner.rtl) right else left].kind == .auto;
+    const end_auto = st.edges.margin[if (inner.rtl) left else right].kind == .auto;
+    const at: i32 = if (start_auto and end_auto)
+        @divTrunc(@max(0, free), 2)
+    else if (start_auto)
+        (if (inner.rtl) 0 else @max(0, free))
+    else if (end_auto)
+        (if (inner.rtl) @max(0, free) else 0)
+    else switch (st.text.text_align) {
+        .center, .webkit_center => @divTrunc(free, 2),
+        .right, .webkit_right => free,
+        .left, .webkit_left => 0,
+        else => if (inner.rtl) free else 0,
+    };
+    lg.x = box.border[left] +| box.padding[left] +| at +| lg.margin[left];
+    lg.y = legendTop(box, lg);
+    const pushed = legendPush(box);
+    if (lg.flags.positioned and st.layout.position == .relative) {
+        const d = position.relative(l, lg, inner.width, inner.height, inner.rtl);
+        lg.x +|= d[0];
+        lg.y +|= d[1];
+    }
+    return pushed;
+}
+
+/// Where a fieldset's rendered legend `lg` stands down from the top of
+/// its border box, not moved where it is positioned relatively: at that
+/// top, in the middle of a top border higher than it.
+fn legendTop(box: *const Box, lg: *const Box) i32 {
+    const b = box.border[top];
+    return if (b > lg.height) @divTrunc(b -| lg.height, 2) else 0;
+}
+
+/// How far a fieldset's content is pushed below its block-start border
+/// by its rendered legend, laid out (`layOutLegend`): how far the legend
+/// reaches below that border where it stands, not moved where it is
+/// positioned relatively, its bottom margin with it; 0 for a box with
+/// none. Where the anonymous box its content is in begins, the
+/// containing block of what is positioned in it (`position.zig`).
+pub fn legendPush(box: *const Box) i32 {
+    const lg = legendOf(box) orelse return 0;
+    return @max(0, legendTop(box, lg) +| lg.height +| lg.margin[bottom] -| box.border[top]);
+}
+
+/// `child` taken out of `parent`'s children for a while, the answer the
+/// child before it, to be put back there (`putBack`); its parent still
+/// `parent`.
+fn takeOut(parent: *Box, child: *Box) ?*Box {
+    var before: ?*Box = null;
+    var at = parent.first;
+    while (at) |c| : (at = c.next) {
+        if (c == child) break;
+        before = c;
+    }
+    if (before) |b| b.next = child.next else parent.first = child.next;
+    if (parent.last == child) parent.last = before;
+    child.next = null;
+    return before;
+}
+
+/// A child taken out (`takeOut`) put back after `before`, first where
+/// that is null.
+fn putBack(parent: *Box, child: *Box, before: ?*Box) void {
+    if (before) |b| {
+        child.next = b.next;
+        b.next = child;
+    } else {
+        child.next = parent.first;
+        parent.first = child;
+    }
+    if (child.next == null) parent.last = child;
+}
+
+/// Whether a box's `align-content` places its content (CSS Box
+/// Alignment 3's 5.1, as Chrome 158 has it since its 123; html.library
+/// 1.54): a block container's - a block, an inline block, a list item, a
+/// caption, an item of a flex box or a grid, one positioned absolutely,
+/// a multi-column container -, where it is not `normal`. Not a flex
+/// box's or a grid's, which place their own, nor a cell's
+/// (`table.zig`, where it stands for `vertical-align`), a field's - a
+/// button centres its content whatever it says -, a picture's or a
+/// MathML box's; nor an anonymous box's, whose parent's it is.
+fn alignsContent(box: *const Box) bool {
+    if (box.flags.anonymous or box.flags.replaced or box.flags.skipped) return false;
+    if (box.field != .none or box.math != .none) return false;
+    if (box.part != .none and box.part != .caption) return false;
+    if (box_mod.isFlexContainer(box) or box_mod.isGridContainer(box)) return false;
+    return box.style.box.align_content != .normal;
+}
+
+/// How far down a block container's content goes for its
+/// `align-content`, its content box leaving `free` below its content
+/// (less than none where that is the higher), as Chrome 158 puts it
+/// (Blink's `ComputeContentAlignment`): `center` half of it, `end`,
+/// `flex-end`, `flow-end` all of it; `space-around` and `space-evenly`
+/// as `center`, `space-between` and `stretch` as `start`, a baseline
+/// none. Safe unless `unsafe` is written: where the content is the
+/// higher it stays at the start - `space-around` and `space-evenly`
+/// always so. A cell's `vertical-align` is no part of this
+/// (`table.zig`).
+pub fn contentOffset(st: *const css.Style, free: i32) i32 {
+    const unsafe = st.layout.align_content_overflow == .unsafe;
+    const room = if (unsafe) free else @max(0, free);
+    return switch (st.box.align_content) {
+        .center => @divTrunc(room, 2),
+        .space_around, .space_evenly => @divTrunc(@max(0, free), 2),
+        .end, .flex_end, .flow_end, .last_baseline => room,
+        else => 0,
+    };
+}
+
+/// A block container's content moved down `dy` as a whole - for its
+/// `align-content` (`contentOffset`), below a fieldset's legend
+/// (`layOutLegend`): its lines and boxes (`shiftContent`), the floats
+/// beside its lines, and the static positions of the boxes positioned
+/// absolutely met in it, put aside since `waiting_mark`. A fieldset's
+/// rendered legend is out of its children while this is done.
+fn moveContent(l: *Layout, box: *Box, dy: i32, waiting_mark: usize) void {
+    shiftContent(box, dy);
+    if (box.lines) |ls| {
+        // Its floats, beside its lines.
+        for (ls.items) |item| {
+            if (item.kind == .out and item.box.out.floats()) item.box.y +|= dy;
+        }
+    }
+    for (l.waiting.items()[waiting_mark..]) |*w| {
+        if (w.container != box) continue;
+        w.y +|= dy;
+        w.box.y = w.y;
+    }
 }
 
 /// A block's content moved down `dy`: its lines and the boxes on them,

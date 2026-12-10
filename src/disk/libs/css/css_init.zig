@@ -197,7 +197,16 @@ pub const LIBRARY_VERSION = 1;
 /// `flex-end`; `anchor-center` a box's own alignment only (not
 /// `justify-items`' or `align-items`'), a `safe` or `unsafe` before it
 /// read and dropped, as Chrome 158 reads them.
-pub const LIBRARY_REVISION = 26;
+/// 27: `flow-start` and `flow-end` kept as their own values
+/// (`css.AlignKind` and `css.AlignContent` gain `flow_start` and
+/// `flow_end` at their ends), no longer read as `flex-start` and
+/// `flex-end`: Chrome 158's names of those, laid out as they are and
+/// written by getComputedStyle for both, a transition running from one
+/// to the other. As Chrome 158 reads them: `first baseline` written back
+/// as `baseline`, `align-content` (and `place-content`) without
+/// `last baseline`, `place-content`'s one value a baseline giving
+/// `justify-content` `start`.
+pub const LIBRARY_REVISION = 27;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
