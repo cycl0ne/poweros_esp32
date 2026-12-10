@@ -23,7 +23,13 @@
 //!
 //! What comes out - the macroblock's kind, modes, coded block pattern and
 //! TotalCoeff of each block in the decoder's `Mb`, its levels in
-//! `Levels` - is what the macroblock layer writes (layer.zig).
+//! `Levels` - is what the macroblock layer writes (layer.zig); and the
+//! cost of its luma as chosen, which a P picture weighs against the
+//! macroblock's inter prediction.
+//!
+//! Chroma's residual is coded against whatever prediction is at its
+//! place in the picture (`chromaResidual`): the intra prediction chosen
+//! here, or an inter macroblock's (inter.zig).
 //!
 //! A macroblock whose layer would take as many bits as its samples do is
 //! sent as I_PCM instead (`pcm`): its samples as they are, which also
@@ -88,14 +94,15 @@ pub const Coding = struct {
     qp: i32,
 };
 
-/// The macroblock at `coding.dec`'s place coded and reconstructed.
-pub fn code(coding: *const Coding) void {
+/// The macroblock at `coding.dec`'s place coded and reconstructed; the
+/// cost of its luma prediction as chosen, in cost.zig's sixteenths.
+pub fn code(coding: *const Coding) u32 {
     const d = coding.dec;
     const m = coding.mb;
     m.reset();
     m.kind = .i4x4;
     m.qp = coding.qp;
-    m.qp_delta = coding.qp - d.qp;
+    m.qp_delta = qpDelta(coding.qp, d.qp);
     const lambda = cost.lambda[@intCast(coding.qp)];
     const avail = recon.Avail.of(d, m, 16);
     const place = recon.place(d, coding.store, 0, 16, 16);
@@ -117,7 +124,8 @@ pub fn code(coding: *const Coding) void {
             mode16 = mode;
         }
     }
-    if (try4x4(coding, &avail, &place, source, lambda, cost16) >= cost16) code16(coding, &place, source, mode16);
+    const cost4 = try4x4(coding, &avail, &place, source, lambda, cost16);
+    if (cost4 >= cost16) code16(coding, &place, source, mode16);
     var cbp: u8 = 0;
     if (m.kind == .i16x16) {
         for (m.nnz[0..16]) |count| {
@@ -131,10 +139,44 @@ pub fn code(coding: *const Coding) void {
         }
     }
     m.cbp = cbp | chroma(coding, lambda) << 4;
+    return @min(cost4, cost16);
+}
+
+/// The cost of the best Intra_16x16 prediction of the macroblock at
+/// `coding.dec`'s place, in cost.zig's sixteenths, its mb_type's bits in
+/// a P slice included: what tells a P picture whether intra coding is
+/// worth trying. Nothing is coded.
+pub fn estimate16(coding: *const Coding) u32 {
+    const d = coding.dec;
+    const m = coding.mb;
+    m.reset();
+    m.kind = .i16x16;
+    const lambda = cost.lambda[@intCast(coding.qp)];
+    const avail = recon.Avail.of(d, m, 16);
+    const place = recon.place(d, coding.store, 0, 16, 16);
+    const stride = coding.source.stride[0];
+    const source = coding.source.planes[0] + @as(usize, d.mb_y) * 16 * stride + @as(usize, d.mb_x) * 16;
+    var edge: prediction.Edge(u8, 16) = .{};
+    Samples.gather(16, coding.store.planes[0], &place, &avail, 0, 0, false, &edge);
+    var best: u32 = not_weighed;
+    for (0..4) |mode_index| {
+        const mode: u8 = @intCast(mode_index);
+        if (!allowed16(mode, &edge)) continue;
+        const pred = &coding.work.pred16[mode];
+        prediction.predictBlock(u8, 16, 16, pred, 16, mode, &edge, false, 1, 8);
+        best = @min(best, cost.satd(source, stride, pred, 16, 16, 16) * 16 + lambda * cost.ueBits(6 + mode));
+    }
+    return best;
 }
 
 /// The cost a choice starts from, above any it can weigh.
 const not_weighed: u32 = 0xFFFF_FFFF;
+
+/// The mb_qp_delta that takes the QP from `before` to `qp`: within
+/// -26 to 25, the decoder adding it modulo 52 (7.4.5).
+pub fn qpDelta(qp: i32, before: i32) i32 {
+    return @mod(qp - before + 26, 52) - 26;
+}
 
 /// The macroblock at `coding.dec`'s place as I_PCM: reconstructed as its
 /// source, recorded as the decoder records one.
@@ -182,7 +224,7 @@ fn allowed4(mode: u8, edge: *const prediction.Edge(u8, 4)) bool {
 
 /// A 4x4 block of the residual of `source` against `pred`, through the
 /// core transform.
-fn forward(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, coefs: *[16]i32) void {
+pub fn forward(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, coefs: *[16]i32) void {
     var residual: [16]i32 = undefined;
     for (0..4) |row| {
         for (0..4) |column| {
@@ -337,28 +379,61 @@ fn chroma(coding: *const Coding, lambda: u32) u8 {
         }
     }
     m.chroma_mode = best;
+    for (0..2) |plane| {
+        const dst = Samples.ptr(coding.store.planes[plane + 1], &places[plane], 0, 0);
+        copyBlock(&coding.work.pred8[best][plane], 8, dst, places[plane].row, 8, 8);
+    }
+    return chromaResidual(coding);
+}
 
+/// Chroma's residual against the prediction at its place in the
+/// picture: each plane's DCs and AC quantised - an inter macroblock's
+/// with the inter quantiser, a plane's AC dropped when `quant.score`
+/// finds it not worth keeping - and its blocks reconstructed;
+/// CodedBlockPatternChroma.
+pub fn chromaResidual(coding: *const Coding) u8 {
+    const d = coding.dec;
+    const m = coding.mb;
+    const inter = m.kind == .inter;
+    var places: [2]recon.Place = undefined;
+    var sources: [2][*]const u8 = undefined;
+    for (0..2) |plane| {
+        const component = plane + 1;
+        places[plane] = recon.place(d, coding.store, component, 8, 8);
+        sources[plane] = coding.source.planes[component] + @as(usize, d.mb_y) * 8 * coding.source.stride[component] + @as(usize, d.mb_x) * 8;
+    }
     var dc_counts: [2]u32 = .{ 0, 0 };
     var ac_any = false;
     var coefs: [2][4][16]i32 = undefined;
     for (0..2) |plane| {
         const component = plane + 1;
-        const quantiser = quant.Quant.intra(mbm.chromaQp(coding.qp, d.pps.chroma_qp_offset[plane], 0));
-        const pred = &coding.work.pred8[best][plane];
-        const dst = Samples.ptr(coding.store.planes[component], &places[plane], 0, 0);
-        copyBlock(pred, 8, dst, places[plane].row, 8, 8);
+        const qp = mbm.chromaQp(coding.qp, d.pps.chroma_qp_offset[plane], 0);
+        const quantiser = if (inter) quant.Quant.inter(qp) else quant.Quant.intra(qp);
+        const pred = Samples.ptr(coding.store.planes[component], &places[plane], 0, 0);
+        const pred_stride = places[plane].row;
         var dcs: [4]i32 = undefined;
         for (0..4) |block| {
             const bx = block & 1;
             const by = block >> 1;
-            forward(sources[plane] + by * 4 * coding.source.stride[component] + bx * 4, coding.source.stride[component], pred[by * 4 * 8 + bx * 4 ..].ptr, 8, &coefs[plane][block]);
+            forward(sources[plane] + by * 4 * coding.source.stride[component] + bx * 4, coding.source.stride[component], pred + by * 4 * pred_stride + bx * 4, pred_stride, &coefs[plane][block]);
             dcs[block] = coefs[plane][block][0];
         }
         dc_counts[plane] = quant.chromaDc(&quantiser, dcs, &coding.levels.chroma_dc[plane]);
+        var worth: u32 = 0;
+        var counts: [4]u32 = undefined;
         for (0..4) |block| {
-            const count = quant.block4(&quantiser, &coefs[plane][block], 1, coding.levels.chroma_ac[plane][block][0..15]);
-            m.nnz[component * 16 + (block >> 1) * 4 + (block & 1)] = @intCast(count);
-            if (count != 0) ac_any = true;
+            counts[block] = quant.block4(&quantiser, &coefs[plane][block], 1, coding.levels.chroma_ac[plane][block][0..15]);
+            if (counts[block] != 0) worth += quant.score(coding.levels.chroma_ac[plane][block][0..15]);
+        }
+        if (inter and worth < quant.keep_chroma_ac) {
+            for (0..4) |block| {
+                if (counts[block] != 0) coding.levels.chroma_ac[plane][block] = @splat(0);
+                counts[block] = 0;
+            }
+        }
+        for (0..4) |block| {
+            m.nnz[component * 16 + (block >> 1) * 4 + (block & 1)] = @intCast(counts[block]);
+            if (counts[block] != 0) ac_any = true;
         }
     }
     const pattern: u8 = if (ac_any) 2 else if (dc_counts[0] != 0 or dc_counts[1] != 0) 1 else 0;
@@ -387,4 +462,16 @@ fn chroma(coding: *const Coding, lambda: u32) u8 {
         }
     }
     return pattern;
+}
+
+// --- tests (host: ./zig build test) -----------------------------------------
+
+const testing = @import("std").testing;
+
+test "mb_qp_delta takes the QP the short way round, modulo 52" {
+    try testing.expectEqual(@as(i32, 4), qpDelta(30, 26));
+    try testing.expectEqual(@as(i32, -26), qpDelta(0, 26));
+    try testing.expectEqual(@as(i32, 25), qpDelta(51, 26));
+    try testing.expectEqual(@as(i32, -1), qpDelta(51, 0));
+    try testing.expectEqual(@as(i32, 1), qpDelta(0, 51));
 }

@@ -1,30 +1,46 @@
 // SPDX-License-Identifier: MIT
-//! The H.264 encoder: pictures in, each coded as one I slice with CAVLC
-//! at a fixed QP, its RBSP out; and the picture a decoder makes of it
-//! kept, deblocked, for the pictures that will refer to it.
+//! The H.264 encoder: pictures in, each coded as one slice with CAVLC -
+//! an IDR picture's I slice every `gop` pictures, a P slice from the
+//! picture before between them - its RBSP out; and the picture a decoder
+//! makes of it kept, deblocked, as the next picture's reference.
 //!
 //! **What the stream says** is in `sps`, `pps` and `slice`, the
 //! parameter sets and the slice header as videoparse.library reads them:
-//! 4:2:0 at 8 bits, frames, CAVLC, no 8x8 transform, flat scaling lists,
-//! the deblocking filter on, one slice a picture at the encoder's QP.
-//! Writing them is the header writer's: `encode` takes the buffer with
-//! the slice header's bits already in it and writes the slice data after
-//! them, then the trailing bits. The NAL unit around the RBSP - its
-//! header byte and the emulation prevention bytes - is the header
-//! writer's as well.
+//! Constrained Baseline, 4:2:0 at 8 bits, frames, one reference frame,
+//! picture order counts of type 2 (output in decoding order), CAVLC, no
+//! 8x8 transform, flat scaling lists, the deblocking filter on, one slice
+//! a picture. Writing them is the header writer's: `begin` takes a
+//! picture and decides how it is coded - its kind, its QP, its frame_num
+//! - and says it in `slice`; the header writer writes the slice header
+//! (and, before an IDR picture, the parameter sets) from them; `encode`
+//! takes the buffer with the header's bits already in it and writes the
+//! slice data after them, then the trailing bits. The NAL unit around
+//! the RBSP - its header byte and the emulation prevention bytes - is
+//! the header writer's as well.
 //!
 //! **A picture** is copied first, into planes whole macroblocks wide and
 //! high, its last column and row repeated into the rest; it may come in
-//! NV12 or I420. Its macroblocks are coded in raster order, each by
-//! intra.zig - chosen, quantised and reconstructed into `recon` - and
-//! written by layer.zig. The encoder works through the decoder's own
-//! records: an `mbm.Dec` placed on each macroblock finds its neighbours,
-//! the `mbm.Mb` holds what the macroblock is as the decoder would read
-//! it, and each macroblock's `MbInfo` is kept as the decoder keeps it.
-//! Once all are coded the decoder's deblocking filter runs over the
-//! reconstruction, which is then the decoded picture.
+//! NV12 or I420. `begin` measures it for rate control (`measure`) and
+//! asks rate.zig for its QP. Its macroblocks are coded in raster order:
+//! in an I slice each by intra.zig; in a P slice each by inter.zig - its
+//! partitions and vectors chosen, P_Skip taken where it leaves nothing to
+//! code - unless intra.zig's coding of it costs less. Each is written by
+//! layer.zig, and a run of P_Skip macroblocks as the mb_skip_run before
+//! the next coded one. A macroblock is coded at its row's QP, which rate
+//! control may move from row to row; a macroblock that sends no
+//! mb_qp_delta keeps the QP before it, as the decoder does. Under an
+//! average bit rate a picture that takes more than the decoder's buffer
+//! holds is coded again, coarser (`encode`). The encoder works through the
+//! decoder's own records: an `mbm.Dec` placed on each macroblock finds its
+//! neighbours, the `mbm.Mb` holds what the macroblock is as the decoder
+//! would read it, and each macroblock's `MbInfo` is kept as the decoder
+//! keeps it. Once all are coded the decoder's deblocking filter runs over
+//! the reconstruction, which is then the decoded picture and the next
+//! one's reference.
 //!
-//! Memory is the caller's (`Env`), all of it made when the encoder is.
+//! Memory is the caller's (`Env`), all of it made when the encoder is: two
+//! pictures' samples - the one being coded and its reference, which swap
+//! - the source, and what is kept of each macroblock.
 
 const sdk = @import("sdk");
 const rtg = sdk.rtg;
@@ -32,42 +48,113 @@ const common = @import("../common.zig");
 const Env = common.Env;
 const Store = common.Store;
 const MbInfo = common.MbInfo;
+const RefPic = common.RefPic;
 const params = @import("../params.zig");
 const slice_mod = @import("../slice.zig");
 const mbm = @import("../mb.zig");
+const mvpred = @import("../mvpred.zig");
+const recon = @import("../recon.zig");
 const transform = @import("../transform.zig");
 const deblock = @import("../deblock.zig");
 const Writer = @import("writer.zig").Writer;
 const intra = @import("intra.zig");
+const inter = @import("inter.zig");
+const motion = @import("motion.zig");
 const layer = @import("layer.zig");
+const cost = @import("cost.zig");
+const rate = @import("rate.zig");
 
 pub const Error = error{
     /// Memory ran out.
     NoMemory,
     /// The buffer is too small for the picture's slice.
     NoRoom,
-    /// A size or a picture format the encoder does not take.
+    /// A size, a picture format or a setting the encoder does not take.
     Unsupported,
+    /// `encode` without a picture `begin` took.
+    NoPicture,
 };
+
+/// How the QP is chosen (rate.zig).
+pub const RateControl = rate.Mode;
 
 /// What an encoder is made for.
 pub const Options = struct {
     /// The picture's size as shown, each even (4:2:0), at most 8192.
     width: u32,
     height: u32,
-    /// The QP every macroblock is coded at, 0 to 51.
+    /// The QP every macroblock is coded at under `constant_qp`, 0 to 51;
+    /// the first picture's under `average` until the bit rate says more.
     qp: u8 = 26,
+    /// An IDR picture every `gop` pictures, P pictures between: 1 codes
+    /// every picture as an IDR picture.
+    gop: u32 = 250,
+    /// Pictures a second, as `rate_num / rate_den`: what a bit rate is
+    /// spread over, and what the level is chosen for.
+    rate_num: u32 = 25,
+    rate_den: u32 = 1,
+    rate_control: RateControl = .constant_qp,
+    /// Under `average`: the bits a second aimed at, and the decoder's
+    /// buffer in bits - 0 for a second's worth of the bit rate.
+    bit_rate: u32 = 0,
+    buffer_bits: u32 = 0,
+    /// The QPs `average` keeps to.
+    qp_min: u8 = 10,
+    qp_max: u8 = 51,
+    /// Whether `average` moves the QP from row to row of macroblocks,
+    /// to meet a picture's bits where the model missed them: for a
+    /// buffer of a few pictures. A picture of one QP looks better for its
+    /// bits, and a picture too large for the buffer is coded again
+    /// anyway.
+    row_qp: bool = false,
+};
+
+/// The kind of a coded picture.
+pub const Kind = enum {
+    /// An IDR picture: one I slice, a new start for the decoder.
+    idr,
+    /// A P slice predicted from the picture before.
+    p,
+};
+
+/// What `begin` decided for a picture, as `slice` says it as well.
+pub const Plan = struct {
+    kind: Kind,
+    /// The slice's QP: its first row's.
+    qp: i32,
+    frame_num: u32,
+};
+
+/// What `encode` made of a picture.
+pub const Coded = struct {
+    kind: Kind,
+    /// The slice's RBSP in bytes, its header's included.
+    bytes: usize,
+    /// The bits of its slice data and trailing bits, without the header's.
+    data_bits: usize,
+    /// The slice's QP, and the mean of its macroblocks' as they were
+    /// coded.
+    qp: i32,
+    mean_qp: f64,
+    /// Its macroblocks by kind.
+    intra: u32 = 0,
+    inter: u32 = 0,
+    skipped: u32 = 0,
 };
 
 /// The bytes a macroblock takes at most: one that would take more than
-/// I_PCM's 386 is sent as I_PCM.
-const most_mb_bytes = 388;
+/// I_PCM's 386 is sent as I_PCM; and a P slice's mb_skip_run before it.
+const most_mb_bytes = 388 + 4;
 /// Room behind the last macroblock for one being tried before it is
 /// found to need I_PCM: CAVLC's worst case at 4:2:0 with levels no larger
 /// than `cavlc.most_level` stays below it.
 const trial_room = 2048;
 /// Room for the slice header in front of the slice data.
 const header_room = 64;
+/// The bits a slice's NAL unit takes around its RBSP in a byte stream: a
+/// start code with its zero_byte, and the NAL unit header. Rate control
+/// counts them with the slice's.
+const framing_bits = 40;
 
 pub const Encoder = struct {
     env: Env,
@@ -81,17 +168,31 @@ pub const Encoder = struct {
     height: u32,
     width_mbs: u32,
     height_mbs: u32,
-    qp: i32,
+    gop: u32,
+    /// The vertical range of motion vectors the level allows, in quarter
+    /// samples (table A-1's MaxVmvR).
+    vertical: i32 = 0,
     scales: transform.Scales = undefined,
-    /// The reconstruction: the picture as a decoder of the stream has it.
-    recon: Store = .{},
+    /// The two pictures: `current` is coded into, the other is its
+    /// reference once a picture was coded.
+    stores: [2]Store = .{ .{}, .{} },
+    current: u1 = 0,
+    coded_any: bool = false,
+    /// The next picture's number (`Store.uid`), never given twice.
+    uid: u32 = 0,
+    /// The reference lists the decoder's motion derivation reads: list
+    /// 0's first is the reference.
+    lists: [2][33]RefPic = @splat(@splat(.{})),
     /// The picture being coded, padded to whole macroblocks.
     source_memory: [*]u8 = undefined,
     source_len: usize = 0,
     source: intra.Source = undefined,
     /// Each macroblock as the decoder keeps it, for the neighbours and
-    /// the deblocking filter.
+    /// the deblocking filter - and, until it is coded again, the picture
+    /// before's, whose vectors the search starts from.
     infos: []MbInfo = &.{},
+    /// Each row's complexity (`measure`) of the picture `begin` took.
+    row_complexity: []u64 = &.{},
     /// The number of the slice being coded, never given twice: a
     /// macroblock of an earlier picture is no neighbour.
     slice_id: u32 = 0,
@@ -99,25 +200,51 @@ pub const Encoder = struct {
     mb: mbm.Mb = .{},
     levels: intra.Levels = .{},
     work: intra.Work = .{},
+    scratch: recon.Scratch = .{},
+    search: motion.Work = .{},
+    control: rate.Control,
+    /// Pictures coded since the last IDR picture, and the IDR pictures
+    /// coded: the next one's idr_pic_id.
+    since_idr: u32 = 0,
+    idrs: u32 = 0,
+    /// frame_num of the next P picture.
+    frame_num: u32 = 0,
+    /// The picture `begin` took and `encode` codes.
+    plan: ?Plan = null,
 
     /// An encoder for pictures of `options`' size, in memory `env`
     /// gives.
     pub fn create(env: Env, options: Options) Error!*Encoder {
         if (options.width == 0 or options.height == 0 or options.width & 1 != 0 or options.height & 1 != 0 or
-            options.width > 8192 or options.height > 8192 or options.qp > 51) return error.Unsupported;
+            options.width > 8192 or options.height > 8192 or options.qp > 51 or options.gop == 0 or
+            options.rate_num == 0 or options.rate_den == 0 or options.qp_min > options.qp_max or options.qp_max > 51) return error.Unsupported;
+        if (options.rate_control == .average and options.bit_rate == 0) return error.Unsupported;
         const bytes = env.alloc(env.ctx, @sizeOf(Encoder), false) orelse return error.NoMemory;
         const enc: *Encoder = @ptrCast(@alignCast(bytes));
         const width_mbs = (options.width + 15) / 16;
         const height_mbs = (options.height + 15) / 16;
+        const pictures_per_second = @as(f64, @floatFromInt(options.rate_num)) / @as(f64, @floatFromInt(options.rate_den));
+        const bit_rate: f64 = @floatFromInt(options.bit_rate);
         enc.* = .{
             .env = env,
             .width = options.width,
             .height = options.height,
             .width_mbs = width_mbs,
             .height_mbs = height_mbs,
-            .qp = options.qp,
+            .gop = options.gop,
+            .control = rate.Control.init(.{
+                .mode = options.rate_control,
+                .qp = options.qp,
+                .bit_rate = bit_rate,
+                .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
+                .rate = pictures_per_second,
+                .gop = options.gop,
+                .qp_min = options.qp_min,
+                .qp_max = options.qp_max,
+                .rows = options.row_qp,
+            }),
         };
-        enc.describe();
+        enc.describe(options);
         enc.scales.init(&enc.pps.scaling.m4, &enc.pps.scaling.m8);
         enc.allocate() catch |failure| {
             enc.destroy();
@@ -127,13 +254,19 @@ pub const Encoder = struct {
     }
 
     /// What the stream says, as the header writer is to write it.
-    fn describe(enc: *Encoder) void {
+    fn describe(enc: *Encoder, options: Options) void {
         const sps = &enc.sps;
         sps.valid = true;
         // Constrained Baseline: what every decoder takes.
         sps.profile_idc = 66;
         sps.constraint_flags = 0xC0;
-        sps.level_idc = levelOf(enc.width_mbs * enc.height_mbs);
+        const mbs = enc.width_mbs * enc.height_mbs;
+        const per_second = (@as(u64, mbs) * options.rate_num + options.rate_den - 1) / options.rate_den;
+        const average = options.rate_control == .average;
+        const buffer: u64 = if (options.buffer_bits != 0) options.buffer_bits else options.bit_rate;
+        const level = levelOf(mbs, per_second, if (average) options.bit_rate else 0, if (average) buffer else 0);
+        sps.level_idc = level.idc;
+        enc.vertical = level.vertical * 4;
         sps.chroma_format_idc = 1;
         sps.log2_max_frame_num = 4;
         sps.poc_type = 2;
@@ -147,40 +280,43 @@ pub const Encoder = struct {
         const pps = &enc.pps;
         pps.valid = true;
         pps.num_ref_idx_default = .{ 1, 1 };
-        enc.slice = .{
-            .nal_kind = 5,
-            .nal_ref_idc = 3,
-            .idr = true,
-            .kind = .i,
-            .all_same = true,
-            .num_ref_idx = .{ 1, 1 },
-            .qp = enc.qp,
-            .qs = 26,
-        };
     }
 
-    /// The level of a picture of `mbs` macroblocks at up to 30 frames a
-    /// second (table A-1) - without 1b to 1.3, whose bit rates are less
-    /// than I pictures of their sizes take - and 5.2 for a picture larger
-    /// than any level's. The bit rate is not weighed: a stream at a low
-    /// QP may take more than its level says.
-    fn levelOf(mbs: u32) u8 {
-        const levels = [_]struct { frame_mbs: u32, mbs_per_second: u32, level: u8 }{
-            .{ .frame_mbs = 99, .mbs_per_second = 1485, .level = 10 },
-            .{ .frame_mbs = 396, .mbs_per_second = 11880, .level = 20 },
-            .{ .frame_mbs = 792, .mbs_per_second = 19800, .level = 21 },
-            .{ .frame_mbs = 1620, .mbs_per_second = 20250, .level = 22 },
-            .{ .frame_mbs = 1620, .mbs_per_second = 40500, .level = 30 },
-            .{ .frame_mbs = 3600, .mbs_per_second = 108000, .level = 31 },
-            .{ .frame_mbs = 5120, .mbs_per_second = 216000, .level = 32 },
-            .{ .frame_mbs = 8192, .mbs_per_second = 245760, .level = 40 },
-            .{ .frame_mbs = 22080, .mbs_per_second = 589824, .level = 50 },
-            .{ .frame_mbs = 36864, .mbs_per_second = 983040, .level = 51 },
+    /// A level (table A-1) and its vertical vector range, in samples.
+    const Level = struct { idc: u8, vertical: i32 };
+
+    /// The level of a picture of `mbs` macroblocks at `per_second`
+    /// macroblocks a second, `bit_rate` bits a second and a buffer of
+    /// `buffer` bits (table A-1, Baseline's bit rates), 5.2 for a stream
+    /// larger than any level's. Without a bit rate (constant QP) 1b to 1.3
+    /// are left out, whose bit rates are less than I pictures of their
+    /// sizes take, and the bit rate is not weighed: a stream at a low QP
+    /// may take more than its level says.
+    fn levelOf(mbs: u32, per_second: u64, bit_rate: u64, buffer: u64) Level {
+        const levels = [_]struct { idc: u8, frame_mbs: u32, mbs_per_second: u32, kbits: u32, buffer_kbits: u32, vertical: i32, needs_rate: bool = false }{
+            .{ .idc = 10, .frame_mbs = 99, .mbs_per_second = 1485, .kbits = 64, .buffer_kbits = 175, .vertical = 64 },
+            .{ .idc = 11, .frame_mbs = 396, .mbs_per_second = 3000, .kbits = 192, .buffer_kbits = 500, .vertical = 128, .needs_rate = true },
+            .{ .idc = 12, .frame_mbs = 396, .mbs_per_second = 6000, .kbits = 384, .buffer_kbits = 1000, .vertical = 128, .needs_rate = true },
+            .{ .idc = 13, .frame_mbs = 396, .mbs_per_second = 11880, .kbits = 768, .buffer_kbits = 2000, .vertical = 128, .needs_rate = true },
+            .{ .idc = 20, .frame_mbs = 396, .mbs_per_second = 11880, .kbits = 2000, .buffer_kbits = 2000, .vertical = 128 },
+            .{ .idc = 21, .frame_mbs = 792, .mbs_per_second = 19800, .kbits = 4000, .buffer_kbits = 4000, .vertical = 256 },
+            .{ .idc = 22, .frame_mbs = 1620, .mbs_per_second = 20250, .kbits = 4000, .buffer_kbits = 4000, .vertical = 256 },
+            .{ .idc = 30, .frame_mbs = 1620, .mbs_per_second = 40500, .kbits = 10000, .buffer_kbits = 10000, .vertical = 256 },
+            .{ .idc = 31, .frame_mbs = 3600, .mbs_per_second = 108000, .kbits = 14000, .buffer_kbits = 14000, .vertical = 512 },
+            .{ .idc = 32, .frame_mbs = 5120, .mbs_per_second = 216000, .kbits = 20000, .buffer_kbits = 20000, .vertical = 512 },
+            .{ .idc = 40, .frame_mbs = 8192, .mbs_per_second = 245760, .kbits = 20000, .buffer_kbits = 25000, .vertical = 512 },
+            .{ .idc = 41, .frame_mbs = 8192, .mbs_per_second = 245760, .kbits = 50000, .buffer_kbits = 62500, .vertical = 512 },
+            .{ .idc = 42, .frame_mbs = 8704, .mbs_per_second = 522240, .kbits = 50000, .buffer_kbits = 62500, .vertical = 512 },
+            .{ .idc = 50, .frame_mbs = 22080, .mbs_per_second = 589824, .kbits = 135000, .buffer_kbits = 135000, .vertical = 512 },
+            .{ .idc = 51, .frame_mbs = 36864, .mbs_per_second = 983040, .kbits = 240000, .buffer_kbits = 240000, .vertical = 512 },
         };
         for (levels) |entry| {
-            if (mbs <= entry.frame_mbs and mbs * 30 <= entry.mbs_per_second) return entry.level;
+            if (entry.needs_rate and bit_rate == 0) continue;
+            if (mbs > entry.frame_mbs or per_second > entry.mbs_per_second) continue;
+            if (bit_rate > @as(u64, entry.kbits) * 1000 or buffer > @as(u64, entry.buffer_kbits) * 1000) continue;
+            return .{ .idc = entry.idc, .vertical = entry.vertical };
         }
-        return 52;
+        return .{ .idc = 52, .vertical = 512 };
     }
 
     fn allocate(enc: *Encoder) Error!void {
@@ -190,17 +326,17 @@ pub const Encoder = struct {
         const luma = @as(usize, width) * height;
         const chroma = luma / 4;
         const len = luma + 2 * chroma;
-        const memory = env.alloc(env.ctx, len, false) orelse return error.NoMemory;
-        const store = &enc.recon;
-        store.memory = memory;
-        store.memory_len = len;
-        store.planes = .{ memory, memory + luma, memory + luma + chroma };
-        store.stride = .{ width, width / 2, width / 2 };
-        store.width = .{ width, width / 2, width / 2 };
-        store.height = .{ height, height / 2, height / 2 };
-        store.fields = 3;
-        store.frame_coded = true;
-        store.uid = 1;
+        for (&enc.stores) |*store| {
+            const memory = env.alloc(env.ctx, len, false) orelse return error.NoMemory;
+            store.memory = memory;
+            store.memory_len = len;
+            store.planes = .{ memory, memory + luma, memory + luma + chroma };
+            store.stride = .{ width, width / 2, width / 2 };
+            store.width = .{ width, width / 2, width / 2 };
+            store.height = .{ height, height / 2, height / 2 };
+            store.fields = 3;
+            store.frame_coded = true;
+        }
         enc.source_memory = env.alloc(env.ctx, len, false) orelse return error.NoMemory;
         enc.source_len = len;
         const source = enc.source_memory;
@@ -210,13 +346,17 @@ pub const Encoder = struct {
         };
         enc.infos = env.slice(MbInfo, enc.width_mbs * enc.height_mbs) orelse return error.NoMemory;
         for (enc.infos) |*info| info.* = .{};
+        enc.row_complexity = env.slice(u64, enc.height_mbs) orelse return error.NoMemory;
     }
 
     pub fn destroy(enc: *Encoder) void {
         const env = enc.env;
-        if (enc.recon.memory) |memory| env.free(env.ctx, memory, enc.recon.memory_len);
+        for (&enc.stores) |*store| {
+            if (store.memory) |memory| env.free(env.ctx, memory, store.memory_len);
+        }
         if (enc.source_len != 0) env.free(env.ctx, enc.source_memory, enc.source_len);
         env.freeSlice(MbInfo, enc.infos);
+        env.freeSlice(u64, enc.row_complexity);
         env.free(env.ctx, @ptrCast(enc), @sizeOf(Encoder));
     }
 
@@ -226,21 +366,98 @@ pub const Encoder = struct {
         return header_room + @as(usize, enc.width_mbs) * enc.height_mbs * most_mb_bytes + trial_room;
     }
 
-    /// The picture as the decoder of the stream has it, deblocked: valid
-    /// until the next `encode`.
+    /// The picture as the decoder of the stream has it, deblocked: the
+    /// last one `encode` coded, valid until the next `encode`.
     pub fn reconstruction(enc: *const Encoder) *const Store {
-        return &enc.recon;
+        return &enc.stores[enc.current ^ 1];
     }
 
-    /// `picture` coded as one I slice: `out` holds the slice header's
-    /// first `header_bits` bits already, and the slice data follows them,
-    /// then the trailing bits; the slice's RBSP's length in bytes.
-    /// `picture` is the encoder's size, 8 bits deep, NV12 or I420.
-    pub fn encode(enc: *Encoder, picture: *const rtg.RtgYuv, out: []u8, header_bits: usize) Error!usize {
+    /// The buffer's state under an average bit rate (rate.zig): the
+    /// least it was left with after a picture and the most it would have
+    /// held, in bits.
+    pub fn bufferRange(enc: *const Encoder) [2]f64 {
+        return .{ enc.control.least_fill, enc.control.most_fill };
+    }
+
+    /// `picture` taken to be coded next: its kind decided - an IDR
+    /// picture first and every `gop` pictures, a P picture between - and
+    /// its QP, and both said in `slice` for the header writer. `picture`
+    /// is the encoder's size, 8 bits deep, NV12 or I420; it is copied.
+    pub fn begin(enc: *Encoder, picture: *const rtg.RtgYuv) Error!Plan {
         if (picture.depth != 8) return error.Unsupported;
         if (picture.layout != rtg.RTGYUV_NV12 and picture.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(picture);
+        const kind: Kind = if (!enc.coded_any or enc.since_idr >= enc.gop) .idr else .p;
+        const complexity = enc.measure(kind);
+        const qp = enc.control.picture(if (kind == .idr) .i else .p, complexity, enc.width_mbs * enc.height_mbs, enc.height_mbs);
+        const frame_num: u32 = if (kind == .idr) 0 else enc.frame_num;
+        enc.slice = .{
+            .nal_kind = if (kind == .idr) 5 else 1,
+            .nal_ref_idc = if (kind == .idr) 3 else 2,
+            .idr = kind == .idr,
+            .kind = if (kind == .idr) .i else .p,
+            .all_same = true,
+            .num_ref_idx = .{ 1, 1 },
+            .frame_num = frame_num,
+            .idr_pic_id = enc.idrs & 0xFFFF,
+            .qp = qp,
+            .qs = 26,
+        };
+        const plan: Plan = .{ .kind = kind, .qp = qp, .frame_num = frame_num };
+        enc.plan = plan;
+        return plan;
+    }
+
+    /// The picture `begin` took coded as `slice` says: `out` holds the
+    /// slice header's first `header_bits` bits already, and the slice
+    /// data follows them, then the trailing bits. The picture is then the
+    /// next one's reference.
+    ///
+    /// Under an average bit rate a picture that takes more bits than the
+    /// buffer holds is coded again, coarser, until it fits or is at the
+    /// coarsest QP; a P picture that still does not fit is coded once
+    /// more of P_Skip alone, a few bits.
+    pub fn encode(enc: *Encoder, out: []u8, header_bits: usize) Error!Coded {
+        const plan = enc.plan orelse return error.NoPicture;
+        enc.plan = null;
+        const store = &enc.stores[enc.current];
+        enc.uid += 1;
+        store.uid = enc.uid;
+        var all_skip = false;
+        var coded = try enc.codeSlice(plan, out, header_bits, all_skip);
+        while (!enc.control.fits(coded.bits)) {
+            if (!enc.control.coarser()) {
+                if (plan.kind != .p or all_skip) break;
+                all_skip = true;
+            }
+            coded = try enc.codeSlice(plan, out, header_bits, all_skip);
+        }
+        enc.filter();
+        enc.control.coded(coded.bits, coded.mean_step);
+        // The picture is the next one's reference.
+        enc.current ^= 1;
+        enc.coded_any = true;
+        if (plan.kind == .idr) {
+            enc.since_idr = 1;
+            enc.idrs += 1;
+            enc.frame_num = 1;
+        } else {
+            enc.since_idr += 1;
+            enc.frame_num = (enc.frame_num + 1) % enc.sps.maxFrameNum();
+        }
+        return coded.made;
+    }
+
+    /// A picture's slice as coded once: what `encode` tells, and what
+    /// rate control weighs - its bits as the buffer takes them, and its
+    /// macroblocks' steps' mean.
+    const Attempt = struct { made: Coded, bits: u64, mean_step: f64 };
+
+    /// The picture `begin` took coded into `out` after `header_bits`, as
+    /// a new slice; each macroblock P_Skip when `all_skip`.
+    fn codeSlice(enc: *Encoder, plan: Plan, out: []u8, header_bits: usize, all_skip: bool) Error!Attempt {
         enc.slice_id += 1;
+        const store = &enc.stores[enc.current];
         enc.dec = .{
             .sps = &enc.sps,
             .pps = &enc.pps,
@@ -256,62 +473,237 @@ pub const Encoder = struct {
         };
         const d = &enc.dec;
         d.qp = enc.slice.qp;
+        const p_slice = plan.kind == .p;
+        const reference = &enc.stores[enc.current ^ 1];
+        enc.lists[0][0] = if (p_slice) .{ .store = reference, .structure = 3 } else .{};
+        const ctx: mvpred.Ctx = .{ .lists = &enc.lists, .cur = store, .structure = 3 };
+        const rc: recon.Rc = .{ .store = store, .scratch = &enc.scratch, .mv = &ctx, .hdr = &enc.slice, .depth_y = 8, .depth_c = 8 };
+        const plane: motion.Plane = .{
+            .data = reference.planes[0],
+            .stride = reference.stride[0],
+            .width = @intCast(reference.width[0]),
+            .height = @intCast(reference.height[0]),
+        };
+        var coded: Coded = .{ .kind = plan.kind, .bytes = 0, .data_bits = 0, .qp = enc.slice.qp, .mean_qp = 0 };
+        var qp_sum: u64 = 0;
+        var step_sum: f64 = 0;
+        var complexity_done: u64 = 0;
+        var skip_run: u32 = 0;
         var writer = Writer.after(out, header_bits);
         for (0..enc.height_mbs) |mb_y| {
+            const qp = enc.control.row(@intCast(mb_y), complexity_done, writer.position() + framing_bits);
+            complexity_done += enc.row_complexity[mb_y];
+            const lambda = cost.lambda[@intCast(qp)];
             for (0..enc.width_mbs) |mb_x| {
                 d.mb_x = @intCast(mb_x);
                 d.mb_y = @intCast(mb_y);
                 d.xy = d.mb_y * enc.width_mbs + d.mb_x;
                 d.field = false;
+                const starts = enc.hints(d.xy);
                 d.neighbours();
                 const coding: intra.Coding = .{
                     .dec = d,
                     .mb = &enc.mb,
-                    .store = &enc.recon,
+                    .store = store,
                     .source = &enc.source,
                     .scales = &enc.scales,
                     .levels = &enc.levels,
                     .work = &enc.work,
-                    .qp = enc.qp,
+                    .qp = qp,
                 };
-                const mark = writer;
-                intra.code(&coding);
-                layer.write(&writer, d, &enc.mb, &enc.levels);
-                if (writer.position() - mark.position() >= layer.pcmBits(mark.position())) {
-                    writer = mark;
-                    intra.pcm(&coding);
-                    layer.writePcm(&writer, d, &enc.source);
+                const m = &enc.mb;
+                var out_motion: mvpred.Out = .{};
+                var skipped = false;
+                if (p_slice) {
+                    const inter_coding: inter.Coding = .{
+                        .shared = &coding,
+                        .rc = &rc,
+                        .ctx = &ctx,
+                        .plane = plane,
+                        .search = &enc.search,
+                        .vertical = enc.vertical,
+                        .hints = starts.slice(),
+                    };
+                    if (all_skip) {
+                        inter.skip(&inter_coding, &out_motion);
+                        skipped = true;
+                    } else {
+                        skipped = codeP(&inter_coding, lambda, &out_motion);
+                    }
+                } else {
+                    _ = intra.code(&coding);
                 }
-                enc.keep(d.xy);
+                if (m.kind != .i16x16 and m.kind != .ipcm and m.cbp == 0) {
+                    // No mb_qp_delta: the QP stays the one before.
+                    m.qp = d.qp;
+                    m.qp_delta = 0;
+                }
+                if (skipped) {
+                    skip_run += 1;
+                    coded.skipped += 1;
+                } else {
+                    if (p_slice) {
+                        writer.ue(skip_run);
+                        skip_run = 0;
+                    }
+                    const mark = writer;
+                    if (m.kind == .inter) {
+                        layer.writeInter(&writer, d, m, &enc.levels, 1);
+                        coded.inter += 1;
+                    } else {
+                        layer.write(&writer, d, m, &enc.levels, if (p_slice) layer.intra_in_p else layer.intra_in_i);
+                        coded.intra += 1;
+                    }
+                    if (writer.position() - mark.position() >= layer.pcmBits(mark.position())) {
+                        writer = mark;
+                        intra.pcm(&coding);
+                        layer.writePcm(&writer, d, &enc.source, if (p_slice) layer.intra_in_p else layer.intra_in_i);
+                        if (m.kind == .inter) {
+                            coded.inter -= 1;
+                            coded.intra += 1;
+                        }
+                    }
+                }
+                enc.keep(d, &ctx, &out_motion);
                 d.qp = enc.mb.qp;
+                // The QP the macroblock's levels were scaled with; I_PCM's
+                // and those without levels count at the row's.
+                qp_sum += @intCast(qp);
+                step_sum += rate.qstep(@floatFromInt(qp));
             }
             if (writer.overflow) return error.NoRoom;
         }
+        if (skip_run > 0) writer.ue(skip_run);
         const len = writer.finish();
         if (writer.overflow) return error.NoRoom;
-        enc.filter();
-        return len;
+        const mbs: f64 = @floatFromInt(enc.width_mbs * enc.height_mbs);
+        coded.bytes = len;
+        coded.data_bits = len * 8 - header_bits;
+        coded.mean_qp = @as(f64, @floatFromInt(qp_sum)) / mbs;
+        return .{ .made = coded, .bits = len * 8 + framing_bits, .mean_step = step_sum / mbs };
     }
 
-    /// What later macroblocks and the deblocking filter need of the
-    /// macroblock just coded, as the decoder keeps it.
-    fn keep(enc: *Encoder, xy: u32) void {
+    /// The macroblock of a P slice coded: P_Skip where its prediction
+    /// costs no more than the best vector's and leaves nothing to code;
+    /// else intra where Intra_16x16 promises to be near the best
+    /// partitions' cost and intra.zig's coding then costs less (with the
+    /// bits of its longer mb_type); else the best partitions, which are
+    /// P_Skip after all when they leave nothing to code at its vector.
+    /// Whether it is P_Skip; an inter macroblock's motion in `out`.
+    fn codeP(coding: *const inter.Coding, lambda: u32, out: *mvpred.Out) bool {
+        const skip_mv = inter.skipVector(coding);
+        const decision = inter.choose(coding, skip_mv);
+        if (decision.skip_cost <= decision.whole.cost) {
+            const at_skip = inter.wholeAt(skip_mv);
+            inter.code(coding, &at_skip, out);
+            if (inter.becomeSkip(coding, &at_skip, skip_mv)) return true;
+        }
+        const best = decision.best.cost;
+        if (intra.estimate16(coding.shared) < best + best / 8) {
+            // Its mb_type is some four bits longer in a P slice.
+            if (intra.code(coding.shared) + lambda * 4 < best) return false;
+        }
+        inter.code(coding, &decision.best, out);
+        return inter.becomeSkip(coding, &decision.best, skip_mv);
+    }
+
+    /// Vectors to start the search of macroblock `xy` from: those the
+    /// picture before had at its place, right of it and below it, where
+    /// they were inter.
+    fn hints(enc: *const Encoder, xy: u32) Hints {
+        var found: Hints = .{};
+        if (enc.slice_id < 2) return found;
+        const before = enc.slice_id - 1;
+        const places = [_]u32{ xy, xy + 1, xy + enc.width_mbs };
+        for (places) |place| {
+            if (place >= enc.infos.len) continue;
+            const info = &enc.infos[place];
+            if (info.slice != before or info.flags & common.F_INTRA != 0 or info.ref[0][0] < 0) continue;
+            found.add(.{ info.mv[0][0][0], info.mv[0][0][1] });
+        }
+        return found;
+    }
+
+    const Hints = struct {
+        list: [3][2]i32 = undefined,
+        count: usize = 0,
+
+        fn add(found: *Hints, mv: [2]i32) void {
+            found.list[found.count] = mv;
+            found.count += 1;
+        }
+
+        fn slice(found: *const Hints) []const [2]i32 {
+            return found.list[0..found.count];
+        }
+    };
+
+    /// The complexity of the picture taken for `kind`, which rate control
+    /// weighs: each macroblock's SATD against its own mean - what an intra
+    /// prediction leaves at worst - and for a P picture also against the
+    /// reference at no motion and at the motion the macroblock there had,
+    /// the least of them; by row into `row_complexity`, and their sum.
+    fn measure(enc: *Encoder, kind: Kind) u64 {
+        const stride = enc.source.stride[0];
+        const reference = &enc.stores[enc.current ^ 1];
+        const plane: motion.Plane = .{
+            .data = reference.planes[0],
+            .stride = reference.stride[0],
+            .width = @intCast(reference.width[0]),
+            .height = @intCast(reference.height[0]),
+        };
+        const before = enc.slice_id;
+        var total: u64 = 0;
+        for (0..enc.height_mbs) |mb_y| {
+            var row_total: u64 = 0;
+            for (0..enc.width_mbs) |mb_x| {
+                const source = enc.source.planes[0] + mb_y * 16 * stride + mb_x * 16;
+                var sum: u32 = 0;
+                for (0..16) |row| {
+                    for (source[row * stride ..][0..16]) |sample| sum += sample;
+                }
+                const flat: [16 * 16]u8 = @splat(@intCast((sum + 128) >> 8));
+                var least = cost.satd(source, stride, &flat, 16, 16, 16);
+                if (kind == .p) {
+                    const x: i32 = @intCast(mb_x * 16);
+                    const y: i32 = @intCast(mb_y * 16);
+                    var vectors: [2][2]i32 = .{ .{ 0, 0 }, .{ 0, 0 } };
+                    const info = &enc.infos[mb_y * enc.width_mbs + mb_x];
+                    if (info.slice == before and info.flags & common.F_INTRA == 0) vectors[1] = .{ (info.mv[0][0][0] + 2) >> 2, (info.mv[0][0][1] + 2) >> 2 };
+                    for (vectors) |vector| {
+                        const samples, const samples_stride = motion.block(plane, x + vector[0], y + vector[1], 16, 16, &enc.search.window);
+                        least = @min(least, cost.satd(source, stride, samples, samples_stride, 16, 16));
+                    }
+                }
+                row_total += least;
+            }
+            enc.row_complexity[mb_y] = row_total;
+            total += row_total;
+        }
+        return total;
+    }
+
+    /// What later macroblocks, the next picture and the deblocking filter
+    /// need of the macroblock just coded, as the decoder keeps it; an
+    /// inter macroblock's motion is `out`.
+    fn keep(enc: *Encoder, d: *const mbm.Dec, ctx: *const mvpred.Ctx, out: *const mvpred.Out) void {
         const m = &enc.mb;
-        const info = &enc.infos[xy];
+        const info = &enc.infos[d.xy];
+        const is_intra = m.kind != .inter;
         const pcm = m.kind == .ipcm;
         // The deblocking filter takes I_PCM's QP as 0.
         const qp: i32 = if (pcm) 0 else m.qp;
         info.* = .{
             .slice = enc.slice_id,
             .kind = m.kind,
-            .flags = common.F_INTRA | common.F_DONE | (if (pcm) common.F_PCM else 0),
+            .flags = common.F_DONE | (if (is_intra) common.F_INTRA else 0) | (if (pcm) common.F_PCM else 0) | (if (m.skip) common.F_SKIP else 0),
             .qp = @intCast(qp),
             .qpc = .{
                 @intCast(mbm.chromaQp(qp, enc.pps.chroma_qp_offset[0], 0)),
                 @intCast(mbm.chromaQp(qp, enc.pps.chroma_qp_offset[1], 0)),
             },
             .cbp = m.cbp,
-            .chroma_mode = m.chroma_mode,
+            .chroma_mode = if (is_intra and !pcm) m.chroma_mode else 0,
             .cbf_dc = m.cbf_dc,
             .i_modes = m.i_modes,
             .nnz = m.nnz,
@@ -319,12 +711,29 @@ pub const Encoder = struct {
             .alpha_off = enc.slice.alpha_offset,
             .beta_off = enc.slice.beta_offset,
         };
+        if (is_intra) return;
+        for (0..2) |list| {
+            for (0..16) |block| {
+                for (0..2) |axis| info.mvd[list][block][axis] = @intCast(@min(@abs(m.mvd[list][block][axis]), 127));
+            }
+            for (0..4) |b8| {
+                const ref = out.ref[list][b8];
+                info.ref[list][b8] = ref;
+                info.ref_id[list][b8] = if (ref >= 0) mvpred.refPic(ctx, d, list, ref).id() else 0;
+            }
+            for (0..16) |block| {
+                const b8 = (block >> 3) * 2 + ((block & 3) >> 1);
+                const used = out.ref[list][b8] >= 0;
+                info.mv[list][block] = if (used) .{ @intCast(out.mv[list][block][0]), @intCast(out.mv[list][block][1]) } else .{ 0, 0 };
+            }
+        }
     }
 
     /// The decoder's deblocking filter over the reconstruction.
     fn filter(enc: *Encoder) void {
+        const store = &enc.stores[enc.current];
         const db: deblock.Db = .{
-            .store = &enc.recon,
+            .store = store,
             .infos = enc.infos,
             .width = enc.width_mbs,
             .rows = enc.height_mbs,
@@ -338,7 +747,7 @@ pub const Encoder = struct {
             .depth_c = 8,
         };
         deblock.Deblock(u8).picture(&db);
-        enc.recon.progress = enc.height_mbs;
+        store.progress = enc.height_mbs;
     }
 
     /// The picture copied into `source`, its last column and row repeated
@@ -438,7 +847,7 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
     defer dec.destroy();
     var uid: u32 = 1;
     for ([_]u8{ 0, 10, 22, 34, 51 }) |qp| {
-        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp });
+        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1 });
         defer enc.destroy();
         const out = try testing.allocator.alloc(u8, enc.mostBytes());
         defer testing.allocator.free(out);
@@ -469,8 +878,10 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
             const as_nv12: rtg.RtgYuv = .{ .y = &luma, .cb = &nv12, .y_pitch = width, .c_pitch = width, .layout = rtg.RTGYUV_NV12 };
             const as_i420: rtg.RtgYuv = .{ .y = &luma, .cb = &cb, .cr = &cr, .y_pitch = width, .c_pitch = width / 2, .layout = rtg.RTGYUV_I420 };
             for ([_]*const rtg.RtgYuv{ &as_nv12, &as_i420 }) |picture| {
-                const len = try enc.encode(picture, out, 0);
-                try decodeAndCompare(enc, dec, out[0..len], uid);
+                const plan = try enc.begin(picture);
+                try testing.expectEqual(Kind.idr, plan.kind);
+                const coded = try enc.encode(out, 0);
+                try decodeAndCompare(enc, dec, out[0..coded.bytes], uid);
                 uid += 1;
                 var pcm: u32 = 0;
                 for (enc.infos) |info| pcm += @intFromBool(info.kind == .ipcm);

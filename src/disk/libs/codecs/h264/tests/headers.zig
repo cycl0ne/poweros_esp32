@@ -3,11 +3,13 @@
 //! the encoder's stream needs them, until videoparse.library writes them
 //! (its calls replace this file). The sequence and picture parameter
 //! sets (7.3.2.1, 7.3.2.2) and the slice header (7.3.3) of the one kind
-//! of stream the encoder makes - frames without a VUI, CAVLC, one IDR I
-//! slice a picture, the order counts of type 2, no deblocking control -
-//! from the `H264Sps`, `H264Pps` and `H264SliceHeader` it says it with;
-//! and each RBSP as a NAL unit in Annex B form, its emulation prevention
-//! bytes put in (7.4.1).
+//! of stream the encoder makes - frames without a VUI, CAVLC, one slice
+//! a picture, an IDR picture's I slice or a P slice of one reference
+//! picture without list modifications and with the sliding window's
+//! marking, the order counts of type 2, no deblocking control - from the
+//! `H264Sps`, `H264Pps` and `H264SliceHeader` it says it with; and each
+//! RBSP as a NAL unit in Annex B form, its emulation prevention bytes put
+//! in (7.4.1).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -65,17 +67,34 @@ pub fn picture(writer: *Writer, pps: *const syntax.H264Pps) void {
     writer.flag(pps.redundant_pic_cnt_present);
 }
 
-/// slice_header() of an IDR I slice in a stream of `sps` and `pps`.
+/// slice_header() of an IDR picture's I slice or of a P slice in a
+/// stream of `sps` and `pps`.
 pub fn slice(writer: *Writer, sps: *const syntax.H264Sps, pps: *const syntax.H264Pps, header: *const syntax.H264SliceHeader) void {
-    std.debug.assert(header.idr and header.kind == .i and !pps.deblocking_control);
+    std.debug.assert((header.idr and header.kind == .i) or (!header.idr and header.kind == .p));
+    std.debug.assert(!pps.deblocking_control and !pps.cabac and !pps.weighted_pred and !pps.redundant_pic_cnt_present);
+    std.debug.assert(header.list_op_count[0] == 0 and !header.adaptive_marking and header.nal_ref_idc != 0);
     writer.ue(header.first_mb);
     writer.ue(@as(u32, @intFromEnum(header.kind)) + (if (header.all_same) @as(u32, 5) else 0));
     writer.ue(header.pps_id);
     writer.put(header.frame_num, @intCast(sps.log2_max_frame_num));
-    writer.ue(header.idr_pic_id);
-    // dec_ref_pic_marking() of an IDR picture.
-    writer.flag(header.no_output_of_prior_pics);
-    writer.flag(header.long_term_reference);
+    if (header.idr) writer.ue(header.idr_pic_id);
+    if (header.kind == .p) {
+        // num_ref_idx_active_override_flag, and the count when it says
+        // other than the PPS.
+        const override = header.num_ref_idx[0] != pps.num_ref_idx_default[0];
+        writer.flag(override);
+        if (override) writer.ue(header.num_ref_idx[0] - 1);
+        // ref_pic_list_modification_flag_l0: the list as it is made.
+        writer.flag(false);
+    }
+    // dec_ref_pic_marking().
+    if (header.idr) {
+        writer.flag(header.no_output_of_prior_pics);
+        writer.flag(header.long_term_reference);
+    } else {
+        // adaptive_ref_pic_marking_mode_flag: the sliding window.
+        writer.flag(false);
+    }
     writer.se(header.qp - pps.init_qp);
 }
 
@@ -106,17 +125,18 @@ pub fn parameterSets(out: *std.ArrayList(u8), allocator: std.mem.Allocator, enc:
     try unit(out, allocator, 3, 8, buffer[0..writer.finish()]);
 }
 
-/// A picture coded as an IDR slice's NAL unit, its header written in
-/// front of what the encoder writes; the slice's RBSP's bytes.
-pub fn codedPicture(out: *std.ArrayList(u8), allocator: std.mem.Allocator, enc: *h264.Encoder, frame: *const sdk.rtg.RtgYuv, idr_pic_id: u32) !usize {
+/// A picture coded as its slice's NAL unit - the parameter sets' before
+/// an IDR picture's - its header written in front of what the encoder
+/// writes; what the encoder made of it.
+pub fn codedPicture(out: *std.ArrayList(u8), allocator: std.mem.Allocator, enc: *h264.Encoder, frame: *const sdk.rtg.RtgYuv) !h264.EncoderCoded {
+    const plan = try enc.begin(frame);
+    if (plan.kind == .idr) try parameterSets(out, allocator, enc);
     const rbsp = try allocator.alloc(u8, enc.mostBytes());
     defer allocator.free(rbsp);
-    var header = enc.slice;
-    header.idr_pic_id = idr_pic_id;
     var writer = Writer.init(rbsp);
-    slice(&writer, &enc.sps, &enc.pps, &header);
+    slice(&writer, &enc.sps, &enc.pps, &enc.slice);
     writer.flush();
-    const len = try enc.encode(frame, rbsp, writer.position());
-    try unit(out, allocator, header.nal_ref_idc, header.nal_kind, rbsp[0..len]);
-    return len;
+    const coded = try enc.encode(rbsp, writer.position());
+    try unit(out, allocator, enc.slice.nal_ref_idc, enc.slice.nal_kind, rbsp[0..coded.bytes]);
+    return coded;
 }

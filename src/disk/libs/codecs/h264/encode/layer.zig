@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! The macroblock layer written with CAVLC (7.3.5) for an intra
-//! macroblock of an I slice: mb_type, the prediction modes, the coded
-//! block pattern, mb_qp_delta and the residual blocks.
+//! The macroblock layer written with CAVLC (7.3.5): an intra
+//! macroblock's mb_type and prediction modes, or a P macroblock's
+//! partitions, reference indices and motion vector differences; then the
+//! coded block pattern, mb_qp_delta and the residual blocks. A P slice
+//! numbers the intra types five on (table 7-13), and its skipped
+//! macroblocks are counted in mb_skip_run, which the slice's loop writes.
 //!
 //! Whatever the syntax derives from the macroblocks around - the
 //! predicted Intra_4x4 mode, each block's nC - is derived by the
@@ -23,6 +26,17 @@ const intra_code: [48]u8 = blk: {
     break :blk table;
 };
 
+/// The same for inter macroblocks.
+const inter_code: [48]u8 = blk: {
+    var table: [48]u8 = undefined;
+    for (mbm.cbp_inter, 0..) |pattern, code| table[pattern] = code;
+    break :blk table;
+};
+
+/// mb_type of an intra macroblock: 0 in an I slice, 5 in a P slice.
+pub const intra_in_i: u32 = 0;
+pub const intra_in_p: u32 = 5;
+
 /// The bits an I_PCM macroblock takes when it starts at bit `position`:
 /// mb_type, the alignment, 384 samples.
 pub fn pcmBits(position: usize) usize {
@@ -30,10 +44,11 @@ pub fn pcmBits(position: usize) usize {
     return 9 + (8 - after_type % 8) % 8 + 384 * 8;
 }
 
-/// An I_PCM macroblock at `d`'s place: mb_type 25, zeros to the byte's
-/// end, and its samples from `source`, luma then Cb then Cr.
-pub fn writePcm(writer: *Writer, d: *const mbm.Dec, source: *const intra.Source) void {
-    writer.ue(25);
+/// An I_PCM macroblock at `d`'s place: mb_type 25 (past `first_intra`),
+/// zeros to the byte's end, and its samples from `source`, luma then Cb
+/// then Cr.
+pub fn writePcm(writer: *Writer, d: *const mbm.Dec, source: *const intra.Source, first_intra: u32) void {
+    writer.ue(first_intra + 25);
     writer.put(0, @intCast((8 - writer.position() % 8) % 8));
     for (0..3) |plane| {
         const size: usize = if (plane == 0) 16 else 8;
@@ -49,14 +64,15 @@ pub fn writePcm(writer: *Writer, d: *const mbm.Dec, source: *const intra.Source)
     }
 }
 
-/// The macroblock `m` at `d`'s place, with its `levels`.
-pub fn write(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *const Levels) void {
+/// The intra macroblock `m` at `d`'s place, with its `levels`; its
+/// mb_type numbered from `first_intra` (`intra_in_i`, `intra_in_p`).
+pub fn write(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *const Levels, first_intra: u32) void {
     const luma_pattern = m.cbp & 15;
     const chroma_pattern = m.cbp >> 4;
     if (m.kind == .i16x16) {
-        writer.ue(1 + @as(u32, m.i16_mode) + 4 * @as(u32, chroma_pattern) + (if (luma_pattern != 0) @as(u32, 12) else 0));
+        writer.ue(first_intra + 1 + @as(u32, m.i16_mode) + 4 * @as(u32, chroma_pattern) + (if (luma_pattern != 0) @as(u32, 12) else 0));
     } else {
-        writer.ue(0);
+        writer.ue(first_intra);
         for (0..16) |block| {
             const raster = common.blk_raster[block];
             const predicted = mbm.predMode(d, m, raster & 3, raster >> 2);
@@ -73,7 +89,48 @@ pub fn write(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *cons
     if (m.kind != .i16x16) writer.ue(intra_code[m.cbp]);
     if (m.cbp == 0 and m.kind != .i16x16) return;
     writer.se(m.qp_delta);
+    residual(writer, d, m, levels);
+}
 
+/// The P macroblock `m` at `d`'s place - not skipped - with its `levels`,
+/// in a slice of `references` reference indices: mb_type by its
+/// partitions (P_8x8 with every sub-macroblock 8x8), each partition's
+/// ref_idx_l0 when there is more than one, each partition's mvd_l0, the
+/// coded block pattern, and mb_qp_delta and the residual when it has any.
+pub fn writeInter(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *const Levels, references: u32) void {
+    const parts: u32 = switch (m.shape) {
+        .p16x16 => 1,
+        .p16x8, .p8x16 => 2,
+        .p8x8 => 4,
+    };
+    writer.ue(@intFromEnum(m.shape));
+    if (m.shape == .p8x8) {
+        for (0..4) |_| writer.ue(@intFromEnum(mbm.SubShape.s8x8));
+    }
+    if (references > 1) {
+        for (0..parts) |part| {
+            const x, const y = mbm.partOrigin(m.shape, @intCast(part));
+            writer.te(@intCast(m.ref[0][(y >> 1) * 2 + (x >> 1)]), references - 1);
+        }
+    }
+    for (0..parts) |part| {
+        const x, const y = mbm.partOrigin(m.shape, @intCast(part));
+        const mvd = m.mvd[0][y * 4 + x];
+        writer.se(mvd[0]);
+        writer.se(mvd[1]);
+    }
+    writer.ue(inter_code[m.cbp]);
+    if (m.cbp == 0) return;
+    writer.se(m.qp_delta);
+    residual(writer, d, m, levels);
+}
+
+/// The residual blocks of `m` (7.3.5.3) as its coded block pattern says:
+/// Intra_16x16's DCs and AC, or each 8x8 block's four 4x4 blocks whole;
+/// then chroma's DCs and AC.
+fn residual(writer: *Writer, d: *const mbm.Dec, m: *const mbm.Mb, levels: *const Levels) void {
+    const luma_pattern = m.cbp & 15;
+    const chroma_pattern = m.cbp >> 4;
     if (m.kind == .i16x16) _ = cavlc.residualBlock(writer, mbm.ncOf(d, m, 0, 0, 0, false), &levels.dc, 16);
     for (0..4) |b8| {
         if (luma_pattern >> @intCast(b8) & 1 == 0) continue;

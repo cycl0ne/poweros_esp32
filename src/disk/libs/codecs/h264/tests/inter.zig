@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT
+//! The H.264 encoder's host tests of P pictures, each stream read by
+//! videoparse.library and decoded by the module's decoder as the encoder
+//! reconstructed it: a smooth picture moved by whole, half and quarter
+//! samples, whose macroblocks' vectors must be the motion; a still
+//! picture, whose P pictures come down to P_Skip alone; a cut to another
+//! picture, coded intra in a P slice, and noise at QP 0, coded I_PCM in
+//! one; `rows.h264`'s pictures as P pictures against IDR pictures alone;
+//! and a GOP's IDR pictures and frame_num.
+
+const std = @import("std");
+const sdk = @import("sdk");
+const h264 = @import("h264core");
+const headers = @import("headers.zig");
+const clip = @import("clip.zig");
+const encode = @import("encode.zig");
+const test_options = @import("test_options");
+const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
+const Frame = encode.Frame;
+
+const testing = std.testing;
+const allocator = testing.allocator;
+
+/// A smooth picture - waves of some 20 to 40 samples across, in luma and
+/// either chroma plane - moved by `shift` quarter samples: what was at
+/// (x, y) is at (x + shift[0] / 4, y + shift[1] / 4).
+fn waves(width: u32, height: u32, shift: [2]i32) !Frame {
+    const frame = try Frame.make(width, height);
+    for (0..3) |plane| {
+        // A chroma sample is two luma samples across.
+        const scale: f64 = if (plane == 0) 1 else 2;
+        const phase: f64 = @floatFromInt(plane);
+        const plane_width = frame.widthOf(plane);
+        for (0..frame.heightOf(plane)) |row| {
+            for (0..plane_width) |column| {
+                const x = @as(f64, @floatFromInt(column)) * scale - @as(f64, @floatFromInt(shift[0])) / 4;
+                const y = @as(f64, @floatFromInt(row)) * scale - @as(f64, @floatFromInt(shift[1])) / 4;
+                const value = 128 + 50 * @sin(x * 0.21 + y * 0.05 + phase) + 40 * @cos(y * 0.17 - x * 0.09) + 20 * @sin((x + y) * 0.13 + phase);
+                frame.planes[plane][row * plane_width + column] = @intFromFloat(@round(std.math.clamp(value, 0, 255)));
+            }
+        }
+    }
+    return frame;
+}
+
+/// An encoder for pictures of `options`, and the stream it makes.
+const Run = struct {
+    enc: *h264.Encoder,
+    coded: encode.Coded = .{},
+    made: usize = 0,
+
+    fn start(options: h264.EncoderOptions, count: usize, env: h264.Env) !Run {
+        const enc = try h264.Encoder.create(env, options);
+        errdefer enc.destroy();
+        var run: Run = .{ .enc = enc };
+        run.coded.reconstructions = try allocator.alloc(Frame, count);
+        errdefer allocator.free(run.coded.reconstructions);
+        run.coded.pictures = try allocator.alloc(h264.EncoderCoded, count);
+        return run;
+    }
+
+    /// `source` coded as the next picture: what the encoder made of it.
+    fn add(run: *Run, source: *const Frame) !h264.EncoderCoded {
+        const picture = source.yuv();
+        const made = try headers.codedPicture(&run.coded.stream, allocator, run.enc, &picture);
+        run.coded.pictures[run.made] = made;
+        run.coded.slice_bits += 8 * made.bytes;
+        run.coded.reconstructions[run.made] = try Frame.ofStore(run.enc.reconstruction(), source.width, source.height);
+        run.made += 1;
+        return made;
+    }
+
+    fn stop(run: *Run) void {
+        for (run.coded.reconstructions[0..run.made]) |*frame| frame.free();
+        allocator.free(run.coded.reconstructions);
+        allocator.free(run.coded.pictures);
+        run.coded.stream.deinit(allocator);
+        run.enc.destroy();
+    }
+
+    /// The stream decoded: each picture as it was reconstructed.
+    fn check(run: *Run, vpb: *VideoParseBase, width: u32, height: u32) !void {
+        var coded = run.coded;
+        coded.reconstructions = run.coded.reconstructions[0..run.made];
+        try encode.decodeAll(vpb, &coded, width, height);
+    }
+};
+
+fn testEnv(ctx: *u8) h264.Env {
+    return .{ .ctx = ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
+}
+
+test "a picture moved by whole, half and quarter samples: its macroblocks' vectors are the motion" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var ctx: u8 = 0;
+    const width = 128;
+    const height = 96;
+    // In quarter samples: whole (8, -12), half (6, 2), quarter (-5, 7)
+    // and (1, -3), and further, (36, -20) and (-30, -22). At QP 10 the
+    // reference is near enough its source for the motion to predict best:
+    // at a coarser QP a vector a quarter sample off can predict the
+    // reference's errors better, and be chosen.
+    const shifts = [_][2]i32{ .{ 8, -12 }, .{ 6, 2 }, .{ -5, 7 }, .{ 1, -3 }, .{ 36, -20 }, .{ -30, -22 } };
+    for (shifts) |shift| {
+        const still = try waves(width, height, .{ 0, 0 });
+        defer still.free();
+        const moved = try waves(width, height, shift);
+        defer moved.free();
+        var run = try Run.start(.{ .width = width, .height = height, .qp = 10 }, 2, testEnv(&ctx));
+        defer run.stop();
+        const first = try run.add(&still);
+        const second = try run.add(&moved);
+        try testing.expectEqual(h264.EncoderKind.idr, first.kind);
+        try testing.expectEqual(h264.EncoderKind.p, second.kind);
+        try testing.expect(second.bytes * 3 < first.bytes);
+        // The picture's content moved by `shift`: each macroblock is
+        // found where it was, `shift` back. Those along the edges, where
+        // the content came in from outside, are left out.
+        const width_mbs = width / 16;
+        const height_mbs = height / 16;
+        for (1..height_mbs - 1) |mb_y| {
+            for (1..width_mbs - 1) |mb_x| {
+                const info = &run.enc.infos[mb_y * width_mbs + mb_x];
+                try testing.expect(info.flags & h264.F_INTRA == 0);
+                for (info.mv[0]) |mv| try testing.expectEqual([2]i16{ @intCast(-shift[0]), @intCast(-shift[1]) }, mv);
+            }
+        }
+        try run.check(rig.vpb, width, height);
+    }
+}
+
+test "a still picture: its P pictures come down to P_Skip alone" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var ctx: u8 = 0;
+    const width = 96;
+    const height = 64;
+    const still = try waves(width, height, .{ 0, 0 });
+    defer still.free();
+    const mbs = (width / 16) * (height / 16);
+    var run = try Run.start(.{ .width = width, .height = height, .qp = 26 }, 4, testEnv(&ctx));
+    defer run.stop();
+    const first = try run.add(&still);
+    // The first P picture mends a little of what the IDR picture's
+    // quantiser and deblocking filter did - most of it is P_Skip, and it
+    // takes a few bytes - and the reference then stays: P_Skip alone.
+    const mending = try run.add(&still);
+    try testing.expectEqual(h264.EncoderKind.p, mending.kind);
+    try testing.expect(mending.skipped * 2 > mbs);
+    try testing.expect(mending.bytes * 20 < first.bytes);
+    var all_skipped = false;
+    for (0..2) |_| {
+        const made = try run.add(&still);
+        try testing.expectEqual(h264.EncoderKind.p, made.kind);
+        if (made.skipped == mbs) {
+            all_skipped = true;
+            // One mb_skip_run of 24, nine bits, and the trailing bits:
+            // the stop bit and up to seven to the byte.
+            try testing.expect(made.data_bits <= 9 + 8);
+        }
+    }
+    try testing.expect(all_skipped);
+    try run.check(rig.vpb, width, height);
+}
+
+test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in one" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var ctx: u8 = 0;
+    {
+        const width = 96;
+        const height = 64;
+        const before = try encode.madeUp(.gradient, width, height, 1);
+        defer before.free();
+        const after = try encode.madeUp(.edges, width, height, 2);
+        defer after.free();
+        var run = try Run.start(.{ .width = width, .height = height, .qp = 28 }, 2, testEnv(&ctx));
+        defer run.stop();
+        _ = try run.add(&before);
+        const made = try run.add(&after);
+        try testing.expectEqual(h264.EncoderKind.p, made.kind);
+        try testing.expect(made.intra * 2 > (width / 16) * (height / 16));
+        try run.check(rig.vpb, width, height);
+    }
+    {
+        const width = 48;
+        const height = 32;
+        const first = try encode.madeUp(.noise, width, height, 3);
+        defer first.free();
+        const second = try encode.madeUp(.noise, width, height, 4);
+        defer second.free();
+        var run = try Run.start(.{ .width = width, .height = height, .qp = 0 }, 2, testEnv(&ctx));
+        defer run.stop();
+        _ = try run.add(&first);
+        const made = try run.add(&second);
+        try testing.expectEqual(h264.EncoderKind.p, made.kind);
+        var pcm: u32 = 0;
+        for (run.enc.infos) |info| pcm += @intFromBool(info.flags & h264.F_PCM != 0);
+        try testing.expect(pcm > 0);
+        try run.check(rig.vpb, width, height);
+    }
+}
+
+test "rows.h264's pictures as P pictures: a fraction of IDR pictures' bits at the same QP, fewer bits and a better PSNR than six QPs coarser" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var real: [24]Frame = undefined;
+    try encode.rowsPictures(rig.vpb, &real);
+    defer for (&real) |*frame| frame.free();
+    var table: std.ArrayList(u8) = .empty;
+    defer table.deinit(allocator);
+    for ([_]u8{ 22, 28, 34 }) |qp| {
+        var with_p = try encode.codeWith(&real, .{ .width = 128, .height = 128, .qp = qp });
+        defer with_p.free();
+        try encode.decodeAll(rig.vpb, &with_p, 128, 128);
+        var all_i = try encode.codeWith(&real, .{ .width = 128, .height = 128, .qp = qp, .gop = 1 });
+        defer all_i.free();
+        try testing.expect(with_p.slice_bits * 2 < all_i.slice_bits);
+        var coarser = try encode.codeWith(&real, .{ .width = 128, .height = 128, .qp = qp + 6, .gop = 1 });
+        defer coarser.free();
+        try testing.expect(with_p.slice_bits < coarser.slice_bits);
+        try testing.expect(with_p.mean_psnr_luma > coarser.mean_psnr_luma);
+        if (test_options.h264_dump.len > 0) {
+            for ([_]struct { name: []const u8, coded: *const encode.Coded }{ .{ .name = "p", .coded = &with_p }, .{ .name = "i", .coded = &all_i } }) |kind| {
+                const name = try std.fmt.allocPrint(allocator, "rows-{s}-qp{d}", .{ kind.name, qp });
+                defer allocator.free(name);
+                try encode.dump(name, kind.coded, &table);
+            }
+        }
+    }
+    if (test_options.h264_dump.len > 0) try encode.dumpTable("table-p.txt", table.items);
+}
+
+test "a GOP: an IDR picture every gop pictures, frame_num counting from each and wrapping" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var real: [24]Frame = undefined;
+    try encode.rowsPictures(rig.vpb, &real);
+    defer for (&real) |*frame| frame.free();
+    var ctx: u8 = 0;
+    // frame_num has four bits: it wraps after 16 pictures.
+    var run = try Run.start(.{ .width = 128, .height = 128, .qp = 30, .gop = 20 }, real.len, testEnv(&ctx));
+    defer run.stop();
+    for (&real, 0..) |*frame, index| {
+        const made = try run.add(frame);
+        const since = index % 20;
+        try testing.expectEqual(if (since == 0) h264.EncoderKind.idr else h264.EncoderKind.p, made.kind);
+        try testing.expectEqual(@as(u32, @intCast(since % 16)), run.enc.slice.frame_num);
+        if (since == 0) try testing.expectEqual(@as(u32, @intCast(index / 20)), run.enc.slice.idr_pic_id);
+    }
+    try run.check(rig.vpb, 128, 128);
+    if (test_options.h264_dump.len > 0) {
+        var table: std.ArrayList(u8) = .empty;
+        defer table.deinit(allocator);
+        var coded = run.coded;
+        coded.reconstructions = run.coded.reconstructions[0..run.made];
+        try encode.dump("rows-gop20-qp30", &coded, &table);
+    }
+}

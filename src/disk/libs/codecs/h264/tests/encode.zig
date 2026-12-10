@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The H.264 encoder's host tests on whole pictures: gradients, noise,
-//! edges and pictures of `rows.h264` coded at QP 22, 28 and 34 into an
-//! Annex B stream - its headers by the stand-in writer (headers.zig) -
-//! which videoparse.library reads and the module's decoder decodes. Each
-//! picture decoded is the encoder's reconstruction byte for byte; at QP
-//! 22 its PSNR is 40 dB or more, but for two kinds of picture whose
-//! bound is set by the standard's own tools (the cases say which).
+//! edges and pictures of `rows.h264` coded as IDR pictures at QP 22, 28
+//! and 34 into an Annex B stream - its headers by the stand-in writer
+//! (headers.zig) - which videoparse.library reads and the module's
+//! decoder decodes. Each picture decoded is the encoder's reconstruction
+//! byte for byte; at QP 22 its PSNR is 40 dB or more, but for two kinds
+//! of picture whose bound is set by the standard's own tools (the cases
+//! say which). What the other tests of the encoder share is here too:
+//! pictures made up, a stream coded and decoded, the PSNR.
 //!
 //! With `-Dh264-dump=<dir>` each stream is written there as
 //! `<picture>-qp<NN>.h264`, its reconstruction, cut to the picture's
@@ -30,12 +32,12 @@ const allocator = testing.allocator;
 const rows = @embedFile("rows.h264");
 
 /// A picture in I420, its planes the picture's size.
-const Frame = struct {
+pub const Frame = struct {
     width: u32,
     height: u32,
     planes: [3][]u8,
 
-    fn make(width: u32, height: u32) !Frame {
+    pub fn make(width: u32, height: u32) !Frame {
         const luma = try allocator.alloc(u8, width * height);
         errdefer allocator.free(luma);
         const blue = try allocator.alloc(u8, width * height / 4);
@@ -44,11 +46,11 @@ const Frame = struct {
         return .{ .width = width, .height = height, .planes = .{ luma, blue, red } };
     }
 
-    fn free(frame: *const Frame) void {
+    pub fn free(frame: *const Frame) void {
         for (frame.planes) |plane| allocator.free(plane);
     }
 
-    fn yuv(frame: *const Frame) rtg.RtgYuv {
+    pub fn yuv(frame: *const Frame) rtg.RtgYuv {
         return .{
             .y = frame.planes[0].ptr,
             .cb = frame.planes[1].ptr,
@@ -59,16 +61,16 @@ const Frame = struct {
         };
     }
 
-    fn widthOf(frame: *const Frame, plane: usize) u32 {
+    pub fn widthOf(frame: *const Frame, plane: usize) u32 {
         return if (plane == 0) frame.width else frame.width / 2;
     }
 
-    fn heightOf(frame: *const Frame, plane: usize) u32 {
+    pub fn heightOf(frame: *const Frame, plane: usize) u32 {
         return if (plane == 0) frame.height else frame.height / 2;
     }
 
     /// The part of a decoded store's planes the picture shows, copied.
-    fn ofStore(store: *const h264.Store, width: u32, height: u32) !Frame {
+    pub fn ofStore(store: *const h264.Store, width: u32, height: u32) !Frame {
         const frame = try make(width, height);
         for (0..3) |plane| {
             const plane_width = frame.widthOf(plane);
@@ -80,12 +82,12 @@ const Frame = struct {
     }
 };
 
-const Kind = enum { gradient, noise, grain, edges };
+pub const Kind = enum { gradient, noise, grain, edges };
 
 /// A picture made up: a gradient across and down, noise over the whole
 /// range, noise of three levels either way over a gradient (as a film's
 /// grain), or blocks of black and white not aligned to the macroblocks.
-fn madeUp(kind: Kind, width: u32, height: u32, seed: u64) !Frame {
+pub fn madeUp(kind: Kind, width: u32, height: u32, seed: u64) !Frame {
     const frame = try Frame.make(width, height);
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
@@ -112,7 +114,7 @@ fn madeUp(kind: Kind, width: u32, height: u32, seed: u64) !Frame {
 }
 
 /// The first pictures `rows.h264` shows, as many as `frames` holds.
-fn rowsPictures(vpb: *VideoParseBase, frames: []Frame) !void {
+pub fn rowsPictures(vpb: *VideoParseBase, frames: []Frame) !void {
     var ctx: u8 = 0;
     const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
     const dec = h264.Decoder.create(env) orelse return error.OutOfMemory;
@@ -125,7 +127,7 @@ fn rowsPictures(vpb: *VideoParseBase, frames: []Frame) !void {
 }
 
 /// What becomes of each picture a decoder shows.
-const Taker = struct {
+pub const Taker = struct {
     dec: *h264.Decoder,
     /// Kept, as long as there is room.
     frames: []Frame = &.{},
@@ -153,7 +155,7 @@ const Taker = struct {
 
 /// An Annex B stream read by videoparse.library in one packet and
 /// decoded by `dec`; every picture shown handed to `taker`.
-fn parseAll(vpb: *VideoParseBase, dec: *h264.Decoder, stream: []const u8, taker: *Taker) !void {
+pub fn parseAll(vpb: *VideoParseBase, dec: *h264.Decoder, stream: []const u8, taker: *Taker) !void {
     var failure: i32 = 0;
     const tags = [_]utility.TagItem{ .{ .tag = vp.VPA_Slots, .data = h264.own_slots }, .{} };
     const parser = vpb.OpenVideoParser(vp.VPCODEC_H264, null, 0, &tags, &failure) orelse return error.NoParser;
@@ -181,7 +183,7 @@ fn parseAll(vpb: *VideoParseBase, dec: *h264.Decoder, stream: []const u8, taker:
 
 /// The PSNR of `decoded`'s plane against `source`'s, in dB; 99 where
 /// they are the same.
-fn psnr(source: *const Frame, decoded: *const Frame, plane: usize) f64 {
+pub fn psnr(source: *const Frame, decoded: *const Frame, plane: usize) f64 {
     var squares: u64 = 0;
     for (source.planes[plane], decoded.planes[plane]) |was, now| {
         const difference: i64 = @as(i64, was) - now;
@@ -192,31 +194,43 @@ fn psnr(source: *const Frame, decoded: *const Frame, plane: usize) f64 {
     return 10 * @log10(255.0 * 255.0 / mean);
 }
 
-/// A sequence of pictures coded at one QP.
-const Coded = struct {
+/// A sequence of pictures coded into one stream.
+pub const Coded = struct {
     stream: std.ArrayList(u8) = .empty,
     /// Each picture's reconstruction, cut to its size.
     reconstructions: []Frame = &.{},
+    /// What the encoder said of each picture.
+    pictures: []h264.EncoderCoded = &.{},
     /// The slices' RBSPs' bits, all together.
     slice_bits: usize = 0,
-    /// The least PSNR of a picture, of luma and of either chroma plane.
+    /// The least PSNR of a picture, of luma and of either chroma plane;
+    /// and luma's mean over the pictures.
     psnr_luma: f64 = 99,
     psnr_chroma: f64 = 99,
+    mean_psnr_luma: f64 = 0,
+    /// The rate control buffer's range (`Encoder.bufferRange`).
+    buffer_range: [2]f64 = .{ 0, 0 },
 
-    fn free(coded: *Coded) void {
+    pub fn free(coded: *Coded) void {
         for (coded.reconstructions) |*frame| frame.free();
         allocator.free(coded.reconstructions);
+        allocator.free(coded.pictures);
         coded.stream.deinit(allocator);
     }
 };
 
 /// `sources`, of one size, coded at `qp` as one stream of IDR pictures.
 fn codeAll(sources: []const Frame, qp: u8) !Coded {
+    return codeWith(sources, .{ .width = sources[0].width, .height = sources[0].height, .qp = qp, .gop = 1 });
+}
+
+/// `sources`, of `options`' size, coded with `options` as one stream.
+pub fn codeWith(sources: []const Frame, options: h264.EncoderOptions) !Coded {
     var ctx: u8 = 0;
     const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
-    const width = sources[0].width;
-    const height = sources[0].height;
-    const enc = try h264.Encoder.create(env, .{ .width = width, .height = height, .qp = qp });
+    const width = options.width;
+    const height = options.height;
+    const enc = try h264.Encoder.create(env, options);
     defer enc.destroy();
     var coded: Coded = .{};
     errdefer coded.free();
@@ -227,16 +241,35 @@ fn codeAll(sources: []const Frame, qp: u8) !Coded {
         allocator.free(coded.reconstructions);
         coded.reconstructions = &.{};
     }
-    try headers.parameterSets(&coded.stream, allocator, enc);
+    coded.pictures = try allocator.alloc(h264.EncoderCoded, sources.len);
+    var luma_total: f64 = 0;
     for (sources, 0..) |*source, index| {
         const picture = source.yuv();
-        coded.slice_bits += 8 * try headers.codedPicture(&coded.stream, allocator, enc, &picture, @intCast(index & 1));
+        coded.pictures[index] = try headers.codedPicture(&coded.stream, allocator, enc, &picture);
+        coded.slice_bits += 8 * coded.pictures[index].bytes;
         coded.reconstructions[index] = try Frame.ofStore(enc.reconstruction(), width, height);
         made += 1;
-        coded.psnr_luma = @min(coded.psnr_luma, psnr(source, &coded.reconstructions[index], 0));
+        const luma = psnr(source, &coded.reconstructions[index], 0);
+        luma_total += luma;
+        coded.psnr_luma = @min(coded.psnr_luma, luma);
         coded.psnr_chroma = @min(coded.psnr_chroma, psnr(source, &coded.reconstructions[index], 1), psnr(source, &coded.reconstructions[index], 2));
     }
+    coded.mean_psnr_luma = luma_total / @as(f64, @floatFromInt(sources.len));
+    coded.buffer_range = enc.bufferRange();
     return coded;
+}
+
+/// `coded`'s stream read by videoparse.library and decoded: each picture
+/// as the encoder reconstructed it, and all of them.
+pub fn decodeAll(vpb: *VideoParseBase, coded: *const Coded, width: u32, height: u32) !void {
+    var ctx: u8 = 0;
+    const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
+    const dec = h264.Decoder.create(env) orelse return error.OutOfMemory;
+    defer dec.destroy();
+    var shown: usize = 0;
+    var taker = Taker{ .dec = dec, .shown = &shown, .width = width, .height = height, .expected = coded.reconstructions };
+    try parseAll(vpb, dec, coded.stream.items, &taker);
+    try testing.expectEqual(coded.reconstructions.len, shown);
 }
 
 /// The pictures a test codes, all of one size.
@@ -255,30 +288,27 @@ fn check(vpb: *VideoParseBase, case: *const Case, table: *std.ArrayList(u8)) !vo
     for ([_]u8{ 22, 28, 34 }) |qp| {
         var coded = try codeAll(case.frames, qp);
         defer coded.free();
-        var ctx: u8 = 0;
-        const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
-        const dec = h264.Decoder.create(env) orelse return error.OutOfMemory;
-        defer dec.destroy();
-        var shown: usize = 0;
-        var taker = Taker{ .dec = dec, .shown = &shown, .width = case.frames[0].width, .height = case.frames[0].height, .expected = coded.reconstructions };
-        try parseAll(vpb, dec, coded.stream.items, &taker);
-        try testing.expectEqual(case.frames.len, shown);
+        try decodeAll(vpb, &coded, case.frames[0].width, case.frames[0].height);
         if (qp == 22) {
             try testing.expect(coded.psnr_luma >= case.least);
             try testing.expect(coded.psnr_chroma >= case.least);
         }
         try testing.expect(coded.slice_bits < last_bits);
         last_bits = coded.slice_bits;
-        if (test_options.h264_dump.len > 0) try dump(case, qp, &coded, table);
+        if (test_options.h264_dump.len > 0) {
+            const name = try std.fmt.allocPrint(allocator, "{s}-qp{d}", .{ case.name, qp });
+            defer allocator.free(name);
+            try dump(name, &coded, table);
+        }
     }
 }
 
-/// The stream, the reconstruction and a line of the table written for
-/// `-Dh264-dump`.
-fn dump(case: *const Case, qp: u8, coded: *const Coded, table: *std.ArrayList(u8)) !void {
+/// For `-Dh264-dump`: the stream as `<name>.h264`, the reconstruction
+/// as `<name>.yuv`, and a line of the table.
+pub fn dump(name: []const u8, coded: *const Coded, table: *std.ArrayList(u8)) !void {
     const io = testing.io;
     const directory = std.Io.Dir.cwd();
-    const stream_path = try std.fmt.allocPrint(allocator, "{s}/{s}-qp{d}.h264", .{ test_options.h264_dump, case.name, qp });
+    const stream_path = try std.fmt.allocPrint(allocator, "{s}/{s}.h264", .{ test_options.h264_dump, name });
     defer allocator.free(stream_path);
     try directory.writeFile(io, .{ .sub_path = stream_path, .data = coded.stream.items });
     var pictures: std.ArrayList(u8) = .empty;
@@ -286,15 +316,26 @@ fn dump(case: *const Case, qp: u8, coded: *const Coded, table: *std.ArrayList(u8
     for (coded.reconstructions) |*frame| {
         for (frame.planes) |plane| try pictures.appendSlice(allocator, plane);
     }
-    const picture_path = try std.fmt.allocPrint(allocator, "{s}/{s}-qp{d}.yuv", .{ test_options.h264_dump, case.name, qp });
+    const picture_path = try std.fmt.allocPrint(allocator, "{s}/{s}.yuv", .{ test_options.h264_dump, name });
     defer allocator.free(picture_path);
     try directory.writeFile(io, .{ .sub_path = picture_path, .data = pictures.items });
-    const line = try std.fmt.allocPrint(allocator, "{s} {d}x{d} pictures {d} QP {d}: {d} bits a picture, PSNR luma {d:.2} chroma {d:.2} (least)\n", .{
-        case.name,                          case.frames[0].width, case.frames[0].height, case.frames.len, qp,
-        coded.slice_bits / case.frames.len, coded.psnr_luma,      coded.psnr_chroma,
+    const first = &coded.reconstructions[0];
+    const count = coded.reconstructions.len;
+    var p_count: usize = 0;
+    for (coded.pictures) |picture| p_count += @intFromBool(picture.kind == .p);
+    const line = try std.fmt.allocPrint(allocator, "{s} {d}x{d} pictures {d} (P {d}): {d} bits a picture, PSNR luma {d:.2} (mean) {d:.2} chroma {d:.2} (least)\n", .{
+        name,                     first.width,          first.height,    count,             p_count,
+        coded.slice_bits / count, coded.mean_psnr_luma, coded.psnr_luma, coded.psnr_chroma,
     });
     defer allocator.free(line);
     try table.appendSlice(allocator, line);
+}
+
+/// For `-Dh264-dump`: `table` written as `<name>`.
+pub fn dumpTable(name: []const u8, table: []const u8) !void {
+    const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ test_options.h264_dump, name });
+    defer allocator.free(path);
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = table });
 }
 
 test "I pictures coded, read by videoparse.library and decoded as the encoder reconstructed them; 40 dB at QP 22" {
@@ -343,9 +384,5 @@ test "I pictures coded, read by videoparse.library and decoded as the encoder re
     var table: std.ArrayList(u8) = .empty;
     defer table.deinit(allocator);
     for (&cases) |*case| try check(vpb, case, &table);
-    if (test_options.h264_dump.len > 0) {
-        const path = try std.fmt.allocPrint(allocator, "{s}/table.txt", .{test_options.h264_dump});
-        defer allocator.free(path);
-        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = table.items });
-    }
+    if (test_options.h264_dump.len > 0) try dumpTable("table.txt", table.items);
 }

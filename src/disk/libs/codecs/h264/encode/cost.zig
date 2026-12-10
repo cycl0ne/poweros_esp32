@@ -69,17 +69,41 @@ pub fn satd(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_s
     return total;
 }
 
+/// The sum of absolute differences of a block `width` by `height`: what
+/// the motion search's whole-sample steps weigh, where the SATD's
+/// transform would cost more than it tells.
+pub fn sad(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, width: usize, height: usize) u32 {
+    var total: u32 = 0;
+    for (0..height) |row| {
+        const source_row = source + row * source_stride;
+        const pred_row = pred + row * pred_stride;
+        for (0..width) |column| total += @abs(@as(i32, source_row[column]) - pred_row[column]);
+    }
+    return total;
+}
+
 /// The bits of ue(v).
 pub fn ueBits(value: u32) u32 {
     const code: u64 = @as(u64, value) + 1;
     return 2 * (63 - @as(u32, @clz(code))) + 1;
 }
 
+/// The bits of se(v).
+pub fn seBits(value: i32) u32 {
+    const magnitude: u32 = @abs(value);
+    return ueBits(if (value > 0) 2 * magnitude - 1 else 2 * magnitude);
+}
+
+/// The bits of a motion vector difference: se(v) of each component.
+pub fn mvdBits(mv: [2]i32, predicted: [2]i32) u32 {
+    return seBits(mv[0] - predicted[0]) + seBits(mv[1] - predicted[1]);
+}
+
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = @import("std").testing;
 
-test "SATD of a flat difference is its DC alone; ue's bits; lambda grows with QP" {
+test "SATD of a flat difference is its DC alone; SAD; ue's and se's bits; lambda grows with QP" {
     const source: [16]u8 = @splat(110);
     const pred: [16]u8 = @splat(100);
     // Hadamard of sixteen 10s: 160 at the DC, halved.
@@ -89,6 +113,11 @@ test "SATD of a flat difference is its DC alone; ue's bits; lambda grows with QP
     try testing.expectEqual(@as(u32, 3), ueBits(1));
     try testing.expectEqual(@as(u32, 3), ueBits(2));
     try testing.expectEqual(@as(u32, 5), ueBits(3));
+    try testing.expectEqual(@as(u32, 1), seBits(0));
+    try testing.expectEqual(@as(u32, 3), seBits(1));
+    try testing.expectEqual(@as(u32, 3), seBits(-1));
+    try testing.expectEqual(@as(u32, 5), seBits(-2));
+    try testing.expectEqual(@as(u32, 160), sad(&source, 4, &pred, 4, 4, 4));
     try testing.expect(lambda[34] > lambda[22]);
     try testing.expectEqual(@as(u32, 15), lambda[12]);
 }

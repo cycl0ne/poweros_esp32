@@ -12,6 +12,12 @@
 //! small ones of a picture's detail at 0 for the bits they would cost.
 //! Taking the levels back to coefficients is the decoder's scaling
 //! (../transform.zig), so that what is reconstructed is what is decoded.
+//!
+//! An inter block's dead zone is wider - a coefficient is rounded up only
+//! past five sixths of a step - and its levels are weighed before they
+//! are kept (`score`): a few scattered levels of 1 left by a good
+//! prediction cost more bits than the detail they bring back, so the
+//! encoder drops them a block, an 8x8 block or a macroblock at a time.
 
 const recon = @import("../recon.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
@@ -34,7 +40,52 @@ pub const Quant = struct {
             .offset = (@as(u64, 1) << shift) / 3,
         };
     }
+
+    /// The quantiser of an inter block at `qp` (0 to 51): a sixth of a
+    /// step added, the residual of a prediction being mostly small
+    /// differences the next picture's prediction will carry on.
+    pub fn inter(qp: i32) Quant {
+        const shift: u6 = @intCast(15 + @divTrunc(qp, 6));
+        return .{
+            .scale = &recon.level2[@intCast(@mod(qp, 6))],
+            .shift = shift,
+            .offset = (@as(u64, 1) << shift) / 6,
+        };
+    }
 };
+
+/// What `score` gives a block whose levels are worth keeping whatever
+/// the others are: one with a level larger than 1.
+pub const keep_score: u32 = 9;
+
+/// A level of 1's worth by the run of zeros before it in scan order: the
+/// longer the run, the more bits it takes for what it brings back.
+const run_score = [16]u8{ 3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+/// What a block's levels (scan order) are worth keeping: `keep_score`
+/// once a level is larger than 1, otherwise the worth of each level of 1
+/// by the zeros before it, at most `keep_score`.
+pub fn score(levels: []const i32) u32 {
+    var total: u32 = 0;
+    var run: usize = 0;
+    for (levels) |value| {
+        if (value == 0) {
+            run += 1;
+            continue;
+        }
+        if (@abs(value) > 1) return keep_score;
+        total += run_score[run];
+        run = 0;
+        if (total >= keep_score) return keep_score;
+    }
+    return total;
+}
+
+/// The least worth an 8x8 luma block's four blocks keep their levels
+/// with, a macroblock's sixteen, and a chroma plane's four AC blocks.
+pub const keep_8x8: u32 = 4;
+pub const keep_luma: u32 = 6;
+pub const keep_chroma_ac: u32 = 7;
 
 /// A coefficient times `scale`, shifted down by `shift` past the dead
 /// zone `offset`, its sign kept; no larger than CAVLC writes.
@@ -131,6 +182,22 @@ test "a flat residual through the transform, the quantiser and the decoder's sca
     var samples: [16]u8 = @splat(0);
     transform.idct4Add(u8, &samples, 4, &back, 255);
     for (samples) |sample| try testing.expectEqual(@as(u8, 20), sample);
+}
+
+test "an inter block's dead zone is wider than an intra block's; a block's worth" {
+    // A coefficient of three quarters of a step: an intra level of 1, an
+    // inter level of 0.
+    const qp = 28;
+    const step_coef: i32 = @intCast((@as(i64, 1) << (15 + qp / 6)) * 3 / 4 / recon.level2[qp % 6][0]);
+    var coefs: [16]i32 = @splat(0);
+    coefs[0] = step_coef;
+    var levels: [16]i32 = undefined;
+    try testing.expectEqual(@as(u32, 1), block4(&Quant.intra(qp), &coefs, 0, &levels));
+    try testing.expectEqual(@as(u32, 0), block4(&Quant.inter(qp), &coefs, 0, &levels));
+    try testing.expectEqual(@as(u32, 0), score(&[_]i32{ 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 }));
+    try testing.expectEqual(@as(u32, 3 + 2), score(&[_]i32{ -1, 0, 1, 0, 0 }));
+    try testing.expectEqual(keep_score, score(&[_]i32{ 0, 2 }));
+    try testing.expectEqual(keep_score, score(&[_]i32{ 1, 1, 1, 1 }));
 }
 
 test "the DC transforms: sixteen equal DCs leave one level, four equal chroma DCs one" {
