@@ -245,6 +245,23 @@ fn encodeFile(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, rate: 
     return coded;
 }
 
+/// The file at `name` says it lasts as long as its sound, to the
+/// millisecond: what is presented, not the frames priming and padding add.
+fn expectDuration(rig: *suite.Rig, name: [*:0]const u8, frames: usize, rate: u32) !void {
+    const mb: *MediaBase = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
+    defer rig.sysLib().CloseLibrary(mb.lib());
+    var err: i32 = 0;
+    const file = mb.OpenMedia(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr(name) },
+        .{},
+    }, &err) orelse return error.NoFile;
+    defer mb.CloseMedia(file);
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(file, &info);
+    const wanted: u64 = @as(u64, frames) * 1_000_000 / rate;
+    try testing.expect(info.duration + 1000 >= wanted and info.duration <= wanted + 1000);
+}
+
 /// The file at `name` decoded by the library: every frame, into memory of
 /// the test's.
 fn decodeFile(rig: *suite.Rig, name: [*:0]const u8, channels: u32) ![]i16 {
@@ -337,6 +354,7 @@ fn runSetting(rig: *suite.Rig, setting: *const Setting, table: *std.ArrayList(u8
         const decoded = try decodeFile(rig, name, setting.channels);
         defer allocator.free(decoded);
         try testing.expectEqual(samples.len, decoded.len);
+        try expectDuration(rig, name, frames, setting.rate);
         try testing.expectEqual(@as(u32, 0), coded.miscounted);
         try testing.expect(coded.largest * 8 <= 6144 * setting.channels);
         try testing.expectEqual(@as(u32, @intCast((frames + 1023) / 1024 + 1)), coded.packets);

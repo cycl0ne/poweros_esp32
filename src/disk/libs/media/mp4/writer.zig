@@ -248,13 +248,15 @@ pub fn finishWriting(writer: *Writer) i32 {
     return writer.failed;
 }
 
-/// The longest track's length in the movie's timescale, from its edit.
+/// The longest track's length in the movie's timescale: what it presents
+/// - its length where the track says it, as its edit does, else from its
+/// edit to its end.
 fn movieLength(writer: *Writer) u64 {
     const state = stateOf(writer);
     var longest: u64 = 0;
     for (writer.tracks[0..writer.track_count], state.tracks[0..writer.track_count]) |*track, *out| {
         if (!out.written) continue;
-        const ticks: u64 = @intCast(@max(0, out.end - out.edit));
+        const ticks: u64 = if (track.info.length != 0) track.info.length else @intCast(@max(0, out.end - out.edit));
         longest = @max(longest, scaled(ticks, track.info.timescale, state.movie_timescale));
     }
     return longest;
