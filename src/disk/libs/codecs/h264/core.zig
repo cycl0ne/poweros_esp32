@@ -31,6 +31,7 @@ pub const EncoderPlan = encoder.Plan;
 pub const EncoderCoded = encoder.Coded;
 pub const EncoderKind = encoder.Kind;
 pub const RateControl = encoder.RateControl;
+pub const EncoderProfile = encoder.Profile;
 /// The encoder's bit writer, which a slice header is written with too.
 pub const Writer = @import("encode/writer.zig").Writer;
 
@@ -53,6 +54,9 @@ test {
     _ = @import("encode/cost.zig");
     _ = @import("encode/intra.zig");
     _ = @import("encode/layer.zig");
+    _ = @import("encode/cabac.zig");
+    _ = @import("encode/cabac_layer.zig");
+    _ = @import("encode/rates.zig");
     _ = @import("encode/motion.zig");
     _ = @import("encode/inter.zig");
     _ = @import("encode/rate.zig");

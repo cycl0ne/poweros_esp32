@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: MIT
-//! The H.264 encoder: pictures in, each coded as one slice with CAVLC -
-//! an IDR picture's I slice every `gop` pictures, a P slice from the
-//! picture before between them - its RBSP out; and the picture a decoder
-//! makes of it kept, deblocked, as the next picture's reference.
+//! The H.264 encoder: pictures in, each coded as one slice - an IDR
+//! picture's I slice every `gop` pictures, a P slice from the picture
+//! before between them - its RBSP out; and the picture a decoder makes of
+//! it kept, deblocked, as the next picture's reference.
 //!
 //! **What the stream says** is in `sps`, `pps` and `slice`, the
 //! parameter sets and the slice header as videoparse.library reads them:
-//! Constrained Baseline, 4:2:0 at 8 bits, frames, one reference frame,
-//! picture order counts of type 2 (output in decoding order), CAVLC, no
-//! 8x8 transform, flat scaling lists, the deblocking filter on, one slice
-//! a picture. Writing them is the header writer's: `begin` takes a
+//! Constrained Baseline with CAVLC or Main with CABAC (`Options.profile`),
+//! 4:2:0 at 8 bits, frames, one reference frame, picture order counts of
+//! type 2 (output in decoding order), no 8x8 transform, flat scaling
+//! lists, the deblocking filter on, one slice a picture, cabac_init_idc
+//! 0. Writing them is the header writer's: `begin` takes a
 //! picture and decides how it is coded - its kind, its QP, its frame_num
 //! - and says it in `slice`; the header writer writes the slice header
 //! (and, before an IDR picture, the parameter sets) from them; `encode`
 //! takes the buffer with the header's bits already in it and writes the
-//! slice data after them, then the trailing bits. The NAL unit around
-//! the RBSP - its header byte and the emulation prevention bytes - is
-//! the header writer's as well.
+//! slice data after them (CABAC's on the byte, after the alignment's
+//! ones), then the trailing bits. The NAL unit around the RBSP - its
+//! header byte and the emulation prevention bytes - is the header
+//! writer's as well.
 //!
 //! **A picture** is copied first, into planes whole macroblocks wide and
 //! high, its last column and row repeated into the rest; it may come in
@@ -24,9 +26,16 @@
 //! asks rate.zig for its QP. Its macroblocks are coded in raster order:
 //! in an I slice each by intra.zig; in a P slice each by inter.zig - its
 //! partitions and vectors chosen, P_Skip taken where it leaves nothing to
-//! code - unless intra.zig's coding of it costs less. Each is written by
-//! layer.zig, and a run of P_Skip macroblocks as the mb_skip_run before
-//! the next coded one. A macroblock is coded at its row's QP, which rate
+//! code - unless intra.zig's coding of it costs less. The choices weigh
+//! the bits of the syntax they add by rates.zig: CAVLC's code lengths, or
+//! CABAC's bins with the contexts the last slice of the kind ended with.
+//! Each macroblock is written by layer.zig (CAVLC), a run of P_Skip
+//! macroblocks as the mb_skip_run before the next coded one, or by
+//! cabac_layer.zig (CABAC), each with its mb_skip_flag and
+//! end_of_slice_flag. A macroblock whose layer would take as many bits as
+//! its samples is sent as I_PCM: under CAVLC once it was written and
+//! found so, under CABAC once its bins were weighed so (`pcmWorth`). A
+//! macroblock is coded at its row's QP, which rate
 //! control may move from row to row; a macroblock that sends no
 //! mb_qp_delta keeps the QP before it, as the decoder does. Under an
 //! average bit rate a picture that takes more than the decoder's buffer
@@ -61,8 +70,11 @@ const intra = @import("intra.zig");
 const inter = @import("inter.zig");
 const motion = @import("motion.zig");
 const layer = @import("layer.zig");
+const cabac = @import("cabac.zig");
+const CabacLayer = @import("cabac_layer.zig").Layer;
 const cost = @import("cost.zig");
 const rate = @import("rate.zig");
+const Rates = @import("rates.zig").Rates;
 
 pub const Error = error{
     /// Memory ran out.
@@ -77,6 +89,15 @@ pub const Error = error{
 
 /// How the QP is chosen (rate.zig).
 pub const RateControl = rate.Mode;
+
+/// The profile the stream keeps to, and with it how it is coded.
+pub const Profile = enum {
+    /// Constrained Baseline: CAVLC and 4x4 transforms, what every decoder
+    /// takes.
+    baseline,
+    /// Main: CABAC.
+    main,
+};
 
 /// What an encoder is made for.
 pub const Options = struct {
@@ -107,6 +128,7 @@ pub const Options = struct {
     /// bits, and a picture too large for the buffer is coded again
     /// anyway.
     row_qp: bool = false,
+    profile: Profile = .baseline,
 };
 
 /// The kind of a coded picture.
@@ -145,6 +167,12 @@ pub const Coded = struct {
 /// The bytes a macroblock takes at most: one that would take more than
 /// I_PCM's 386 is sent as I_PCM; and a P slice's mb_skip_run before it.
 const most_mb_bytes = 388 + 4;
+/// With CABAC, whose bits are weighed before a macroblock is coded
+/// (`pcmWorth`), and so not known exactly, room for half as much again.
+const most_mb_bytes_cabac = 3 * most_mb_bytes / 2;
+/// The bits CABAC's I_PCM takes beyond its samples: its mb_type, the
+/// flush, the alignment, the engine's start after.
+const pcm_cabac_bits = 32;
 /// Room behind the last macroblock for one being tried before it is
 /// found to need I_PCM: CAVLC's worst case at 4:2:0 with levels no larger
 /// than `cavlc.most_level` stays below it.
@@ -211,6 +239,15 @@ pub const Encoder = struct {
     frame_num: u32 = 0,
     /// The picture `begin` took and `encode` codes.
     plan: ?Plan = null,
+    /// CABAC's contexts as the last I and P slice ended them, what bins
+    /// are weighed with before they are coded; whether there were such
+    /// slices yet.
+    contexts: [2][1024]u8 = undefined,
+    contexts_known: [2]bool = .{ false, false },
+    /// The slice's arithmetic coder.
+    coder: cabac.Coder = undefined,
+    /// What the syntax of a choice costs in the slice being coded.
+    rates: Rates = undefined,
 
     /// An encoder for pictures of `options`' size, in memory `env`
     /// gives.
@@ -257,9 +294,15 @@ pub const Encoder = struct {
     fn describe(enc: *Encoder, options: Options) void {
         const sps = &enc.sps;
         sps.valid = true;
-        // Constrained Baseline: what every decoder takes.
-        sps.profile_idc = 66;
-        sps.constraint_flags = 0xC0;
+        switch (options.profile) {
+            .baseline => {
+                // Constrained Baseline: constraint_set0_flag and
+                // constraint_set1_flag.
+                sps.profile_idc = 66;
+                sps.constraint_flags = 0xC0;
+            },
+            .main => sps.profile_idc = 77,
+        }
         const mbs = enc.width_mbs * enc.height_mbs;
         const per_second = (@as(u64, mbs) * options.rate_num + options.rate_den - 1) / options.rate_den;
         const average = options.rate_control == .average;
@@ -280,6 +323,7 @@ pub const Encoder = struct {
         const pps = &enc.pps;
         pps.valid = true;
         pps.num_ref_idx_default = .{ 1, 1 };
+        pps.cabac = options.profile != .baseline;
     }
 
     /// A level (table A-1) and its vertical vector range, in samples.
@@ -363,7 +407,8 @@ pub const Encoder = struct {
     /// The bytes `encode` needs in `out` at most, the slice header's
     /// included when it is no longer than 64 bytes.
     pub fn mostBytes(enc: *const Encoder) usize {
-        return header_room + @as(usize, enc.width_mbs) * enc.height_mbs * most_mb_bytes + trial_room;
+        const per_mb: usize = if (enc.pps.cabac) most_mb_bytes_cabac else most_mb_bytes;
+        return header_room + @as(usize, enc.width_mbs) * enc.height_mbs * per_mb + trial_room;
     }
 
     /// The picture as the decoder of the stream has it, deblocked: the
@@ -400,6 +445,7 @@ pub const Encoder = struct {
             .num_ref_idx = .{ 1, 1 },
             .frame_num = frame_num,
             .idr_pic_id = enc.idrs & 0xFFFF,
+            .cabac_init_idc = 0,
             .qp = qp,
             .qs = 26,
         };
@@ -434,6 +480,11 @@ pub const Encoder = struct {
         }
         enc.filter();
         enc.control.coded(coded.bits, coded.mean_step);
+        if (enc.pps.cabac) {
+            const index = @intFromBool(plan.kind == .p);
+            enc.contexts[index] = enc.coder.ctx;
+            enc.contexts_known[index] = true;
+        }
         // The picture is the next one's reference.
         enc.current ^= 1;
         enc.coded_any = true;
@@ -490,10 +541,27 @@ pub const Encoder = struct {
         var complexity_done: u64 = 0;
         var skip_run: u32 = 0;
         var writer = Writer.after(out, header_bits);
+        const use_cabac = enc.pps.cabac;
+        const coder = &enc.coder;
+        const kind_index = @intFromBool(p_slice);
+        if (use_cabac) {
+            // cabac_alignment_one_bit up to the byte.
+            while (!writer.byteAligned()) writer.flag(true);
+            writer.flush();
+            if (writer.overflow) return error.NoRoom;
+            coder.engine = cabac.Engine.init(out, writer.position() / 8);
+            cabac.initContexts(&coder.ctx, !p_slice, enc.slice.cabac_init_idc, enc.slice.qp);
+            if (!enc.contexts_known[kind_index]) enc.contexts[kind_index] = coder.ctx;
+            d.last_dqp = false;
+            enc.rates = Rates.ofContexts(&enc.contexts[kind_index], !p_slice);
+        } else {
+            enc.rates = Rates.cavlc(!p_slice);
+        }
+        const last_xy = enc.width_mbs * enc.height_mbs - 1;
         for (0..enc.height_mbs) |mb_y| {
-            const qp = enc.control.row(@intCast(mb_y), complexity_done, writer.position() + framing_bits);
+            const position = if (use_cabac) coder.engine.position() else writer.position();
+            const qp = enc.control.row(@intCast(mb_y), complexity_done, position + framing_bits);
             complexity_done += enc.row_complexity[mb_y];
-            const lambda = cost.lambda[@intCast(qp)];
             for (0..enc.width_mbs) |mb_x| {
                 d.mb_x = @intCast(mb_x);
                 d.mb_y = @intCast(mb_y);
@@ -510,6 +578,7 @@ pub const Encoder = struct {
                     .levels = &enc.levels,
                     .work = &enc.work,
                     .qp = qp,
+                    .rates = &enc.rates,
                 };
                 const m = &enc.mb;
                 var out_motion: mvpred.Out = .{};
@@ -528,7 +597,7 @@ pub const Encoder = struct {
                         inter.skip(&inter_coding, &out_motion);
                         skipped = true;
                     } else {
-                        skipped = codeP(&inter_coding, lambda, &out_motion);
+                        skipped = codeP(&inter_coding, &out_motion);
                     }
                 } else {
                     _ = intra.code(&coding);
@@ -538,7 +607,22 @@ pub const Encoder = struct {
                     m.qp = d.qp;
                     m.qp_delta = 0;
                 }
-                if (skipped) {
+                if (use_cabac) {
+                    if (p_slice) CabacLayer(cabac.Coder).skipFlag(coder, d, skipped);
+                    if (skipped) {
+                        coded.skipped += 1;
+                    } else {
+                        if (enc.pcmWorth(d, !p_slice)) {
+                            intra.pcm(&coding);
+                            try enc.writePcmCabac(d, !p_slice);
+                        } else {
+                            CabacLayer(cabac.Coder).macroblock(coder, d, m, &enc.levels, 1, !p_slice);
+                        }
+                        if (m.kind == .inter) coded.inter += 1 else coded.intra += 1;
+                    }
+                    d.last_dqp = !skipped and m.kind != .ipcm and (m.cbp != 0 or m.kind == .i16x16) and m.qp_delta != 0;
+                    CabacLayer(cabac.Coder).endOfSlice(coder, d.xy == last_xy);
+                } else if (skipped) {
                     skip_run += 1;
                     coded.skipped += 1;
                 } else {
@@ -571,11 +655,18 @@ pub const Encoder = struct {
                 qp_sum += @intCast(qp);
                 step_sum += rate.qstep(@floatFromInt(qp));
             }
+            if (writer.overflow or (use_cabac and coder.engine.overflow)) return error.NoRoom;
+        }
+        var len: usize = undefined;
+        if (use_cabac) {
+            // The last end_of_slice_flag ended the code, its stop bit and
+            // the alignment with it.
+            len = try enc.zeroWords(out, coder.engine.at);
+        } else {
+            if (skip_run > 0) writer.ue(skip_run);
+            len = writer.finish();
             if (writer.overflow) return error.NoRoom;
         }
-        if (skip_run > 0) writer.ue(skip_run);
-        const len = writer.finish();
-        if (writer.overflow) return error.NoRoom;
         const mbs: f64 = @floatFromInt(enc.width_mbs * enc.height_mbs);
         coded.bytes = len;
         coded.data_bits = len * 8 - header_bits;
@@ -583,14 +674,60 @@ pub const Encoder = struct {
         return .{ .made = coded, .bits = len * 8 + framing_bits, .mean_step = step_sum / mbs };
     }
 
+    /// Whether the macroblock just coded at `d`'s place is better sent as
+    /// I_PCM under CABAC: whether its bins, weighed with the contexts the
+    /// last slice of its kind ended with, take more bits than I_PCM.
+    fn pcmWorth(enc: *Encoder, d: *const mbm.Dec, intra_slice: bool) bool {
+        var estimate: cabac.Estimate = .{ .ctx = &enc.contexts[@intFromBool(!intra_slice)] };
+        CabacLayer(cabac.Estimate).macroblock(&estimate, d, &enc.mb, &enc.levels, 1, intra_slice);
+        return estimate.bits >= (384 * 8 + pcm_cabac_bits) * cabac.unit;
+    }
+
+    /// An I_PCM macroblock under CABAC: its mb_type, which ends the
+    /// arithmetic code, its samples on the byte, and the engine started
+    /// again after them.
+    fn writePcmCabac(enc: *Encoder, d: *const mbm.Dec, intra_slice: bool) Error!void {
+        const coder = &enc.coder;
+        CabacLayer(cabac.Coder).pcmType(coder, d, intra_slice);
+        const out = coder.engine.out;
+        var at = coder.engine.at;
+        if (at + 384 > out.len) return error.NoRoom;
+        for (0..3) |plane| {
+            const size: usize = if (plane == 0) 16 else 8;
+            const stride = enc.source.stride[plane];
+            const from = enc.source.planes[plane] + @as(usize, d.mb_y) * size * stride + @as(usize, d.mb_x) * size;
+            for (0..size) |row| {
+                @memcpy(out[at..][0..size], from[row * stride ..][0..size]);
+                at += size;
+            }
+        }
+        coder.engine.restart(at);
+    }
+
+    /// cabac_zero_words after a slice of `len` bytes, as many as the bound
+    /// 7.4.2.10 sets on its bins asks for - a 3 goes between each two zero
+    /// bytes, so each word counts two bytes at least; the slice's length
+    /// with them.
+    fn zeroWords(enc: *const Encoder, out: []u8, len: usize) Error!usize {
+        const mbs: u64 = @as(u64, enc.width_mbs) * enc.height_mbs;
+        // RawMbBits of 4:2:0 at 8 bits is 3072.
+        const allowed = 32 * @as(u64, len) / 3 + 3072 * mbs / 32;
+        const bins = enc.coder.engine.bins;
+        if (bins <= allowed) return len;
+        const words: usize = @intCast((bins - allowed) * 3 / 64 + 1);
+        if (len + 2 * words > out.len) return error.NoRoom;
+        @memset(out[len..][0 .. 2 * words], 0);
+        return len + 2 * words;
+    }
+
     /// The macroblock of a P slice coded: P_Skip where its prediction
     /// costs no more than the best vector's and leaves nothing to code;
     /// else intra where Intra_16x16 promises to be near the best
-    /// partitions' cost and intra.zig's coding then costs less (with the
-    /// bits of its longer mb_type); else the best partitions, which are
-    /// P_Skip after all when they leave nothing to code at its vector.
-    /// Whether it is P_Skip; an inter macroblock's motion in `out`.
-    fn codeP(coding: *const inter.Coding, lambda: u32, out: *mvpred.Out) bool {
+    /// partitions' cost and intra.zig's coding then costs less; else the
+    /// best partitions, which are P_Skip after all when they leave nothing
+    /// to code at its vector. Whether it is P_Skip; an inter macroblock's
+    /// motion in `out`.
+    fn codeP(coding: *const inter.Coding, out: *mvpred.Out) bool {
         const skip_mv = inter.skipVector(coding);
         const decision = inter.choose(coding, skip_mv);
         if (decision.skip_cost <= decision.whole.cost) {
@@ -600,8 +737,7 @@ pub const Encoder = struct {
         }
         const best = decision.best.cost;
         if (intra.estimate16(coding.shared) < best + best / 8) {
-            // Its mb_type is some four bits longer in a P slice.
-            if (intra.code(coding.shared) + lambda * 4 < best) return false;
+            if (intra.code(coding.shared) < best) return false;
         }
         inter.code(coding, &decision.best, out);
         return inter.becomeSkip(coding, &decision.best, skip_mv);
@@ -832,7 +968,7 @@ fn decodeAndCompare(enc: *Encoder, dec: *Decoder, slice_data: []const u8, uid: u
     while (dec.giveBack()) |_| {}
 }
 
-test "slices of gradients, noise and edges decoded by the decoder as they were reconstructed, NV12 and I420, I_PCM among them" {
+test "slices of gradients, noise and edges decoded by the decoder as they were reconstructed, NV12 and I420, CAVLC and CABAC, I_PCM among them" {
     var ctx: u8 = 0;
     const env: Env = .{ .ctx = &ctx, .alloc = TestMemory.alloc, .free = TestMemory.free };
     const width = 72;
@@ -846,8 +982,8 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
     const dec = Decoder.create(env) orelse return error.OutOfMemory;
     defer dec.destroy();
     var uid: u32 = 1;
-    for ([_]u8{ 0, 10, 22, 34, 51 }) |qp| {
-        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1 });
+    for ([_]Profile{ .baseline, .main }) |profile| for ([_]u8{ 0, 10, 22, 34, 51 }) |qp| {
+        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1, .profile = profile });
         defer enc.destroy();
         const out = try testing.allocator.alloc(u8, enc.mostBytes());
         defer testing.allocator.free(out);
@@ -891,5 +1027,5 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
                 if (kind == 0) try testing.expectEqual(@as(u32, 0), pcm);
             }
         }
-    }
+    };
 }

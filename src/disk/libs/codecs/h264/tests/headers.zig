@@ -2,14 +2,15 @@
 //! A STAND-IN, for the encoder's tests only: H.264's headers written as
 //! the encoder's stream needs them, until videoparse.library writes them
 //! (its calls replace this file). The sequence and picture parameter
-//! sets (7.3.2.1, 7.3.2.2) and the slice header (7.3.3) of the one kind
-//! of stream the encoder makes - frames without a VUI, CAVLC, one slice
-//! a picture, an IDR picture's I slice or a P slice of one reference
-//! picture without list modifications and with the sliding window's
-//! marking, the order counts of type 2, no deblocking control - from the
-//! `H264Sps`, `H264Pps` and `H264SliceHeader` it says it with; and each
-//! RBSP as a NAL unit in Annex B form, its emulation prevention bytes put
-//! in (7.4.1).
+//! sets (7.3.2.1, 7.3.2.2) and the slice header (7.3.3) of the kinds of
+//! stream the encoder makes - Constrained Baseline, Main or High, frames
+//! without a VUI, CAVLC or CABAC, the 8x8 transform or not, flat scaling
+//! lists, slices of an IDR picture's I slices or P slices of one
+//! reference picture without list modifications and with the sliding
+//! window's marking, the order counts of type 2, no deblocking control -
+//! from the `H264Sps`, `H264Pps` and `H264SliceHeader` it says them
+//! with; and each RBSP as a NAL unit in Annex B form, its emulation
+//! prevention bytes put in (7.4.1).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -17,15 +18,24 @@ const h264 = @import("h264core");
 const syntax = sdk.videoparse.h264;
 const Writer = h264.Writer;
 
-/// seq_parameter_set_rbsp() of a profile without chroma_format_idc and
-/// its kin: Baseline, Main, Extended.
+/// seq_parameter_set_rbsp() of Baseline, Main, Extended or High; High's
+/// without scaling matrices.
 pub fn sequence(writer: *Writer, sps: *const syntax.H264Sps) void {
-    std.debug.assert(sps.profile_idc == 66 or sps.profile_idc == 77 or sps.profile_idc == 88);
-    std.debug.assert(sps.poc_type == 2 and sps.frame_mbs_only and !sps.timing);
+    const high = sps.profile_idc == 100;
+    std.debug.assert(sps.profile_idc == 66 or sps.profile_idc == 77 or sps.profile_idc == 88 or high);
+    std.debug.assert(sps.poc_type == 2 and sps.frame_mbs_only and !sps.timing and !sps.scaling_present);
     writer.put(sps.profile_idc, 8);
     writer.put(sps.constraint_flags, 8);
     writer.put(sps.level_idc, 8);
     writer.ue(sps.sps_id);
+    if (high) {
+        writer.ue(sps.chroma_format_idc);
+        writer.ue(sps.bit_depth_luma - 8);
+        writer.ue(sps.bit_depth_chroma - 8);
+        writer.flag(sps.transform_bypass);
+        // seq_scaling_matrix_present_flag
+        writer.flag(false);
+    }
     writer.ue(sps.log2_max_frame_num - 4);
     writer.ue(sps.poc_type);
     writer.ue(sps.max_num_ref_frames);
@@ -46,10 +56,10 @@ pub fn sequence(writer: *Writer, sps: *const syntax.H264Sps) void {
     writer.flag(false);
 }
 
-/// pic_parameter_set_rbsp() of one slice group, without the High
-/// profiles' tail.
+/// pic_parameter_set_rbsp() of one slice group, the High profiles' tail
+/// when it has the 8x8 transform - without scaling matrices.
 pub fn picture(writer: *Writer, pps: *const syntax.H264Pps) void {
-    std.debug.assert(pps.num_slice_groups == 1 and !pps.transform_8x8 and !pps.scaling_present);
+    std.debug.assert(pps.num_slice_groups == 1 and !pps.scaling_present);
     writer.ue(pps.pps_id);
     writer.ue(pps.sps_id);
     writer.flag(pps.cabac);
@@ -65,13 +75,19 @@ pub fn picture(writer: *Writer, pps: *const syntax.H264Pps) void {
     writer.flag(pps.deblocking_control);
     writer.flag(pps.constrained_intra_pred);
     writer.flag(pps.redundant_pic_cnt_present);
+    if (pps.transform_8x8 or pps.chroma_qp_offset[1] != pps.chroma_qp_offset[0]) {
+        writer.flag(pps.transform_8x8);
+        // pic_scaling_matrix_present_flag
+        writer.flag(false);
+        writer.se(pps.chroma_qp_offset[1]);
+    }
 }
 
 /// slice_header() of an IDR picture's I slice or of a P slice in a
 /// stream of `sps` and `pps`.
 pub fn slice(writer: *Writer, sps: *const syntax.H264Sps, pps: *const syntax.H264Pps, header: *const syntax.H264SliceHeader) void {
     std.debug.assert((header.idr and header.kind == .i) or (!header.idr and header.kind == .p));
-    std.debug.assert(!pps.deblocking_control and !pps.cabac and !pps.weighted_pred and !pps.redundant_pic_cnt_present);
+    std.debug.assert(!pps.deblocking_control and !pps.weighted_pred and !pps.redundant_pic_cnt_present);
     std.debug.assert(header.list_op_count[0] == 0 and !header.adaptive_marking and header.nal_ref_idc != 0);
     writer.ue(header.first_mb);
     writer.ue(@as(u32, @intFromEnum(header.kind)) + (if (header.all_same) @as(u32, 5) else 0));
@@ -95,12 +111,14 @@ pub fn slice(writer: *Writer, sps: *const syntax.H264Sps, pps: *const syntax.H26
         // adaptive_ref_pic_marking_mode_flag: the sliding window.
         writer.flag(false);
     }
+    if (pps.cabac and header.kind != .i) writer.ue(header.cabac_init_idc);
     writer.se(header.qp - pps.init_qp);
 }
 
 /// A NAL unit in Annex B form: a start code, its header byte, and the
 /// RBSP with an emulation prevention byte after each two zero bytes that
-/// a byte of 3 or less follows.
+/// a byte of 3 or less follows - and after the last byte when it is zero
+/// (cabac_zero_words).
 pub fn unit(out: *std.ArrayList(u8), allocator: std.mem.Allocator, ref_idc: u8, kind: u8, rbsp: []const u8) !void {
     try out.appendSlice(allocator, &.{ 0, 0, 0, 1, ref_idc << 5 | kind });
     var zeros: u32 = 0;
@@ -112,6 +130,7 @@ pub fn unit(out: *std.ArrayList(u8), allocator: std.mem.Allocator, ref_idc: u8, 
         try out.append(allocator, byte);
         zeros = if (byte == 0) zeros + 1 else 0;
     }
+    if (zeros > 0) try out.append(allocator, 3);
 }
 
 /// The parameter sets as two NAL units.

@@ -12,7 +12,7 @@
 //! neighbours' motion and the partitions before it, through ../mvpred.zig's
 //! `Tab` - and a partition's cost is the SATD of its prediction plus
 //! lambda times the bits of its mb_type or sub_mb_type and its vector's
-//! difference. P_Skip's prediction is weighed beside them.
+//! difference (rates.zig). P_Skip's prediction is weighed beside them.
 //!
 //! **The coding** (`code`). The macroblock's types and vector differences
 //! are put into the decoder's `Mb`, its motion derived by the decoder's
@@ -106,16 +106,6 @@ fn partOf(shape: mbm.Shape, index: u32) Part {
     return .{ .x = x, .y = y, .w = mbm.partW(shape), .h = mbm.partH(shape), .shape = shape, .index = if (shape == .p8x8) 0 else index };
 }
 
-/// The bits of mb_type and of the sub_mb_types of a shape.
-fn typeBits(shape: mbm.Shape) u32 {
-    return switch (shape) {
-        .p16x16 => cost.ueBits(0),
-        .p16x8 => cost.ueBits(1),
-        .p8x16 => cost.ueBits(2),
-        .p8x8 => cost.ueBits(3) + 4 * cost.ueBits(0),
-    };
-}
-
 /// P_Skip's vector at the macroblock's place (8.4.1.1), derived by the
 /// decoder. The macroblock's `Mb` is used for it.
 pub fn skipVector(coding: *const Coding) [2]i32 {
@@ -152,6 +142,7 @@ fn searchOf(coding: *const Coding, tab: *const mvpred.Tab, part: Part) motion.Se
         .height = height,
         .predicted = tab.pred(0, 0, @intCast(part.x), @intCast(part.y), @intCast(part.w), part.shape, part.index),
         .lambda = cost.lambda[@intCast(coding.shared.qp)],
+        .rates = coding.shared.rates,
         .least = limits.least,
         .most = limits.most,
         .work = coding.search,
@@ -185,7 +176,7 @@ const Candidates = struct {
 /// the vectors `extra` gives for it; the choice.
 fn searchShape(coding: *const Coding, base: *const mvpred.Tab, shape: mbm.Shape, start: *const Candidates, extra: *const [4][2]i32) Choice {
     var tab = base.*;
-    var choice: Choice = .{ .shape = shape, .cost = cost.lambda[@intCast(coding.shared.qp)] * typeBits(shape) };
+    var choice: Choice = .{ .shape = shape, .cost = intra.weigh(cost.lambda[@intCast(coding.shared.qp)], coding.shared.rates.p_type[@intFromEnum(shape)]) };
     for (0..partCount(shape)) |index| {
         const part = partOf(shape, @intCast(index));
         const search = searchOf(coding, &tab, part);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The H.264 encoder's host tests of P pictures, each stream read by
-//! videoparse.library and decoded by the module's decoder as the encoder
-//! reconstructed it: a smooth picture moved by whole, half and quarter
+//! The H.264 encoder's host tests of P pictures, with CAVLC and with
+//! CABAC, each stream read by videoparse.library and decoded by the
+//! module's decoder as the encoder reconstructed it: a smooth picture
+//! moved by whole, half and quarter
 //! samples, whose macroblocks' vectors must be the motion; a still
 //! picture, whose P pictures come down to P_Skip alone; a cut to another
 //! picture, coded intra in a P slice, and noise at QP 0, coded I_PCM in
@@ -103,12 +104,12 @@ test "a picture moved by whole, half and quarter samples: its macroblocks' vecto
     // at a coarser QP a vector a quarter sample off can predict the
     // reference's errors better, and be chosen.
     const shifts = [_][2]i32{ .{ 8, -12 }, .{ 6, 2 }, .{ -5, 7 }, .{ 1, -3 }, .{ 36, -20 }, .{ -30, -22 } };
-    for (shifts) |shift| {
+    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| for (shifts) |shift| {
         const still = try waves(width, height, .{ 0, 0 });
         defer still.free();
         const moved = try waves(width, height, shift);
         defer moved.free();
-        var run = try Run.start(.{ .width = width, .height = height, .qp = 10 }, 2, testEnv(&ctx));
+        var run = try Run.start(.{ .width = width, .height = height, .qp = 10, .profile = profile }, 2, testEnv(&ctx));
         defer run.stop();
         const first = try run.add(&still);
         const second = try run.add(&moved);
@@ -128,7 +129,7 @@ test "a picture moved by whole, half and quarter samples: its macroblocks' vecto
             }
         }
         try run.check(rig.vpb, width, height);
-    }
+    };
 }
 
 test "a still picture: its P pictures come down to P_Skip alone" {
@@ -141,29 +142,45 @@ test "a still picture: its P pictures come down to P_Skip alone" {
     const still = try waves(width, height, .{ 0, 0 });
     defer still.free();
     const mbs = (width / 16) * (height / 16);
-    var run = try Run.start(.{ .width = width, .height = height, .qp = 26 }, 4, testEnv(&ctx));
+    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+        try stillPictures(rig.vpb, &still, profile, mbs, testEnv(&ctx));
+    }
+}
+
+fn stillPictures(vpb: *VideoParseBase, still: *const Frame, profile: h264.EncoderProfile, mbs: u32, env: h264.Env) !void {
+    const width = still.width;
+    const height = still.height;
+    var run = try Run.start(.{ .width = width, .height = height, .qp = 26, .profile = profile }, 5, env);
     defer run.stop();
-    const first = try run.add(&still);
+    const first = try run.add(still);
     // The first P picture mends a little of what the IDR picture's
     // quantiser and deblocking filter did - most of it is P_Skip, and it
-    // takes a few bytes - and the reference then stays: P_Skip alone.
-    const mending = try run.add(&still);
+    // takes a few bytes - and within three more the reference stays:
+    // P_Skip alone.
+    const mending = try run.add(still);
     try testing.expectEqual(h264.EncoderKind.p, mending.kind);
     try testing.expect(mending.skipped * 2 > mbs);
     try testing.expect(mending.bytes * 20 < first.bytes);
     var all_skipped = false;
-    for (0..2) |_| {
-        const made = try run.add(&still);
+    for (0..3) |_| {
+        const made = try run.add(still);
         try testing.expectEqual(h264.EncoderKind.p, made.kind);
         if (made.skipped == mbs) {
             all_skipped = true;
-            // One mb_skip_run of 24, nine bits, and the trailing bits:
-            // the stop bit and up to seven to the byte.
-            try testing.expect(made.data_bits <= 9 + 8);
+            if (profile == .baseline) {
+                // One mb_skip_run of 24, nine bits, and the trailing bits:
+                // the stop bit and up to seven to the byte.
+                try testing.expect(made.data_bits <= 9 + 8);
+            } else {
+                // The alignment's ones before the code; 24 skip flags
+                // growing likelier and 24 end_of_slice_flags, sure ones
+                // but the last, whose flush ends the code.
+                try testing.expect(made.data_bits <= 7 + 24 + 10 + 8);
+            }
         }
     }
     try testing.expect(all_skipped);
-    try run.check(rig.vpb, width, height);
+    try run.check(vpb, width, height);
 }
 
 test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in one" {
@@ -178,13 +195,15 @@ test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in o
         defer before.free();
         const after = try encode.madeUp(.edges, width, height, 2);
         defer after.free();
-        var run = try Run.start(.{ .width = width, .height = height, .qp = 28 }, 2, testEnv(&ctx));
-        defer run.stop();
-        _ = try run.add(&before);
-        const made = try run.add(&after);
-        try testing.expectEqual(h264.EncoderKind.p, made.kind);
-        try testing.expect(made.intra * 2 > (width / 16) * (height / 16));
-        try run.check(rig.vpb, width, height);
+        for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+            var run = try Run.start(.{ .width = width, .height = height, .qp = 28, .profile = profile }, 2, testEnv(&ctx));
+            defer run.stop();
+            _ = try run.add(&before);
+            const made = try run.add(&after);
+            try testing.expectEqual(h264.EncoderKind.p, made.kind);
+            try testing.expect(made.intra * 2 > (width / 16) * (height / 16));
+            try run.check(rig.vpb, width, height);
+        }
     }
     {
         const width = 48;
@@ -193,19 +212,21 @@ test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in o
         defer first.free();
         const second = try encode.madeUp(.noise, width, height, 4);
         defer second.free();
-        var run = try Run.start(.{ .width = width, .height = height, .qp = 0 }, 2, testEnv(&ctx));
-        defer run.stop();
-        _ = try run.add(&first);
-        const made = try run.add(&second);
-        try testing.expectEqual(h264.EncoderKind.p, made.kind);
-        var pcm: u32 = 0;
-        for (run.enc.infos) |info| pcm += @intFromBool(info.flags & h264.F_PCM != 0);
-        try testing.expect(pcm > 0);
-        try run.check(rig.vpb, width, height);
+        for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+            var run = try Run.start(.{ .width = width, .height = height, .qp = 0, .profile = profile }, 2, testEnv(&ctx));
+            defer run.stop();
+            _ = try run.add(&first);
+            const made = try run.add(&second);
+            try testing.expectEqual(h264.EncoderKind.p, made.kind);
+            var pcm: u32 = 0;
+            for (run.enc.infos) |info| pcm += @intFromBool(info.flags & h264.F_PCM != 0);
+            try testing.expect(pcm > 0);
+            try run.check(rig.vpb, width, height);
+        }
     }
 }
 
-test "rows.h264's pictures as P pictures: a fraction of IDR pictures' bits at the same QP, fewer bits and a better PSNR than six QPs coarser" {
+test "rows.h264's pictures as P pictures: a fraction of IDR pictures' bits at the same QP, fewer bits and a better PSNR than six QPs coarser; fewer still with CABAC" {
     var rig: clip.Rig = .{};
     try rig.up();
     defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
@@ -225,6 +246,10 @@ test "rows.h264's pictures as P pictures: a fraction of IDR pictures' bits at th
         defer coarser.free();
         try testing.expect(with_p.slice_bits < coarser.slice_bits);
         try testing.expect(with_p.mean_psnr_luma > coarser.mean_psnr_luma);
+        var with_cabac = try encode.codeWith(&real, .{ .width = 128, .height = 128, .qp = qp, .profile = .main });
+        defer with_cabac.free();
+        try encode.decodeAll(rig.vpb, &with_cabac, 128, 128);
+        try testing.expect(with_cabac.slice_bits < with_p.slice_bits);
         if (test_options.h264_dump.len > 0) {
             for ([_]struct { name: []const u8, coded: *const encode.Coded }{ .{ .name = "p", .coded = &with_p }, .{ .name = "i", .coded = &all_i } }) |kind| {
                 const name = try std.fmt.allocPrint(allocator, "rows-{s}-qp{d}", .{ kind.name, qp });

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The H.264 encoder's host tests on whole pictures: gradients, noise,
 //! edges and pictures of `rows.h264` coded as IDR pictures at QP 22, 28
-//! and 34 into an Annex B stream - its headers by the stand-in writer
+//! and 34, with CAVLC and with CABAC, into an Annex B stream - its
+//! headers by the stand-in writer
 //! (headers.zig) - which videoparse.library reads and the module's
 //! decoder decodes. Each picture decoded is the encoder's reconstruction
 //! byte for byte; at QP 22 its PSNR is 40 dB or more, but for two kinds
@@ -219,9 +220,10 @@ pub const Coded = struct {
     }
 };
 
-/// `sources`, of one size, coded at `qp` as one stream of IDR pictures.
-fn codeAll(sources: []const Frame, qp: u8) !Coded {
-    return codeWith(sources, .{ .width = sources[0].width, .height = sources[0].height, .qp = qp, .gop = 1 });
+/// `sources`, of one size, coded at `qp` as one stream of IDR pictures
+/// of `profile`.
+fn codeAll(sources: []const Frame, qp: u8, profile: h264.EncoderProfile) !Coded {
+    return codeWith(sources, .{ .width = sources[0].width, .height = sources[0].height, .qp = qp, .gop = 1, .profile = profile });
 }
 
 /// `sources`, of `options`' size, coded with `options` as one stream.
@@ -280,13 +282,14 @@ const Case = struct {
     least: f64,
 };
 
-/// `case` coded at QP 22, 28 and 34, each stream decoded as it was
-/// reconstructed; the PSNR at QP 22 at least `case.least`, and fewer bits
-/// the coarser the QP. A line of the table for each QP in `table`.
-fn check(vpb: *VideoParseBase, case: *const Case, table: *std.ArrayList(u8)) !void {
+/// `case` coded at QP 22, 28 and 34 in `profile`, each stream decoded as
+/// it was reconstructed; the PSNR at QP 22 at least `case.least`, and
+/// fewer bits the coarser the QP. A line of the table for each QP in
+/// `table`.
+fn check(vpb: *VideoParseBase, case: *const Case, profile: h264.EncoderProfile, table: *std.ArrayList(u8)) !void {
     var last_bits: usize = std.math.maxInt(usize);
     for ([_]u8{ 22, 28, 34 }) |qp| {
-        var coded = try codeAll(case.frames, qp);
+        var coded = try codeAll(case.frames, qp, profile);
         defer coded.free();
         try decodeAll(vpb, &coded, case.frames[0].width, case.frames[0].height);
         if (qp == 22) {
@@ -296,7 +299,7 @@ fn check(vpb: *VideoParseBase, case: *const Case, table: *std.ArrayList(u8)) !vo
         try testing.expect(coded.slice_bits < last_bits);
         last_bits = coded.slice_bits;
         if (test_options.h264_dump.len > 0) {
-            const name = try std.fmt.allocPrint(allocator, "{s}-qp{d}", .{ case.name, qp });
+            const name = try std.fmt.allocPrint(allocator, "{s}-{s}-qp{d}", .{ case.name, @tagName(profile), qp });
             defer allocator.free(name);
             try dump(name, &coded, table);
         }
@@ -383,6 +386,8 @@ test "I pictures coded, read by videoparse.library and decoded as the encoder re
     };
     var table: std.ArrayList(u8) = .empty;
     defer table.deinit(allocator);
-    for (&cases) |*case| try check(vpb, case, &table);
+    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+        for (&cases) |*case| try check(vpb, case, profile, &table);
+    }
     if (test_options.h264_dump.len > 0) try dumpTable("table.txt", table.items);
 }

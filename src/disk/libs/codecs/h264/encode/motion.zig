@@ -24,6 +24,7 @@
 
 const inter = @import("../inter.zig");
 const cost = @import("cost.zig");
+const Rates = @import("rates.zig").Rates;
 
 /// A reference picture's plane as the search reads it.
 pub const Plane = inter.Plane(u8);
@@ -56,6 +57,8 @@ pub const Search = struct {
     /// The predicted vector, in quarter samples.
     predicted: [2]i32,
     lambda: u32,
+    /// What a vector's difference costs.
+    rates: *const Rates,
     /// The vectors allowed, in quarter samples, both ends included.
     least: [2]i32,
     most: [2]i32,
@@ -168,7 +171,7 @@ fn whole(search: *const Search, mv: [2]i32) [2]i32 {
 }
 
 fn mvCost(search: *const Search, mv: [2]i32) u32 {
-    return search.lambda * cost.mvdBits(mv, search.predicted);
+    return (search.lambda * search.rates.mvdBits(.{ mv[0] - search.predicted[0], mv[1] - search.predicted[1] })) >> 4;
 }
 
 /// The samples of the block at whole sample (x, y): in place, or
@@ -232,6 +235,7 @@ test "a block moved by whole, half and quarter samples is found where the interp
     texture(&reference, width, height, 0, 0);
     const plane: Plane = .{ .data = &reference, .stride = width, .width = width, .height = height };
     var work: Work = .{};
+    const rates = Rates.cavlc(false);
     // Each source is the decoder's own prediction at a vector: the search
     // must come back to it, from a predicted vector elsewhere.
     for ([_][2]i32{ .{ 0, 0 }, .{ 12, -8 }, .{ 6, 2 }, .{ -5, 7 }, .{ 25, 19 }, .{ -30, -3 } }) |truth| {
@@ -249,6 +253,7 @@ test "a block moved by whole, half and quarter samples is found where the interp
             .height = 16,
             .predicted = .{ 0, 0 },
             .lambda = cost.lambda[20],
+            .rates = &rates,
             .least = limits.least,
             .most = limits.most,
             .work = &work,

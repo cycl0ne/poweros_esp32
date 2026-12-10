@@ -3,7 +3,8 @@
 //! `rows.h264`'s pictures - forward, back and forward again - each
 //! stream read by videoparse.library and decoded by the module's decoder
 //! as the encoder reconstructed it: an average bit rate met within 5%
-//! with the buffer neither dry nor full; and a buffer of a few pictures,
+//! with the buffer neither dry nor full, with CAVLC and with CABAC; and a
+//! buffer of a few pictures,
 //! the QP moved from row to row, which never runs dry.
 
 const std = @import("std");
@@ -52,17 +53,19 @@ test "an average bit rate over ten seconds lands within 5%, the buffer neither d
     const frames = try sequence(&real, 10 * per_second);
     defer allocator.free(frames);
     const bit_rate = 120_000;
-    var coded = try encode.codeWith(frames, .{ .width = width, .height = height, .gop = 50, .rate_control = .average, .bit_rate = bit_rate });
-    defer coded.free();
-    try encode.decodeAll(rig.vpb, &coded, width, height);
-    const rate = @as(f64, @floatFromInt(streamBits(&coded))) / 10;
-    try testing.expect(@abs(rate - bit_rate) < 0.05 * bit_rate);
-    // A second's buffer, the bit rate's.
-    try testing.expect(coded.buffer_range[0] >= 0);
-    try testing.expect(coded.buffer_range[1] <= bit_rate);
-    var kinds: [2]u32 = .{ 0, 0 };
-    for (coded.pictures) |picture| kinds[@intFromEnum(picture.kind)] += 1;
-    try testing.expectEqual([2]u32{ 5, 245 }, kinds);
+    for ([_]h264.EncoderProfile{ .baseline, .main }) |profile| {
+        var coded = try encode.codeWith(frames, .{ .width = width, .height = height, .gop = 50, .rate_control = .average, .bit_rate = bit_rate, .profile = profile });
+        defer coded.free();
+        try encode.decodeAll(rig.vpb, &coded, width, height);
+        const rate = @as(f64, @floatFromInt(streamBits(&coded))) / 10;
+        try testing.expect(@abs(rate - bit_rate) < 0.05 * bit_rate);
+        // A second's buffer, the bit rate's.
+        try testing.expect(coded.buffer_range[0] >= 0);
+        try testing.expect(coded.buffer_range[1] <= bit_rate);
+        var kinds: [2]u32 = .{ 0, 0 };
+        for (coded.pictures) |picture| kinds[@intFromEnum(picture.kind)] += 1;
+        try testing.expectEqual([2]u32{ 5, 245 }, kinds);
+    }
 }
 
 test "a buffer of a few pictures, the QP moved row by row: decoded as reconstructed, never dry" {

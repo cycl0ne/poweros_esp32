@@ -44,6 +44,7 @@ const transform = @import("../transform.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
 const quant = @import("quant.zig");
 const cost = @import("cost.zig");
+const Rates = @import("rates.zig").Rates;
 
 /// The decoder's sample access and edges, of 8-bit samples.
 const Samples = recon.Recon(u8);
@@ -54,6 +55,9 @@ pub const Levels = struct {
     /// Each luma 4x4 block's, by raster block: sixteen for Intra_4x4, the
     /// fifteen AC for Intra_16x16.
     luma: [16][16]i32 = undefined,
+    /// Each 8x8 block's sixty-four, by 8x8 block, when the macroblock
+    /// has 8x8 transforms.
+    luma8: [4][64]i32 = undefined,
     /// Intra_16x16's DCs.
     dc: [16]i32 = undefined,
     /// Cb's and Cr's DCs, by block row * 2 + column.
@@ -92,7 +96,14 @@ pub const Coding = struct {
     work: *Work,
     /// QPY of the macroblock.
     qp: i32,
+    /// What the syntax of a choice costs in the slice.
+    rates: *const Rates,
 };
+
+/// Lambda times a cost of rates.zig's, in cost.zig's sixteenths.
+pub inline fn weigh(lambda: u32, rate: u32) u32 {
+    return (lambda * rate) >> 4;
+}
 
 /// The macroblock at `coding.dec`'s place coded and reconstructed; the
 /// cost of its luma prediction as chosen, in cost.zig's sixteenths.
@@ -118,7 +129,7 @@ pub fn code(coding: *const Coding) u32 {
         if (!allowed16(mode, &edge)) continue;
         const pred = &coding.work.pred16[mode];
         prediction.predictBlock(u8, 16, 16, pred, 16, mode, &edge, false, 1, 8);
-        const value = cost.satd(source, stride, pred, 16, 16, 16) * 16 + lambda * cost.ueBits(1 + mode);
+        const value = cost.satd(source, stride, pred, 16, 16, 16) * 16 + weigh(lambda, coding.rates.i16_type[mode]);
         if (value < cost16) {
             cost16 = value;
             mode16 = mode;
@@ -143,9 +154,9 @@ pub fn code(coding: *const Coding) u32 {
 }
 
 /// The cost of the best Intra_16x16 prediction of the macroblock at
-/// `coding.dec`'s place, in cost.zig's sixteenths, its mb_type's bits in
-/// a P slice included: what tells a P picture whether intra coding is
-/// worth trying. Nothing is coded.
+/// `coding.dec`'s place, in cost.zig's sixteenths, its mb_type's bits
+/// included: what tells a P picture whether intra coding is worth
+/// trying. Nothing is coded.
 pub fn estimate16(coding: *const Coding) u32 {
     const d = coding.dec;
     const m = coding.mb;
@@ -164,7 +175,7 @@ pub fn estimate16(coding: *const Coding) u32 {
         if (!allowed16(mode, &edge)) continue;
         const pred = &coding.work.pred16[mode];
         prediction.predictBlock(u8, 16, 16, pred, 16, mode, &edge, false, 1, 8);
-        best = @min(best, cost.satd(source, stride, pred, 16, 16, 16) * 16 + lambda * cost.ueBits(6 + mode));
+        best = @min(best, cost.satd(source, stride, pred, 16, 16, 16) * 16 + weigh(lambda, coding.rates.i16_type[mode]));
     }
     return best;
 }
@@ -248,7 +259,7 @@ fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
     const quantiser = quant.Quant.intra(coding.qp);
     const scale = &coding.scales.s4[mbm.list4(d, m, 0)][@intCast(@mod(coding.qp, 6))];
     // mb_type, and a guess at coded_block_pattern.
-    var total: u32 = lambda * 4;
+    var total: u32 = weigh(lambda, coding.rates.nxn_type);
     for (0..16) |block| {
         const raster = common.blk_raster[block];
         const bx: u32 = raster & 3;
@@ -264,7 +275,7 @@ fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
             if (!allowed4(mode, &edge)) continue;
             const pred = &coding.work.pred4[mode];
             prediction.predictNxN(u8, 4, pred, 4, mode, &edge, 8);
-            const value = cost.satd4(block_source, stride, pred, 4) * 16 + lambda * @as(u32, if (mode == predicted) 1 else 4);
+            const value = cost.satd4(block_source, stride, pred, 4) * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
             if (value < best_cost) {
                 best_cost = value;
                 best = mode;
@@ -367,7 +378,7 @@ fn chroma(coding: *const Coding, lambda: u32) u8 {
             else => edge.has_top and edge.has_left and edge.has_corner,
         };
         if (!allowed) continue;
-        var value: u32 = lambda * cost.ueBits(mode);
+        var value: u32 = weigh(lambda, coding.rates.chroma_mode[mode]);
         for (0..2) |plane| {
             const pred = &coding.work.pred8[mode][plane];
             prediction.predictBlock(u8, 8, 8, pred, 8, chroma_as_luma[mode], &edges[plane], true, 1, 8);
