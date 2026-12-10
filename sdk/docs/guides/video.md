@@ -25,8 +25,8 @@ shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 This guide is opening a film, its pictures, showing them on a video
 layer, its sound, keeping them together, moving in it, its tracks and
 subtitles, what decodes what, writing a film's packets, encoding a
-film, writing a codec module, reading a stream for a decoder, and
-writing a stream's headers.
+film, writing a codec module, reading a stream for a decoder, writing a
+stream's headers, and encoding on the chip.
 
 ## Opening a film
 
@@ -701,6 +701,81 @@ A stream another encoder made reads back the same through them, except
 for what the structures do not keep: HRD parameters are dropped, and a
 set predicted from another, a field said where it had its default, a
 frame size taken from a reference, come back said the writers' way.
+
+## Encoding on the chip
+
+video.resource drives the chip's encoder as it drives its decoder
+(1.14): pictures fed one at a time, their packets handed out in the
+same order. `VideoEncCodecs` says which codecs the chip encodes - a
+`VDCODEC_*` bit each, none on a machine whose chip has no encoder - and,
+for one of them, what its encoder takes (`VideoEncLimits`): the least
+and the most size, the size it rounds a picture up to, the picture
+formats (`1 << VEFMT_*`).
+
+```zig
+const vb: *video.VideoBase = @ptrCast(sys.OpenResource(video.VIDEONAME) orelse return);
+const params: video.VideoEncParams = .{
+    .width = 1920, .height = 1080, .rate_num = 30,
+    .rate_control = video.VERC_ABR, .bit_rate = 8_000_000,
+};
+var err: u32 = 0;
+const enc = vb.OpenVideoEncoder(&params, &err) orelse return; // err: why
+defer vb.CloseVideoEncoder(enc);
+var info: video.VideoEncInfo = .{};
+_ = vb.GetVideoEncoderInfo(enc, &info);
+// ... the SPS and PPS written from `info` into `units`
+var packet: video.VideoEncPacket = .{};
+for (pictures) |*picture| {
+    while (vb.FeedVideoEncoder(enc, picture) == video.VDERR_FULL) take(vb, enc, &packet);
+    take(vb, enc, &packet);
+}
+vb.FlushVideoEncoder(enc);
+while (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+    write(packet.data.?[0..packet.length]);
+    vb.ReleaseVideoPacket(enc, &packet);
+}
+```
+
+`OpenVideoEncoder` takes the codec, the size, the frame rate, the
+pictures' format (`VEFMT_NV12`, `VEFMT_I420`, `VEFMT_BGRA32`, ...), the
+way bits are spent - a quantiser for each kind of picture (`VERC_CQP`),
+an average bit rate (`VERC_ABR`) or a constant one (`VERC_CBR`) - the
+pictures from one key picture to the next (`gop`, two seconds' worth
+without it), the profile and level wished for and the preset, from
+speed to quality. Parameters the chip does not take are refused with
+`VDERR_UNSUPPORTED`, a chip that would not wake or whose firmware's
+encoder is too old with `VDERR_NO_ENGINE`.
+
+`GetVideoEncoderInfo` says what the encoder codes to: the profile and
+level, the size coded - a multiple of the chip's block - whether the
+chip writes the headers itself (`VEINFO_OWN_HEADERS`) and, where it
+does not, what the headers must say: CABAC or not, the PPS's initial
+quantiser and chroma offset, the deblocking. A stream's headers say
+exactly that, or a decoder reads it wrong.
+
+**A picture** (`VideoEncPicture`) is its planes and their pitches, its
+time - which comes back with its packet - and its kind: a key picture,
+not one, or as the GOP falls (`VEPIC_*`). Where the chip does not write
+the headers, the caller writes them with videoparse.library: `slice`
+holds the slice's NAL unit up to its data - the unit's header, then
+`WriteH264Slice`'s bits in the same `VideoBits`, with its marks - and
+the chip fills in the two fields it settles itself (first_mb_in_slice
+and slice_qp_delta), adds emulation prevention and the start code, and
+codes the data after them. `units` are whole NAL units in Annex B form
+- the parameter sets for a key picture, an access unit delimiter - put
+in front of the picture's slice in its packet. Everything a picture
+points at is copied: `FeedVideoEncoder` answers `VDERR_FULL` when the
+chip holds as many pictures as it takes, and a packet received makes
+room.
+
+**A packet** (`VideoEncPacket`) is the picture's units in Annex B form,
+ready for a `.h264` file or, through `WriteVideoConfig` and
+media.library, an MP4: `coded` of its `length` bytes are the chip's,
+`VEPKT_KEY` marks a key picture, `number` counts the pictures fed. It is
+lent until `ReleaseVideoPacket`. `ReceiveVideoPacket` answers
+`VDERR_NEED_DATA` while the chip is still at the next picture, so that
+feeding and receiving in turn keeps the chip busy; after
+`FlushVideoEncoder` it waits for every picture instead.
 
 ## From the shell
 

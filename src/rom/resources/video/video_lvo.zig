@@ -19,6 +19,14 @@ const DecodeVideoFrame = @import("decoder/decodevideoframe.zig").DecodeVideoFram
 const ReleaseVideoFrame = @import("decoder/releasevideoframe.zig").ReleaseVideoFrame;
 const GetVideoDecoderInfo = @import("decoder/getvideodecoderinfo.zig").GetVideoDecoderInfo;
 const FlushVideoDecoder = @import("decoder/flushvideodecoder.zig").FlushVideoDecoder;
+const VideoEncCodecs = @import("encoder/videoenccodecs.zig").VideoEncCodecs;
+const OpenVideoEncoder = @import("encoder/openvideoencoder.zig").OpenVideoEncoder;
+const CloseVideoEncoder = @import("encoder/closevideoencoder.zig").CloseVideoEncoder;
+const FeedVideoEncoder = @import("encoder/feedvideoencoder.zig").FeedVideoEncoder;
+const ReceiveVideoPacket = @import("encoder/receivevideopacket.zig").ReceiveVideoPacket;
+const ReleaseVideoPacket = @import("encoder/releasevideopacket.zig").ReleaseVideoPacket;
+const GetVideoEncoderInfo = @import("encoder/getvideoencoderinfo.zig").GetVideoEncoderInfo;
+const FlushVideoEncoder = @import("encoder/flushvideoencoder.zig").FlushVideoEncoder;
 
 /// video.resource's interface, as the SDK generates it from
 /// sdk/fd/video_lib.fd.
@@ -51,6 +59,14 @@ const contract_files = [_][]const u8{
     @embedFile("decoder/releasevideoframe.zig"),
     @embedFile("decoder/getvideodecoderinfo.zig"),
     @embedFile("decoder/flushvideodecoder.zig"),
+    @embedFile("encoder/videoenccodecs.zig"),
+    @embedFile("encoder/openvideoencoder.zig"),
+    @embedFile("encoder/closevideoencoder.zig"),
+    @embedFile("encoder/feedvideoencoder.zig"),
+    @embedFile("encoder/receivevideopacket.zig"),
+    @embedFile("encoder/releasevideopacket.zig"),
+    @embedFile("encoder/getvideoencoderinfo.zig"),
+    @embedFile("encoder/flushvideoencoder.zig"),
 };
 
 fn lvoVideoDecCodecs(vb: *VideoBase) callconv(.c) u32 {
@@ -77,6 +93,30 @@ fn lvoGetVideoDecoderInfo(vb: *VideoBase, decoder: *types.VideoDecoder, info: *t
 fn lvoFlushVideoDecoder(vb: *VideoBase, decoder: *types.VideoDecoder) callconv(.c) void {
     FlushVideoDecoder(vb, decoder);
 }
+fn lvoVideoEncCodecs(vb: *VideoBase, codec: u32, limits: ?*types.VideoEncLimits) callconv(.c) u32 {
+    return VideoEncCodecs(vb, codec, limits);
+}
+fn lvoOpenVideoEncoder(vb: *VideoBase, params: *const types.VideoEncParams, err: ?*u32) callconv(.c) ?*types.VideoEncoder {
+    return OpenVideoEncoder(vb, params, err);
+}
+fn lvoCloseVideoEncoder(vb: *VideoBase, encoder: ?*types.VideoEncoder) callconv(.c) void {
+    CloseVideoEncoder(vb, encoder);
+}
+fn lvoFeedVideoEncoder(vb: *VideoBase, encoder: *types.VideoEncoder, picture: *const types.VideoEncPicture) callconv(.c) u32 {
+    return FeedVideoEncoder(vb, encoder, picture);
+}
+fn lvoReceiveVideoPacket(vb: *VideoBase, encoder: *types.VideoEncoder, packet: *types.VideoEncPacket) callconv(.c) u32 {
+    return ReceiveVideoPacket(vb, encoder, packet);
+}
+fn lvoReleaseVideoPacket(vb: *VideoBase, encoder: *types.VideoEncoder, packet: *types.VideoEncPacket) callconv(.c) void {
+    ReleaseVideoPacket(vb, encoder, packet);
+}
+fn lvoGetVideoEncoderInfo(vb: *VideoBase, encoder: *types.VideoEncoder, info: *types.VideoEncInfo) callconv(.c) u32 {
+    return GetVideoEncoderInfo(vb, encoder, info);
+}
+fn lvoFlushVideoEncoder(vb: *VideoBase, encoder: *types.VideoEncoder) callconv(.c) void {
+    FlushVideoEncoder(vb, encoder);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -89,6 +129,14 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoReleaseVideoFrame),
     vec(lvoGetVideoDecoderInfo),
     vec(lvoFlushVideoDecoder),
+    vec(lvoVideoEncCodecs),
+    vec(lvoOpenVideoEncoder),
+    vec(lvoCloseVideoEncoder),
+    vec(lvoFeedVideoEncoder),
+    vec(lvoReceiveVideoPacket),
+    vec(lvoReleaseVideoPacket),
+    vec(lvoGetVideoEncoderInfo),
+    vec(lvoFlushVideoEncoder),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

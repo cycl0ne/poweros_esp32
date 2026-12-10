@@ -18,7 +18,9 @@
 //!
 //! On a chip or board without the decoder (the host the tests run on) the
 //! resource is made all the same, without it: VideoDecCodecs answers 0,
-//! OpenVideoDecoder VDERR_NO_ENGINE.
+//! OpenVideoDecoder VDERR_NO_ENGINE. The encoder is whatever backend
+//! `encoder/_encoder.zig` chooses for the chip; a chip without one has
+//! VideoEncCodecs answer 0 and OpenVideoEncoder VDERR_UNSUPPORTED.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -37,7 +39,7 @@ const bcm2711 = @import("codec/_bcm2711.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = types.VIDEONAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 13;
+pub const RESOURCE_REVISION = 14;
 const BUILD_DATE = "10.12.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++

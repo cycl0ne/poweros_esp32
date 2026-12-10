@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! video.resource: the chip's video decoder - the JH7110's WAVE511 on
-//! the VisionFive 2, an AMD graphics device's on x86-64 (video block
-//! 4.0.2, the Radeon 780M's), and the BCM2711's H.265 block and its
-//! VideoCore firmware's H.264 decoder on the Compute Module 4. A machine
-//! without one has no video.resource.
+//! video.resource: the chip's video block, decoding and encoding - the
+//! JH7110's WAVE511 on the VisionFive 2, an AMD graphics device's on
+//! x86-64 (video block 4.0.2, the Radeon 780M's), and the BCM2711's H.265
+//! block and its VideoCore firmware's H.264 decoder on the Compute Module
+//! 4. A machine without one has no video.resource.
 //!
 //! A decoder is opened for a codec (OpenVideoDecoder), fed the stream a
 //! picture at a time (FeedVideoDecoder) and asked for its frames in the
@@ -42,10 +42,33 @@
 //! sample of 1 to 15 one lower (0 stays 0) - below video range's 16,
 //! never seen - and nothing else differs from the stream.
 //!
+//! **Encoding** (SINCE 1.14) goes the other way: an encoder is opened
+//! for a codec, a size, a frame rate and a way of spending bits
+//! (OpenVideoEncoder), fed a picture at a time (FeedVideoEncoder), and
+//! asked for its packets in the order the pictures were fed
+//! (ReceiveVideoPacket); each packet is the encoder's own buffer, lent
+//! until ReleaseVideoPacket. GetVideoEncoderInfo says what the stream's
+//! headers must say - its profile and level, the size coded, how many
+//! pictures a picture refers to - and whether the chip writes them
+//! itself. FlushVideoEncoder has every picture fed come out, for the
+//! stream's end; CloseVideoEncoder ends it. VideoEncCodecs says which
+//! codecs the chip encodes, and within which sizes.
+//!
+//! **What is fed**: a picture's planes in the format the encoder was
+//! opened for, and - where the chip does not write the headers itself
+//! (no VEINFO_OWN_HEADERS) - its slice header as bits, as
+//! videoparse.library's WriteH264Slice writes it after the NAL unit's
+//! header, with the places of the fields the chip fills in, and the
+//! parameter sets to put in front of it, as NAL units in Annex B form.
+//! **What comes out**: the picture's units in Annex B form - the
+//! parameter sets it was given, then its slice - with its time and
+//! whether it is a key picture.
+//!
 //! Get its base with OpenResource(VIDEONAME); its functions are in
 //! sdk/interface/video.zig.
 
 const utility = @import("../libs/utility/utility.zig");
+const videoparse = @import("../libs/videoparse/videoparse.zig");
 
 /// The resource's name, for OpenResource.
 pub const VIDEONAME = "video.resource";
@@ -144,6 +167,208 @@ pub const VideoDecInfo = extern struct {
     rate_num: u32 = 0,
     rate_den: u32 = 0,
     frames: u32 = 0,
+};
+
+// --- encoding (SINCE 1.14) ------------------------------------------------
+
+/// The pictures an encoder takes (VideoEncParams.format); in
+/// VideoEncLimits.formats a bit each, `1 << VEFMT_*`.
+/// Two planes: brightness, then Cb and Cr side by side at half the size
+/// each way - VDFMT_NV12's form.
+pub const VEFMT_NV12: u32 = 1;
+/// Three planes: brightness, Cb, Cr, the last two at half the size each
+/// way.
+pub const VEFMT_I420: u32 = 2;
+/// NV12's two planes with 16 bits a sample, the value in the top 10.
+pub const VEFMT_P010: u32 = 3;
+/// One plane of four bytes a pixel: blue, green, red, then a byte that
+/// is not read - rtg's `bgra32`, the screens' form on the 64-bit
+/// machines.
+pub const VEFMT_BGRA32: u32 = 4;
+/// One plane of four bytes a pixel: red, green, blue, then a byte that
+/// is not read - rtg's `rgba32`.
+pub const VEFMT_RGBA32: u32 = 5;
+
+/// How an encoder spends its bits (VideoEncParams.rate_control).
+/// Each picture at a quantiser of its own: `qp_i` for intra pictures,
+/// `qp_p` for the others, or the picture's `qp`.
+pub const VERC_CQP: u32 = 0;
+/// `bit_rate` bits a second on average, never more than `peak_rate`,
+/// within a buffer of `buffer_bits`.
+pub const VERC_ABR: u32 = 1;
+/// `bit_rate` bits a second, constant, within a buffer of `buffer_bits`.
+pub const VERC_CBR: u32 = 2;
+
+/// How much time an encoder spends on each picture
+/// (VideoEncParams.preset), from the fastest to the best.
+pub const VEPRESET_SPEED: u32 = 0;
+pub const VEPRESET_BALANCE: u32 = 1;
+pub const VEPRESET_QUALITY: u32 = 2;
+pub const VEPRESET_HIGH_QUALITY: u32 = 3;
+
+/// VideoEncParams.flags.
+/// An RGB picture is turned into samples of the full range, 0 to 255,
+/// rather than video's 16 to 235.
+pub const VEF_FULL_RANGE: u32 = 1 << 0;
+
+/// What a picture is to be (VideoEncPicture.kind).
+/// The encoder decides: by the slice header given with the picture, or
+/// - where none is given - a key picture every `gop` pictures.
+pub const VEPIC_AUTO: u32 = 0;
+/// A key picture: decoded on its own, the stream decodable from it.
+pub const VEPIC_KEY: u32 = 1;
+/// A picture that is not a key picture.
+pub const VEPIC_NOT_KEY: u32 = 2;
+
+/// VideoEncPacket.flags: its picture is a key picture.
+pub const VEPKT_KEY: u32 = 1 << 0;
+
+/// VideoEncInfo.flags.
+/// The chip writes the stream's parameter sets and slice headers itself:
+/// a picture is fed without them.
+pub const VEINFO_OWN_HEADERS: u32 = 1 << 0;
+/// The pictures are coded with CABAC: H.264's PPS says
+/// entropy_coding_mode_flag 1; without it, CAVLC.
+pub const VEINFO_CABAC: u32 = 1 << 1;
+
+/// An encoder, as OpenVideoEncoder gives it: the resource's.
+pub const VideoEncoder = opaque {};
+
+/// What a codec's encoder takes, as VideoEncCodecs says it: pictures
+/// from `least_width` x `least_height` up to `most_width` x
+/// `most_height`, coded at a size rounded up to `align_width` x
+/// `align_height` (the parameter set crops it back), in the formats
+/// `formats` has a bit for (`1 << VEFMT_*`).
+pub const VideoEncLimits = extern struct {
+    least_width: u32 = 0,
+    least_height: u32 = 0,
+    most_width: u32 = 0,
+    most_height: u32 = 0,
+    align_width: u32 = 0,
+    align_height: u32 = 0,
+    formats: u32 = 0,
+};
+
+/// What OpenVideoEncoder makes an encoder for.
+///
+/// `codec` is a VDCODEC_* bit; `width` x `height` the pictures' size,
+/// both even; `rate_num` / `rate_den` their frames a second; `format` a
+/// VEFMT_*. `rate_control` is a VERC_*: VERC_CQP codes intra pictures
+/// at `qp_i` and the others at `qp_p` (0: 22 and 24), VERC_ABR and
+/// VERC_CBR aim at `bit_rate` bits a second, VERC_ABR never above
+/// `peak_rate` (0: twice `bit_rate`), both within a buffer of
+/// `buffer_bits` (0: a second's bits). `gop` is how many pictures go
+/// from one key picture to the next where the encoder decides (0: two
+/// seconds' worth; 1: every one). `profile` and `level` are the codec's
+/// numbers wished for - H.264's profile_idc and level_idc - 0 for the
+/// encoder's choice. `preset` is a VEPRESET_*, `flags` VEF_*.
+pub const VideoEncParams = extern struct {
+    codec: u32 = VDCODEC_H264,
+    width: u32 = 0,
+    height: u32 = 0,
+    rate_num: u32 = 30,
+    rate_den: u32 = 1,
+    format: u32 = VEFMT_NV12,
+    rate_control: u32 = VERC_CQP,
+    qp_i: u32 = 0,
+    qp_p: u32 = 0,
+    bit_rate: u32 = 0,
+    peak_rate: u32 = 0,
+    buffer_bits: u32 = 0,
+    gop: u32 = 0,
+    profile: u32 = 0,
+    level: u32 = 0,
+    preset: u32 = VEPRESET_SPEED,
+    flags: u32 = 0,
+};
+
+/// What GetVideoEncoderInfo says of an encoder's stream: what its
+/// headers must say where the caller writes them.
+///
+/// `profile` and `level` are the codec's numbers the chip codes to
+/// (H.264's profile_idc and level_idc); `coded_width` x `coded_height`
+/// the size it codes at, which the sequence parameter set crops back to
+/// the pictures' size; `references` how many pictures a picture may
+/// refer to (H.264: max_num_ref_frames, and num_ref_idx_l0 active);
+/// `gop` the pictures from one key picture to the next where the
+/// encoder decides; `largest_packet` the most bytes the chip writes for
+/// a picture, the units given with it not counted; `flags` VEINFO_*.
+/// The rest is what H.264's picture parameter set and slice headers say
+/// of the coding the chip does: pic_init_qp (`init_qp`, which the chip
+/// codes slice_qp_delta against), chroma_qp_index_offset,
+/// disable_deblocking_filter_idc (`deblocking`), the deblocking offsets
+/// (twice the _div2 values, as H264SliceHeader holds them) and
+/// cabac_init_idc.
+pub const VideoEncInfo = extern struct {
+    profile: u32 = 0,
+    level: u32 = 0,
+    coded_width: u32 = 0,
+    coded_height: u32 = 0,
+    references: u32 = 0,
+    gop: u32 = 0,
+    largest_packet: u32 = 0,
+    flags: u32 = 0,
+    init_qp: i32 = 0,
+    chroma_qp_offset: i32 = 0,
+    deblocking: u32 = 0,
+    alpha_offset: i32 = 0,
+    beta_offset: i32 = 0,
+    cabac_init_idc: u32 = 0,
+};
+
+/// Where the fields of a slice header went that the chip fills in
+/// itself, as videoparse.library's writer says them: H.264's
+/// first_mb_in_slice and slice_qp_delta; H.265's, for an encoder that
+/// codes it.
+pub const VideoEncMarks = extern union {
+    h264: videoparse.h264.H264SliceMarks,
+    hevc: videoparse.hevc.HevcSliceMarks,
+};
+
+/// A picture FeedVideoEncoder takes.
+///
+/// `planes` and `pitches` are its planes in the encoder's format and the
+/// bytes from one row to the next in each: NV12 and P010 two, I420
+/// three, RGB one. `time` comes back with its packet. `kind` is a
+/// VEPIC_*; `qp`, under VERC_CQP, the quantiser for this picture alone
+/// (0: the one for its kind).
+///
+/// Where the chip does not write the headers (no VEINFO_OWN_HEADERS),
+/// `slice` holds the picture's slice NAL unit up to where its data
+/// starts, `slice_bits` bits of it, without emulation prevention: the
+/// unit's header (H.264: one byte), then the slice header as
+/// WriteH264Slice writes it after it, with `marks` as that call gave
+/// them - counted from the first bit of `slice`. `units` holds
+/// `unit_bytes` of whole NAL units, each after a start code, that go in
+/// front of the picture's slice in its packet: the parameter sets, an
+/// access unit delimiter.
+pub const VideoEncPicture = extern struct {
+    planes: [3]?[*]const u8 = .{ null, null, null },
+    pitches: [3]u32 = .{ 0, 0, 0 },
+    time: u64 align(4) = 0,
+    kind: u32 = VEPIC_AUTO,
+    qp: u32 = 0,
+    units: ?[*]const u8 = null,
+    unit_bytes: u32 = 0,
+    slice: ?[*]const u8 = null,
+    slice_bits: u32 = 0,
+    marks: VideoEncMarks = .{ .h264 = .{} },
+};
+
+/// A packet ReceiveVideoPacket handed out: `length` bytes at `data` -
+/// the picture's units in Annex B form, the units it was fed with
+/// first - `coded` of them the chip's; `flags` VEPKT_*, `time` the
+/// picture's as it was fed, `number` its place in the order pictures
+/// were fed, from 0. `private` is the resource's, for
+/// ReleaseVideoPacket.
+pub const VideoEncPacket = extern struct {
+    data: ?[*]const u8 = null,
+    length: u32 = 0,
+    coded: u32 = 0,
+    flags: u32 = 0,
+    time: u64 align(4) = 0,
+    number: u32 = 0,
+    private: u32 = 0,
 };
 
 /// The resource's base, with its functions.

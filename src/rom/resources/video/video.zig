@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! video.resource: the chip's video decoder - the JH7110's WAVE511
-//! (the VisionFive 2's), an AMD graphics device's on x86-64, or the
-//! BCM2711's H.265 block and its VideoCore firmware's H.264 (the Compute
-//! Module 4's) - a stream fed a picture at a time and its frames handed
-//! out in the order they are shown.
+//! video.resource: the chip's video block - its decoder, the JH7110's
+//! WAVE511 (the VisionFive 2's), an AMD graphics device's on x86-64, or
+//! the BCM2711's H.265 block and its VideoCore firmware's H.264 (the
+//! Compute Module 4's): a stream fed a picture at a time and its frames
+//! handed out in the order they are shown; and its encoder, pictures fed
+//! and their packets handed out in the same order.
 //!
 //! OpenVideoDecoder makes an instance on the chip, waking it and starting
 //! its firmware for the first; FeedVideoDecoder copies a picture into the
@@ -22,9 +23,17 @@
 //! firmware's decoder through vchiq.resource (`decoder/_mmal.zig`); each
 //! call hands such a decoder to its own path. Each call is a file of its
 //! own under `decoder/`. The jump table is video_lvo.zig, the ROM tag and init
-//! video_init.zig, the base video_base.zig. This file holds the
-//! names the rest of the kernel reaches the resource by, and the tests of
-//! it working as a whole - on the host, without the chip.
+//! video_init.zig, the base video_base.zig.
+//!
+//! An encoder is a session of the chip's encoder backend
+//! (`encoder/_encoder.zig` chooses it and checks its shape); each
+//! encoding call is a file of its own under `encoder/`, which takes the
+//! resource's semaphore and hands the encoder to its backend. A chip
+//! without an encoder has none: no codecs, every open refused.
+//!
+//! This file holds the names the rest of the kernel reaches the resource
+//! by, and the tests of it working as a whole - on the host, without the
+//! chip.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -54,6 +63,9 @@ const kexec = @import("../../libs/exec/exec.zig");
 const VideoDecCodecs = @import("decoder/videodeccodecs.zig").VideoDecCodecs;
 const OpenVideoDecoder = @import("decoder/openvideodecoder.zig").OpenVideoDecoder;
 const CloseVideoDecoder = @import("decoder/closevideodecoder.zig").CloseVideoDecoder;
+const VideoEncCodecs = @import("encoder/videoenccodecs.zig").VideoEncCodecs;
+const OpenVideoEncoder = @import("encoder/openvideoencoder.zig").OpenVideoEncoder;
+const CloseVideoEncoder = @import("encoder/closevideoencoder.zig").CloseVideoEncoder;
 
 test {
     _ = video_base;
@@ -66,6 +78,7 @@ test {
     _ = @import("decoder/_session.zig");
     _ = @import("decoder/_mmal.zig");
     _ = @import("decoder/_bcm2711.zig");
+    _ = @import("encoder/_encoder.zig");
     _ = @import("encoder/_mmal.zig");
 }
 
@@ -91,5 +104,27 @@ test "without the chip: no codecs, and a decoder is refused for any" {
     try testing.expectEqual(types.VDERR_NO_ENGINE, err);
     try testing.expectEqual(@as(?*types.VideoDecoder, null), OpenVideoDecoder(vb, types.VDCODEC_H265, null, null));
     CloseVideoDecoder(vb, null);
+    try tearDown(vb);
+}
+
+test "without the chip: no encoder, and an encoder is refused for any codec" {
+    const vb = try setUp();
+    defer kexec.deinit();
+
+    var limits: types.VideoEncLimits = .{ .most_width = 7 };
+    try testing.expectEqual(@as(u32, 0), VideoEncCodecs(vb, types.VDCODEC_H264, &limits));
+    try testing.expectEqual(@as(u32, 7), limits.most_width);
+    try testing.expectEqual(@as(u32, 0), VideoEncCodecs(vb, 0, null));
+    var err: u32 = 99;
+    const params: types.VideoEncParams = .{ .width = 1920, .height = 1080 };
+    try testing.expectEqual(@as(?*types.VideoEncoder, null), OpenVideoEncoder(vb, &params, &err));
+    try testing.expectEqual(types.VDERR_UNSUPPORTED, err);
+    err = 99;
+    const h265: types.VideoEncParams = .{ .codec = types.VDCODEC_H265, .width = 1280, .height = 720 };
+    try testing.expectEqual(@as(?*types.VideoEncoder, null), OpenVideoEncoder(vb, &h265, &err));
+    try testing.expectEqual(types.VDERR_UNSUPPORTED, err);
+    const two: types.VideoEncParams = .{ .codec = types.VDCODEC_H264 | types.VDCODEC_H265, .width = 64, .height = 64 };
+    try testing.expectEqual(@as(?*types.VideoEncoder, null), OpenVideoEncoder(vb, &two, null));
+    CloseVideoEncoder(vb, null);
     try tearDown(vb);
 }

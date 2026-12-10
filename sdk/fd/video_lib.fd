@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! video.resource's functions: the chip's video decoder, a stream fed
-//! a picture at a time and its frames handed out in the order they are
-//! shown (sdk/resources/video.zig). A resource: no Open or Close, its
-//! first function in the first slot. The base comes from
+//! video.resource's functions: the chip's video block - its decoder, a
+//! stream fed a picture at a time and its frames handed out in the order
+//! they are shown, and its encoder, pictures fed and their packets handed
+//! out in the same order (sdk/resources/video.zig). A resource: no Open
+//! or Close, its first function in the first slot. The base comes from
 //! OpenResource("video.resource").
 ##include resources/video as video
 ##include libs/utility/utility as utility
@@ -33,4 +34,28 @@ u32 GetVideoDecoderInfo(*video.VideoDecoder decoder, *video.VideoDecInfo info)
 /// What was fed and not yet shown dropped, for a seek; the frames handed
 /// out stay the caller's.
 void FlushVideoDecoder(*video.VideoDecoder decoder)
+/// The codecs the chip encodes, a VDCODEC_* bit each; 0 for none. With
+/// `codec` one of them, what its encoder takes into `limits`. Since 1.14;
+/// the same for each call after it.
+u32 VideoEncCodecs(u32 codec, ?*video.VideoEncLimits limits)
+/// An encoder for `params`; the first wakes the chip as a decoder's
+/// does. Null, and why in `err` (VDERR_*), when it failed. A Process.
+?*video.VideoEncoder OpenVideoEncoder(*const video.VideoEncParams params, ?*u32 err)
+/// The encoder closed once the chip is done with it, its packets with
+/// it - those handed out too.
+void CloseVideoEncoder(?*video.VideoEncoder encoder)
+/// One picture fed, with its headers where the chip does not write
+/// them: VDERR_OK, VDERR_FULL when there is no room for it yet.
+u32 FeedVideoEncoder(*video.VideoEncoder encoder, *const video.VideoEncPicture picture)
+/// The next packet, in the order the pictures were fed, into `packet`:
+/// VDERR_OK, VDERR_NEED_DATA, or why not. Waits for the chip.
+u32 ReceiveVideoPacket(*video.VideoEncoder encoder, *video.VideoEncPacket packet)
+/// A packet ReceiveVideoPacket handed out given back to the encoder.
+void ReleaseVideoPacket(*video.VideoEncoder encoder, *video.VideoEncPacket packet)
+/// What the encoder codes to, into `info`: what the stream's headers
+/// must say.
+u32 GetVideoEncoderInfo(*video.VideoEncoder encoder, *video.VideoEncInfo info)
+/// Every picture fed is to come out: ReceiveVideoPacket waits for each
+/// rather than for more pictures. For the stream's end.
+void FlushVideoEncoder(*video.VideoEncoder encoder)
 ##end

@@ -1,9 +1,10 @@
 # video.resource
 
-video.resource's functions: the chip's video decoder, a stream fed
-a picture at a time and its frames handed out in the order they are
-shown (sdk/resources/video.zig). A resource: no Open or Close, its
-first function in the first slot. The base comes from
+video.resource's functions: the chip's video block - its decoder, a
+stream fed a picture at a time and its frames handed out in the order
+they are shown, and its encoder, pictures fed and their packets handed
+out in the same order (sdk/resources/video.zig). A resource: no Open
+or Close, its first function in the first slot. The base comes from
 OpenResource("video.resource").
 
 Generated from the source by `./zig build autodoc`.
@@ -11,13 +12,21 @@ Generated from the source by `./zig build autodoc`.
 ## Index
 
 - [CloseVideoDecoder](#closevideodecoder) - Closes a decoder OpenVideoDecoder made.
+- [CloseVideoEncoder](#closevideoencoder) - Closes an encoder.
 - [DecodeVideoFrame](#decodevideoframe) - Hands out a decoder's next frame, decoding as many pictures as that takes.
 - [FeedVideoDecoder](#feedvideodecoder) - Feeds a decoder one picture of its stream.
+- [FeedVideoEncoder](#feedvideoencoder) - Feeds an encoder one picture.
 - [FlushVideoDecoder](#flushvideodecoder) - Drops what a decoder was fed and has not shown yet, for a seek.
+- [FlushVideoEncoder](#flushvideoencoder) - Has every picture fed to an encoder come out, for the stream's end.
 - [GetVideoDecoderInfo](#getvideodecoderinfo) - Says what a decoder's stream is, once its sequence is read.
+- [GetVideoEncoderInfo](#getvideoencoderinfo) - Says what an encoder codes to: what its stream's headers must say.
 - [OpenVideoDecoder](#openvideodecoder) - Opens a decoder for one of the chip's codecs.
+- [OpenVideoEncoder](#openvideoencoder) - Opens an encoder for a stream of pictures.
+- [ReceiveVideoPacket](#receivevideopacket) - Hands out an encoder's next packet.
 - [ReleaseVideoFrame](#releasevideoframe) - Gives a frame DecodeVideoFrame handed out back to the decoder.
+- [ReleaseVideoPacket](#releasevideopacket) - Gives a packet back to the encoder that handed it out.
 - [VideoDecCodecs](#videodeccodecs) - Says which codecs the chip's decoder takes.
+- [VideoEncCodecs](#videoenccodecs) - Says which codecs the chip's encoder takes, and what one of them takes.
 
 ## CloseVideoDecoder
 
@@ -75,6 +84,70 @@ None known.
 
 ```zig
 defer vb.CloseVideoDecoder(decoder);
+```
+
+## CloseVideoEncoder
+
+Closes an encoder.
+
+**SYNOPSIS**
+
+```zig
+fn CloseVideoEncoder(vb: *VideoBase, encoder: ?*VideoEncoder) void
+```
+
+**SINCE**
+
+1.14. LVO -44.
+
+**INPUTS**
+
+- `encoder` - the encoder, or null.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The chip finishes the pictures it was given, whose packets are
+dropped, and the session is ended on it; then the encoder's memory
+is given back - its packets too, those handed out and not released
+among them. A chip that does not finish, or does not answer the
+session's end, keeps the memory it was given, since it may still
+write it. A null encoder does nothing.
+
+**CONTEXT**
+
+- Waits: yes, for the chip. - Interrupts: no.
+- Locks: the resource's, around the chip. - Process: a Task will do.
+
+**OWNERSHIP**
+
+Every packet of the encoder is gone with it: none is to be read once
+the call returns.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenVideoEncoder`, `FlushVideoEncoder`
+
+**EXAMPLES**
+
+```zig
+vb.FlushVideoEncoder(enc);
+while (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+    write(&packet);
+    vb.ReleaseVideoPacket(enc, &packet);
+}
+vb.CloseVideoEncoder(enc);
 ```
 
 ## DecodeVideoFrame
@@ -258,6 +331,94 @@ while (vb.FeedVideoDecoder(decoder, unit.ptr, @intCast(unit.len), pts, 0) == vid
 }
 ```
 
+## FeedVideoEncoder
+
+Feeds an encoder one picture.
+
+**SYNOPSIS**
+
+```zig
+fn FeedVideoEncoder(vb: *VideoBase, encoder: *VideoEncoder,
+    picture: *const VideoEncPicture) u32
+```
+
+**SINCE**
+
+1.14. LVO -48.
+
+**INPUTS**
+
+- `encoder` - the encoder.
+- `picture` - the picture's planes in the encoder's format, its time
+  and kind; where the chip does not write the headers, its slice
+  header as bits with the places of the fields the chip fills in, and
+  the units to put in front of it (see VideoEncPicture).
+
+**RESULT**
+
+VDERR_OK; VDERR_FULL when every place for a picture holds one the
+chip has not finished, or whose packet was not received - a
+ReceiveVideoPacket makes room, then the picture is fed again;
+VDERR_UNSUPPORTED for a picture the encoder does not take - a plane
+missing, a pitch narrower than a row, no slice header where the chip
+wants one, a slice kind other than I or P, a slice header longer
+than the chip copies; VDERR_CORRUPT for a slice header whose marks do
+not lie inside it in order, or whose kind is not the one `kind`
+asks for, or a picture that refers to the one before where there is
+none; or the error the encoder stopped on before.
+
+**BEHAVIOR**
+
+The picture's planes are copied into memory the chip reads - an I420
+picture's two colour planes interleaved on the way, into NV12 - and
+the rows past its bottom, up to the size coded, repeat its last row.
+The units to go in front of it are copied too. The chip is handed
+the picture to encode and the call returns: ReceiveVideoPacket waits
+for it.
+
+A picture with a slice header is the kind its header says: an IDR
+unit is a key picture, which refers to nothing; otherwise an I or a P
+picture, a P picture referring to the last picture that is a
+reference (nal_ref_idc not 0). VEPIC_KEY and VEPIC_NOT_KEY are
+checked against it. Under VERC_CQP a picture's `qp` other than 0
+codes it at that quantiser, its slice header's slice_qp_delta
+written by the chip to match.
+
+**CONTEXT**
+
+- Waits: yes, for the chip to take the command. - Interrupts: no.
+- Locks: the resource's, around the chip. - Process: a Task will do.
+
+**OWNERSHIP**
+
+Everything `picture` points at is copied: the caller's again when the
+call returns.
+
+**NOTES**
+
+A stream starts with a key picture. The headers a picture's slice
+header is written against - its SPS and PPS - must say what
+GetVideoEncoderInfo says.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ReceiveVideoPacket`, `GetVideoEncoderInfo`, `FlushVideoEncoder`
+
+**EXAMPLES**
+
+```zig
+while (vb.FeedVideoEncoder(enc, &picture) == video.VDERR_FULL) {
+    if (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+        write(&packet);
+        vb.ReleaseVideoPacket(enc, &packet);
+    }
+}
+```
+
 ## FlushVideoDecoder
 
 Drops what a decoder was fed and has not shown yet, for a seek.
@@ -314,6 +475,67 @@ None known.
 ```zig
 vb.FlushVideoDecoder(decoder);
 feedFrom(keyFrameBefore(target));
+```
+
+## FlushVideoEncoder
+
+Has every picture fed to an encoder come out, for the stream's end.
+
+**SYNOPSIS**
+
+```zig
+fn FlushVideoEncoder(vb: *VideoBase, encoder: *VideoEncoder) void
+```
+
+**SINCE**
+
+1.14. LVO -64.
+
+**INPUTS**
+
+- `encoder` - the encoder.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+From here on ReceiveVideoPacket waits for the chip to finish each
+picture fed, rather than answering VDERR_NEED_DATA while it is at
+one, until every one has come out - then it answers VDERR_NEED_DATA.
+The next FeedVideoEncoder goes on with the stream as before: nothing
+is dropped, and the stream's references are kept.
+
+**CONTEXT**
+
+- Waits: no. - Interrupts: no.
+- Locks: the resource's. - Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ReceiveVideoPacket`, `CloseVideoEncoder`
+
+**EXAMPLES**
+
+```zig
+vb.FlushVideoEncoder(enc);
+while (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+    write(&packet);
+    vb.ReleaseVideoPacket(enc, &packet);
+}
 ```
 
 ## GetVideoDecoderInfo
@@ -380,6 +602,72 @@ None known.
 ```zig
 var info: video.VideoDecInfo = .{};
 if (vb.GetVideoDecoderInfo(decoder, &info) == video.VDERR_OK) open(info.width, info.height);
+```
+
+## GetVideoEncoderInfo
+
+Says what an encoder codes to: what its stream's headers must say.
+
+**SYNOPSIS**
+
+```zig
+fn GetVideoEncoderInfo(vb: *VideoBase, encoder: *VideoEncoder,
+    info: *VideoEncInfo) u32
+```
+
+**SINCE**
+
+1.14. LVO -60.
+
+**INPUTS**
+
+- `encoder` - the encoder.
+- `info` - filled in.
+
+**RESULT**
+
+VDERR_OK, with `info` filled in (see VideoEncInfo).
+
+**BEHAVIOR**
+
+Answered from what OpenVideoEncoder set up: the profile and level
+the chip codes to, the size it codes at, how many pictures a picture
+refers to, the GOP, the largest packet, whether the chip writes the
+headers itself (VEINFO_OWN_HEADERS) and whether it codes with CABAC
+(VEINFO_CABAC), and what the picture parameter set and the slice
+headers say of the quantiser, the deblocking and the CABAC tables.
+Where the caller writes the headers, it writes them from these: a
+parameter set that says otherwise makes a stream a decoder reads
+wrong.
+
+**CONTEXT**
+
+- Waits: no. - Interrupts: no.
+- Locks: the resource's. - Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenVideoEncoder`, `FeedVideoEncoder`
+
+**EXAMPLES**
+
+```zig
+var info: video.VideoEncInfo = .{};
+_ = vb.GetVideoEncoderInfo(enc, &info);
+sps.profile_idc = @intCast(info.profile);
+sps.level_idc = @intCast(info.level);
 ```
 
 ## OpenVideoDecoder
@@ -486,6 +774,166 @@ const decoder = vb.OpenVideoDecoder(video.VDCODEC_H264, null, &err) orelse retur
 defer vb.CloseVideoDecoder(decoder);
 ```
 
+## OpenVideoEncoder
+
+Opens an encoder for a stream of pictures.
+
+**SYNOPSIS**
+
+```zig
+fn OpenVideoEncoder(vb: *VideoBase, params: *const VideoEncParams,
+    err: ?*u32) ?*VideoEncoder
+```
+
+**SINCE**
+
+1.14. LVO -40.
+
+**INPUTS**
+
+- `params` - what to encode: the codec, the pictures' size, frame
+  rate and format, the way of spending bits, the GOP, the profile and
+  level wished for, the preset (see VideoEncParams).
+- `err` - where the reason goes when the call fails; may be null.
+
+**RESULT**
+
+The encoder, its packets to come in the order its pictures are fed;
+null when it cannot be had, with `err` set to: VDERR_UNSUPPORTED for
+a codec the chip does not encode or parameters it does not take - a
+size outside VideoEncCodecs' limits or odd, a format it does not
+read, a frame rate of 0, VERC_ABR or VERC_CBR without a bit rate, a
+profile or a level the codec's encoder does not code, or a size and
+rate the highest level does not hold; VDERR_NO_ENGINE when the chip
+would not wake, its firmware is missing or its firmware's encoder
+speaks an older interface; VDERR_NO_MEMORY; VDERR_BUSY when the chip
+runs as many sessions as it can. `err` is VDERR_OK on success.
+
+**BEHAVIOR**
+
+The parameters are checked against what VideoEncCodecs says of the
+codec. The first encoder or decoder opened wakes the chip and starts
+its firmware, read from the disk as a decoder's first open does. The
+encoder's memory on the chip's side - its pictures, its packets, its
+reference pictures - is taken here, and the session begun on the
+chip, its rate control with it; the call waits for the chip to take
+it.
+
+Unless `profile` and `level` are given, the encoder chooses them:
+H.264's main profile, and the lowest level whose limits hold the size
+and the frame rate. GetVideoEncoderInfo says what was chosen, and
+what else the stream's headers must say.
+
+**CONTEXT**
+
+- Waits: yes, for the disk and the chip. - Interrupts: no.
+- Locks: the resource's, around the chip. - Process: yes, where the
+  chip still has to be woken - its firmware is read from the disk.
+
+**OWNERSHIP**
+
+The encoder is the caller's until CloseVideoEncoder; `params` is
+copied.
+
+**NOTES**
+
+One task uses an encoder at a time. Several may be open at once, and
+decoders beside them: the chip takes their work in turn.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`VideoEncCodecs`, `GetVideoEncoderInfo`, `FeedVideoEncoder`,
+`CloseVideoEncoder`
+
+**EXAMPLES**
+
+```zig
+const params: video.VideoEncParams = .{ .width = 1920, .height = 1080, .rate_num = 60 };
+var err: u32 = 0;
+const enc = vb.OpenVideoEncoder(&params, &err) orelse return fail(err);
+defer vb.CloseVideoEncoder(enc);
+```
+
+## ReceiveVideoPacket
+
+Hands out an encoder's next packet.
+
+**SYNOPSIS**
+
+```zig
+fn ReceiveVideoPacket(vb: *VideoBase, encoder: *VideoEncoder,
+    packet: *VideoEncPacket) u32
+```
+
+**SINCE**
+
+1.14. LVO -52.
+
+**INPUTS**
+
+- `encoder` - the encoder.
+- `packet` - filled in.
+
+**RESULT**
+
+VDERR_OK, and `packet` holds the next picture's packet in the order
+the pictures were fed (see VideoEncPacket), lent until
+ReleaseVideoPacket. Otherwise `packet` is left as it was, and:
+VDERR_NEED_DATA when the chip is still at the next picture and more
+pictures can be fed meanwhile, or every picture fed has come out;
+VDERR_FULL when every packet the encoder keeps is lent - one is to be
+released first; VDERR_CORRUPT when the chip did not finish the
+picture in time, or wrote no bytes or more than its buffer holds -
+the stream stops there; VDERR_NO_ENGINE once the chip stopped
+answering.
+
+**BEHAVIOR**
+
+The next picture's packet is made once the chip has finished it: the
+units fed with the picture, then the bytes the chip wrote, as many as
+its feedback says, copied into a buffer of the system's memory. While
+the chip is at it, the call waits only where nothing more can be fed
+- every place for a picture taken - or after FlushVideoEncoder;
+otherwise it answers VDERR_NEED_DATA, so that a caller who feeds and
+receives in turn keeps the chip busy with the next picture while it
+writes out the last.
+
+**CONTEXT**
+
+- Waits: yes, for the chip, a second at the most. - Interrupts: no.
+- Locks: the resource's, around the chip. - Process: a Task will do.
+
+**OWNERSHIP**
+
+The packet's bytes are the encoder's, lent: readable until
+ReleaseVideoPacket or CloseVideoEncoder.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FeedVideoEncoder`, `ReleaseVideoPacket`, `FlushVideoEncoder`
+
+**EXAMPLES**
+
+```zig
+var packet: video.VideoEncPacket = .{};
+while (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+    _ = dl.Write(file, packet.data.?, packet.length);
+    vb.ReleaseVideoPacket(enc, &packet);
+}
+```
+
 ## ReleaseVideoFrame
 
 Gives a frame DecodeVideoFrame handed out back to the decoder.
@@ -540,6 +988,66 @@ None known.
 
 ```zig
 defer vb.ReleaseVideoFrame(decoder, &frame);
+```
+
+## ReleaseVideoPacket
+
+Gives a packet back to the encoder that handed it out.
+
+**SYNOPSIS**
+
+```zig
+fn ReleaseVideoPacket(vb: *VideoBase, encoder: *VideoEncoder,
+    packet: *VideoEncPacket) void
+```
+
+**SINCE**
+
+1.14. LVO -56.
+
+**INPUTS**
+
+- `encoder` - the encoder.
+- `packet` - a packet ReceiveVideoPacket filled in.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The packet's buffer is the encoder's again, for a packet to come; its
+`data` is cleared. A packet already released, or one this encoder did
+not hand out, is passed by.
+
+**CONTEXT**
+
+- Waits: no. - Interrupts: no.
+- Locks: the resource's. - Process: a Task will do.
+
+**OWNERSHIP**
+
+The packet's bytes are not to be read once the call returns.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ReceiveVideoPacket`
+
+**EXAMPLES**
+
+```zig
+if (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+    write(&packet);
+    vb.ReleaseVideoPacket(enc, &packet);
+}
 ```
 
 ## VideoDecCodecs
@@ -599,4 +1107,71 @@ None known.
 
 ```zig
 if (vb.VideoDecCodecs() & video.VDCODEC_H264 != 0) { ... }
+```
+
+## VideoEncCodecs
+
+Says which codecs the chip's encoder takes, and what one of them takes.
+
+**SYNOPSIS**
+
+```zig
+fn VideoEncCodecs(vb: *VideoBase, codec: u32,
+    limits: ?*VideoEncLimits) u32
+```
+
+**SINCE**
+
+1.14. LVO -36.
+
+**INPUTS**
+
+- `codec` - a VDCODEC_* bit whose limits are wanted, or 0.
+- `limits` - filled in for `codec` where the chip encodes it; may be
+  null.
+
+**RESULT**
+
+A VDCODEC_* bit for each codec the chip encodes; 0 when the machine
+has no encoder, or its chip would not wake or its firmware would not
+start.
+
+**BEHAVIOR**
+
+Answered from what the chip is, without waking it: whether its
+firmware speaks to the encoder is found by the first
+OpenVideoEncoder. Where `codec` is one of the bits answered and
+`limits` is not null, `limits` says the least and the most size that
+codec's encoder takes, the size it rounds a picture up to, and the
+picture formats it takes (`1 << VEFMT_*` each); otherwise `limits` is
+left as it was.
+
+**CONTEXT**
+
+- Waits: no. - Interrupts: no.
+- Locks: none taken. - Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenVideoEncoder`, `VideoDecCodecs`
+
+**EXAMPLES**
+
+```zig
+var limits: video.VideoEncLimits = .{};
+if (vb.VideoEncCodecs(video.VDCODEC_H264, &limits) & video.VDCODEC_H264 != 0) {
+    // limits.most_width x limits.most_height at the most
+}
 ```
