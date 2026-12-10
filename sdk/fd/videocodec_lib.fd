@@ -1,11 +1,12 @@
 //! videocodec.library's functions: a film opened, its pictures handed out
 //! as frames in the order they are shown and its sound as 16-bit samples,
-//! each by a task of its own if need be. Open it with
-//! OpenLibrary("videocodec.library", 1); the structures are in
-//! sdk.videocodec.
+//! each by a task of its own if need be; and a film written, its frames
+//! encoded (SINCE 1.15). Open it with OpenLibrary("videocodec.library",
+//! 1); the structures are in sdk.videocodec.
 ##include libs/videocodec/videocodec as videocodec
 ##include libs/utility/utility as utility
 ##include libs/media/media as media
+##include libs/rtg/rtg as rtg
 ##basetype VideoCodecBase
 ##name videocodec.library
 ##bias 4
@@ -51,4 +52,22 @@ i32 GetVideoSubtitle(*videocodec.VideoStream stream, i64 time, *videocodec.Video
 /// The codec module that decodes the pictures into `info`: the machine's
 /// video decoder or the processor, its name and version (SINCE 1.13).
 void GetVideoDecoder(*videocodec.VideoStream stream, *videocodec.VideoDecoderInfo info)
+/// A film opened to be written - its container, its codec, size, rate
+/// and quality - and an encoder found for its pictures (SINCE 1.15).
+/// Null, and why in `err` (VCERR_*), when it failed.
+?*videocodec.VideoWriter OpenVideoWriter(?[*]const utility.TagItem tags, ?*i32 err)
+/// A frame encoded and written, NV12 or I420 as DecodeVideoFrame hands
+/// one out: 0, or a VCERR_* (SINCE 1.15).
+i32 WriteVideoFrame(*videocodec.VideoWriter writer, *const videocodec.VideoFrame frame)
+/// A picture of red, green and blue - a buffer's surface, the film's
+/// size - converted, encoded and written, shown at `time` microseconds
+/// where the writer takes the frames' times: 0, or a VCERR_* (SINCE
+/// 1.15).
+i32 WriteVideoPicture(*videocodec.VideoWriter writer, *const rtg.Surface picture, i64 time)
+/// What encodes the film and what was written so far, into `info`
+/// (SINCE 1.15).
+void GetVideoWriterInfo(*videocodec.VideoWriter writer, *videocodec.VideoWriterInfo info)
+/// What the encoder held back written, the file finished and closed, the
+/// writer freed: 0, or the first VCERR_* the writing met (SINCE 1.15).
+i32 CloseVideoWriter(?*videocodec.VideoWriter writer)
 ##end

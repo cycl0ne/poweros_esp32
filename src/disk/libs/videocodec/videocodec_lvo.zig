@@ -10,6 +10,7 @@ const exec = sdk.exec;
 const media = sdk.media;
 const vc = sdk.videocodec;
 const utility = sdk.utility;
+const rtg = sdk.rtg;
 const vec = exec.vec;
 const VideoCodecBase = @import("videocodec_base.zig").VideoCodecBase;
 const videocodec_init = @import("videocodec_init.zig");
@@ -28,6 +29,11 @@ const GetVideoTrack = @import("stream/getvideotrack.zig").GetVideoTrack;
 const SelectVideoTrack = @import("stream/selectvideotrack.zig").SelectVideoTrack;
 const GetVideoSubtitle = @import("stream/getvideosubtitle.zig").GetVideoSubtitle;
 const GetVideoDecoder = @import("stream/getvideodecoder.zig").GetVideoDecoder;
+const OpenVideoWriter = @import("writer/openvideowriter.zig").OpenVideoWriter;
+const WriteVideoFrame = @import("writer/writevideoframe.zig").WriteVideoFrame;
+const WriteVideoPicture = @import("writer/writevideopicture.zig").WriteVideoPicture;
+const GetVideoWriterInfo = @import("writer/getvideowriterinfo.zig").GetVideoWriterInfo;
+const CloseVideoWriter = @import("writer/closevideowriter.zig").CloseVideoWriter;
 
 /// videocodec.library's interface, as the SDK generates it from
 /// sdk/fd/videocodec_lib.fd.
@@ -66,6 +72,11 @@ const contract_files = [_][]const u8{
     @embedFile("stream/selectvideotrack.zig"),
     @embedFile("stream/getvideosubtitle.zig"),
     @embedFile("stream/getvideodecoder.zig"),
+    @embedFile("writer/openvideowriter.zig"),
+    @embedFile("writer/writevideoframe.zig"),
+    @embedFile("writer/writevideopicture.zig"),
+    @embedFile("writer/getvideowriterinfo.zig"),
+    @embedFile("writer/closevideowriter.zig"),
 };
 
 fn lvoOpenVideoStream(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*vc.VideoStream {
@@ -110,6 +121,21 @@ fn lvoGetVideoSubtitle(base: *VideoCodecBase, stream: *vc.VideoStream, time: i64
 fn lvoGetVideoDecoder(base: *VideoCodecBase, stream: *vc.VideoStream, info: *vc.VideoDecoderInfo) callconv(.c) void {
     return GetVideoDecoder(base, stream, info);
 }
+fn lvoOpenVideoWriter(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*vc.VideoWriter {
+    return OpenVideoWriter(base, tags, err);
+}
+fn lvoWriteVideoFrame(base: *VideoCodecBase, writer: *vc.VideoWriter, frame: *const vc.VideoFrame) callconv(.c) i32 {
+    return WriteVideoFrame(base, writer, frame);
+}
+fn lvoWriteVideoPicture(base: *VideoCodecBase, writer: *vc.VideoWriter, picture: *const rtg.Surface, time: i64) callconv(.c) i32 {
+    return WriteVideoPicture(base, writer, picture, time);
+}
+fn lvoGetVideoWriterInfo(base: *VideoCodecBase, writer: *vc.VideoWriter, info: *vc.VideoWriterInfo) callconv(.c) void {
+    return GetVideoWriterInfo(base, writer, info);
+}
+fn lvoCloseVideoWriter(base: *VideoCodecBase, writer: ?*vc.VideoWriter) callconv(.c) i32 {
+    return CloseVideoWriter(base, writer);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -132,6 +158,11 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoSelectVideoTrack),
     vec(lvoGetVideoSubtitle),
     vec(lvoGetVideoDecoder),
+    vec(lvoOpenVideoWriter),
+    vec(lvoWriteVideoFrame),
+    vec(lvoWriteVideoPicture),
+    vec(lvoGetVideoWriterInfo),
+    vec(lvoCloseVideoWriter),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

@@ -15,14 +15,18 @@ vp8.vcodec VP8, vp9.vcodec VP9 and av1.vcodec AV1 in software,
 mjpeg.vcodec Motion JPEG in software - and
 audiocodec.library decodes the sound. videoparse.library reads an H.264,
 H.265, VP9 or AV1 stream for the decoders that decode its samples, and
-writes an encoder's H.264, H.265 and AV1 headers. A display's video layer (rtg's `ShowVideoFrame`)
+writes an encoder's H.264, H.265 and AV1 headers. videocodec.library
+writes films as well: frames, or pictures of red, green and blue,
+encoded by a codec module - h264.vcodec H.264 in software - and put
+into an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 `ScaleYUVPixelArray` put one into a window where there is none.
 
 This guide is opening a film, its pictures, showing them on a video
 layer, its sound, keeping them together, moving in it, its tracks and
-subtitles, what decodes what, writing a film, writing a codec module,
-reading a stream for a decoder, and writing a stream's headers.
+subtitles, what decodes what, writing a film's packets, encoding a
+film, writing a codec module, reading a stream for a decoder, and
+writing a stream's headers.
 
 ## Opening a film
 
@@ -330,6 +334,83 @@ segment and its clusters, its length and where its cues lie are put in
 at the end; through a write function, which cannot, they are left as
 not known, which a reader of a recording takes.
 
+## Encoding a film
+
+```zig
+var err: i32 = 0;
+const copy = vcb.OpenVideoWriter(&[_]TagItem{
+    .{ .tag = vc.VCA_Name, .data = @intFromPtr("RAM:clip.mp4") },
+    .{ .tag = vc.VCA_Width, .data = 1280 },
+    .{ .tag = vc.VCA_Height, .data = 720 },
+    .{ .tag = vc.VCA_RateNum, .data = 30 },
+    .{ .tag = vc.VCA_BitRate, .data = 4_000_000 },
+    .{},
+}, &err) orelse return;
+var frame: vc.VideoFrame = .{};
+while (vcb.DecodeVideoFrame(film, &frame) == vc.VCERR_OK) {
+    const written = vcb.WriteVideoFrame(copy, &frame);
+    vcb.ReleaseVideoFrame(film, &frame);
+    if (written != vc.VCERR_OK) break;
+}
+const done = vcb.CloseVideoWriter(copy);
+```
+
+videocodec.library writes films too (1.15). `OpenVideoWriter` takes
+where the film goes - `VCA_Name`, `VCA_FileHandle`, or media.library's
+`MDA_WriteFunc` with `MDA_WriteData` - its size (`VCA_Width`,
+`VCA_Height`, both needed), its rate (`VCA_RateNum` / `VCA_RateDen`, 25
+a second without), the codec (`VCA_Codec`, H.264 without), and how fine:
+an average bit rate (`VCA_BitRate`, with `VCA_BufferBits` for the
+buffer a player holds, a second's worth without), a quality from 1 to
+100 (`VCA_Quality`), or a quantiser kept for every picture (`VCA_QP`, 0
+to 51, 23 without any of them) - the first of these the tags have.
+`VCA_KeyInterval` puts a key picture every so many frames - every ten
+seconds without, 250 frames at most, which is where an MP4's fragments
+and a Matroska file's clusters start. media.library's `MDA_Kind` -
+`MEDIA_MKV` for Matroska - and its tags of the file, `MDA_Title` and
+the rest, are handed on to `OpenMediaWriter` as they are.
+
+`WriteVideoFrame` takes a frame as `DecodeVideoFrame` hands one out -
+NV12 or I420 in 8 bits, the film's size - and `WriteVideoPicture` a
+picture of red, green and blue, an `rtg.Surface` (a buffer's head, so a
+bitmap is handed over as it is) in `rgba32`, `bgra32`, `rgb24`,
+`bgr24`, `rgb565`, `argb1555` or `gray8`, converted to NV12 by the
+library on every core. Frame n is shown at n frames of the rate;
+`VCA_FrameTimes` takes each frame's own time instead, counted from the
+first one's, and refuses one that does not rise (`VCERR_CORRUPT`). A
+frame refused - another size, a layout the encoder does not take - is
+answered at its call and the film goes on; what breaks the film - a
+file that cannot be written (`VCERR_WRITE`), an encoder that fails - is
+answered by every call after it and by `CloseVideoWriter`, which
+finishes the file with what it got. `GetVideoWriterInfo` says which
+module encodes, the stream's profile and level, and the frames,
+packets, key pictures and bytes written so far.
+
+What the numbers mean is said in the stream and in the container alike,
+so a player shows the colours right: BT.709 at 720 rows and more,
+BT.601 below, video's range, unless `VCA_Matrix`, `VCA_Range`,
+`VCA_Primaries` and `VCA_Transfer` (rtg's `RTGYUV_*` numbers) say
+otherwise - a frame's numbers are taken to mean what the writer was
+opened with, and a picture of red, green and blue is converted by them,
+its colour placed where H.264 places it unless a stream says otherwise:
+beside the left pixel of each pair, between its two rows.
+
+h264.vcodec encodes **H.264** in Constrained Baseline: I and P
+pictures, a reference each, a slice a picture, CAVLC, quarter-sample
+motion, and nothing held back, so a frame's packet is written before
+`WriteVideoFrame` returns and its times are the frame's. Its stream
+carries the rate (VUI timing) and the colours; its SPS and PPS are the
+track's avcC, in no packet. It takes about 16 MiB for a 1080p film. The
+level is the lowest the size, rate and bit rate fit, or `VCA_Level`'s
+where that is higher. `VCA_Preset`, `VCA_Profile` and `VCA_Cores` are
+read by encoders that have the choice; h264.vcodec codes on one core.
+
+The **sound** is not written yet. It will be a second track of the same
+file: audiocodec.library's encoder takes the samples, and its packets
+and the pictures' go into the file by when each is decoded - the track
+whose next packet is decoded first is written first - through a call
+of its own beside `WriteVideoFrame`.
+
 ## Codec modules
 
 The pictures' decoders are libraries of their own in `LIBS:codecs/`
@@ -385,7 +466,25 @@ A packet's bytes are videocodec's for the call alone. Its frames are
 `VideoFrame`s as a program gets them - 8-bit 4:2:0, each plane and row
 on 16 bytes, where a display's video layer reads them and out of the
 caches - its own memory, lent until `ReleaseVCodecFrame`, with
-`private` its own. `FlushVCodec` is a seek. src/disk/libs/codecs/ has
+`private` its own. `FlushVCodec` is a seek.
+
+A module that encodes (1.15) says so in its tag's `encodes`, a bit for
+each codec, and has five calls more: `OpenVEncoder` takes a
+`VEncParams` - the codec, size, rate, how fine, the key interval, what
+the numbers mean in H.273's numbering - and answers `VCERR_NOCODEC` for
+a codec it does not encode, `VCERR_UNSUPPORTED` for a setting it does
+not take; `GetVEncoderInfo` gives the record a container keeps (the
+avcC), the profile, level, largest packet and the frames held back
+(`delay`); `SendVEncoderFrame` takes a frame - null for the end - and
+answers `VCERR_FULL` while a packet waits to be taken;
+`ReceiveVEncoderPacket` hands the packets out as `media.MediaPacket`s in
+the order they are decoded, with their times, `VCERR_NEED_DATA` when it
+wants a frame and `VCERR_END` after the end; `CloseVEncoder`. A
+module that does not encode answers `VCERR_NOCODEC` to all of them.
+OpenVideoWriter tries the modules whose tag says they encode the codec
+as a film's decoders are tried: a chip's first, then by priority.
+
+src/disk/libs/codecs/ has
 chip.vcodec, h264.vcodec, hevc.vcodec, vp8.vcodec, vp9.vcodec,
 av1.vcodec and mjpeg.vcodec, and
 module.zig the base, init, Expunge and jump table every module there
@@ -615,4 +714,9 @@ stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
 Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
 decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
 sound - a film's included - and codes it into AAC in the same two kinds
-of file ([Sound](audio.md#encoding-sound-into-aac)).
+of file ([Sound](audio.md#encoding-sound-into-aac)). `C:test/VidEnc FROM
+TO` decodes a film and writes its pictures again as H.264 - `RATE` an
+average bit rate in kbit/s, or `QP` a quantiser, `KEY` a key picture
+every so many frames, `FRAMES` so many and no more, `KIND MP4` or
+`MKV` - and says the frames, bytes and bit rate written, how long the encoder
+took and the frames a second that is, and the module that encoded them.

@@ -122,8 +122,8 @@ var lent: [3 * 1024 * 1024]u8 align(16) = undefined;
 
 /// exec, utility and dos with memory lent; a process with WORK: behind
 /// it; videocodec.library, media.library and audiocodec.library made, and
-/// videocodec opened.
-const Rig = struct {
+/// videocodec opened. The writing tests (writing.zig) take it too.
+pub const Rig = struct {
     db: *host.dos.DosBase,
     region: *exec.MemHeader = undefined,
     proc: dos.Process = .{},
@@ -142,7 +142,7 @@ const Rig = struct {
     hevc_library: *exec.Library = undefined,
     vcb: *VideoCodecBase = undefined,
 
-    fn init(rig: *Rig) !void {
+    pub fn init(rig: *Rig) !void {
         rig.* = .{ .db = try host.dos.testSetUp() };
         rig.region = rig.sysLib().AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
         rig.proc.task.node.name = "test process";
@@ -175,17 +175,17 @@ const Rig = struct {
         rig.vcb = @ptrCast(rig.sysLib().OpenLibrary(vc.VIDEOCODECNAME, 1) orelse return error.NoBase);
     }
 
-    fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
+    pub fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
         return kexec.SysBase.iface();
     }
 
-    fn dosLib(rig: *Rig) *DosBase {
+    pub fn dosLib(rig: *Rig) *DosBase {
         return host.dos.testBase(rig.db);
     }
 
     /// The libraries closed and expunged, the disk taken down, and
     /// nothing left behind.
-    fn deinit(rig: *Rig) !void {
+    pub fn deinit(rig: *Rig) !void {
         rig.sysLib().CloseLibrary(rig.vcb.lib());
         _ = rig.sysLib().RemLibrary(rig.library);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, vc.VIDEOCODECNAME) == null);
@@ -217,14 +217,14 @@ const Rig = struct {
     }
 
     /// A file on the disk.
-    fn write(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !void {
+    pub fn write(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !void {
         const dl = rig.dosLib();
         const fh = dl.Open(name, dos.MODE_NEWFILE) orelse return error.NoFile;
         defer _ = dl.Close(fh);
         try testing.expectEqual(@as(isize, @intCast(bytes.len)), dl.Write(fh, bytes.ptr, @intCast(bytes.len)));
     }
 
-    fn open(rig: *Rig, name: [*:0]const u8, err: *i32) ?*vc.VideoStream {
+    pub fn open(rig: *Rig, name: [*:0]const u8, err: *i32) ?*vc.VideoStream {
         return rig.vcb.OpenVideoStream(&[_]utility.TagItem{
             .{ .tag = vc.VCA_Name, .data = @intFromPtr(name) },
             .{},
@@ -234,15 +234,15 @@ const Rig = struct {
 
 /// A module of the table as LIBS:codecs/ would make it from its tag, by
 /// the name the host's exec finds it under.
-fn moduleOf(name: []const u8, tag: *const vcodec.ResidentVCodec) _codec.Module {
-    var made: _codec.Module = .{ .codecs = tag.codecs, .kind = tag.kind, .priority = tag.priority, .version = tag.resident.version };
+pub fn moduleOf(name: []const u8, tag: *const vcodec.ResidentVCodec) _codec.Module {
+    var made: _codec.Module = .{ .codecs = tag.codecs, .kind = tag.kind, .priority = tag.priority, .version = tag.resident.version, .encodes = tag.encodes };
     @memcpy(made.name[0..name.len], name);
     return made;
 }
 
 /// The modules on the disk: the chip's, Motion JPEG's, H.264's, AV1's
 /// and H.265's.
-const modules = [_]_codec.Module{
+pub const modules = [_]_codec.Module{
     moduleOf(chip_init.LIBRARY_NAME, &chip_init.chip_vcodec_tag),
     moduleOf(mjpeg_init.LIBRARY_NAME, &mjpeg_init.mjpeg_vcodec_tag),
     moduleOf(h264_init.LIBRARY_NAME, &h264_init.h264_vcodec_tag),
@@ -1260,7 +1260,7 @@ fn put32(into: []u8, at: usize, value: u32) void {
     std.mem.writeInt(u32, into[at..][0..4], value, .little);
 }
 
-test "a codec module's tag read from its load file: what it decodes, its kind, priority and version; nothing else is one" {
+test "a codec module's tag read from its load file: what it decodes and encodes, its kind, priority and version; nothing else is one" {
     // The header, then a data segment of 160 bytes with a library's tag
     // at 32 (as a 32-bit file has it: its name at offset 16, its ID string
     // at 20, the module's words from 28 on), the name at 96, the ID
@@ -1287,6 +1287,7 @@ test "a codec module's tag read from its load file: what it decodes, its kind, p
     put32(&file, tag + 32, vcodec.codecBit(vc.VCODEC_H264));
     put32(&file, tag + 36, vcodec.VCMOD_SOFTWARE);
     put32(&file, tag + 40, @bitCast(@as(i32, -3)));
+    put32(&file, tag + 44, vcodec.codecBit(vc.VCODEC_H264));
     @memcpy(file[seg + 96 ..][0..12], "h264.vcodec\x00");
     @memcpy(file[seg + 112 ..][0..29], "h264.vcodec 1.2 (30.10.2026)\x00");
 
@@ -1296,6 +1297,7 @@ test "a codec module's tag read from its load file: what it decodes, its kind, p
     try testing.expectEqual(vcodec.codecBit(vc.VCODEC_H264), found.codecs);
     try testing.expectEqual(vcodec.VCMOD_SOFTWARE, found.kind);
     try testing.expectEqual(@as(i32, -3), found.priority);
+    try testing.expectEqual(vcodec.codecBit(vc.VCODEC_H264), found.encodes);
     try testing.expectEqual(@as(u8, 1), found.version);
     try testing.expectEqual(@as(u16, 2), found.revision);
     // Named otherwise than its file: ramlib would not load it by that.
@@ -1312,7 +1314,7 @@ test "every error code says something of its own" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch |e| std.debug.panic("deinit: {}", .{e});
-    var code: i32 = vc.VCERR_FULL;
+    var code: i32 = vc.VCERR_WRITE;
     while (code <= vc.VCERR_OK) : (code += 1) {
         try testing.expect(!std.mem.eql(u8, "unknown error", std.mem.span(rig.vcb.VideoErrorText(code))));
     }

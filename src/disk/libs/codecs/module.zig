@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! What every codec module in LIBS:codecs/ has in common: its base - exec's
 //! Library header, exec, and what it was loaded from - its init and its
-//! Expunge, and its jump table: the standard four vectors, then the seven
-//! calls of sdk/fd/vcodec_lib.fd, each handed on to the module's own
-//! function of that name.
+//! Expunge, and its jump table: the standard four vectors, then the calls
+//! of sdk/fd/vcodec_lib.fd, each handed on to the module's own function of
+//! that name.
 //!
-//! A module's own file gives its tag (a `ResidentVCodec`: what it decodes)
-//! and the seven functions, as `pub fn GetVCodecInfo(base: *Base, ...)`
-//! and so on; `Module(revision, Calls)` makes the rest. Every opener
-//! shares the one base; a decoder opened is its opener's. A decoder that
-//! decodes on every core has its workers from `Team`.
+//! A module's own file gives its tag (a `ResidentVCodec`: what it decodes
+//! and encodes) and its functions, as `pub fn GetVCodecInfo(base: *Base,
+//! ...)` and so on; `Module(revision, Calls)` makes the rest. A module that
+//! encodes has the five encoder calls among its `Calls` as well
+//! (`OpenVEncoder` to `ReceiveVEncoderPacket`); one without them encodes
+//! nothing, and its slots answer so - `OpenVEncoder` with VCERR_NOCODEC.
+//! Every opener shares the one base; a decoder or an encoder opened is its
+//! opener's. A decoder that decodes on every core has its workers from
+//! `Team`.
 
 const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
+const media = sdk.media;
 const vec = exec.vec;
 const ExecBase = sdk.interface.exec.ExecBase;
 
@@ -30,8 +35,29 @@ pub fn baseOf(lib: *exec.Library) *Base {
     return @fieldParentPtr("lib", lib);
 }
 
-/// A module's init, Expunge and jump table, over `Calls`' seven functions.
+/// The encoder's calls of a module that encodes nothing: no encoder is
+/// opened, so the others are never reached with one.
+const EncodesNothing = struct {
+    fn OpenVEncoder(_: *Base, _: *const vcodec.VEncParams, err: ?*i32) ?*vcodec.VCodecEncoder {
+        if (err) |out| out.* = vc.VCERR_NOCODEC;
+        return null;
+    }
+    fn CloseVEncoder(_: *Base, _: ?*vcodec.VCodecEncoder) void {}
+    fn GetVEncoderInfo(_: *Base, _: *vcodec.VCodecEncoder, _: *vcodec.VEncInfo) i32 {
+        return vc.VCERR_NOCODEC;
+    }
+    fn SendVEncoderFrame(_: *Base, _: *vcodec.VCodecEncoder, _: ?*const vc.VideoFrame) i32 {
+        return vc.VCERR_NOCODEC;
+    }
+    fn ReceiveVEncoderPacket(_: *Base, _: *vcodec.VCodecEncoder, _: *media.MediaPacket) i32 {
+        return vc.VCERR_NOCODEC;
+    }
+};
+
+/// A module's init, Expunge and jump table, over `Calls`' functions: the
+/// decoder's seven, and the encoder's five where it has them.
 pub fn Module(comptime revision: u16, comptime Calls: type) type {
+    const Encodes = if (@hasDecl(Calls, "OpenVEncoder")) Calls else EncodesNothing;
     return struct {
         /// The base filled in. Nothing else is opened: a decoder opens
         /// what it needs for itself.
@@ -80,6 +106,21 @@ pub fn Module(comptime revision: u16, comptime Calls: type) type {
         fn lvoFlushVCodec(base: *Base, decoder: *vcodec.VCodecDecoder) callconv(.c) void {
             return Calls.FlushVCodec(base, decoder);
         }
+        fn lvoOpenVEncoder(base: *Base, params: *const vcodec.VEncParams, err: ?*i32) callconv(.c) ?*vcodec.VCodecEncoder {
+            return Encodes.OpenVEncoder(base, params, err);
+        }
+        fn lvoCloseVEncoder(base: *Base, encoder: ?*vcodec.VCodecEncoder) callconv(.c) void {
+            return Encodes.CloseVEncoder(base, encoder);
+        }
+        fn lvoGetVEncoderInfo(base: *Base, encoder: *vcodec.VCodecEncoder, info: *vcodec.VEncInfo) callconv(.c) i32 {
+            return Encodes.GetVEncoderInfo(base, encoder, info);
+        }
+        fn lvoSendVEncoderFrame(base: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*const vc.VideoFrame) callconv(.c) i32 {
+            return Encodes.SendVEncoderFrame(base, encoder, frame);
+        }
+        fn lvoReceiveVEncoderPacket(base: *Base, encoder: *vcodec.VCodecEncoder, packet: *media.MediaPacket) callconv(.c) i32 {
+            return Encodes.ReceiveVEncoderPacket(base, encoder, packet);
+        }
 
         // Each wrapper is the type the SDK gives its slot.
         comptime {
@@ -106,6 +147,11 @@ pub fn Module(comptime revision: u16, comptime Calls: type) type {
             vec(lvoReceiveVCodecFrame),
             vec(lvoReleaseVCodecFrame),
             vec(lvoFlushVCodec),
+            vec(lvoOpenVEncoder),
+            vec(lvoCloseVEncoder),
+            vec(lvoGetVEncoderInfo),
+            vec(lvoSendVEncoderFrame),
+            vec(lvoReceiveVEncoderPacket),
         };
 
         pub const init_table = exec.InitTable{
@@ -270,7 +316,7 @@ pub fn Team(comptime Cores: type) type {
 
 const testing = std.testing;
 
-test "a module's jump table: the standard four, then the seven calls in the .fd's order" {
+test "a module's jump table: the standard four, then the calls in the .fd's order; without an encoder's calls, none opened" {
     const Calls = struct {
         fn GetVCodecInfo(_: *Base, _: *vcodec.VCodecDecoder, _: *vcodec.VCodecInfo) i32 {
             return 0;
@@ -295,6 +341,11 @@ test "a module's jump table: the standard four, then the seven calls in the .fd'
         const index: usize = @intCast(@divExact(-@field(LVO, d.name), exec.slot_size) - 1);
         try testing.expectEqual(vec(@field(M, "lvo" ++ d.name)), M.vectors[index]);
     }
+    var base: Base = undefined;
+    var err: i32 = vc.VCERR_OK;
+    const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48 };
+    try testing.expectEqual(@as(?*vcodec.VCodecEncoder, null), M.lvoOpenVEncoder(&base, &params, &err));
+    try testing.expectEqual(vc.VCERR_NOCODEC, err);
 }
 
 test "the slots of the frames lent: the first free, and a frame's back by its mark" {
