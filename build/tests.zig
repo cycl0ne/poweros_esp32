@@ -44,6 +44,7 @@ pub const CheckStepsWith = struct {
     optimize: std.builtin.OptimizeMode,
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
+    h264_dump: []const u8,
     posfsck: *std.Build.Step.Compile,
     regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
@@ -73,6 +74,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const optimize = with.optimize;
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
+    const h264_dump = with.h264_dump;
     const posfsck = with.posfsck;
     const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
@@ -104,6 +106,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     check_step.dependOn(&disks.runOf(board).step);
     const test_options = b.addOptions();
     test_options.addOption(u32, "posfs_soak", posfs_soak);
+    // Where the H.264 encoder's tests write what they made: empty, and
+    // they write nothing.
+    test_options.addOption([]const u8, "h264_dump", h264_dump);
     // Where the fetched fonts are, for the tests that read one; empty
     // when scripts/fetch-fonts.sh has not run, and those tests skip.
     test_options.addOption([]const u8, "fonts_dir", fontsDir(b) orelse "");
@@ -206,6 +211,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const test_options_mod = test_options.createModule();
     css_mod.addImport("test_options", test_options_mod);
     disk_test_mod.addImport("css", css_mod);
+    // The H.264 encoder's tests read `h264_dump` from them.
+    disk_test_mod.addImport("test_options", test_options_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
     // html.library's reading, tree and writing, likewise, with the
     // fetched suites its tests check it against; its tests of QueryHTML's

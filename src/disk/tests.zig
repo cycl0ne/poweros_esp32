@@ -160,6 +160,7 @@ test {
     _ = @import("libs/media/tests/media.zig");
     _ = @import("libs/videoparse/tests/videoparse.zig");
     _ = @import("libs/codecs/h264/tests/clip.zig");
+    _ = @import("libs/codecs/h264/tests/encode.zig");
     _ = @import("libs/codecs/hevc/tests/clip.zig");
     _ = @import("libs/codecs/vp9/tests/clip.zig");
     _ = @import("libs/codecs/av1/tests/clip.zig");

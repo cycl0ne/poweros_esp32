@@ -269,8 +269,9 @@ const b_sub = [13]struct { pred: u2, shape: SubShape }{
 };
 
 /// codeNum to coded_block_pattern (table 9-4): ChromaArrayType 1 or 2,
-/// intra and inter; 0 or 3, intra and inter.
-const cbp_intra = [48]u8{
+/// intra and inter; 0 or 3, intra and inter. The encoder writes them
+/// through their inverse.
+pub const cbp_intra = [48]u8{
     47, 31, 15, 0,  23, 27, 29, 30, 7,  11, 13, 14, 39, 43, 45, 46,
     16, 3,  5,  10, 12, 19, 21, 26, 28, 35, 37, 42, 44, 1,  2,  4,
     8,  17, 18, 20, 24, 6,  9,  22, 25, 32, 33, 34, 36, 40, 38, 41,
@@ -378,7 +379,9 @@ fn nnzTop(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool)
     return n.nnz[p * 16 + last * 4 + bx];
 }
 
-fn ncOf(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool) i32 {
+/// nC of block (bx, by) of plane `p` (9.2.1): the TotalCoeff of the
+/// blocks left of it and above, the current macroblock's from `m.nnz`.
+pub fn ncOf(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool) i32 {
     const a = nnzLeft(d, m, p, bx, by, chroma);
     const b = nnzTop(d, m, p, bx, by, chroma);
     if (a != null and b != null) return (@as(i32, a.?) + b.? + 1) >> 1;
@@ -442,7 +445,11 @@ fn modeOf(d: *const Dec, xy: ?u32, row: u32, col: u32) ?u8 {
     return n.i_modes[row * 4 + col];
 }
 
-fn predMode(d: *const Dec, m: *const Mb, bx: u32, by: u32) u8 {
+/// The predicted Intra4x4PredMode of 4x4 block (bx, by) (8.3.1.1), from
+/// the blocks left of it and above: what prev_intra4x4_pred_mode_flag
+/// says is the mode. The macroblock's own modes before the block must be
+/// in `m.i_modes` already.
+pub fn predMode(d: *const Dec, m: *const Mb, bx: u32, by: u32) u8 {
     const a: ?u8 = if (bx > 0) m.i_modes[by * 4 + bx - 1] else if (d.nb.left[by]) |s| modeOf(d, s.xy, s.row, 3) else null;
     const b: ?u8 = if (by > 0) m.i_modes[(by - 1) * 4 + bx] else modeOf(d, d.nb.b, 3, bx);
     if (a == null or b == null) return 2;

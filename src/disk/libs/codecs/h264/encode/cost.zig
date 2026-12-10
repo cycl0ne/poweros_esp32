@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+//! What a choice costs: the distortion of a prediction as the SATD of its
+//! residual - the sum of the magnitudes of its 4x4 Hadamard transform,
+//! which is closer to the bits the residual will take than the plain sum
+//! of differences - plus the bits the choice itself takes, weighed by
+//! lambda.
+//!
+//! Costs are in sixteenths: a SATD counts 16 for each unit, a bit
+//! `lambda[qp]`. Lambda is the usual one for costs measured as sums of
+//! differences, the square root of the mode decision's 0.85 *
+//! 2^((QP - 12) / 3): a bit is worth more of the picture's detail the
+//! coarser it is quantised.
+
+/// Lambda by QP, in sixteenths.
+pub const lambda: [52]u32 = blk: {
+    var table: [52]u32 = undefined;
+    for (&table, 0..) |*entry, qp| {
+        const value: f64 = @sqrt(0.85 * @exp2((@as(f64, @floatFromInt(qp)) - 12.0) / 3.0));
+        entry.* = @max(1, @as(u32, @intFromFloat(@round(value * 16.0))));
+    }
+    break :blk table;
+};
+
+/// The SATD of the 4x4 block at `source` against the prediction at
+/// `pred`: the sum of the magnitudes of the Hadamard transform of their
+/// difference, halved.
+pub fn satd4(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize) u32 {
+    var rows: [16]i32 = undefined;
+    for (0..4) |row| {
+        const source_row = source + row * source_stride;
+        const pred_row = pred + row * pred_stride;
+        const d0 = @as(i32, source_row[0]) - pred_row[0];
+        const d1 = @as(i32, source_row[1]) - pred_row[1];
+        const d2 = @as(i32, source_row[2]) - pred_row[2];
+        const d3 = @as(i32, source_row[3]) - pred_row[3];
+        const sum01 = d0 + d1;
+        const diff01 = d0 - d1;
+        const sum23 = d2 + d3;
+        const diff23 = d2 - d3;
+        rows[row * 4 + 0] = sum01 + sum23;
+        rows[row * 4 + 1] = diff01 + diff23;
+        rows[row * 4 + 2] = sum01 - sum23;
+        rows[row * 4 + 3] = diff01 - diff23;
+    }
+    var total: u32 = 0;
+    for (0..4) |column| {
+        const t0 = rows[0 * 4 + column];
+        const t1 = rows[1 * 4 + column];
+        const t2 = rows[2 * 4 + column];
+        const t3 = rows[3 * 4 + column];
+        const sum01 = t0 + t1;
+        const diff01 = t0 - t1;
+        const sum23 = t2 + t3;
+        const diff23 = t2 - t3;
+        total += @abs(sum01 + sum23) + @abs(diff01 + diff23) + @abs(sum01 - sum23) + @abs(diff01 - diff23);
+    }
+    return (total + 1) >> 1;
+}
+
+/// The SATD of a block `width` by `height` (multiples of 4), as its 4x4
+/// blocks'.
+pub fn satd(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, width: usize, height: usize) u32 {
+    var total: u32 = 0;
+    var y: usize = 0;
+    while (y < height) : (y += 4) {
+        var x: usize = 0;
+        while (x < width) : (x += 4) total += satd4(source + y * source_stride + x, source_stride, pred + y * pred_stride + x, pred_stride);
+    }
+    return total;
+}
+
+/// The bits of ue(v).
+pub fn ueBits(value: u32) u32 {
+    const code: u64 = @as(u64, value) + 1;
+    return 2 * (63 - @as(u32, @clz(code))) + 1;
+}
+
+// --- tests (host: ./zig build test) -----------------------------------------
+
+const testing = @import("std").testing;
+
+test "SATD of a flat difference is its DC alone; ue's bits; lambda grows with QP" {
+    const source: [16]u8 = @splat(110);
+    const pred: [16]u8 = @splat(100);
+    // Hadamard of sixteen 10s: 160 at the DC, halved.
+    try testing.expectEqual(@as(u32, 80), satd4(&source, 4, &pred, 4));
+    try testing.expectEqual(@as(u32, 0), satd4(&source, 4, &source, 4));
+    try testing.expectEqual(@as(u32, 1), ueBits(0));
+    try testing.expectEqual(@as(u32, 3), ueBits(1));
+    try testing.expectEqual(@as(u32, 3), ueBits(2));
+    try testing.expectEqual(@as(u32, 5), ueBits(3));
+    try testing.expect(lambda[34] > lambda[22]);
+    try testing.expectEqual(@as(u32, 15), lambda[12]);
+}
